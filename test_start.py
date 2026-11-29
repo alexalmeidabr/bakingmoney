@@ -318,8 +318,9 @@ class StartupOrchestrationTests(unittest.TestCase):
                     return_value=tunnel_health or start.HealthResult(True, "tunnel evidence is healthy"),
                 )
             )
+            wait_side_effect = list(waits) if waits else lambda check: check()
             wait_mock = stack.enter_context(
-                mock.patch.object(start, "wait_for_health", create=True, side_effect=list(waits))
+                mock.patch.object(start, "wait_for_health", create=True, side_effect=wait_side_effect)
             )
             open_mock = stack.enter_context(mock.patch.object(start, "open_console"))
             with redirect_stdout(stdout), redirect_stderr(stderr):
@@ -375,6 +376,7 @@ class StartupOrchestrationTests(unittest.TestCase):
                     side_effect=[
                         start.HealthResult(True, "BakingMoney is healthy"),
                         start.HealthResult(False, "control-plane polling is not healthy"),
+                        start.HealthResult(True, "BakingMoney is healthy"),
                         start.HealthResult(True, "tunnel remote-path evidence is healthy"),
                     ],
                 )
@@ -419,10 +421,45 @@ class StartupOrchestrationTests(unittest.TestCase):
         )
         outcome = self.run_launcher(ports=[True, True], tunnel_health=not_observed)
 
-        self.assertEqual(outcome["result"], 1)
-        self.assertIn("Leave the tunnel window open", outcome["stderr"])
-        self.assertIn("trigger connector discovery", outcome["stderr"])
-        self.assertNotIn("Close or repair", outcome["stderr"])
+        self.assertEqual(outcome["result"], 0)
+        self.assertIn("Startup is complete", outcome["stdout"])
+        self.assertIn("waiting for ChatGPT connector discovery", outcome["stdout"])
+        self.assertIn("Leave the tunnel window open", outcome["stdout"])
+        self.assertEqual(outcome["stderr"], "")
+
+    def test_cold_start_waiting_for_discovery_is_successful(self):
+        outcome = self.run_launcher(
+            ports=[False, False],
+            waits=[
+                start.HealthResult(True, "BakingMoney is healthy"),
+                start.HealthResult(
+                    False,
+                    "the control plane is polling and the MCP child is running, but no forwarded MCP discovery "
+                    "has been observed",
+                    "mcp_not_observed",
+                ),
+            ],
+        )
+
+        self.assertEqual(outcome["result"], 0)
+        self.assertEqual([call.args[0] for call in outcome["open"].call_args_list], ["server", "tunnel"])
+        self.assertIn("Startup is complete", outcome["stdout"])
+        self.assertIn("waiting for ChatGPT connector discovery", outcome["stdout"])
+        self.assertEqual(outcome["stderr"], "")
+
+    def test_busy_existing_server_is_retried_before_starting_only_tunnel(self):
+        outcome = self.run_launcher(
+            ports=[True, False],
+            waits=[
+                start.HealthResult(True, "BakingMoney recovered after a busy request"),
+                start.HealthResult(True, "tunnel remote-path evidence is healthy"),
+            ],
+        )
+
+        self.assertEqual(outcome["result"], 0)
+        self.assertEqual([call.args[0] for call in outcome["open"].call_args_list], ["tunnel"])
+        self.assertIs(outcome["wait"].call_args_list[0].args[0], outcome["app_health"])
+        self.assertIn("reusing the existing server", outcome["stdout"])
 
     def test_healthy_existing_server_and_tunnel_are_reused(self):
         outcome = self.run_launcher(
@@ -439,3 +476,5 @@ class StartupOrchestrationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+

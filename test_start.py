@@ -4,7 +4,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import StringIO
 import json
 import os
+import socket
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -100,6 +102,55 @@ class _JsonHandler(BaseHTTPRequestHandler):
         return
 
 
+def _redirect_handler(location):
+    class RedirectHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", location)
+            self.end_headers()
+
+        def log_message(self, format, *args):
+            return
+
+    return RedirectHandler
+
+
+class _RawResponseServer:
+    def __init__(self, chunks, delay=0):
+        self.chunks = chunks
+        self.delay = delay
+        self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(1)
+        self.port = self.listener.getsockname()[1]
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+
+    def _serve(self):
+        connection = None
+        try:
+            connection, _ = self.listener.accept()
+            connection.recv(4096)
+            for chunk in self.chunks:
+                connection.sendall(chunk)
+                if self.delay:
+                    time.sleep(self.delay)
+        except OSError:
+            pass
+        finally:
+            if connection is not None:
+                connection.close()
+            self.listener.close()
+
+    def __enter__(self):
+        self.thread.start()
+        return self.port
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.thread.join(timeout=3)
+        if self.thread.is_alive():
+            self.listener.close()
+
+
 class _RunningServer:
     def __init__(self, handler):
         self.server = HTTPServer(("127.0.0.1", 0), handler)
@@ -132,6 +183,46 @@ class HealthContractTests(unittest.TestCase):
                 payload = start.read_json_url(f"http://127.0.0.1:{port}/health")
 
         self.assertEqual(payload, {"ok": True})
+
+    def test_bakingmoney_identity_probe_rejects_redirect_to_healthy_server(self):
+        with _RunningServer(web_server.BakingMoneyHandler) as healthy_port:
+            location = f"http://127.0.0.1:{healthy_port}/api/health"
+            with _RunningServer(_redirect_handler(location)) as redirect_port:
+                result = start.bakingmoney_health(port=redirect_port)
+
+        self.assertFalse(result.usable)
+
+    def test_loopback_json_probe_converts_bad_http_and_recursive_json_to_unverified(self):
+        with _RawResponseServer([b"not-http\r\n\r\n"]) as port:
+            self.assertIsNone(start.read_json_url(f"http://127.0.0.1:{port}/health"))
+
+        recursive_body = b'{"ok":true}'
+        response = (
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "
+            + str(len(recursive_body)).encode("ascii")
+            + b"\r\n\r\n"
+            + recursive_body
+        )
+        with _RawResponseServer([response]) as port:
+            with mock.patch.object(start.json, "loads", side_effect=RecursionError):
+                self.assertIsNone(start.read_json_url(f"http://127.0.0.1:{port}/health"))
+
+    def test_loopback_json_probe_enforces_total_elapsed_timeout(self):
+        body = b'{"ok":true}'
+        header = (
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "
+            + str(len(body)).encode("ascii")
+            + b"\r\n\r\n"
+        )
+        chunks = [header] + [bytes([byte]) for byte in body]
+        with _RawResponseServer(chunks, delay=0.05) as port:
+            started = time.monotonic()
+            with mock.patch.object(start, "HTTP_TIMEOUT", 0.1):
+                payload = start.read_json_url(f"http://127.0.0.1:{port}/health")
+            elapsed = time.monotonic() - started
+
+        self.assertIsNone(payload)
+        self.assertLess(elapsed, 0.4)
 
     def test_tunnel_health_accepts_complete_remote_path_evidence(self):
         with mock.patch.object(start, "read_json_url", return_value=HEALTHY_TUNNEL_SNAPSHOT):
@@ -173,6 +264,34 @@ class HealthContractTests(unittest.TestCase):
         self.assertFalse(result.usable)
         self.assertIn("MCP child is running", result.message)
         self.assertIn("no forwarded MCP discovery", result.message)
+
+    def test_tunnel_health_rejects_malformed_evidence_types_without_crashing(self):
+        mutations = (
+            ("boolean schema version", lambda value: value.update(schema_version=True)),
+            ("string liveness", lambda value: value.update(live="true")),
+            ("string readiness", lambda value: value.update(ready="true")),
+            (
+                "string tool names",
+                lambda value: value["components"]["mcp"]["details"]["tools_list"].update(
+                    tool_names="get_analysis"
+                ),
+            ),
+            (
+                "null accepted counter",
+                lambda value: value["components"]["response-delivery"]["details"].update(accepted=None),
+            ),
+            (
+                "string completed counter",
+                lambda value: value["components"]["response-delivery"]["details"].update(completed="1"),
+            ),
+        )
+        for label, mutate in mutations:
+            with self.subTest(label=label):
+                snapshot = copy.deepcopy(HEALTHY_TUNNEL_SNAPSHOT)
+                mutate(snapshot)
+                with mock.patch.object(start, "read_json_url", return_value=snapshot):
+                    result = start.tunnel_health()
+                self.assertFalse(result.usable)
 
 
 class StartupOrchestrationTests(unittest.TestCase):
@@ -291,6 +410,19 @@ class StartupOrchestrationTests(unittest.TestCase):
         outcome["open"].assert_not_called()
         self.assertIn("Port 8081 is occupied", outcome["stderr"])
         self.assertIn("control-plane polling is not healthy", outcome["stderr"])
+
+    def test_not_observed_tunnel_guidance_keeps_process_open_for_connector_discovery(self):
+        not_observed = start.HealthResult(
+            False,
+            "the control plane is polling and the MCP child is running, but no forwarded MCP discovery has been observed",
+            "mcp_not_observed",
+        )
+        outcome = self.run_launcher(ports=[True, True], tunnel_health=not_observed)
+
+        self.assertEqual(outcome["result"], 1)
+        self.assertIn("Leave the tunnel window open", outcome["stderr"])
+        self.assertIn("trigger connector discovery", outcome["stderr"])
+        self.assertNotIn("Close or repair", outcome["stderr"])
 
     def test_healthy_existing_server_and_tunnel_are_reused(self):
         outcome = self.run_launcher(

@@ -14,8 +14,7 @@ import socket
 import subprocess
 import sys
 import time
-from urllib.error import HTTPError, URLError
-from urllib.request import ProxyHandler, Request, build_opener
+from urllib.parse import urlsplit
 
 
 APP_DIR = Path(__file__).resolve().parent
@@ -34,23 +33,126 @@ MAX_HEALTH_BYTES = 64 * 1024
 class HealthResult:
     usable: bool
     message: str
+    reason: str | None = None
+
+
+def _receive(connection: socket.socket, deadline: float) -> bytes:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError
+    connection.settimeout(remaining)
+    return connection.recv(8192)
+
+
+def _read_http_body(connection: socket.socket, initial: bytes, headers: dict[str, str], deadline: float) -> bytes:
+    buffer = bytearray(initial)
+
+    def receive_more() -> None:
+        chunk = _receive(connection, deadline)
+        if not chunk:
+            raise ValueError("response ended early")
+        buffer.extend(chunk)
+
+    transfer_encoding = headers.get("transfer-encoding", "").strip().lower()
+    if transfer_encoding:
+        if transfer_encoding != "chunked":
+            raise ValueError("unsupported transfer encoding")
+        body = bytearray()
+        while True:
+            while b"\r\n" not in buffer:
+                if len(buffer) > 8192:
+                    raise ValueError("chunk header is too large")
+                receive_more()
+            size_line, _, remainder = buffer.partition(b"\r\n")
+            buffer[:] = remainder
+            size = int(size_line.split(b";", 1)[0], 16)
+            if size < 0 or len(body) + size > MAX_HEALTH_BYTES:
+                raise ValueError("response body is too large")
+            if size == 0:
+                return bytes(body)
+            while len(buffer) < size + 2:
+                receive_more()
+            if buffer[size : size + 2] != b"\r\n":
+                raise ValueError("invalid chunk framing")
+            body.extend(buffer[:size])
+            del buffer[: size + 2]
+
+    content_length = headers.get("content-length")
+    if content_length is not None:
+        size = int(content_length)
+        if size < 0 or size > MAX_HEALTH_BYTES:
+            raise ValueError("response body is too large")
+        while len(buffer) < size:
+            receive_more()
+        return bytes(buffer[:size])
+
+    while True:
+        if len(buffer) > MAX_HEALTH_BYTES:
+            raise ValueError("response body is too large")
+        chunk = _receive(connection, deadline)
+        if not chunk:
+            return bytes(buffer)
+        buffer.extend(chunk)
 
 
 def read_json_url(url: str) -> dict | None:
-    """Read a bounded loopback JSON response without honoring proxy settings."""
-    request = Request(url, headers={"Accept": "application/json"})
-    try:
-        with build_opener(ProxyHandler({})).open(request, timeout=HTTP_TIMEOUT) as response:
-            if response.status != 200:
-                return None
-            body = response.read(MAX_HEALTH_BYTES + 1)
-    except (HTTPError, URLError, OSError, TimeoutError):
+    """Read one direct, bounded loopback HTTP JSON response within a total deadline."""
+    parsed = urlsplit(url)
+    if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or parsed.username or parsed.password:
         return None
-    if len(body) > MAX_HEALTH_BYTES:
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if port is None:
+        return None
+    target = parsed.path or "/"
+    if parsed.query:
+        target += f"?{parsed.query}"
+    deadline = time.monotonic() + HTTP_TIMEOUT
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=HTTP_TIMEOUT) as connection:
+            connection.settimeout(max(deadline - time.monotonic(), 0.001))
+            request = (
+                f"GET {target} HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{port}\r\n"
+                "Accept: application/json\r\n"
+                "Connection: close\r\n\r\n"
+            ).encode("ascii")
+            connection.sendall(request)
+            response = bytearray()
+            while b"\r\n\r\n" not in response:
+                if len(response) > 16 * 1024:
+                    return None
+                chunk = _receive(connection, deadline)
+                if not chunk:
+                    return None
+                response.extend(chunk)
+            header_bytes, _, initial_body = response.partition(b"\r\n\r\n")
+            header_bytes = bytes(header_bytes)
+            lines = header_bytes.split(b"\r\n")
+            status_parts = lines[0].split(b" ", 2)
+            if len(status_parts) < 2 or status_parts[0] not in {b"HTTP/1.0", b"HTTP/1.1"}:
+                return None
+            if int(status_parts[1]) != 200:
+                return None
+            headers: dict[str, str] = {}
+            for line in lines[1:]:
+                if b":" not in line:
+                    return None
+                name, value = line.split(b":", 1)
+                key = name.decode("ascii").strip().lower()
+                if not key or key in headers:
+                    return None
+                headers[key] = value.decode("latin-1").strip()
+            if headers.get("content-encoding"):
+                return None
+            body = _read_http_body(connection, initial_body, headers, deadline)
+    except (OSError, TimeoutError, UnicodeError, ValueError, RecursionError):
         return None
     try:
         payload = json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (UnicodeError, ValueError, RecursionError):
         return None
     return payload if isinstance(payload, dict) else None
 
@@ -66,13 +168,13 @@ def tunnel_health(port: int = 8081) -> HealthResult:
     payload = read_json_url(f"http://127.0.0.1:{port}/health?details=true")
     if payload is None:
         return HealthResult(False, "the tunnel health endpoint did not return JSON")
-    if payload.get("schema_version") != 1:
+    if type(payload.get("schema_version")) is not int or payload.get("schema_version") != 1:
         return HealthResult(False, "the tunnel health schema is missing or unsupported")
     runtime = payload.get("runtime")
     components = payload.get("components")
-    if not payload.get("live") or not isinstance(runtime, dict) or runtime.get("lifecycle") != "running":
+    if payload.get("live") is not True or not isinstance(runtime, dict) or runtime.get("lifecycle") != "running":
         return HealthResult(False, "the tunnel runtime is not running")
-    if not payload.get("ready"):
+    if payload.get("ready") is not True:
         return HealthResult(False, "the tunnel runtime is live but not ready")
     if not isinstance(components, dict):
         return HealthResult(False, "the tunnel health response has no component details")
@@ -83,8 +185,9 @@ def tunnel_health(port: int = 8081) -> HealthResult:
     control_details = control_plane.get("details")
     if (
         control_plane.get("status") != "ok"
-        or control_plane.get("limited") is True
+        or control_plane.get("limited") is not False
         or not isinstance(control_details, dict)
+        or not isinstance(control_details.get("last_success"), str)
         or not control_details.get("last_success")
     ):
         state = control_plane.get("state", "unknown")
@@ -102,14 +205,15 @@ def tunnel_health(port: int = 8081) -> HealthResult:
             return HealthResult(
                 False,
                 "the control plane is polling and the MCP child is running, but no forwarded MCP discovery has been observed",
+                "mcp_not_observed",
             )
-        return HealthResult(False, "no forwarded MCP discovery has been observed")
+        return HealthResult(False, "no forwarded MCP discovery has been observed", "mcp_not_observed")
     initialize = mcp_details.get("initialize")
     tools_list = mcp_details.get("tools_list")
     mcp_usable = (
         mcp.get("status") == "ok"
         and mcp.get("state") == "discovered"
-        and mcp.get("limited") is not True
+        and mcp.get("limited") is False
         and mcp_details.get("channel") == "main"
         and mcp_details.get("transport") == "stdio"
         and mcp_details.get("child_state") == "running"
@@ -117,14 +221,16 @@ def tunnel_health(port: int = 8081) -> HealthResult:
         and isinstance(initialize, dict)
         and initialize.get("ok") is True
         and initialize.get("identity_complete") is True
-        and initialize.get("limited") is not True
+        and initialize.get("limited") is False
         and initialize.get("server_name") == "bakingmoney"
         and isinstance(tools_list, dict)
         and tools_list.get("ok") is True
         and tools_list.get("complete") is True
-        and tools_list.get("partial") is not True
-        and tools_list.get("limited") is not True
+        and tools_list.get("partial") is False
+        and tools_list.get("limited") is False
+        and isinstance(tools_list.get("tool_names"), list)
         and bool(tools_list.get("tool_names"))
+        and all(isinstance(name, str) and name for name in tools_list["tool_names"])
     )
     if not mcp_usable:
         status = mcp.get("status", "unknown")
@@ -136,11 +242,13 @@ def tunnel_health(port: int = 8081) -> HealthResult:
     delivery_usable = (
         isinstance(delivery, dict)
         and delivery.get("status") == "ok"
-        and delivery.get("limited") is not True
+        and delivery.get("limited") is False
         and isinstance(delivery_details, dict)
         and delivery_details.get("disposition") == "accepted"
-        and delivery_details.get("accepted", 0) > 0
-        and delivery_details.get("completed", 0) > 0
+        and type(delivery_details.get("accepted")) is int
+        and delivery_details["accepted"] > 0
+        and type(delivery_details.get("completed")) is int
+        and delivery_details["completed"] > 0
     )
     if not delivery_usable:
         return HealthResult(False, "MCP discovery was observed, but successful response delivery was not")
@@ -263,23 +371,39 @@ def main() -> int:
         if port_open(8081):
             tunnel_result = tunnel_health()
             if not tunnel_result.usable:
-                print(
-                    f"Port 8081 is occupied, but its tunnel connection is not usable: "
-                    f"{tunnel_result.message}. Close or repair that tunnel window before retrying; "
-                    "the launcher will not terminate it.",
-                    file=sys.stderr,
-                )
+                if tunnel_result.reason == "mcp_not_observed":
+                    print(
+                        f"Port 8081 has a running tunnel with incomplete evidence: {tunnel_result.message}. "
+                        "Leave the tunnel window open, trigger connector discovery from ChatGPT, then rerun "
+                        "this launcher to check the new evidence.",
+                        file=sys.stderr,
+                    )
+                else:
+                    print(
+                        f"Port 8081 is occupied, but its tunnel connection is not usable: "
+                        f"{tunnel_result.message}. Close or repair that tunnel window before retrying; "
+                        "the launcher will not terminate it.",
+                        file=sys.stderr,
+                    )
                 return 1
-            print("The BakingMoney MCP tunnel is already healthy; reusing the existing tunnel.")
+            print("The existing BakingMoney MCP tunnel has the required health evidence; reusing it.")
         else:
             open_console("tunnel", tunnel_env)
             tunnel_result = wait_for_health(tunnel_health)
             if not tunnel_result.usable:
-                print(
-                    f"The MCP tunnel did not establish verified remote-path health: {tunnel_result.message}. "
-                    "Check its window, then rerun this launcher to retry only the tunnel.",
-                    file=sys.stderr,
-                )
+                if tunnel_result.reason == "mcp_not_observed":
+                    print(
+                        f"The tunnel is running with incomplete evidence: {tunnel_result.message}. "
+                        "Leave the tunnel window open, trigger connector discovery from ChatGPT, then rerun "
+                        "this launcher to check the new evidence.",
+                        file=sys.stderr,
+                    )
+                else:
+                    print(
+                        f"The MCP tunnel did not establish verified remote-path health: {tunnel_result.message}. "
+                        "Check its window, then rerun this launcher to retry only the tunnel.",
+                        file=sys.stderr,
+                    )
                 return 1
     except OSError as exc:
         print(f"Failed to open a Command Prompt: {exc}", file=sys.stderr)

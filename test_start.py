@@ -1,5 +1,7 @@
 import copy
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from io import StringIO
 import json
 import os
 import threading
@@ -171,6 +173,136 @@ class HealthContractTests(unittest.TestCase):
         self.assertFalse(result.usable)
         self.assertIn("MCP child is running", result.message)
         self.assertIn("no forwarded MCP discovery", result.message)
+
+
+class StartupOrchestrationTests(unittest.TestCase):
+    def run_launcher(self, *, ports, app_health=None, tunnel_health=None, waits=()):
+        stdout = StringIO()
+        stderr = StringIO()
+        with ExitStack() as stack:
+            stack.enter_context(mock.patch.object(start.os, "name", "nt"))
+            stack.enter_context(mock.patch.object(start.sys, "argv", ["start.py"]))
+            stack.enter_context(mock.patch.object(start.Path, "is_file", return_value=True))
+            stack.enter_context(mock.patch.object(start, "control_plane_key", return_value="test-control-plane-key"))
+            port_mock = stack.enter_context(mock.patch.object(start, "port_open", side_effect=ports))
+            app_mock = stack.enter_context(
+                mock.patch.object(
+                    start,
+                    "bakingmoney_health",
+                    return_value=app_health or start.HealthResult(True, "BakingMoney is healthy"),
+                )
+            )
+            tunnel_mock = stack.enter_context(
+                mock.patch.object(
+                    start,
+                    "tunnel_health",
+                    return_value=tunnel_health or start.HealthResult(True, "tunnel evidence is healthy"),
+                )
+            )
+            wait_mock = stack.enter_context(
+                mock.patch.object(start, "wait_for_health", create=True, side_effect=list(waits))
+            )
+            open_mock = stack.enter_context(mock.patch.object(start, "open_console"))
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                result = start.main()
+        return {
+            "result": result,
+            "stdout": stdout.getvalue(),
+            "stderr": stderr.getvalue(),
+            "ports": port_mock,
+            "app_health": app_mock,
+            "tunnel_health": tunnel_mock,
+            "wait": wait_mock,
+            "open": open_mock,
+        }
+
+    def test_healthy_cold_start_opens_server_then_tunnel(self):
+        outcome = self.run_launcher(
+            ports=[False, False],
+            waits=[
+                start.HealthResult(True, "BakingMoney is healthy"),
+                start.HealthResult(True, "verified tunnel evidence; does not verify a new ChatGPT request"),
+            ],
+        )
+
+        self.assertEqual(outcome["result"], 0)
+        self.assertEqual([call.args[0] for call in outcome["open"].call_args_list], ["server", "tunnel"])
+        tunnel_environment = outcome["open"].call_args_list[1].args[1]
+        self.assertEqual(tunnel_environment["CONTROL_PLANE_API_KEY"], "test-control-plane-key")
+        self.assertIn("does not verify a new ChatGPT request", outcome["stdout"])
+        self.assertNotIn("test-control-plane-key", outcome["stdout"] + outcome["stderr"])
+
+    def test_failed_tunnel_start_can_retry_without_starting_server_again(self):
+        stdout = StringIO()
+        stderr = StringIO()
+        with ExitStack() as stack:
+            stack.enter_context(mock.patch.object(start.os, "name", "nt"))
+            stack.enter_context(mock.patch.object(start.sys, "argv", ["start.py"]))
+            stack.enter_context(mock.patch.object(start.Path, "is_file", return_value=True))
+            stack.enter_context(mock.patch.object(start, "control_plane_key", return_value="test-control-plane-key"))
+            stack.enter_context(mock.patch.object(start, "port_open", side_effect=[False, False, True, False]))
+            stack.enter_context(
+                mock.patch.object(
+                    start,
+                    "bakingmoney_health",
+                    return_value=start.HealthResult(True, "BakingMoney is healthy"),
+                )
+            )
+            stack.enter_context(
+                mock.patch.object(
+                    start,
+                    "wait_for_health",
+                    create=True,
+                    side_effect=[
+                        start.HealthResult(True, "BakingMoney is healthy"),
+                        start.HealthResult(False, "control-plane polling is not healthy"),
+                        start.HealthResult(True, "tunnel remote-path evidence is healthy"),
+                    ],
+                )
+            )
+            open_mock = stack.enter_context(mock.patch.object(start, "open_console"))
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                first_result = start.main()
+                second_result = start.main()
+
+        self.assertEqual((first_result, second_result), (1, 0))
+        self.assertEqual([call.args[0] for call in open_mock.call_args_list], ["server", "tunnel", "tunnel"])
+        self.assertIn("already healthy; reusing", stdout.getvalue())
+
+    def test_unrelated_listener_on_8080_is_not_assumed_to_be_bakingmoney(self):
+        outcome = self.run_launcher(
+            ports=[True],
+            app_health=start.HealthResult(False, "the listener did not return the BakingMoney health identity"),
+        )
+
+        self.assertEqual(outcome["result"], 1)
+        outcome["open"].assert_not_called()
+        self.assertIn("Port 8080 is occupied", outcome["stderr"])
+        self.assertIn("cannot be identified as healthy BakingMoney", outcome["stderr"])
+
+    def test_occupied_tunnel_port_with_unusable_connection_is_rejected(self):
+        snapshot = copy.deepcopy(HEALTHY_TUNNEL_SNAPSHOT)
+        snapshot["components"]["control-plane"].update(status="degraded", state="backoff")
+        with mock.patch.object(start, "read_json_url", return_value=snapshot):
+            unusable_tunnel = start.tunnel_health()
+        outcome = self.run_launcher(ports=[True, True], tunnel_health=unusable_tunnel)
+
+        self.assertEqual(outcome["result"], 1)
+        outcome["open"].assert_not_called()
+        self.assertIn("Port 8081 is occupied", outcome["stderr"])
+        self.assertIn("control-plane polling is not healthy", outcome["stderr"])
+
+    def test_healthy_existing_server_and_tunnel_are_reused(self):
+        outcome = self.run_launcher(
+            ports=[True, True],
+            app_health=start.HealthResult(True, "BakingMoney is healthy"),
+            tunnel_health=start.HealthResult(True, "verified historical tunnel evidence; does not verify a new request"),
+        )
+
+        self.assertEqual(outcome["result"], 0)
+        outcome["open"].assert_not_called()
+        self.assertIn("already healthy; reusing", outcome["stdout"])
+        self.assertIn("does not verify a new request", outcome["stdout"])
 
 
 if __name__ == "__main__":

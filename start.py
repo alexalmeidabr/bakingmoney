@@ -171,13 +171,13 @@ def port_open(port: int) -> bool:
         return False
 
 
-def wait_for_port(port: int) -> bool:
+def wait_for_health(check) -> HealthResult:
     deadline = time.monotonic() + STARTUP_TIMEOUT
-    while time.monotonic() < deadline:
-        if port_open(port):
-            return True
+    result = check()
+    while not result.usable and time.monotonic() < deadline:
         time.sleep(0.25)
-    return port_open(port)
+        result = check()
+    return result
 
 
 def child(which: str) -> int:
@@ -236,26 +236,57 @@ def main() -> int:
         )
         return 1
 
-    if port_open(8080) or port_open(8081):
-        print("Port 8080 or 8081 is already in use. Check existing BakingMoney/tunnel windows.", file=sys.stderr)
-        return 1
-
     try:
-        open_console("server", os.environ.copy())
-        if not wait_for_port(8080):
-            print("BakingMoney did not become reachable on port 8080. Check its window.", file=sys.stderr)
-            return 1
+        if port_open(8080):
+            server_result = bakingmoney_health()
+            if not server_result.usable:
+                print(
+                    f"Port 8080 is occupied and cannot be identified as healthy BakingMoney: "
+                    f"{server_result.message}.",
+                    file=sys.stderr,
+                )
+                return 1
+            print("BakingMoney is already healthy; reusing the existing server.")
+        else:
+            open_console("server", os.environ.copy())
+            server_result = wait_for_health(bakingmoney_health)
+            if not server_result.usable:
+                print(
+                    f"BakingMoney did not pass its health check on port 8080: {server_result.message}. "
+                    "Check its window.",
+                    file=sys.stderr,
+                )
+                return 1
+
         tunnel_env = os.environ.copy()
         tunnel_env["CONTROL_PLANE_API_KEY"] = key
-        open_console("tunnel", tunnel_env)
-        if not wait_for_port(8081):
-            print("The MCP tunnel did not open its health listener on port 8081. Check its window.", file=sys.stderr)
-            return 1
+        if port_open(8081):
+            tunnel_result = tunnel_health()
+            if not tunnel_result.usable:
+                print(
+                    f"Port 8081 is occupied, but its tunnel connection is not usable: "
+                    f"{tunnel_result.message}. Close or repair that tunnel window before retrying; "
+                    "the launcher will not terminate it.",
+                    file=sys.stderr,
+                )
+                return 1
+            print("The BakingMoney MCP tunnel is already healthy; reusing the existing tunnel.")
+        else:
+            open_console("tunnel", tunnel_env)
+            tunnel_result = wait_for_health(tunnel_health)
+            if not tunnel_result.usable:
+                print(
+                    f"The MCP tunnel did not establish verified remote-path health: {tunnel_result.message}. "
+                    "Check its window, then rerun this launcher to retry only the tunnel.",
+                    file=sys.stderr,
+                )
+                return 1
     except OSError as exc:
         print(f"Failed to open a Command Prompt: {exc}", file=sys.stderr)
         return 1
 
-    print("BakingMoney is reachable on port 8080; MCP tunnel health listener is on port 8081.")
+    print(server_result.message)
+    print(tunnel_result.message)
     return 0
 
 

@@ -207,7 +207,7 @@ def tunnel_health(port: int = 8081) -> HealthResult:
                 "the control plane is polling and the MCP child is running, but no forwarded MCP discovery has been observed",
                 "mcp_not_observed",
             )
-        return HealthResult(False, "no forwarded MCP discovery has been observed", "mcp_not_observed")
+        return HealthResult(False, "no forwarded MCP discovery has been observed")
     initialize = mcp_details.get("initialize")
     tools_list = mcp_details.get("tools_list")
     mcp_usable = (
@@ -346,11 +346,15 @@ def main() -> int:
 
     try:
         if port_open(8080):
-            server_result = bakingmoney_health()
+            # A single-threaded BakingMoney server may be busy processing a
+            # long request. Give its identity endpoint the same bounded retry
+            # window used during cold startup before rejecting the listener.
+            server_result = wait_for_health(bakingmoney_health)
             if not server_result.usable:
                 print(
                     f"Port 8080 is occupied and cannot be identified as healthy BakingMoney: "
-                    f"{server_result.message}.",
+                    f"{server_result.message}. BakingMoney may be busy; wait for its current operation "
+                    "to finish and retry.",
                     file=sys.stderr,
                 )
                 return 1
@@ -374,10 +378,11 @@ def main() -> int:
                 if tunnel_result.reason == "mcp_not_observed":
                     print(
                         f"Port 8081 has a running tunnel with incomplete evidence: {tunnel_result.message}. "
-                        "Leave the tunnel window open, trigger connector discovery from ChatGPT, then rerun "
-                        "this launcher to check the new evidence.",
-                        file=sys.stderr,
+                        "Startup is complete and the tunnel is waiting for ChatGPT connector discovery. "
+                        "Leave the tunnel window open; rerun this launcher later if you want to verify discovery."
                     )
+                    print(server_result.message)
+                    return 0
                 else:
                     print(
                         f"Port 8081 is occupied, but its tunnel connection is not usable: "
@@ -394,10 +399,11 @@ def main() -> int:
                 if tunnel_result.reason == "mcp_not_observed":
                     print(
                         f"The tunnel is running with incomplete evidence: {tunnel_result.message}. "
-                        "Leave the tunnel window open, trigger connector discovery from ChatGPT, then rerun "
-                        "this launcher to check the new evidence.",
-                        file=sys.stderr,
+                        "Startup is complete and the tunnel is waiting for ChatGPT connector discovery. "
+                        "Leave the tunnel window open; rerun this launcher later if you want to verify discovery."
                     )
+                    print(server_result.message)
+                    return 0
                 else:
                     print(
                         f"The MCP tunnel did not establish verified remote-path health: {tunnel_result.message}. "
@@ -416,4 +422,6 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
 

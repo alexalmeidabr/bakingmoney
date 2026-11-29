@@ -14682,6 +14682,9 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
         query = parse_qs(parsed_url.query or "")
         account_id = _normalize_ib_account_id((query.get("account_id") or [None])[0])
 
+        if path == "/api/health":
+            return self._send_json({"schema_version": 1, "app": "BakingMoney", "status": "ok"})
+
         if path == "/api/action-plan-simulations" or path.startswith("/api/action-plan-simulations/"):
             return self.handle_simulation_request("GET", path, query, account_id)
 

@@ -6,12 +6,16 @@ receives it through its environment, never through command-line arguments.
 """
 
 import ctypes
+from dataclasses import dataclass
+import json
 import os
 from pathlib import Path
 import socket
 import subprocess
 import sys
 import time
+from urllib.error import HTTPError, URLError
+from urllib.request import ProxyHandler, Request, build_opener
 
 
 APP_DIR = Path(__file__).resolve().parent
@@ -22,6 +26,130 @@ TUNNEL_CONFIG = (
     Path.home() / "OneDrive" / "Documents" / "ChatGPT" / "BakingMoney" / "bakingmoney-tunnel.yaml"
 )
 STARTUP_TIMEOUT = 30
+HTTP_TIMEOUT = 1.0
+MAX_HEALTH_BYTES = 64 * 1024
+
+
+@dataclass(frozen=True)
+class HealthResult:
+    usable: bool
+    message: str
+
+
+def read_json_url(url: str) -> dict | None:
+    """Read a bounded loopback JSON response without honoring proxy settings."""
+    request = Request(url, headers={"Accept": "application/json"})
+    try:
+        with build_opener(ProxyHandler({})).open(request, timeout=HTTP_TIMEOUT) as response:
+            if response.status != 200:
+                return None
+            body = response.read(MAX_HEALTH_BYTES + 1)
+    except (HTTPError, URLError, OSError, TimeoutError):
+        return None
+    if len(body) > MAX_HEALTH_BYTES:
+        return None
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def bakingmoney_health(port: int = 8080) -> HealthResult:
+    payload = read_json_url(f"http://127.0.0.1:{port}/api/health")
+    if payload == {"schema_version": 1, "app": "BakingMoney", "status": "ok"}:
+        return HealthResult(True, "BakingMoney health endpoint is healthy.")
+    return HealthResult(False, "the listener did not return the BakingMoney health identity")
+
+
+def tunnel_health(port: int = 8081) -> HealthResult:
+    payload = read_json_url(f"http://127.0.0.1:{port}/health?details=true")
+    if payload is None:
+        return HealthResult(False, "the tunnel health endpoint did not return JSON")
+    if payload.get("schema_version") != 1:
+        return HealthResult(False, "the tunnel health schema is missing or unsupported")
+    runtime = payload.get("runtime")
+    components = payload.get("components")
+    if not payload.get("live") or not isinstance(runtime, dict) or runtime.get("lifecycle") != "running":
+        return HealthResult(False, "the tunnel runtime is not running")
+    if not payload.get("ready"):
+        return HealthResult(False, "the tunnel runtime is live but not ready")
+    if not isinstance(components, dict):
+        return HealthResult(False, "the tunnel health response has no component details")
+
+    control_plane = components.get("control-plane")
+    if not isinstance(control_plane, dict):
+        return HealthResult(False, "control-plane health evidence is missing")
+    control_details = control_plane.get("details")
+    if (
+        control_plane.get("status") != "ok"
+        or control_plane.get("limited") is True
+        or not isinstance(control_details, dict)
+        or not control_details.get("last_success")
+    ):
+        state = control_plane.get("state", "unknown")
+        status = control_plane.get("status", "unknown")
+        return HealthResult(False, f"control-plane polling is not healthy ({status}/{state})")
+
+    mcp = components.get("mcp")
+    if not isinstance(mcp, dict):
+        return HealthResult(False, "MCP health evidence is missing")
+    mcp_details = mcp.get("details")
+    if not isinstance(mcp_details, dict):
+        return HealthResult(False, "MCP health details are missing")
+    if mcp.get("status") == "unknown" and mcp.get("state") == "not_observed":
+        if mcp_details.get("child_state") == "running":
+            return HealthResult(
+                False,
+                "the control plane is polling and the MCP child is running, but no forwarded MCP discovery has been observed",
+            )
+        return HealthResult(False, "no forwarded MCP discovery has been observed")
+    initialize = mcp_details.get("initialize")
+    tools_list = mcp_details.get("tools_list")
+    mcp_usable = (
+        mcp.get("status") == "ok"
+        and mcp.get("state") == "discovered"
+        and mcp.get("limited") is not True
+        and mcp_details.get("channel") == "main"
+        and mcp_details.get("transport") == "stdio"
+        and mcp_details.get("child_state") == "running"
+        and mcp_details.get("evidence") == "same_child"
+        and isinstance(initialize, dict)
+        and initialize.get("ok") is True
+        and initialize.get("identity_complete") is True
+        and initialize.get("limited") is not True
+        and initialize.get("server_name") == "bakingmoney"
+        and isinstance(tools_list, dict)
+        and tools_list.get("ok") is True
+        and tools_list.get("complete") is True
+        and tools_list.get("partial") is not True
+        and tools_list.get("limited") is not True
+        and bool(tools_list.get("tool_names"))
+    )
+    if not mcp_usable:
+        status = mcp.get("status", "unknown")
+        state = mcp.get("state", "unknown")
+        return HealthResult(False, f"the BakingMoney MCP bridge is not fully discovered ({status}/{state})")
+
+    delivery = components.get("response-delivery")
+    delivery_details = delivery.get("details") if isinstance(delivery, dict) else None
+    delivery_usable = (
+        isinstance(delivery, dict)
+        and delivery.get("status") == "ok"
+        and delivery.get("limited") is not True
+        and isinstance(delivery_details, dict)
+        and delivery_details.get("disposition") == "accepted"
+        and delivery_details.get("accepted", 0) > 0
+        and delivery_details.get("completed", 0) > 0
+    )
+    if not delivery_usable:
+        return HealthResult(False, "MCP discovery was observed, but successful response delivery was not")
+
+    return HealthResult(
+        True,
+        "Tunnel health observed control-plane polling, same-child MCP discovery, and response delivery. "
+        "This historical evidence does not verify current ChatGPT connector permissions or a new request.",
+    )
 
 
 def control_plane_key() -> str:

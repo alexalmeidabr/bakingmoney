@@ -5499,7 +5499,7 @@ function chooseRerunDestination() {
   if (weightText === null) return null;
   const weight = Number(weightText);
   if (!Number.isFinite(weight) || weight <= 0 || weight > 100) throw new Error('Enter a weight greater than 0% and at most 100%.');
-  return { destination: 'add_to_existing', external_weight: weight,
+  return { destination: 'add_to_existing', external_weight: weight / 100,
     external_title: `BakingMoney re-run ${new Date().toISOString().slice(0, 10)}` };
 }
 

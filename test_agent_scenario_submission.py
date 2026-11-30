@@ -26,6 +26,27 @@ def run(shift=0):
     }
 
 
+def evidence_pack(symbol="TEST"):
+    return {
+        "symbol": symbol, "as_of": "2026-11-30",
+        "reporting_context": {
+            "latest_reporting_period": "Q3 2026",
+            "latest_release_date": "2026-11-25",
+            "material_facts": ["Revenue grew."],
+        },
+        "guidance_and_outlook": ["Guidance maintained."],
+        "segment_and_operating_facts": ["Core segment expanded."],
+        "cash_flow_and_balance_sheet": ["Net cash positive."],
+        "capital_structure_and_dilution": ["Share count stable."],
+        "material_recent_developments": ["New product shipped."],
+        "valuation_context": ["Forward earnings considered."],
+        "sources": [{
+            "title": "Q3 release", "date": "2026-11-25",
+            "source_type": "Company release", "url": "https://example.com/release",
+        }],
+    }
+
+
 class AgentScenarioSubmissionTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -46,6 +67,7 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
             [{"scenario_name": name, "price_low": low, "price_high": high, "probability": prob}
              for name, low, high, prob in (("Bear", 10, 20, .25), ("Base", 30, 40, .5), ("Bull", 60, 80, .25))],
             web_server.normalize_key_variables_for_payload(variables()), "{}", "test",
+            core_evidence_pack=evidence_pack(), core_evidence_generated_at="2026-11-25T00:00:00Z",
         )
         self.conn.commit()
 
@@ -57,6 +79,7 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         payload = self.payload()
         payload["key_variables"] = variables()
         payload["key_variables"][0]["confidence"] = 6
+        payload["core_evidence_pack"] = evidence_pack()
         payload["dry_run"] = True
         with mock.patch.object(web_server, "request_ai_step_with_telemetry", side_effect=AssertionError("AI called")):
             preview = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
@@ -66,6 +89,7 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
             result = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
         self.assertEqual(result["analysis"]["version"]["version_number"], 2)
         self.assertEqual(result["analysis"]["version"]["key_variables"][0]["confidence"], 6)
+        self.assertEqual(result["analysis"]["version"]["core_evidence_pack"]["as_of"], "2026-11-30")
         self.assertEqual(self.conn.execute(
             "SELECT COUNT(*) FROM analysis_version_scenario_passes WHERE analysis_version_id = ?",
             (result["version_id"],),
@@ -79,6 +103,28 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         result = web_server.submit_agent_scenarios(self.conn, "TEST", self.payload())
         self.assertEqual(result["analysis"]["version"]["version_number"], 2)
         self.assertEqual(result["key_variable_count"], 6)
+        self.assertIsNone(result["analysis"]["version"]["core_evidence_pack"])
+
+    def test_full_analysis_rejects_missing_or_wrong_company_evidence(self):
+        payload = self.payload()
+        payload["key_variables"] = variables()
+        for dry_run in (True, False):
+            payload["dry_run"] = dry_run
+            with self.assertRaisesRegex(ValueError, "core_evidence_pack is required"):
+                web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+            payload["core_evidence_pack"] = evidence_pack("OTHER")
+            with self.assertRaisesRegex(web_server.AnalysisValidationError, "symbol does not match"):
+                web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+            payload.pop("core_evidence_pack")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
+
+    def test_new_version_rejects_blank_business_fields(self):
+        for field in ("business_model", "business_summary"):
+            payload = self.payload()
+            payload[field] = "  "
+            with self.assertRaisesRegex(web_server.AnalysisValidationError, field):
+                web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
 
     def test_existing_version_overlay_and_weight_validation(self):
         payload = self.payload("add_to_existing")

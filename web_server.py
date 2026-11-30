@@ -9050,11 +9050,19 @@ def submit_agent_scenarios(conn, symbol, payload):
     if mode == "new_version":
         business_model = payload.get("business_model", base["business_model_text"])
         business_summary = payload.get("business_summary", base["business_summary_text"])
-        if not isinstance(business_model, str) or not isinstance(business_summary, str):
-            raise ValueError("business_model and business_summary must be text")
+        validated_business = validate_step1_business_model({
+            "symbol": symbol,
+            "company_name": base["company_name"],
+            "business_model": business_model,
+            "business_summary": business_summary,
+        })
+        business_model = validated_business["business_model"]
+        business_summary = validated_business["business_summary"]
         evidence = payload.get("core_evidence_pack")
-        if evidence is not None and not isinstance(evidence, dict):
-            raise ValueError("core_evidence_pack must be an object")
+        if supplied_variables is not None and evidence is None:
+            raise ValueError("core_evidence_pack is required when submitting revised key variables")
+        if evidence is not None:
+            evidence = validate_core_evidence_pack(evidence, symbol)
     else:
         if any(name in payload for name in ("business_model", "business_summary", "core_evidence_pack")):
             raise ValueError("Business or evidence changes require a new version")
@@ -9071,8 +9079,6 @@ def submit_agent_scenarios(conn, symbol, payload):
         return {"dry_run": True, **preview}
 
     if mode == "new_version":
-        if evidence is None and base["core_evidence_pack_json"]:
-            evidence = json.loads(base["core_evidence_pack_json"])
         conn.execute("BEGIN")
         try:
             version_id = _insert_analysis_version(
@@ -9083,10 +9089,7 @@ def submit_agent_scenarios(conn, symbol, payload):
                             "probability_meta": probability_meta, "runs": raw_runs}, ensure_ascii=False),
                 "work_agents_full_analysis" if supplied_variables is not None else "work_agents_scenarios",
                 scenario_passes=runs, core_evidence_pack=evidence,
-                core_evidence_generated_at=payload.get(
-                    "core_evidence_generated_at",
-                    base["core_evidence_generated_at"] if payload.get("core_evidence_pack") is None else None,
-                ),
+                core_evidence_generated_at=payload.get("core_evidence_generated_at") if evidence is not None else None,
             )
             conn.commit()
         except Exception:

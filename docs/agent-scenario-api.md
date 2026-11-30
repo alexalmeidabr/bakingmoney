@@ -13,6 +13,8 @@
 
 Set `dry_run: true` to validate and calculate the submitted scenario set without writing. In `add_to_existing` mode, the preview's `scenario_set_expected_price` is for the *new set only*; the final weighted overlay price is returned after a committed submission. A current-price override is permitted for a new version; adding to an existing version uses its stored price. A revised key-variable set requires `new_version`.
 
+For a full analysis with revised variables, `core_evidence_pack` is required: send the same factual pack prepared in Work chat for the agents. BakingMoney checks its structure and symbol, then records it with the new version. For scenario-only new versions, the pack is optional; when omitted, the new version has no stored pack rather than silently inheriting an older one. Explicit business-model and summary values must be nonblank, following the existing BakingMoney validator. The API does not independently verify the truth or freshness of facts in a supplied pack.
+
 Example:
 
 ```json
@@ -21,6 +23,19 @@ Example:
   "base_version_id": 852,
   "dry_run": true,
   "current_price": 150.49,
+  "core_evidence_pack": {
+    "symbol": "NVDA",
+    "as_of": "2026-11-30",
+    "reporting_context": {
+      "latest_reporting_period": "Q3 FY2027",
+      "latest_release_date": "2026-11-17",
+      "material_facts": ["Illustrative fact from the company filing."]
+    },
+    "guidance_and_outlook": [], "segment_and_operating_facts": [],
+    "cash_flow_and_balance_sheet": [], "capital_structure_and_dilution": [],
+    "material_recent_developments": [], "valuation_context": [],
+    "sources": []
+  },
   "key_variables": [
     {"variable": "A material five-year business outcome", "type": "Bullish",
      "driver_category": "Core Driver", "confidence": 5, "importance": 9}

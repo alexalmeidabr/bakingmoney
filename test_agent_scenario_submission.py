@@ -1,0 +1,291 @@
+import json
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+import web_server
+
+
+def variables():
+    return [
+        {"variable": f"Material five-year driver {i}", "type": "Bullish" if i % 2 else "Bearish",
+         "driver_category": "Core Driver", "confidence": 5, "importance": 8}
+        for i in range(1, 7)
+    ]
+
+
+def run(shift=0):
+    return {
+        "symbol": "TEST", "assumptions": "Demand, margins and financing determine outcomes.",
+        "scenarios": [
+            {"name": "Bear", "price_low": 10 + shift, "price_high": 20 + shift, "probability": 25},
+            {"name": "Base", "price_low": 30 + shift, "price_high": 40 + shift, "probability": 50},
+            {"name": "Bull", "price_low": 60 + shift, "price_high": 80 + shift, "probability": 25},
+        ],
+    }
+
+
+def evidence_pack(symbol="TEST"):
+    return {
+        "symbol": symbol, "as_of": "2026-11-30",
+        "reporting_context": {
+            "latest_reporting_period": "Q3 2026",
+            "latest_release_date": "2026-11-25",
+            "material_facts": ["Revenue grew."],
+        },
+        "guidance_and_outlook": ["Guidance maintained."],
+        "segment_and_operating_facts": ["Core segment expanded."],
+        "cash_flow_and_balance_sheet": ["Net cash positive."],
+        "capital_structure_and_dilution": ["Share count stable."],
+        "material_recent_developments": ["New product shipped."],
+        "valuation_context": ["Forward earnings considered."],
+        "sources": [{
+            "title": "Q3 release", "date": "2026-11-25",
+            "source_type": "Company release", "url": "https://example.com/release",
+        }],
+    }
+
+
+class AgentScenarioSubmissionTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        patcher = mock.patch.object(web_server, "DB_PATH", os.path.join(self.temp.name, "test.db"))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        web_server.init_db()
+        self.conn = web_server.get_db_connection()
+        self.addCleanup(self.conn.close)
+        now = web_server.utc_now_iso()
+        root_id = self.conn.execute(
+            "INSERT INTO analysis_roots (symbol, created_at, updated_at) VALUES ('TEST', ?, ?)",
+            (now, now),
+        ).lastrowid
+        self.version_id = web_server._insert_analysis_version(
+            self.conn, root_id, "TEST", "Test Co", 25, "Model", "Summary", "Prior assumptions",
+            [{"scenario_name": name, "price_low": low, "price_high": high, "probability": prob}
+             for name, low, high, prob in (("Bear", 10, 20, .25), ("Base", 30, 40, .5), ("Bull", 60, 80, .25))],
+            web_server.normalize_key_variables_for_payload(variables()), "{}", "test",
+            core_evidence_pack=evidence_pack(), core_evidence_generated_at="2026-11-25T00:00:00Z",
+        )
+        self.conn.commit()
+
+    def payload(self, mode="new_version"):
+        return {"mode": mode, "base_version_id": self.version_id,
+                "scenario_runs": [run(0), run(1), run(2), run(3), run(4)]}
+
+    def test_full_analysis_dry_run_and_new_version(self):
+        payload = self.payload()
+        payload["key_variables"] = variables()
+        payload["key_variables"][0]["confidence"] = 6
+        payload["core_evidence_pack"] = evidence_pack()
+        payload["dry_run"] = True
+        with mock.patch.object(web_server, "request_ai_step_with_telemetry", side_effect=AssertionError("AI called")):
+            preview = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+            self.assertEqual(preview["retained_run_count"], 5)
+            self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
+            payload["dry_run"] = False
+            result = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(result["analysis"]["version"]["version_number"], 2)
+        self.assertEqual(result["analysis"]["version"]["key_variables"][0]["confidence"], 6)
+        self.assertEqual(result["analysis"]["version"]["core_evidence_pack"]["as_of"], "2026-11-30")
+        self.assertEqual(self.conn.execute(
+            "SELECT COUNT(*) FROM analysis_version_scenario_passes WHERE analysis_version_id = ?",
+            (result["version_id"],),
+        ).fetchone()[0], 5)
+        self.assertEqual(self.conn.execute(
+            "SELECT COUNT(*) FROM analysis_version_key_variables WHERE analysis_version_id = ?",
+            (self.version_id,),
+        ).fetchone()[0], 6)
+
+    def test_scenario_only_new_version_copies_variables(self):
+        result = web_server.submit_agent_scenarios(self.conn, "TEST", self.payload())
+        self.assertEqual(result["analysis"]["version"]["version_number"], 2)
+        self.assertEqual(result["key_variable_count"], 6)
+        self.assertIsNone(result["analysis"]["version"]["core_evidence_pack"])
+
+    def test_full_analysis_rejects_missing_or_wrong_company_evidence(self):
+        payload = self.payload()
+        payload["key_variables"] = variables()
+        for dry_run in (True, False):
+            payload["dry_run"] = dry_run
+            with self.assertRaisesRegex(ValueError, "core_evidence_pack is required"):
+                web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+            payload["core_evidence_pack"] = evidence_pack("OTHER")
+            with self.assertRaisesRegex(web_server.AnalysisValidationError, "symbol does not match"):
+                web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+            payload.pop("core_evidence_pack")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
+
+    def test_evidence_timestamp_validation_precedes_preview_and_save(self):
+        for invalid in ([], {}, "", "not-a-date", "2026-11-30T12:00:00"):
+            for dry_run in (True, False):
+                with self.subTest(invalid=invalid, dry_run=dry_run):
+                    payload = self.payload()
+                    payload.update({"core_evidence_pack": evidence_pack(),
+                                    "core_evidence_generated_at": invalid, "dry_run": dry_run})
+                    with self.assertRaisesRegex(web_server.AnalysisValidationError, "core_evidence_generated_at"):
+                        web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
+
+        for mode in ("new_version", "add_to_existing"):
+            with self.subTest(mode=mode):
+                payload = self.payload(mode)
+                payload["core_evidence_generated_at"] = "2026-11-30T12:00:00Z"
+                if mode == "add_to_existing":
+                    payload.update({"title": "Work agents", "external_weight": .4,
+                                    "core_evidence_pack": evidence_pack()})
+                with self.assertRaisesRegex(web_server.AnalysisValidationError, "requires a Core Evidence Pack and new_version mode"):
+                    web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+
+        payload = self.payload()
+        payload.update({"core_evidence_pack": evidence_pack(),
+                        "core_evidence_generated_at": "2026-11-30T12:00:00Z"})
+        result = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(result["analysis"]["version"]["core_evidence_generated_at"],
+                         "2026-11-30T12:00:00Z")
+
+    def test_new_version_rejects_blank_business_fields(self):
+        for field in ("business_model", "business_summary"):
+            payload = self.payload()
+            payload[field] = "  "
+            with self.assertRaisesRegex(web_server.AnalysisValidationError, field):
+                web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
+
+    def test_existing_version_overlay_and_weight_validation(self):
+        payload = self.payload("add_to_existing")
+        payload.update({"title": "Five Work agents", "external_weight": .4,
+                        "core_evidence_pack": evidence_pack()})
+        result = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(result["external_scenario"]["analysis_version_id"], self.version_id)
+        self.assertFalse(result["final_scenario_overlay"]["is_stale"])
+        self.assertAlmostEqual(result["final_scenario_overlay"]["external_total_weight"], .4)
+        self.assertEqual(len(result["external_scenario"]["agent_runs"]), 5)
+        self.assertEqual(result["external_scenario"]["core_evidence_pack"]["symbol"], "TEST")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
+        payload["external_weight"] = .7
+        with self.assertRaisesRegex(ValueError, "more than 100"):
+            web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(len(web_server.list_external_scenarios(self.conn, self.version_id)), 1)
+
+    def test_existing_version_validates_evidence_before_preview_or_save(self):
+        payload = self.payload("add_to_existing")
+        payload.update({"title": "Work agents", "external_weight": .4,
+                        "core_evidence_pack": evidence_pack("OTHER")})
+        for dry_run in (True, False):
+            payload["dry_run"] = dry_run
+            with self.assertRaisesRegex(web_server.AnalysisValidationError, "symbol does not match"):
+                web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_external_scenarios").fetchone()[0], 0)
+
+    def test_malformed_key_variable_types_are_validation_errors(self):
+        for field in ("type", "driver_category"):
+            for value in ([], {}):
+                with self.subTest(field=field, value=value):
+                    payload = self.payload()
+                    payload["key_variables"] = variables()
+                    payload["key_variables"][0][field] = value
+                    payload["core_evidence_pack"] = evidence_pack()
+                    with self.assertRaisesRegex(web_server.AnalysisValidationError, field):
+                        web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
+
+    def test_weight_edit_preserves_agent_runs_but_scenario_edit_clears_them(self):
+        payload = self.payload("add_to_existing")
+        payload.update({"title": "Agent set", "external_weight": .4,
+                        "core_evidence_pack": evidence_pack()})
+        item = web_server.submit_agent_scenarios(self.conn, "TEST", payload)["external_scenario"]
+        edit = {"title": "Renamed set", "external_weight": 50,
+                "scenario_json": item["scenario_json"]}
+        renamed = web_server.update_external_scenario(self.conn, self.version_id, item["id"], edit)
+        self.assertEqual(len(renamed["agent_runs"]), 5)
+        self.assertEqual(renamed["core_evidence_pack"]["symbol"], "TEST")
+        edit["scenario_json"] = json.loads(edit["scenario_json"])
+        edit["scenario_json"]["scenarios"][0]["price_low"] += 1
+        changed = web_server.update_external_scenario(self.conn, self.version_id, item["id"], edit)
+        self.assertIsNone(changed["agent_runs"])
+        self.assertIsNone(changed["core_evidence_pack"])
+
+    def test_one_percent_is_a_percentage(self):
+        payload = self.payload()
+        payload["scenario_runs"] = [run()]
+        for percentages in ((1, 74, 25), (1, 49.9, 49)):
+            with self.subTest(percentages=percentages):
+                for scenario, probability in zip(payload["scenario_runs"][0]["scenarios"], percentages):
+                    scenario["probability"] = probability
+                validation = web_server.validate_scenario_output(payload["scenario_runs"][0], "TEST", current_price=25)
+                self.assertTrue(validation["ok"])
+                self.assertAlmostEqual(validation["parsed"]["scenarios"][0]["probability"], .01, places=3)
+        result = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(result["analysis"]["version"]["version_number"], 2)
+
+    def test_unhashable_scenario_name_is_rejected(self):
+        for name in ([], {}):
+            with self.subTest(name=name):
+                payload = self.payload()
+                payload["scenario_runs"][0]["scenarios"][0]["name"] = name
+                validation = web_server.validate_scenario_output(
+                    payload["scenario_runs"][0], "TEST", current_price=25
+                )
+                self.assertFalse(validation["ok"])
+                self.assertEqual(validation["reason"], "invalid_scenario_names")
+                with self.assertRaisesRegex(
+                    web_server.AnalysisValidationError, "invalid_scenario_names"
+                ):
+                    web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
+
+    def test_all_outlier_fallback_reports_all_retained(self):
+        payload = self.payload()
+        payload["scenario_runs"] = [run(0), run(1), run(1000), run(1001)]
+        payload["dry_run"] = True
+        preview = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(preview["retained_run_count"], 4)
+        self.assertEqual(preview["outlier_pass_indices"], [])
+
+    def test_in_app_rerun_adds_external_set_without_new_version(self):
+        valid = web_server.validate_scenario_output(run(), "TEST", current_price=25)["parsed"]
+        scenario_runs = [{
+            "pass_index": 1, "parsed_json": run(), "validation_status": "valid",
+            "rejection_reason": None, "is_outlier": False, "quality_score": 10,
+        }]
+        core = {"pack": evidence_pack(), "prompt": "Prompt", "generated_at": "2026-11-30T00:00:00Z",
+                "model": "test", "reasoning_effort": "low", "telemetry": {}}
+        with mock.patch.object(web_server, "generate_core_evidence_pack", return_value=core), mock.patch.object(
+            web_server, "generate_scenarios_multi_pass", return_value=(valid, scenario_runs)
+        ), mock.patch.object(web_server, "request_ai_step_with_telemetry", side_effect=AssertionError("AI called")):
+            result = web_server.rerun_scenarios_from_existing_version(
+                self.conn, "TEST", self.version_id, destination="add_to_existing",
+                external_weight=.5, external_title="In-app rerun",
+            )
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
+        self.assertEqual(result["external_scenario"]["core_evidence_pack"]["symbol"], "TEST")
+        self.assertEqual(len(result["external_scenario"]["agent_runs"]), 1)
+        self.assertFalse(result["final_scenario_overlay"]["is_stale"])
+
+    def test_in_app_add_rejects_saved_key_variable_edits_before_generation(self):
+        root_id = self.conn.execute("SELECT id FROM analysis_roots WHERE symbol = 'TEST'").fetchone()[0]
+        self.conn.execute(
+            "INSERT INTO analysis_key_variable_edits (analysis_root_id, based_on_version_id, key_variables_json, updated_at) "
+            "VALUES (?, ?, ?, ?)",
+            (root_id, self.version_id, json.dumps(variables()), web_server.utc_now_iso()),
+        )
+        self.conn.commit()
+        with mock.patch.object(web_server, "generate_core_evidence_pack", side_effect=AssertionError("AI called")):
+            with self.assertRaisesRegex(ValueError, "key-variable edits require a new"):
+                web_server.rerun_scenarios_from_existing_version(
+                    self.conn, "TEST", self.version_id, destination="add_to_existing",
+                    external_weight=.5, external_title="Should not run",
+                )
+
+    def test_revised_variables_require_new_version(self):
+        payload = self.payload("add_to_existing")
+        payload.update({"key_variables": variables(), "title": "Invalid", "external_weight": .3})
+        with self.assertRaisesRegex(ValueError, "new version"):
+            web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+
+
+if __name__ == "__main__":
+    unittest.main()

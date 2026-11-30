@@ -55,3 +55,9 @@ Example:
 ```
 
 The example's single key variable is illustrative; full analysis must supply the six or more material variables required by the existing validator. For `add_to_existing`, omit `key_variables` and `current_price`, and provide e.g. `"title": "Work analysis 2026-11-30"` and `"external_weight": 0.4`. Existing external weights plus the new weight must not exceed 1.0.
+
+## BakingMoney's own Re-run Scenarios action
+
+The existing `POST /api/analysis/{symbol}/rerun-scenarios` retains its default behavior: with `{"version_id": 852}`, it creates a new version. The in-app Re-run Scenarios controls now ask whether to create a new version or add the generated runs as a weighted external set on the selected version. The latter sends `{"version_id": 852, "destination": "add_to_existing", "external_title": "BakingMoney re-run 2026-11-30", "external_weight": 50}`. BakingMoney's own evidence generation and scenario passes still run, but no new version is created. The external set stores the generated evidence and pass records, and its overlay is recalculated in the same transaction. Saved key-variable edits require a new version, so the add-to-existing choice is rejected before AI generation.
+
+When editing the title or weight of an external set in the UI, its stored pass/evidence provenance is preserved. Changing the scenario prices or probabilities clears provenance that no longer describes the edited values. The existing all-outlier fallback still aggregates all valid runs, but now reports them as retained. Probability inputs summing to 100 treat an individual value of `1` as 1%.

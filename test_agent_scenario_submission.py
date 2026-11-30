@@ -140,6 +140,73 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
             web_server.submit_agent_scenarios(self.conn, "TEST", payload)
         self.assertEqual(len(web_server.list_external_scenarios(self.conn, self.version_id)), 1)
 
+    def test_weight_edit_preserves_agent_runs_but_scenario_edit_clears_them(self):
+        payload = self.payload("add_to_existing")
+        payload.update({"title": "Agent set", "external_weight": .4})
+        item = web_server.submit_agent_scenarios(self.conn, "TEST", payload)["external_scenario"]
+        edit = {"title": "Renamed set", "external_weight": 50,
+                "scenario_json": item["scenario_json"]}
+        renamed = web_server.update_external_scenario(self.conn, self.version_id, item["id"], edit)
+        self.assertEqual(len(renamed["agent_runs"]), 5)
+        edit["scenario_json"] = json.loads(edit["scenario_json"])
+        edit["scenario_json"]["scenarios"][0]["price_low"] += 1
+        changed = web_server.update_external_scenario(self.conn, self.version_id, item["id"], edit)
+        self.assertIsNone(changed["agent_runs"])
+
+    def test_one_percent_is_a_percentage(self):
+        payload = self.payload()
+        payload["scenario_runs"] = [run()]
+        for scenario, probability in zip(payload["scenario_runs"][0]["scenarios"], (1, 74, 25)):
+            scenario["probability"] = probability
+        validation = web_server.validate_scenario_output(payload["scenario_runs"][0], "TEST", current_price=25)
+        self.assertTrue(validation["ok"])
+        self.assertAlmostEqual(validation["parsed"]["scenarios"][0]["probability"], .01)
+        result = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(result["analysis"]["version"]["version_number"], 2)
+
+    def test_all_outlier_fallback_reports_all_retained(self):
+        payload = self.payload()
+        payload["scenario_runs"] = [run(0), run(1), run(1000), run(1001)]
+        payload["dry_run"] = True
+        preview = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(preview["retained_run_count"], 4)
+        self.assertEqual(preview["outlier_pass_indices"], [])
+
+    def test_in_app_rerun_adds_external_set_without_new_version(self):
+        valid = web_server.validate_scenario_output(run(), "TEST", current_price=25)["parsed"]
+        scenario_runs = [{
+            "pass_index": 1, "parsed_json": run(), "validation_status": "valid",
+            "rejection_reason": None, "is_outlier": False, "quality_score": 10,
+        }]
+        core = {"pack": evidence_pack(), "prompt": "Prompt", "generated_at": "2026-11-30T00:00:00Z",
+                "model": "test", "reasoning_effort": "low", "telemetry": {}}
+        with mock.patch.object(web_server, "generate_core_evidence_pack", return_value=core), mock.patch.object(
+            web_server, "generate_scenarios_multi_pass", return_value=(valid, scenario_runs)
+        ), mock.patch.object(web_server, "request_ai_step_with_telemetry", side_effect=AssertionError("AI called")):
+            result = web_server.rerun_scenarios_from_existing_version(
+                self.conn, "TEST", self.version_id, destination="add_to_existing",
+                external_weight=.5, external_title="In-app rerun",
+            )
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
+        self.assertEqual(result["external_scenario"]["core_evidence_pack"]["symbol"], "TEST")
+        self.assertEqual(len(result["external_scenario"]["agent_runs"]), 1)
+        self.assertFalse(result["final_scenario_overlay"]["is_stale"])
+
+    def test_in_app_add_rejects_saved_key_variable_edits_before_generation(self):
+        root_id = self.conn.execute("SELECT id FROM analysis_roots WHERE symbol = 'TEST'").fetchone()[0]
+        self.conn.execute(
+            "INSERT INTO analysis_key_variable_edits (analysis_root_id, based_on_version_id, key_variables_json, updated_at) "
+            "VALUES (?, ?, ?, ?)",
+            (root_id, self.version_id, json.dumps(variables()), web_server.utc_now_iso()),
+        )
+        self.conn.commit()
+        with mock.patch.object(web_server, "generate_core_evidence_pack", side_effect=AssertionError("AI called")):
+            with self.assertRaisesRegex(ValueError, "key-variable edits require a new"):
+                web_server.rerun_scenarios_from_existing_version(
+                    self.conn, "TEST", self.version_id, destination="add_to_existing",
+                    external_weight=.5, external_title="Should not run",
+                )
+
     def test_revised_variables_require_new_version(self):
         payload = self.payload("add_to_existing")
         payload.update({"key_variables": variables(), "title": "Invalid", "external_weight": .3})

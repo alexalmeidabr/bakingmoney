@@ -4885,6 +4885,7 @@ def init_db():
             """
         )
         ensure_column_exists(conn, "analysis_external_scenarios", "agent_runs_json", "TEXT")
+        ensure_column_exists(conn, "analysis_external_scenarios", "core_evidence_pack_json", "TEXT")
         conn.execute(
             """
             CREATE INDEX IF NOT EXISTS idx_analysis_external_scenarios_version
@@ -6802,6 +6803,14 @@ def validate_scenario_output(payload, symbol, current_price=None):
     if not isinstance(scenarios, list) or len(scenarios) != 3:
         return {"ok": False, "reason": "invalid_scenarios_shape", "parsed": None}
 
+    # When the complete set sums to 100, every entry is a percentage,
+    # including an entry of exactly 1 (one percent, not a unit fraction).
+    try:
+        raw_probability_sum = sum(float(item["probability"]) for item in scenarios)
+    except (TypeError, ValueError, KeyError):
+        raw_probability_sum = None
+    percentage_input = raw_probability_sum is not None and abs(raw_probability_sum - 100.0) <= 0.05
+
     seen = set()
     normalized = []
     prob_sum_pct = 0.0
@@ -6824,7 +6833,7 @@ def validate_scenario_output(payload, symbol, current_price=None):
             return {"ok": False, "reason": "non_finite_numeric_field", "parsed": None}
         if price_low <= 0 or price_high <= 0:
             return {"ok": False, "reason": "non_positive_price", "parsed": None}
-        probability_normalized = probability / 100.0 if probability > 1 else probability
+        probability_normalized = probability / 100.0 if percentage_input or probability > 1 else probability
         if probability_normalized < 0 or probability_normalized > 1:
             return {"ok": False, "reason": "invalid_probability_range", "parsed": None}
         if price_low > price_high:
@@ -6898,7 +6907,13 @@ def filter_outlier_runs(valid_runs, enabled=True):
         if not run["is_outlier"]:
             retained.append(run)
 
-    return retained if retained else valid_runs
+    if not retained:
+        # The existing fallback aggregates every valid run; label them as
+        # retained so persisted flags and API reporting describe that result.
+        for run in valid_runs:
+            run["is_outlier"] = False
+        return valid_runs
+    return retained
 
 
 def aggregate_scenario_runs(runs, symbol, current_price=None):
@@ -8139,6 +8154,7 @@ def _serialize_external_scenario_row(row):
         "external_weight_percent": row["external_weight"] * 100.0,
         "scenarios": scenarios,
         "agent_runs": json.loads(row["agent_runs_json"]) if row["agent_runs_json"] else None,
+        "core_evidence_pack": json.loads(row["core_evidence_pack_json"]) if row["core_evidence_pack_json"] else None,
         "scenario_json": _external_scenario_json_for_edit(scenarios),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
@@ -8150,7 +8166,7 @@ def list_external_scenarios(conn, version_id):
     rows = conn.execute(
         """
         SELECT id, analysis_version_id, title, source_notes, external_weight, scenarios_json,
-               agent_runs_json, created_at, updated_at
+               agent_runs_json, core_evidence_pack_json, created_at, updated_at
         FROM analysis_external_scenarios
         WHERE analysis_version_id = ?
         ORDER BY created_at ASC, id ASC
@@ -8197,7 +8213,7 @@ def _normalize_external_scenario_record_payload(payload, current_price=None):
     return title, source_notes, external_weight, scenarios
 
 
-def create_external_scenario(conn, version_id, payload, *, commit=True, agent_runs=None):
+def create_external_scenario(conn, version_id, payload, *, commit=True, agent_runs=None, evidence_pack=None):
     version_id = _analysis_version_exists(conn, version_id)
     version = conn.execute("SELECT current_price FROM analysis_versions WHERE id = ?", (version_id,)).fetchone()
     title, source_notes, external_weight, scenarios = _normalize_external_scenario_record_payload(payload, current_price=version["current_price"] if version else None)
@@ -8205,11 +8221,13 @@ def create_external_scenario(conn, version_id, payload, *, commit=True, agent_ru
     cur = conn.execute(
         """
         INSERT INTO analysis_external_scenarios (
-            analysis_version_id, title, source_notes, external_weight, scenarios_json, agent_runs_json, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            analysis_version_id, title, source_notes, external_weight, scenarios_json, agent_runs_json,
+            core_evidence_pack_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (version_id, title, source_notes, external_weight, json.dumps(scenarios),
-         json.dumps(agent_runs, ensure_ascii=False) if agent_runs is not None else None, now, now),
+         json.dumps(agent_runs, ensure_ascii=False) if agent_runs is not None else None,
+         json.dumps(evidence_pack, ensure_ascii=False) if evidence_pack is not None else None, now, now),
     )
     _mark_final_scenario_overlay_stale(conn, version_id)
     if commit:
@@ -8225,21 +8243,32 @@ def update_external_scenario(conn, version_id, external_id, payload):
     except (TypeError, ValueError):
         raise ValueError("Invalid external scenario id")
     existing = conn.execute(
-        "SELECT id FROM analysis_external_scenarios WHERE id = ? AND analysis_version_id = ?",
+        "SELECT id, scenarios_json FROM analysis_external_scenarios WHERE id = ? AND analysis_version_id = ?",
         (external_id, version_id),
     ).fetchone()
     if not existing:
         raise ValueError("External scenario not found")
     version = conn.execute("SELECT current_price FROM analysis_versions WHERE id = ?", (version_id,)).fetchone()
     title, source_notes, external_weight, scenarios = _normalize_external_scenario_record_payload(payload, current_price=version["current_price"] if version else None)
+    old_scenarios = json.loads(existing["scenarios_json"])
+    same_scenarios = len(old_scenarios) == len(scenarios) and all(
+        old["scenario_name"] == new["scenario_name"] and all(
+            math.isclose(float(old[field]), float(new[field]), rel_tol=0, abs_tol=1e-6)
+            for field in ("price_low", "price_high", "probability")
+        )
+        for old, new in zip(old_scenarios, scenarios)
+    )
     now = utc_now_iso()
     conn.execute(
         """
         UPDATE analysis_external_scenarios
-        SET title = ?, source_notes = ?, external_weight = ?, scenarios_json = ?, agent_runs_json = NULL, updated_at = ?
+        SET title = ?, source_notes = ?, external_weight = ?, scenarios_json = ?,
+            agent_runs_json = CASE WHEN ? THEN agent_runs_json ELSE NULL END,
+            core_evidence_pack_json = CASE WHEN ? THEN core_evidence_pack_json ELSE NULL END, updated_at = ?
         WHERE id = ? AND analysis_version_id = ?
         """,
-        (title, source_notes, external_weight, json.dumps(scenarios), now, external_id, version_id),
+        (title, source_notes, external_weight, json.dumps(scenarios),
+         1 if same_scenarios else 0, 1 if same_scenarios else 0, now, external_id, version_id),
     )
     _mark_final_scenario_overlay_stale(conn, version_id)
     conn.commit()
@@ -9269,7 +9298,10 @@ def rerun_scenarios_from_saved_edits(conn, symbol, base_version_id):
     return get_analysis_detail(conn, symbol, version_id=new_version_id)
 
 
-def rerun_scenarios_from_existing_version(conn, symbol, base_version_id):
+def rerun_scenarios_from_existing_version(
+    conn, symbol, base_version_id, *, destination="new_version",
+    external_weight=None, external_title=None,
+):
     root = conn.execute("SELECT id FROM analysis_roots WHERE symbol = ?", (symbol,)).fetchone()
     if not root:
         raise ValueError("Analysis symbol not found")
@@ -9280,6 +9312,27 @@ def rerun_scenarios_from_existing_version(conn, symbol, base_version_id):
     ).fetchone()
     if not base_version:
         raise ValueError("Base version not found")
+    if destination not in ("new_version", "add_to_existing"):
+        raise ValueError("destination must be new_version or add_to_existing")
+    if destination == "add_to_existing":
+        saved_variables = conn.execute(
+            "SELECT based_on_version_id FROM analysis_key_variable_edits WHERE analysis_root_id = ?",
+            (root["id"],),
+        ).fetchone()
+        if saved_variables and int(saved_variables["based_on_version_id"]) == int(base_version_id):
+            raise ValueError("Saved key-variable edits require a new scenario version")
+        if any(
+            draft and int(draft["based_on_version_id"]) == int(base_version_id)
+            for draft in (_get_saved_business_model_edit(conn, root["id"]),
+                          _get_saved_business_summary_edit(conn, root["id"]))
+        ):
+            raise ValueError("Saved business edits require a new scenario version")
+        if not isinstance(external_title, str) or not external_title.strip() or external_weight is None:
+            raise ValueError("external_title and external_weight are required")
+        weight = _normalize_external_weight(external_weight)
+        existing_weight = sum(item["external_weight"] for item in list_external_scenarios(conn, base_version_id))
+        if existing_weight + weight > 1.0 + 1e-9:
+            raise ValueError("External scenario weights total more than 100%")
 
     key_variables = [
         dict(row)
@@ -9372,6 +9425,38 @@ def rerun_scenarios_from_existing_version(conn, symbol, base_version_id):
         parsed["scenarios"],
         probability_meta["final_scenario_probabilities"],
     )
+
+    if destination == "add_to_existing":
+        external_payload = {
+            "title": external_title,
+            "external_weight": weight,
+            "source_notes": "BakingMoney scenario re-run from the selected version",
+            "scenarios": [
+                {"name": s["scenario_name"], "price_low": s["price_low"],
+                 "price_high": s["price_high"], "probability": s["probability"]}
+                for s in parsed["scenarios"]
+            ],
+        }
+        conn.execute("BEGIN")
+        try:
+            external = create_external_scenario(
+                conn, base_version_id, external_payload, commit=False,
+                agent_runs=[
+                    {"pass_index": r["pass_index"], "scenario": r.get("parsed_json"),
+                     "is_outlier": r["is_outlier"], "quality_score": r["quality_score"],
+                     "validation_status": r["validation_status"],
+                     "rejection_reason": r.get("rejection_reason")}
+                    for r in scenario_runs
+                ],
+                evidence_pack=core_evidence["pack"],
+            )
+            overlay = recalculate_final_scenario_overlay(conn, base_version_id, commit=False)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        return {"external_scenario": external, "final_scenario_overlay": overlay,
+                "analysis": get_analysis_detail(conn, symbol, version_id=base_version_id)}
 
     conn.execute("BEGIN")
     try:
@@ -16355,6 +16440,9 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
         version_id = payload.get("version_id")
         if version_id is None:
             return self._send_json({"error": "version_id is required"}, status=400)
+        destination = payload.get("destination", "new_version")
+        if destination not in ("new_version", "add_to_existing"):
+            return self._send_json({"error": "Invalid rerun destination"}, status=400)
 
         conn = get_db_connection()
         try:
@@ -16367,10 +16455,18 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
                 ).fetchone()
 
             if draft and int(draft["based_on_version_id"]) == int(version_id):
+                if destination == "add_to_existing":
+                    raise ValueError("Saved key-variable edits require a new scenario version")
                 detail = rerun_scenarios_from_saved_edits(conn, symbol, int(version_id))
+                result = {"analysis": detail}
             else:
-                detail = rerun_scenarios_from_existing_version(conn, symbol, int(version_id))
-            self._send_json({"ok": True, "analysis": detail}, status=201)
+                detail = rerun_scenarios_from_existing_version(
+                    conn, symbol, int(version_id), destination=destination,
+                    external_weight=payload.get("external_weight"),
+                    external_title=payload.get("external_title"),
+                )
+                result = detail if destination == "add_to_existing" else {"analysis": detail}
+            self._send_json({"ok": True, **result}, status=201)
         except AnalysisValidationError as exc:
             self._send_json({"error": str(exc)}, status=400)
         except ValueError as exc:

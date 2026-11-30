@@ -5490,14 +5490,29 @@ async function saveEditedVariables() {
   }
 }
 
+function chooseRerunDestination() {
+  const choice = window.prompt('Re-run scenarios: 1 = new version, 2 = add to this version. Cancel to stop.', '1');
+  if (choice === null) return null;
+  if (choice.trim() === '1') return { destination: 'new_version' };
+  if (choice.trim() !== '2') throw new Error('Enter 1 or 2.');
+  const weightText = window.prompt('External weight in percent (1–100); all external weights together must not exceed 100%.', '50');
+  if (weightText === null) return null;
+  const weight = Number(weightText);
+  if (!Number.isFinite(weight) || weight <= 0 || weight > 100) throw new Error('Enter a weight greater than 0% and at most 100%.');
+  return { destination: 'add_to_existing', external_weight: weight,
+    external_title: `BakingMoney re-run ${new Date().toISOString().slice(0, 10)}` };
+}
+
 async function rerunScenarios() {
   const symbol = analysisDetailState.symbol;
   const versionId = analysisDetailState.version.id;
-  analysisDetailStatus.textContent = 'Re-running scenarios…';
-
   try {
+    const selection = chooseRerunDestination();
+    if (!selection) return;
+    analysisDetailStatus.textContent = 'Re-running scenarios.';
     const response = await fetch(`/api/analysis/${encodeURIComponent(symbol)}/rerun-scenarios`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version_id: versionId }),
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ version_id: versionId, ...selection }),
     });
     const payload = await response.json();
     if (!response.ok) throw new Error(extractErrorMessage(payload, 'Unable to re-run scenarios'));
@@ -5506,7 +5521,9 @@ async function rerunScenarios() {
     isEditingBusinessModel = false;
     renderAnalysisDetail();
     loadAnalysis();
-    analysisDetailStatus.textContent = 'Scenarios re-run and new version created.';
+    analysisDetailStatus.textContent = selection.destination === 'new_version'
+      ? 'Scenarios re-run and new version created.'
+      : 'Scenarios added to this version and final overlay recalculated.';
   } catch (error) {
     analysisDetailStatus.textContent = `Error: ${error.message}`;
     analysisDetailStatus.className = 'status error';
@@ -5695,7 +5712,16 @@ async function rerunSelectedSymbolsScenarios() {
     return;
   }
 
-  analysisStatusEl.textContent = `Preparing scenario rerun for ${symbols.length} symbol(s)…`;
+  let selection;
+  try {
+    selection = chooseRerunDestination();
+  } catch (error) {
+    analysisStatusEl.textContent = `Error: ${error.message}`;
+    analysisStatusEl.className = 'status error';
+    return;
+  }
+  if (!selection) return;
+  analysisStatusEl.textContent = `Preparing scenario rerun for ${symbols.length} symbol(s).`;
   analysisStatusEl.className = 'status';
   try {
     const scenarioPassCount = await getScenarioPassCountForStatus();
@@ -5713,7 +5739,7 @@ async function rerunSelectedSymbolsScenarios() {
         const rerunResponse = await fetch(`/api/analysis/${encodeURIComponent(symbol)}/rerun-scenarios`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ version_id: versionId }),
+          body: JSON.stringify({ version_id: versionId, ...selection }),
         });
         const rerunPayload = await rerunResponse.json();
         if (!rerunResponse.ok) throw new Error(extractErrorMessage(rerunPayload, 'Unable to re-run scenarios'));
@@ -6068,20 +6094,24 @@ async function rerunAlertDetailScenarios() {
   if (!alertDetailAnalysisState?.version) return;
   const symbol = alertDetailAnalysisState.symbol;
   const versionId = alertDetailAnalysisState.version.id;
-  alertDetailKeyvarsStatusEl.textContent = 'Re-running scenarios…';
-  alertDetailKeyvarsStatusEl.className = 'status';
   try {
+    const selection = chooseRerunDestination();
+    if (!selection) return;
+    alertDetailKeyvarsStatusEl.textContent = 'Re-running scenarios.';
+    alertDetailKeyvarsStatusEl.className = 'status';
     const response = await fetch(`/api/analysis/${encodeURIComponent(symbol)}/rerun-scenarios`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ version_id: versionId }),
+      body: JSON.stringify({ version_id: versionId, ...selection }),
     });
     const payload = await response.json();
     if (!response.ok) throw new Error(extractErrorMessage(payload, 'Unable to re-run scenarios'));
     alertDetailAnalysisState = payload.analysis;
     alertDetailIsEditingVariables = false;
     renderAlertDetailVariablesTable();
-    alertDetailKeyvarsStatusEl.textContent = `Scenarios re-run. New version ${alertDetailAnalysisState.version.version_number} created.`;
+    alertDetailKeyvarsStatusEl.textContent = selection.destination === 'new_version'
+      ? `Scenarios re-run. New version ${alertDetailAnalysisState.version.version_number} created.`
+      : 'Scenarios added to this version and final overlay recalculated.';
     loadAnalysis();
   } catch (error) {
     alertDetailKeyvarsStatusEl.textContent = `Error: ${error.message}`;

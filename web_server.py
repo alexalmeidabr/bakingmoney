@@ -9077,6 +9077,11 @@ def submit_agent_scenarios(conn, symbol, payload):
             calculate_expected_price(final_scenarios), current_price
         ),
     }
+    evidence = payload.get("core_evidence_pack")
+    if supplied_variables is not None and evidence is None:
+        raise ValueError("core_evidence_pack is required when submitting revised key variables")
+    if evidence is not None:
+        evidence = validate_core_evidence_pack(evidence, symbol)
     if mode == "new_version":
         business_model = payload.get("business_model", base["business_model_text"])
         business_summary = payload.get("business_summary", base["business_summary_text"])
@@ -9088,14 +9093,9 @@ def submit_agent_scenarios(conn, symbol, payload):
         })
         business_model = validated_business["business_model"]
         business_summary = validated_business["business_summary"]
-        evidence = payload.get("core_evidence_pack")
-        if supplied_variables is not None and evidence is None:
-            raise ValueError("core_evidence_pack is required when submitting revised key variables")
-        if evidence is not None:
-            evidence = validate_core_evidence_pack(evidence, symbol)
     else:
-        if any(name in payload for name in ("business_model", "business_summary", "core_evidence_pack")):
-            raise ValueError("Business or evidence changes require a new version")
+        if any(name in payload for name in ("business_model", "business_summary")):
+            raise ValueError("Business changes require a new version")
         title = payload.get("title")
         weight = payload.get("external_weight")
         if not isinstance(title, str) or not title.strip() or weight is None:
@@ -9146,6 +9146,7 @@ def submit_agent_scenarios(conn, symbol, payload):
                  "is_outlier": r["is_outlier"], "quality_score": r["quality_score"]}
                 for r in runs
             ],
+            evidence_pack=evidence,
         )
         overlay = recalculate_final_scenario_overlay(conn, base_version_id, commit=False)
         conn.commit()

@@ -44,7 +44,7 @@ def _normalize_probability(value: float) -> float:
 def normalize_driver_category(value: Any) -> str:
     if value is None or value == "":
         return DEFAULT_DRIVER_CATEGORY
-    if value not in DRIVER_CATEGORIES:
+    if not isinstance(value, str) or value not in DRIVER_CATEGORIES:
         raise AnalysisValidationError("driver_category must be Core Driver or Potential Driver")
     return value
 
@@ -97,7 +97,7 @@ def parse_analysis_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
             raise AnalysisValidationError("each scenario must be an object")
 
         scenario_name = item.get("name")
-        if scenario_name not in SCENARIO_SET:
+        if not isinstance(scenario_name, str) or scenario_name not in SCENARIO_SET:
             raise AnalysisValidationError("scenario name must be Bear, Base, or Bull")
         if scenario_name in seen_names:
             raise AnalysisValidationError("duplicate scenario names are not allowed")
@@ -146,7 +146,7 @@ def parse_analysis_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
             raise AnalysisValidationError(f"key_variables[{index}].variable is required")
 
         variable_type = item.get("type")
-        if variable_type not in VARIABLE_TYPES:
+        if not isinstance(variable_type, str) or variable_type not in VARIABLE_TYPES:
             raise AnalysisValidationError(f"key_variables[{index}].type must be Bullish or Bearish")
 
         confidence = _safe_int_0_10(item.get("confidence"), f"key_variables[{index}].confidence")

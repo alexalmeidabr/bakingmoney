@@ -128,30 +128,57 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
 
     def test_existing_version_overlay_and_weight_validation(self):
         payload = self.payload("add_to_existing")
-        payload.update({"title": "Five Work agents", "external_weight": .4})
+        payload.update({"title": "Five Work agents", "external_weight": .4,
+                        "core_evidence_pack": evidence_pack()})
         result = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
         self.assertEqual(result["external_scenario"]["analysis_version_id"], self.version_id)
         self.assertFalse(result["final_scenario_overlay"]["is_stale"])
         self.assertAlmostEqual(result["final_scenario_overlay"]["external_total_weight"], .4)
         self.assertEqual(len(result["external_scenario"]["agent_runs"]), 5)
+        self.assertEqual(result["external_scenario"]["core_evidence_pack"]["symbol"], "TEST")
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
         payload["external_weight"] = .7
         with self.assertRaisesRegex(ValueError, "more than 100"):
             web_server.submit_agent_scenarios(self.conn, "TEST", payload)
         self.assertEqual(len(web_server.list_external_scenarios(self.conn, self.version_id)), 1)
 
+    def test_existing_version_validates_evidence_before_preview_or_save(self):
+        payload = self.payload("add_to_existing")
+        payload.update({"title": "Work agents", "external_weight": .4,
+                        "core_evidence_pack": evidence_pack("OTHER")})
+        for dry_run in (True, False):
+            payload["dry_run"] = dry_run
+            with self.assertRaisesRegex(web_server.AnalysisValidationError, "symbol does not match"):
+                web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_external_scenarios").fetchone()[0], 0)
+
+    def test_malformed_key_variable_types_are_validation_errors(self):
+        for field in ("type", "driver_category"):
+            for value in ([], {}):
+                with self.subTest(field=field, value=value):
+                    payload = self.payload()
+                    payload["key_variables"] = variables()
+                    payload["key_variables"][0][field] = value
+                    payload["core_evidence_pack"] = evidence_pack()
+                    with self.assertRaisesRegex(web_server.AnalysisValidationError, field):
+                        web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
+
     def test_weight_edit_preserves_agent_runs_but_scenario_edit_clears_them(self):
         payload = self.payload("add_to_existing")
-        payload.update({"title": "Agent set", "external_weight": .4})
+        payload.update({"title": "Agent set", "external_weight": .4,
+                        "core_evidence_pack": evidence_pack()})
         item = web_server.submit_agent_scenarios(self.conn, "TEST", payload)["external_scenario"]
         edit = {"title": "Renamed set", "external_weight": 50,
                 "scenario_json": item["scenario_json"]}
         renamed = web_server.update_external_scenario(self.conn, self.version_id, item["id"], edit)
         self.assertEqual(len(renamed["agent_runs"]), 5)
+        self.assertEqual(renamed["core_evidence_pack"]["symbol"], "TEST")
         edit["scenario_json"] = json.loads(edit["scenario_json"])
         edit["scenario_json"]["scenarios"][0]["price_low"] += 1
         changed = web_server.update_external_scenario(self.conn, self.version_id, item["id"], edit)
         self.assertIsNone(changed["agent_runs"])
+        self.assertIsNone(changed["core_evidence_pack"])
 
     def test_one_percent_is_a_percentage(self):
         payload = self.payload()

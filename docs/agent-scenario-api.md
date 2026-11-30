@@ -13,7 +13,7 @@
 
 Set `dry_run: true` to validate and calculate the submitted scenario set without writing. In `add_to_existing` mode, the preview's `scenario_set_expected_price` is for the *new set only*; the final weighted overlay price is returned after a committed submission. A current-price override is permitted for a new version; adding to an existing version uses its stored price. A revised key-variable set requires `new_version`.
 
-For a full analysis with revised variables, `core_evidence_pack` is required: send the same factual pack prepared in Work chat for the agents. BakingMoney checks its structure and symbol, then records it with the new version. For scenario-only new versions, the pack is optional; when omitted, the new version has no stored pack rather than silently inheriting an older one. Explicit business-model and summary values must be nonblank, following the existing BakingMoney validator. The API does not independently verify the truth or freshness of facts in a supplied pack.
+For a full analysis with revised variables, `core_evidence_pack` is required: send the same factual pack prepared in Work chat for the agents. BakingMoney checks its structure and symbol, then records it with the new version. For scenario-only new versions and `add_to_existing` external sets, the pack is optional; when supplied, it is validated and stored with the new version or external set. When omitted, neither inherits the base version's pack. Explicit business-model and summary values must be nonblank, following the existing BakingMoney validator. The API does not independently verify the truth or freshness of facts in a supplied pack.
 
 Example:
 
@@ -54,7 +54,7 @@ Example:
 }
 ```
 
-The example's single key variable is illustrative; full analysis must supply the six or more material variables required by the existing validator. For `add_to_existing`, omit `key_variables` and `current_price`, and provide e.g. `"title": "Work analysis 2026-11-30"` and `"external_weight": 0.4`. Existing external weights plus the new weight must not exceed 1.0.
+The example's single key variable is illustrative; full analysis must supply the six or more material variables required by the existing validator. For `add_to_existing`, omit `key_variables` and `current_price`, and provide e.g. `"title": "Work analysis 2026-11-30"` and `"external_weight": 0.4`. You can include `core_evidence_pack` to record the agents' factual context with the external set. Existing external weights plus the new weight must not exceed 1.0.
 
 ## BakingMoney's own Re-run Scenarios action
 

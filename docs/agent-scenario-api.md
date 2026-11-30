@@ -15,6 +15,8 @@ Set `dry_run: true` to validate and calculate the submitted scenario set without
 
 For a full analysis with revised variables, `core_evidence_pack` is required: send the same factual pack prepared in Work chat for the agents. BakingMoney checks its structure and symbol, then records it with the new version. For scenario-only new versions and `add_to_existing` external sets, the pack is optional; when supplied, it is validated and stored with the new version or external set. When omitted, neither inherits the base version's pack. Explicit business-model and summary values must be nonblank, following the existing BakingMoney validator. The API does not independently verify the truth or freshness of facts in a supplied pack.
 
+For `new_version` with a Core Evidence Pack, `core_evidence_generated_at` may be supplied as an ISO 8601 timestamp with a timezone, such as `2026-11-30T12:00:00Z`. It is rejected in other modes or without a pack.
+
 Example:
 
 ```json

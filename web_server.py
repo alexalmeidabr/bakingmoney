@@ -9082,6 +9082,19 @@ def submit_agent_scenarios(conn, symbol, payload):
         raise ValueError("core_evidence_pack is required when submitting revised key variables")
     if evidence is not None:
         evidence = validate_core_evidence_pack(evidence, symbol)
+    evidence_generated_at = payload.get("core_evidence_generated_at")
+    if "core_evidence_generated_at" in payload:
+        if mode != "new_version" or evidence is None:
+            raise AnalysisValidationError("core_evidence_generated_at requires a Core Evidence Pack and new_version mode")
+        if not isinstance(evidence_generated_at, str) or not evidence_generated_at.strip():
+            raise AnalysisValidationError("core_evidence_generated_at must be an ISO 8601 timestamp with a timezone")
+        evidence_generated_at = evidence_generated_at.strip()
+        try:
+            parsed_timestamp = datetime.fromisoformat(evidence_generated_at.replace("Z", "+00:00"))
+        except ValueError:
+            raise AnalysisValidationError("core_evidence_generated_at must be an ISO 8601 timestamp with a timezone")
+        if parsed_timestamp.tzinfo is None:
+            raise AnalysisValidationError("core_evidence_generated_at must be an ISO 8601 timestamp with a timezone")
     if mode == "new_version":
         business_model = payload.get("business_model", base["business_model_text"])
         business_summary = payload.get("business_summary", base["business_summary_text"])
@@ -9119,7 +9132,7 @@ def submit_agent_scenarios(conn, symbol, payload):
                             "probability_meta": probability_meta, "runs": raw_runs}, ensure_ascii=False),
                 "work_agents_full_analysis" if supplied_variables is not None else "work_agents_scenarios",
                 scenario_passes=runs, core_evidence_pack=evidence,
-                core_evidence_generated_at=payload.get("core_evidence_generated_at") if evidence is not None else None,
+                core_evidence_generated_at=evidence_generated_at,
             )
             conn.commit()
         except Exception:

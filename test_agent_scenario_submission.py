@@ -118,6 +118,34 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
             payload.pop("core_evidence_pack")
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
 
+    def test_evidence_timestamp_validation_precedes_preview_and_save(self):
+        for invalid in ([], {}, "", "not-a-date", "2026-11-30T12:00:00"):
+            for dry_run in (True, False):
+                with self.subTest(invalid=invalid, dry_run=dry_run):
+                    payload = self.payload()
+                    payload.update({"core_evidence_pack": evidence_pack(),
+                                    "core_evidence_generated_at": invalid, "dry_run": dry_run})
+                    with self.assertRaisesRegex(web_server.AnalysisValidationError, "core_evidence_generated_at"):
+                        web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
+
+        for mode in ("new_version", "add_to_existing"):
+            with self.subTest(mode=mode):
+                payload = self.payload(mode)
+                payload["core_evidence_generated_at"] = "2026-11-30T12:00:00Z"
+                if mode == "add_to_existing":
+                    payload.update({"title": "Work agents", "external_weight": .4,
+                                    "core_evidence_pack": evidence_pack()})
+                with self.assertRaisesRegex(web_server.AnalysisValidationError, "requires a Core Evidence Pack and new_version mode"):
+                    web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+
+        payload = self.payload()
+        payload.update({"core_evidence_pack": evidence_pack(),
+                        "core_evidence_generated_at": "2026-11-30T12:00:00Z"})
+        result = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(result["analysis"]["version"]["core_evidence_generated_at"],
+                         "2026-11-30T12:00:00Z")
+
     def test_new_version_rejects_blank_business_fields(self):
         for field in ("business_model", "business_summary"):
             payload = self.payload()

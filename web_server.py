@@ -6803,13 +6803,14 @@ def validate_scenario_output(payload, symbol, current_price=None):
     if not isinstance(scenarios, list) or len(scenarios) != 3:
         return {"ok": False, "reason": "invalid_scenarios_shape", "parsed": None}
 
-    # When the complete set sums to 100, every entry is a percentage,
-    # including an entry of exactly 1 (one percent, not a unit fraction).
+    # A percentage-scale set uses percentages for every entry, including
+    # exactly 1 (one percent, not a unit fraction). Match the accepted
+    # 90–110% total before normalizing to avoid a different rounding rule.
     try:
         raw_probability_sum = sum(float(item["probability"]) for item in scenarios)
     except (TypeError, ValueError, KeyError):
         raw_probability_sum = None
-    percentage_input = raw_probability_sum is not None and abs(raw_probability_sum - 100.0) <= 0.05
+    percentage_input = raw_probability_sum is not None and 90.0 <= raw_probability_sum <= 110.0
 
     seen = set()
     normalized = []

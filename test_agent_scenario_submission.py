@@ -156,11 +156,13 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
     def test_one_percent_is_a_percentage(self):
         payload = self.payload()
         payload["scenario_runs"] = [run()]
-        for scenario, probability in zip(payload["scenario_runs"][0]["scenarios"], (1, 74, 25)):
-            scenario["probability"] = probability
-        validation = web_server.validate_scenario_output(payload["scenario_runs"][0], "TEST", current_price=25)
-        self.assertTrue(validation["ok"])
-        self.assertAlmostEqual(validation["parsed"]["scenarios"][0]["probability"], .01)
+        for percentages in ((1, 74, 25), (1, 49.9, 49)):
+            with self.subTest(percentages=percentages):
+                for scenario, probability in zip(payload["scenario_runs"][0]["scenarios"], percentages):
+                    scenario["probability"] = probability
+                validation = web_server.validate_scenario_output(payload["scenario_runs"][0], "TEST", current_price=25)
+                self.assertTrue(validation["ok"])
+                self.assertAlmostEqual(validation["parsed"]["scenarios"][0]["probability"], .01, places=3)
         result = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
         self.assertEqual(result["analysis"]["version"]["version_number"], 2)
 

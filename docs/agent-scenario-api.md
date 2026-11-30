@@ -1,0 +1,42 @@
+# Work-agent scenario submission
+
+`POST /api/analysis/{symbol}/agent-scenarios` imports independently prepared scenario runs. It does not call OpenAI or change the existing BakingMoney rerun routes. The symbol must already have an analysis; `base_version_id` is required and must belong to that symbol.
+
+## Destinations
+
+| mode | key_variables | Result |
+| --- | --- | --- |
+| `new_version` | Supplied: full analysis; omitted: scenario-only refresh with the base version's variables | Creates a new immutable analysis version with the submitted runs and current BakingMoney probability calculation. Existing overlays remain attached to their original versions. |
+| `add_to_existing` | Must be omitted | Creates a weighted external scenario set on the selected version and recalculates its final overlay in one transaction. Requires `title` and `external_weight`. The original internal scenarios remain intact. |
+
+`scenario_runs` must contain 1–20 valid independent Bear/Base/Bull sets. Five is the Work conversation's default, not a hard API requirement. Each run needs `assumptions`, three named scenarios with positive ordered prices, and probabilities. The API applies the current validation, median outlier screen, median low/high aggregation, mean retained probabilities, and configured AI/backend probability blend. It persists every submitted run with the new version; for an external set, it stores the individual runs and outlier flags alongside the aggregate and recalculated overlay.
+
+Set `dry_run: true` to validate and calculate the submitted scenario set without writing. In `add_to_existing` mode, the preview's `scenario_set_expected_price` is for the *new set only*; the final weighted overlay price is returned after a committed submission. A current-price override is permitted for a new version; adding to an existing version uses its stored price. A revised key-variable set requires `new_version`.
+
+Example:
+
+```json
+{
+  "mode": "new_version",
+  "base_version_id": 852,
+  "dry_run": true,
+  "current_price": 150.49,
+  "key_variables": [
+    {"variable": "A material five-year business outcome", "type": "Bullish",
+     "driver_category": "Core Driver", "confidence": 5, "importance": 9}
+  ],
+  "scenario_runs": [
+    {
+      "symbol": "NVDA",
+      "assumptions": "Five-year thesis and key constraints.",
+      "scenarios": [
+        {"name": "Bear", "price_low": 50, "price_high": 90, "probability": 30},
+        {"name": "Base", "price_low": 185, "price_high": 301, "probability": 50},
+        {"name": "Bull", "price_low": 450, "price_high": 630, "probability": 20}
+      ]
+    }
+  ]
+}
+```
+
+The example's single key variable is illustrative; full analysis must supply the six or more material variables required by the existing validator. For `add_to_existing`, omit `key_variables` and `current_price`, and provide e.g. `"title": "Work analysis 2026-11-30"` and `"external_weight": 0.4`. Existing external weights plus the new weight must not exceed 1.0.

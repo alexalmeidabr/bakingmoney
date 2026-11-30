@@ -6820,7 +6820,7 @@ def validate_scenario_output(payload, symbol, current_price=None):
             return {"ok": False, "reason": "invalid_scenario_item", "parsed": None}
 
         name = item.get("name")
-        if name not in {"Bear", "Base", "Bull"} or name in seen:
+        if not isinstance(name, str) or name not in {"Bear", "Base", "Bull"} or name in seen:
             return {"ok": False, "reason": "invalid_scenario_names", "parsed": None}
 
         try:

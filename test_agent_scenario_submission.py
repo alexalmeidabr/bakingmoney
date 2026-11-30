@@ -166,6 +166,22 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         result = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
         self.assertEqual(result["analysis"]["version"]["version_number"], 2)
 
+    def test_unhashable_scenario_name_is_rejected(self):
+        for name in ([], {}):
+            with self.subTest(name=name):
+                payload = self.payload()
+                payload["scenario_runs"][0]["scenarios"][0]["name"] = name
+                validation = web_server.validate_scenario_output(
+                    payload["scenario_runs"][0], "TEST", current_price=25
+                )
+                self.assertFalse(validation["ok"])
+                self.assertEqual(validation["reason"], "invalid_scenario_names")
+                with self.assertRaisesRegex(
+                    web_server.AnalysisValidationError, "invalid_scenario_names"
+                ):
+                    web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
+
     def test_all_outlier_fallback_reports_all_retained(self):
         payload = self.payload()
         payload["scenario_runs"] = [run(0), run(1), run(1000), run(1001)]

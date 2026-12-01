@@ -3954,7 +3954,11 @@ def normalize_key_variables_for_payload(key_variables):
 
 
 def format_key_variables_for_prompt(key_variables):
-    return json.dumps(normalize_key_variables_for_payload(key_variables), separators=(",", ":"), ensure_ascii=False)
+    scenario_fields = ("variable_text", "variable_type", "driver_category", "confidence", "importance")
+    return json.dumps(
+        [{field: item[field] for field in scenario_fields} for item in normalize_key_variables_for_payload(key_variables)],
+        separators=(",", ":"), ensure_ascii=False,
+    )
 
 
 def serialize_core_evidence_pack_for_prompt(core_evidence_pack):

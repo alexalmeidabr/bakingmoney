@@ -551,7 +551,7 @@ function registerActionPlanConfigHelp() {
   addConfigHelp('ib_delayed_price_extra_wait_seconds', {
     title: 'Delayed price extra wait time for IB/TWS',
     meaning: 'Additional polling time used when TWS indicates delayed market data is being returned.',
-    usedIn: 'Analysis  Update Current Prices. The app adds this extra wait only after delayed/partial market-data warnings so slower delayed prices have more time to populate.',
+    usedIn: 'Analysis → Update Current Prices. The app adds this extra wait only after delayed/partial market-data warnings so slower delayed prices have more time to populate.',
     tuning: 'Default 5 seconds. Increase if delayed prices often arrive late; keep at 0 if you want the refresh to use only the base IB/TWS price wait time.',
     related: ['Price wait time for IB/TWS', 'Update Current Prices'],
   });
@@ -560,7 +560,7 @@ function registerActionPlanConfigHelp() {
     title: 'Use dynamic bucket sizing',
     meaning: 'Turns on the dynamic Action Plan bucket model instead of fixed bucket percentages.',
     usedIn: 'Used when the Action Plan decides each rating bucket target before company-level allocation.',
-    formula: 'Dynamic mode: Raw Bucket Target = min(Weighted Count Used x Weight / Effective Stock, Max Bucket Target)',
+    formula: 'Dynamic mode: Raw Bucket Target = min(Weighted Count Used × Weight / Effective Stock, Max Bucket Target)',
     example: 'When enabled, a Buy bucket with more qualified opportunities grows automatically instead of using a fixed Buy bucket percentage.',
     tuning: 'Keep this enabled for the intended model. Turn it off only to fall back to legacy fixed bucket targets.',
     related: ['Weighted Count settings', 'Bucket weight/effective stock', 'Max bucket %'],
@@ -595,8 +595,8 @@ function registerActionPlanConfigHelp() {
   addConfigHelp('linear_release_date_warning_days', {
     title: 'Linear release date warning days',
     meaning: 'Shows an informational warning beside a Linear Allocation release date that is near.',
-    usedIn: 'Action Plan  Linear Allocation Release Date column only. It does not change actions, targets, funding, scores, or guardrails.',
-    formula: 'Show when 0 � calendar days until the stored release date � this setting.',
+    usedIn: 'Action Plan → Linear Allocation Release Date column only. It does not change actions, targets, funding, scores, or guardrails.',
+    formula: 'Show when 0 ≤ calendar days until the stored release date ≤ this setting.',
     example: 'With 30 days configured, a release date 30 days ahead shows a warning. Set to 0 to disable warnings.',
     tuning: 'Default 30 days. Use a shorter window for fewer reminders.',
     related: ['Release Date', 'Earnings Calendar'],
@@ -606,7 +606,7 @@ function registerActionPlanConfigHelp() {
     meaning: 'Minimum Bucket Sizing Score needed before a company expands its bucket.',
     usedIn: 'Converts Bucket Sizing Score into Weighted Count for bucket expansion.',
     formula: 'Weighted Count = clamp((Bucket Sizing Score - Min Score) / (Full Score - Min Score), 0, Max Contribution)',
-    example: 'Min score 0.15, full score 0.75, Bucket Sizing Score 0.45  Weighted Count 0.50.',
+    example: 'Min score 0.15, full score 0.75, Bucket Sizing Score 0.45 → Weighted Count 0.50.',
     tuning: 'Increase to make bucket growth more selective. Decrease to let moderate opportunities expand buckets sooner.',
     related: ['Weighted Count Full Score', 'Weighted Count Max Contribution', 'Bucket Sizing Score'],
   });
@@ -637,7 +637,7 @@ function registerActionPlanConfigHelp() {
     title,
     meaning: `Controls ${meaning}. Allocation weights are normalized internally if they do not sum to 1.0.`,
     usedIn: 'Used by Allocation Score, which distributes each bucket across companies.',
-    formula: 'Allocation Score = (upside weight x upside score + core weight x core conviction score + potential weight x potential conviction score) x allocation risk modifier',
+    formula: 'Allocation Score = (upside weight × upside score + core weight × core conviction score + potential weight × potential conviction score) × allocation risk modifier',
     example: 'Higher upside weight gives high-upside companies a larger share of the bucket even when conviction is moderate.',
     tuning: 'Increase this weight to emphasize the factor; decrease it to rely more on the other allocation factors.',
     related: ['Allocation risk penalty strength', 'Bucket Sizing Score weights'],
@@ -646,7 +646,7 @@ function registerActionPlanConfigHelp() {
     title: 'Allocation risk penalty strength',
     meaning: 'Controls how strongly bearish core confidence reduces Allocation Score.',
     usedIn: 'Used after the weighted Allocation Score blend.',
-    formula: 'Allocation Risk Modifier = 1 - ((1 - Core Risk Modifier) x Risk Penalty Strength)',
+    formula: 'Allocation Risk Modifier = 1 - ((1 - Core Risk Modifier) × Risk Penalty Strength)',
     example: 'If Core Risk Modifier is 0.50 and strength is 0.60, Allocation Risk Modifier is 0.70.',
     tuning: 'Increase to penalize bearish-core names more. Decrease to let upside and potential contribute more despite core risk.',
     related: ['Core bearish penalty start', 'Core bearish penalty full'],
@@ -659,7 +659,7 @@ function registerActionPlanConfigHelp() {
     title,
     meaning: `Controls how much ${factor} contributes to Bucket Sizing Score.`,
     usedIn: 'Used by Bucket Sizing Score, which controls Weighted Count and bucket expansion.',
-    formula: 'Bucket Sizing Score = (upside weight x upside score + core weight x core conviction score + potential weight x potential conviction score) x bucket sizing risk modifier',
+    formula: 'Bucket Sizing Score = (upside weight × upside score + core weight × core conviction score + potential weight × potential conviction score) × bucket sizing risk modifier',
     example: 'Increasing the upside weight lets companies with attractive upside expand buckets more, even if Allocation Score remains stricter.',
     tuning: 'Tune separately from Allocation Score. Bucket sizing decides how large buckets become; allocation score decides how that bucket is split.',
     related: ['Weighted Count Min Score', 'Allocation Score weights'],
@@ -668,7 +668,7 @@ function registerActionPlanConfigHelp() {
     title: 'Bucket sizing risk penalty strength',
     meaning: 'Controls how much core risk reduces Bucket Sizing Score.',
     usedIn: 'Used before converting Bucket Sizing Score into Weighted Count.',
-    formula: 'Bucket Sizing Risk Modifier = 1 - ((1 - Core Risk Modifier) x Risk Penalty Strength)',
+    formula: 'Bucket Sizing Risk Modifier = 1 - ((1 - Core Risk Modifier) × Risk Penalty Strength)',
     example: 'With strength 0.50, a core risk modifier of 0.50 becomes a milder bucket sizing modifier of 0.75.',
     tuning: 'Increase to make risky names expand buckets less. Decrease to make bucket sizing more opportunity-driven.',
     related: ['Allocation risk penalty strength', 'Weighted Count'],
@@ -680,8 +680,8 @@ function registerActionPlanConfigHelp() {
       title: `${bucket} weight/effective stock`,
       meaning: `Percentage target added to the ${bucket} bucket for each 1.00 effective weighted stock.`,
       usedIn: `Used in the dynamic ${bucket} raw bucket target calculation.`,
-      formula: 'Uncapped Bucket Target = Weighted Count Used x Weight / Effective Stock',
-      example: `Weighted Count Used = 8 and ${bucket} weight/effective stock = 10%  Uncapped Bucket Target = 80%.`,
+      formula: 'Uncapped Bucket Target = Weighted Count Used × Weight / Effective Stock',
+      example: `Weighted Count Used = 8 and ${bucket} weight/effective stock = 10% → Uncapped Bucket Target = 80%.`,
       tuning: `Increase to make the ${bucket} bucket grow faster as more companies qualify. Decrease to keep the bucket smaller.`,
       related: [`${bucket} max effective count`, `${bucket} max bucket %`],
     });
@@ -690,7 +690,7 @@ function registerActionPlanConfigHelp() {
       meaning: `Caps how many weighted opportunities can expand the ${bucket} bucket.`,
       usedIn: `Used before multiplying by ${bucket} weight/effective stock.`,
       formula: 'Weighted Count Used = min(Total Weighted Eligible Count, Max Effective Count)',
-      example: 'Total Weighted Eligible Count = 14 and Max Effective Count = 10  Weighted Count Used = 10.',
+      example: 'Total Weighted Eligible Count = 14 and Max Effective Count = 10 → Weighted Count Used = 10.',
       tuning: `Increase to let many ${bucket} opportunities expand the bucket. Decrease to limit concentration in this bucket.`,
       related: [`${bucket} weight/effective stock`, `${bucket} max bucket %`],
     });
@@ -699,7 +699,7 @@ function registerActionPlanConfigHelp() {
       meaning: `Maximum portfolio percentage the ${bucket} bucket can receive before compression.`,
       usedIn: `Caps the dynamic ${bucket} raw bucket target.`,
       formula: 'Raw Bucket Target = min(Uncapped Bucket Target, Max Bucket Target)',
-      example: 'Uncapped Bucket Target = 120% and Max Bucket = 75%  Raw Bucket Target = 75%.',
+      example: 'Uncapped Bucket Target = 120% and Max Bucket = 75% → Raw Bucket Target = 75%.',
       tuning: `Increase to allow more exposure to ${bucket} names. Decrease to cap this bucket more tightly.`,
       related: [`${bucket} max effective count`, `${bucket} compression weight`],
     });
@@ -707,7 +707,7 @@ function registerActionPlanConfigHelp() {
       title: `${bucket} compression weight`,
       meaning: `Controls how much the ${bucket} bucket is reduced when total raw equity demand exceeds available portfolio capacity.`,
       usedIn: 'Used in bucket reconciliation/compression.',
-      formula: 'Bucket Compression is proportional to Raw Bucket Target x Compression Weight',
+      formula: 'Bucket Compression is proportional to Raw Bucket Target × Compression Weight',
       example: 'A higher compression weight means this bucket gives up more allocation when raw demand exceeds capacity.',
       tuning: 'Lower values protect a bucket during compression; higher values make it shrink more.',
       related: ['Minimum cash/unallocated %', 'Raw Equity Demand'],
@@ -788,7 +788,7 @@ function registerActionPlanConfigHelp() {
     meaning: 'Multiplicative penalty applied to the Linear Score when Core Net confidence is below the configured threshold.',
     usedIn: 'Used in the Linear Allocation penalty factor. This reduces the final score for stocks where core business drivers are not strong enough. Multiple triggered penalties compound multiplicatively.',
     formula: 'Penalty factor *= (1 - core_confidence_penalty)',
-    example: 'If the penalty is 0.15, a stock that triggers this rule keeps 85% of its pre-penalty Linear Score. If it also triggers a 0.20 upside penalty, the combined factor is 0.85 x 0.80 = 0.68.',
+    example: 'If the penalty is 0.15, a stock that triggers this rule keeps 85% of its pre-penalty Linear Score. If it also triggers a 0.20 upside penalty, the combined factor is 0.85 × 0.80 = 0.68.',
     tuning: 'Increase this to make Linear Allocation more conservative toward weak-core-confidence names. Decrease it if the penalty is too harsh. Typical range: 0.10 to 0.25.',
     related: ['Core confidence penalty threshold', 'Linear core confidence weight', 'Linear risk caps'],
   });
@@ -857,7 +857,7 @@ function registerActionPlanConfigHelp() {
     title: 'Enable linear rating bonus',
     meaning: 'Turns on a small multiplicative Linear Score bonus for stocks rated Strong Buy or Buy.',
     usedIn: 'Used only in Linear Allocation scoring after the base score and penalty factors are calculated. It does not affect Bucket Allocation and does not create rating buckets.',
-    formula: 'If enabled, Final Linear Score = Penalty-adjusted Linear Score x Rating Bonus Factor.',
+    formula: 'If enabled, Final Linear Score = Penalty-adjusted Linear Score × Rating Bonus Factor.',
     example: 'If a Strong Buy stock has a penalty-adjusted score of 0.80 and the Strong Buy bonus is 0.05, the final score becomes 0.84.',
     tuning: 'Keep enabled if you want the Linear Allocation model to modestly reward ratings that already summarize strong upside and confidence. Disable it if you want Linear Allocation to be fully independent from rating.',
     related: ['Strong Buy rating bonus', 'Buy rating bonus', 'Hold rating penalty'],
@@ -878,7 +878,7 @@ function registerActionPlanConfigHelp() {
     title: 'Use allocation-based triggers',
     meaning: 'Uses target allocation bands instead of remaining-upside thresholds to calculate Action Plan trigger prices.',
     usedIn: 'Action Plan trigger-price calculation. Add triggers anchor to Target Low and Trim triggers anchor to Target High; action amount still moves toward Target Mid.',
-    formula: 'Existing positions use Allocation Trigger Price = Target Weight x Other Value / (Shares x (1 - Target Weight)).',
+    formula: 'Existing positions use Allocation Trigger Price = Target Weight × Other Value / (Shares × (1 - Target Weight)).',
     tuning: 'Keep enabled for the allocation-based trigger system. Legacy remaining-upside trigger settings are retained only for backward compatibility.',
     related: ['Momentum trigger adjustments', 'Extension Risk trigger adjustments', 'Target Band'],
   });
@@ -906,14 +906,14 @@ function registerActionPlanConfigHelp() {
     meaning: 'When enabled, Hold-rated stocks can keep their Linear Allocation score, target midpoint, and target band, but they cannot receive Add, Strong Add, or Starter Buy actions.',
     usedIn: 'Used only in Linear Allocation action planning after target/action classification and before cash funding. Blocked rows show Watch / Rating Guardrail and do not consume buy budget.',
     formula: 'If Rating = Hold and the row would otherwise be Add, Strong Add, or Starter Buy, action becomes Watch / Rating Guardrail.',
-    example: 'A Hold-rated stock below its Linear Target Low still shows its target gap and band, but Action Amount is - and Funding shows Rating blocks add.',
+    example: 'A Hold-rated stock below its Linear Target Low still shows its target gap and band, but Action Amount is — and Funding shows Rating blocks add.',
     tuning: 'Keep enabled when Hold means acceptable to keep but not high-conviction enough for new capital. Disable only if you want the previous behavior where Hold-rated underweights can receive buy-side actions.',
     related: ['Hold rating penalty', 'Linear Allocation Actions', 'Rating Settings'],
   });
 
   addConfigHelp('linear_high_extension_guardrail_enabled', {
     title: 'Linear high extension guardrail enabled',
-    meaning: 'When enabled, Linear Allocation defers Add actions for stocks with Extension Risk at or above this 0-5 threshold to avoid chasing extended moves.',
+    meaning: 'When enabled, Linear Allocation defers Add actions for stocks with Extension Risk at or above this 0–5 threshold to avoid chasing extended moves.',
     usedIn: 'Used only after the Target Band and rating guardrail decisions, before whole-share execution and funding. Deferred rows show Watch / Extended and do not consume buy budget.',
     formula: 'If the final Target Band action is Add and Extension Risk >= linear_high_extension_risk_threshold, action becomes Watch / Extended.',
     example: 'An underweight Buy-rated stock with Extension Risk 4.3 and a threshold of 4.0 remains strategically underweight but displays Watch / Extended.',
@@ -923,7 +923,7 @@ function registerActionPlanConfigHelp() {
 
   addConfigHelp('linear_high_extension_risk_threshold', {
     title: 'Linear high extension risk threshold',
-    meaning: 'Raw 0-5 Extension Risk score at or above which the Linear high extension guardrail defers Add actions.',
+    meaning: 'Raw 0–5 Extension Risk score at or above which the Linear high extension guardrail defers Add actions.',
     usedIn: 'Used only by the Linear high extension guardrail; it does not change Linear Score, Target Bands, or Extension Risk calculation.',
     example: 'With a threshold of 4.0, Extension Risk 4.0 or 4.3 defers an otherwise executable Add.',
     tuning: 'Default 4.0 reserves the guardrail for high Extension Risk. Lower it to defer more entries, or raise it to defer only the most extended moves.',
@@ -1066,7 +1066,7 @@ function registerActionPlanConfigHelp() {
     title: 'Linear add band tolerance %',
     meaning: 'Tolerance below Linear Target Mid before an underweight position becomes an Add candidate.',
     usedIn: 'Used to calculate the lower side of the Linear Target Band.',
-    formula: 'Target Low = Linear Target Mid x (1 - Add Band Tolerance %)',
+    formula: 'Target Low = Linear Target Mid × (1 - Add Band Tolerance %)',
     example: 'If Target Mid is 4% and add tolerance is 15%, the lower band is 3.4%. Below that, the position can become an Add candidate.',
     tuning: 'Lower values create add signals sooner. Higher values require a larger underweight gap before adding. A reasonable default is 15%.',
     related: ['Linear Target Mid', 'Linear trim band tolerance %', 'Gap to Mid'],
@@ -1076,7 +1076,7 @@ function registerActionPlanConfigHelp() {
     title: 'Linear trim band tolerance %',
     meaning: 'Tolerance above Linear Target Mid before an overweight position becomes a Trim candidate.',
     usedIn: 'Used to calculate the upper side of the Linear Target Band.',
-    formula: 'Target High = Linear Target Mid x (1 + Trim Band Tolerance %)',
+    formula: 'Target High = Linear Target Mid × (1 + Trim Band Tolerance %)',
     example: 'If Target Mid is 4% and trim tolerance is 30%, the upper band is 5.2%. Above that, the position can become a Trim candidate.',
     tuning: 'Use a higher trim tolerance than add tolerance if you want to avoid trimming strong long-term winners too aggressively. A reasonable default is 30%.',
     related: ['Linear Target Mid', 'Linear add band tolerance %', 'Trim actions'],
@@ -1902,7 +1902,7 @@ async function getScenarioPassCountForStatus() {
 
 function buildScenarioStatusMessage(symbol, passCount) {
   const suffix = passCount > 1 ? ` (multi-pass: ${passCount})` : '';
-  return `Building scenarios for ${symbol}${suffix}.`;
+  return `Building scenarios for ${symbol}${suffix}…`;
 }
 
 function extractErrorMessage(payload, fallback) {
@@ -2013,7 +2013,7 @@ function getLinearReleaseDateParts(value) {
 }
 function formatLinearReleaseDate(item) {
   const parts = getLinearReleaseDateParts(item?.release_date);
-  if (!parts) return '-';
+  if (!parts) return '—';
   const month = new Intl.DateTimeFormat(undefined, { month: 'short', timeZone: 'UTC' }).format(new Date(parts.timestamp));
   const currentYear = new Date().getFullYear();
   const timing = item?.release_timing === 'Before Open' ? ' BMO' : (item?.release_timing === 'After Close' ? ' AMC' : '');
@@ -2042,11 +2042,11 @@ function getLinearReleaseDateWarning(item) {
 function renderLinearReleaseDateWarning(item) {
   const warning = getLinearReleaseDateWarning(item);
   if (!warning) return '';
-  return `<span class="release-date-warning-icon" role="img" tabindex="0" title="${escapeHtml(warning.message)}" aria-label="${escapeHtml(warning.ariaLabel)}">?</span>`;
+  return `<span class="release-date-warning-icon" role="img" tabindex="0" title="${escapeHtml(warning.message)}" aria-label="${escapeHtml(warning.ariaLabel)}">⚠</span>`;
 }
 function formatLinearMomentum(item) {
   const score = Number(item?.momentum_score);
-  return Number.isFinite(score) ? `${score.toFixed(1)}${item?.momentum_label ? ` ${item.momentum_label}` : ''}` : '-';
+  return Number.isFinite(score) ? `${score.toFixed(1)}${item?.momentum_label ? ` ${item.momentum_label}` : ''}` : '—';
 }
 function formatLocalDateForExternalScenarioNotes(dateValue = new Date()) {
   const day = String(dateValue.getDate()).padStart(2, '0');
@@ -2219,10 +2219,10 @@ function renderPositions() {
   sortPositions(getFilteredPositions()).forEach((position) => {
     const row = document.createElement('tr');
     const symbol = String(position.symbol ?? '');
-    const rating = position.rating || '-';
-    const upsideValue = typeof position.upside === 'number' ? formatPercent(position.upside) : '-';
+    const rating = position.rating || '—';
+    const upsideValue = typeof position.upside === 'number' ? formatPercent(position.upside) : '—';
     const upsideClass = typeof position.upside === 'number' ? valueClass(position.upside) : '';
-    const expectedCagrValue = typeof position.expected_cagr === 'number' ? formatPercent(position.expected_cagr) : '-';
+    const expectedCagrValue = typeof position.expected_cagr === 'number' ? formatPercent(position.expected_cagr) : '—';
     const expectedCagrClass = typeof position.expected_cagr === 'number' ? valueClass(position.expected_cagr) : '';
     const confidenceValue = formatCoreConfidenceDisplay(position);
     const potentialConfidenceValue = formatPotentialConfidenceDisplay(position);
@@ -2311,21 +2311,21 @@ function getFilteredAnalysisItems() {
 
 
 function formatMomentumDisplay(score, label) {
-  if (typeof score !== 'number') return '-';
-  return `${score.toFixed(1)} / 5${label ? ` - ${label}` : ''}`;
+  if (typeof score !== 'number') return '—';
+  return `${score.toFixed(1)} / 5${label ? ` — ${label}` : ''}`;
 }
 
 function formatMomentumSummaryValue(score, label) {
   const hasScore = typeof score === 'number';
   const hasLabel = Boolean(label);
-  if (hasScore && hasLabel) return `${score.toFixed(1)} / 5 - ${label}`;
+  if (hasScore && hasLabel) return `${score.toFixed(1)} / 5 — ${label}`;
   if (hasScore) return `${score.toFixed(1)} / 5`;
   if (hasLabel) return label;
-  return '-';
+  return '—';
 }
 
 function formatMomentumListLabel(score, label, status) {
-  if (status === 'Error' || typeof score !== 'number' || !label) return '-';
+  if (status === 'Error' || typeof score !== 'number' || !label) return '—';
   return label;
 }
 
@@ -2372,7 +2372,7 @@ function showActionPlanDetailView() {
 }
 
 function getActionPlanAmountDetailLabel(item) {
-  const label = item?.action_amount_label || '-';
+  const label = item?.action_amount_label || '—';
   if (!item || item.action_amount_direction === 'none') return 'No action amount is needed for this recommendation.';
   if (item.action_amount_direction === 'sell') return `${label} based on current position market value.`;
   return `${label} to reach the calculated target midpoint.`;
@@ -2380,7 +2380,7 @@ function getActionPlanAmountDetailLabel(item) {
 
 function formatSuggestedShareCount(item) {
   const shares = Number(item?.suggested_share_count);
-  return Number.isInteger(shares) && shares > 0 ? formatNumber(shares, 0) : '-';
+  return Number.isInteger(shares) && shares > 0 ? formatNumber(shares, 0) : '—';
 }
 
 function renderActionPlanMetricList(items) {
@@ -2421,7 +2421,7 @@ function formatLinearPenaltyApplied(score) {
   }
   if (isFiniteNumber(score?.penalty_factor) && score.penalty_factor < 1) return 'Penalty applied';
   if (isFiniteNumber(score?.penalty_factor)) return 'None';
-  return '-';
+  return '—';
 }
 
 function formatLinearBonusApplied(score) {
@@ -2429,7 +2429,7 @@ function formatLinearBonusApplied(score) {
   if (reason) return escapeHtml(reason);
   if (isFiniteNumber(score?.rating_bonus_factor) && score.rating_bonus_factor > 1) return 'Rating bonus applied';
   if (isFiniteNumber(score?.rating_bonus_factor)) return 'No rating bonus';
-  return '-';
+  return '—';
 }
 
 function formatFrontierOptionalityApplied(score) {
@@ -2437,13 +2437,13 @@ function formatFrontierOptionalityApplied(score) {
     ? score.frontier_optionality_applied_reason.trim()
     : '';
   if (score?.frontier_optionality_applied) return 'Yes';
-  return reason ? `No - ${escapeHtml(reason)}` : 'No';
+  return reason ? `No — ${escapeHtml(reason)}` : 'No';
 }
 
 function formatLinearThresholdApplied(score) {
   if (score?.linear_min_score_threshold_applied === true) return 'Yes';
   if (score?.linear_min_score_threshold_applied === false) return 'No';
-  return '-';
+  return '—';
 }
 
 function getLinearTargetMarketValue(item) {
@@ -2454,23 +2454,23 @@ function getLinearTargetMarketValue(item) {
 }
 
 function formatActionDetailCurrencyValue(value, currency, digits = 2) {
-  return isFiniteNumber(value) ? formatCurrencyValue(value, currency, digits) : '-';
+  return isFiniteNumber(value) ? formatCurrencyValue(value, currency, digits) : '—';
 }
 
 function formatActionDetailPercent(value) {
-  return isFiniteNumber(value) ? formatPercent(value) : '-';
+  return isFiniteNumber(value) ? formatPercent(value) : '—';
 }
 
 function formatActionDetailWeight(value) {
-  return isFiniteNumber(value) ? formatPercent(value * 100) : '-';
+  return isFiniteNumber(value) ? formatPercent(value * 100) : '—';
 }
 
 function formatActionDetailNumber(value, digits = 2) {
-  return isFiniteNumber(value) ? formatNumber(value, digits) : '-';
+  return isFiniteNumber(value) ? formatNumber(value, digits) : '—';
 }
 
 function formatActionDetailNet(value) {
-  if (!isFiniteNumber(value)) return '-';
+  if (!isFiniteNumber(value)) return '—';
   return `${value >= 0 ? '+' : ''}${formatNumber(value)}`;
 }
 
@@ -2497,25 +2497,25 @@ function getManualTriggerCurrentPriceReference(item) {
     const marketTime = item.manual_verified_market_observed_at;
     const retrievalTime = item.manual_verified_retrieved_at;
     const time = marketTime
-      ? ' � market observed at ' + marketTime
+      ? ' · market observed at ' + marketTime
       : retrievalTime
-        ? ' � retrieved at ' + retrievalTime
+        ? ' · retrieved at ' + retrievalTime
         : item.manual_verified_quote_at
           ? ' at ' + item.manual_verified_quote_at
           : ' (time unknown)';
-    const warning = item.manual_price_verification_reason ? ' � ' + item.manual_price_verification_reason : '';
+    const warning = item.manual_price_verification_reason ? ' · ' + item.manual_price_verification_reason : '';
     return { price: formatCurrencyValue(item.manual_verified_price, 'USD'), source: source + time + warning };
   }
   if (item?.manual_trigger_status !== 'price_unavailable' && Number.isFinite(item?.current_price) && item.current_price > 0) {
     const source = String(item.price_source || 'Saved Action Plan price').replaceAll('_', ' ');
     const time = item.market_observed_at
-      ? ' � market observed at ' + item.market_observed_at
+      ? ' · market observed at ' + item.market_observed_at
       : item.retrieved_at
-        ? ' � retrieved at ' + item.retrieved_at
+        ? ' · retrieved at ' + item.retrieved_at
         : item.price_last_successful_at
           ? ' at ' + item.price_last_successful_at
           : ' (time unknown)';
-    return { price: formatCurrencyValue(item.current_price, 'USD'), source: source + time + (item.price_warning ? ' � ' + item.price_warning : '') };
+    return { price: formatCurrencyValue(item.current_price, 'USD'), source: source + time + (item.price_warning ? ' · ' + item.price_warning : '') };
   }
   return { price: 'Price unavailable.', source: 'No usable saved price is available.' };
 }
@@ -2524,7 +2524,7 @@ function updateManualTriggerCurrentPriceReference(item) {
   const referenceEl = manualTriggerDetailEl?.querySelector('[data-trigger-current-price]');
   if (!referenceEl) return;
   const reference = getManualTriggerCurrentPriceReference(item);
-  referenceEl.textContent = `Current Price: ${reference.price} - ${reference.source}`;
+  referenceEl.textContent = `Current Price: ${reference.price} — ${reference.source}`;
 }
 
 function getManualTriggerPresentation(item) {
@@ -2562,15 +2562,15 @@ function getLinearActionTableExecutionDisplay(item, manualMode) {
   const unavailable = manualMode && ['waiting', 'price_unavailable', 'price_confirmation_required'].includes(item?.manual_trigger_status);
   if (unavailable) {
     return {
-      actionAmount: '-',
-      shares: '-',
+      actionAmount: '—',
+      shares: '—',
       funding: item?.manual_trigger_status === 'price_unavailable' ? 'Price unavailable' : item?.manual_trigger_status === 'price_confirmation_required'
         ? 'Price confirmation required'
         : 'Manual trigger waiting',
     };
   }
   return {
-    actionAmount: item?.action_amount_label || '-',
+    actionAmount: item?.action_amount_label || '—',
     shares: item?.suggested_share_count,
     funding: item?.funding_status || 'No funding needed',
   };
@@ -2639,7 +2639,7 @@ function setActionPlanExecutionMode(mode) {
 
 function manualTriggerLabel(item) {
   if (item.manual_trigger_price == null) return 'None';
-  const direction = item.manual_trigger_direction === 'at_or_below' ? '�' : '�';
+  const direction = item.manual_trigger_direction === 'at_or_below' ? '≤' : '≥';
   return `${direction} ${formatCurrencyValue(item.manual_trigger_price, 'USD')}`;
 }
 
@@ -2683,13 +2683,13 @@ function renderSelectedActionPlanDetail(payload) {
       ['Original Suggested Shares', formatNumber(manual.planned_share_count, 0)],
       ['Manual Trigger', escapeHtml(manualTriggerLabel(manual))],
       ['Trigger Status', calculationUnavailable ? calculationLabel : escapeHtml(presentation.status)],
-      ['Evaluation Price', manual.manual_verified_price == null ? (manual.manual_trigger_status === 'price_unavailable' ? 'Unavailable' : '-') : formatCurrencyValue(manual.manual_verified_price, 'USD')],
-      ['Price Source', escapeHtml(String(manual.manual_price_source || manual.price_source || '-').replaceAll('_', ' '))],
+      ['Evaluation Price', manual.manual_verified_price == null ? (manual.manual_trigger_status === 'price_unavailable' ? 'Unavailable' : '—') : formatCurrencyValue(manual.manual_verified_price, 'USD')],
+      ['Price Source', escapeHtml(String(manual.manual_price_source || manual.price_source || '—').replaceAll('_', ' '))],
       [priceTimeMetric[0], escapeHtml(priceTimeMetric[1])],
       ['Executable Action', calculationUnavailable ? calculationLabel : escapeHtml(manual.executable_action || manual.action || 'Hold')],
       ['Funded Amount', calculationUnavailable ? calculationLabel : formatCurrencyValue(manual.executable_action_amount, 'USD')],
       ['Funded Shares', calculationUnavailable ? calculationLabel : formatNumber(manual.suggested_share_count, 0)],
-      ['Funding Status', calculationUnavailable ? calculationLabel : escapeHtml(manual.funding_status || '-')],
+      ['Funding Status', calculationUnavailable ? calculationLabel : escapeHtml(manual.funding_status || '—')],
     ])}
     ${sellBlocked ? '<p class="status warning manual-execution-warning">BakingMoney recommends selling this position, but the manual price condition currently prevents execution.</p>' : ''}
     ${manual.manual_price_verification_reason ? `<p class="status warning">${escapeHtml(manual.manual_price_verification_reason)}</p>` : ''}
@@ -2712,7 +2712,7 @@ function renderManualTriggerDetail(symbol, trigger) {
   const saved = trigger || {};
   manualTriggerDetailEl.innerHTML = `<section class="detail-card"><h4>${simulatorActive ? 'Simulation Triggers' : 'Manual Execution Triggers'}</h4>
     <div class="manual-trigger-editor">
-      <p class="manual-trigger-price-reference" data-trigger-current-price aria-live="polite">Current Price: Price unavailable. - Loading saved price reference.</p>
+      <p class="manual-trigger-price-reference" data-trigger-current-price aria-live="polite">Current Price: Price unavailable. — Loading saved price reference.</p>
       <label>Buy at or below<input data-trigger-field="buy_trigger_price" type="number" min="0" step="any" inputmode="decimal" value="${escapeHtml(saved.buy_trigger_price ?? '')}"></label>
       <label>Sell/Trim trigger price<input data-trigger-field="sell_trigger_price" type="number" min="0" step="any" inputmode="decimal" value="${escapeHtml(saved.sell_trigger_price ?? '')}"></label>
       <label>Sell/Trim direction<select data-trigger-field="sell_trigger_direction"><option value="at_or_above"${saved.sell_trigger_direction !== 'at_or_below' ? ' selected' : ''}>At or above</option><option value="at_or_below"${saved.sell_trigger_direction === 'at_or_below' ? ' selected' : ''}>At or below</option></select></label>
@@ -2763,7 +2763,7 @@ async function saveManualTrigger(symbol) {
   const mutation = beginManualTriggerMutation(symbol);
   if (!mutation) return false;
   const detailId = actionPlanDetailRequestId;
-  statusEl.textContent = 'Saving triggers.';
+  statusEl.textContent = 'Saving triggers…';
   try {
     const response = await fetch(withSelectedPortfolioAccount(`/api/manual-execution-triggers/${encodeURIComponent(symbol)}`), {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(validation.value),
@@ -2772,7 +2772,7 @@ async function saveManualTrigger(symbol) {
     if (!manualTriggerMutationContextIsActive(mutation.key, symbol, detailId)) return;
     if (!response.ok) throw createPortfolioApiError(payload, 'Unable to save triggers');
     if (typeof setManualTriggerBaseline === 'function') setManualTriggerBaseline(symbol, validation.value);
-    statusEl.textContent = 'Triggers saved. Updating Action Plan.';
+    statusEl.textContent = 'Triggers saved. Updating Action Plan…';
     statusEl.className = 'status';
     const reloaded = await loadActionPlan({ preserveDetail: true });
     if (!manualTriggerMutationContextIsActive(mutation.key, symbol, detailId)) return;
@@ -2812,7 +2812,7 @@ async function clearManualTrigger(symbol) {
       else renderManualTriggerDetail(symbol, null);
     }
     const newStatus = manualTriggerDetailEl.querySelector('[data-trigger-status]');
-    newStatus.textContent = 'Triggers cleared. Updating Action Plan.';
+    newStatus.textContent = 'Triggers cleared. Updating Action Plan…';
     const reloaded = await loadActionPlan({ preserveDetail: true });
     if (!manualTriggerMutationContextIsActive(mutation.key, symbol, detailId)) return;
     const newerEditsRemain = typeof manualTriggerDirty === 'function' && manualTriggerDirty();
@@ -2849,7 +2849,7 @@ async function refreshTriggerPrices(onlySymbols = null) {
     setStatus('No applicable manual trigger prices to refresh.');
     return;
   }
-  setStatus(`Refreshing market prices for ${unique.length} trigger ${unique.length === 1 ? 'symbol' : 'symbols'}.`);
+  setStatus(`Refreshing market prices for ${unique.length} trigger ${unique.length === 1 ? 'symbol' : 'symbols'}…`);
   actionPlanRefreshTriggerPricesBtn.disabled = true;
   try {
     const results = [];
@@ -2890,13 +2890,13 @@ function renderActionPlanDetail(item) {
   const score = item.linear_score_breakdown || {};
   const weights = score.weights_used || {};
   const guardrails = item.guardrails || {};
-  const targetBand = `${formatActionDetailPercent(item.target_weight_low)} - ${formatActionDetailPercent(item.target_weight_high)}`;
+  const targetBand = `${formatActionDetailPercent(item.target_weight_low)} – ${formatActionDetailPercent(item.target_weight_high)}`;
   actionPlanDetailContentEl.innerHTML = `
     <section class="detail-card"><h4>Action Summary</h4>${renderActionPlanMetricList([
       ['Symbol', escapeHtml(item.symbol || '')],
-      ['Company Name', escapeHtml(item.company_name || '-')],
+      ['Company Name', escapeHtml(item.company_name || '—')],
       ['Action', escapeHtml(item.action || 'Hold')],
-      ['Action Amount', manualFiguresUnavailable ? manualFiguresLabel : escapeHtml(item.action_amount_label || '-')],
+      ['Action Amount', manualFiguresUnavailable ? manualFiguresLabel : escapeHtml(item.action_amount_label || '—')],
       ['Action Shares Amount', manualFiguresUnavailable ? manualFiguresLabel : formatSuggestedShareCount(item)],
       ['Rating', escapeHtml(item.rating || 'Hold')],
       ['Current Price', formatActionDetailCurrencyValue(item.current_price, 'USD')],
@@ -2994,7 +2994,7 @@ function renderActionPlanDetail(item) {
       ['Add Band Tolerance', formatActionDetailPercent(item.linear_add_band_tolerance_pct)],
       ['Trim Band Tolerance', formatActionDetailPercent(item.linear_trim_band_tolerance_pct)],
       ['Cap Applied', formatActionDetailPercent(target.cap_amount ?? item.cap_applied ?? item.linear_cap_applied)],
-      ['Cap Reason', escapeHtml(target.cap_reason || item.cap_reason || item.linear_cap_reason || '-')],
+      ['Cap Reason', escapeHtml(target.cap_reason || item.cap_reason || item.linear_cap_reason || '—')],
       ['Pre-Reserve Target Mid', formatActionDetailPercent(target.target_after_cap_mid ?? item.pre_reserve_target_mid)],
       ['Reserve Scale Factor', formatActionDetailNumber(target.reserve_scale_factor ?? item.reserve_scale_factor)],
       ['Final Target Mid', formatActionDetailPercent(target.final_target_mid ?? item.target_weight_mid)],
@@ -3014,7 +3014,7 @@ function renderActionPlanDetail(item) {
       ['Core Confidence', formatConfidenceDiffDisplay(item.core_confidence_diff, item.core_bullish_confidence, item.core_bearish_confidence)],
       ['Potential Confidence', formatConfidenceDiffDisplay(item.potential_confidence_diff, item.potential_bullish_confidence, item.potential_bearish_confidence)],
       ['Momentum', escapeHtml(formatLinearMomentum(item))],
-      ['Extension Risk', isFiniteNumber(item.extension_risk) ? `${formatNumber(item.extension_risk)}${item.extension_label ? ` ${escapeHtml(item.extension_label)}` : ''}` : '-'],
+      ['Extension Risk', isFiniteNumber(item.extension_risk) ? `${formatNumber(item.extension_risk)}${item.extension_label ? ` ${escapeHtml(item.extension_label)}` : ''}` : '—'],
       ['Release Date', escapeHtml(formatLinearReleaseDate(item))],
       ['Using Final Scenario Overlay', item.uses_final_scenario_overlay ? 'Yes' : 'No'],
       ['Final Scenario Stale', item.final_scenario_stale ? 'Yes' : 'No'],
@@ -3035,8 +3035,8 @@ async function openActionPlanDetail(symbol, options = {}) {
   latestActionPlanDetailPayload = null;
   if (manualTriggerDetailEl) manualTriggerDetailEl.innerHTML = '';
   const cached = getDisplayedLinearActionPlanItems(latestActionPlanPayload, actionPlanExecutionMode).find((item) => item.symbol === symbol);
-  renderActionPlanDetail(cached || { symbol, action: 'Loading.' });
-  actionPlanDetailStatusEl.textContent = `Loading ${symbol} Action Detail.`;
+  renderActionPlanDetail(cached || { symbol, action: 'Loading…' });
+  actionPlanDetailStatusEl.textContent = `Loading ${symbol} Action Detail…`;
   try {
     const [response, triggerResponse] = await Promise.all([
       fetch(withSelectedPortfolioAccount(`/api/action-plan/${encodeURIComponent(symbol)}?execution_modes=both`)),
@@ -3077,7 +3077,7 @@ async function loadActionPlan(options = {}) {
     return;
   }
   actionPlanPendingRequest = { id: requestId, account: requestAccount };
-  actionPlanStatusEl.textContent = 'Loading Action Plan.';
+  actionPlanStatusEl.textContent = 'Loading Action Plan…';
   actionPlanStatusEl.className = 'status';
   try {
     const response = await fetch(withSelectedPortfolioAccount('/api/action-plan?execution_modes=both'));
@@ -3317,10 +3317,10 @@ function getCapReason(item) {
   const tb = item.target_weight_breakdown || {};
   const before = safeNumberForSort(tb.target_before_caps);
   const after = safeNumberForSort(tb.target_weight_mid ?? item.target_weight_mid);
-  if (item.cap_reason && item.cap_reason !== '-') return item.cap_reason;
-  if (tb.cap_reason && tb.cap_reason !== '-') return tb.cap_reason;
+  if (item.cap_reason && item.cap_reason !== '—') return item.cap_reason;
+  if (tb.cap_reason && tb.cap_reason !== '—') return tb.cap_reason;
   if (before != null && after != null && before > after + 1e-9) return `Capped at ${formatPercent(tb.cap_applied)}`;
-  return '-';
+  return '—';
 }
 
 const ACTION_PLAN_BUCKET_COLUMNS = [
@@ -3384,8 +3384,8 @@ function renderActionPlanBucketCompanyTable(rows, bucket) {
   if (!rows.length) return '<p class="muted">No companies in this bucket.</p>';
   const body = rows.map((item) => {
     const tb = item.target_weight_breakdown || {};
-    const targetBand = `${formatPercent(item.target_weight_low)} - ${formatPercent(item.target_weight_high)}`;
-    const marketValue = isFiniteNumber(item.current_position_market_value) ? formatCurrencyValue(item.current_position_market_value, 'USD') : '-';
+    const targetBand = `${formatPercent(item.target_weight_low)} – ${formatPercent(item.target_weight_high)}`;
+    const marketValue = isFiniteNumber(item.current_position_market_value) ? formatCurrencyValue(item.current_position_market_value, 'USD') : '—';
     return `<tr>
       <td><button class="symbol-link action-plan-bucket-symbol" data-symbol="${escapeHtml(item.symbol)}">${escapeHtml(item.symbol)}</button></td>
       <td>${escapeHtml(item.action || 'Hold')}</td>
@@ -3394,7 +3394,7 @@ function renderActionPlanBucketCompanyTable(rows, bucket) {
       <td>${targetBand}</td>
       <td class="${valueClass(item.position_gap_to_mid)}">${formatPercent(item.position_gap_to_mid)}</td>
       <td>${formatCurrencyValue(item.target_gap_amount, 'USD')}</td>
-      <td>${escapeHtml(item.action_amount_label || '-')}</td>
+      <td>${escapeHtml(item.action_amount_label || '—')}</td>
       <td>${formatSuggestedShareCount(item)}</td>
       <td>${escapeHtml(item.funding_status || 'No funding needed')}</td>
       <td>${marketValue}</td>
@@ -3413,9 +3413,9 @@ function renderActionPlanBucketCompanyTable(rows, bucket) {
 function renderBucketSizingDiagnostic(summary) {
   const totalWeighted = formatNumber(summary.weighted_eligible_count);
   const maxEffective = isFiniteNumber(summary.max_effective_count) ? formatNumber(summary.max_effective_count) : 'No cap';
-  const weightPerStock = isFiniteNumber(summary.bucket_weight_per_effective_stock) ? ` � Bucket Weight / Effective Stock: ${formatPercent(summary.bucket_weight_per_effective_stock)}` : '';
-  const uncappedTarget = isFiniteNumber(summary.uncapped_bucket_target) ? ` � Uncapped Bucket Target: ${formatPercent(summary.uncapped_bucket_target)}` : '';
-  return `<p class="action-plan-bucket-diagnostic">Total Weighted Eligible Count: ${totalWeighted} � Max Effective Count: ${maxEffective}${weightPerStock}${uncappedTarget}</p>`;
+  const weightPerStock = isFiniteNumber(summary.bucket_weight_per_effective_stock) ? ` · Bucket Weight / Effective Stock: ${formatPercent(summary.bucket_weight_per_effective_stock)}` : '';
+  const uncappedTarget = isFiniteNumber(summary.uncapped_bucket_target) ? ` · Uncapped Bucket Target: ${formatPercent(summary.uncapped_bucket_target)}` : '';
+  return `<p class="action-plan-bucket-diagnostic">Total Weighted Eligible Count: ${totalWeighted} · Max Effective Count: ${maxEffective}${weightPerStock}${uncappedTarget}</p>`;
 }
 
 function renderActionPlanBucketPanel(bucket) {
@@ -3507,17 +3507,17 @@ function hasLinearTargetCap(item) {
 }
 
 function formatLinearTargetBand(low, mid, high) {
-  return `${formatLinearCapPercent(low)} - ${formatLinearCapPercent(high)} (mid ${formatLinearCapPercent(mid)})`;
+  return `${formatLinearCapPercent(low)} – ${formatLinearCapPercent(high)} (mid ${formatLinearCapPercent(mid)})`;
 }
 
 function formatLinearCapPercent(value) {
   const numericValue = Number(value);
-  return Number.isFinite(numericValue) ? formatPercent(numericValue) : '-';
+  return Number.isFinite(numericValue) ? formatPercent(numericValue) : '—';
 }
 
 function formatLinearCapNumber(value) {
   const numericValue = Number(value);
-  return Number.isFinite(numericValue) ? formatNumber(numericValue) : '-';
+  return Number.isFinite(numericValue) ? formatNumber(numericValue) : '—';
 }
 
 function closeLinearCapExplanationModal() {
@@ -3537,7 +3537,7 @@ function openLinearCapExplanationModal(item) {
   const reduction = capAmount != null && capAmount > 0.0001
     ? capAmount
     : (Number.isFinite(calculatedReduction) && calculatedReduction > 0.0001 ? calculatedReduction : null);
-  const reason = item.cap_reason || item.linear_cap_reason || '-';
+  const reason = item.cap_reason || item.linear_cap_reason || '—';
   const details = [];
   if (Number.isFinite(Number(item.bearish_cap_progress)) && Number(item.bearish_cap_progress) > 0) {
     details.push(`Bearish confidence is ${formatLinearCapNumber(item.bearish_confidence ?? item.core_bearish_confidence)}; cap progress is ${formatLinearCapPercent(Number(item.bearish_cap_progress) * 100)}.`);
@@ -3545,11 +3545,11 @@ function openLinearCapExplanationModal(item) {
   }
   if (item.bearish_cap_diagnostic) details.push(String(item.bearish_cap_diagnostic));
   const metricRows = [
-    ['Symbol', escapeHtml(item.symbol || '-')],
+    ['Symbol', escapeHtml(item.symbol || '—')],
     ['Reason', escapeHtml(reason)],
     ['Target before cap', formatLinearTargetBand(uncappedLow, uncappedMid, uncappedHigh)],
     ['Target after cap', formatLinearTargetBand(currentLow, currentMid, currentHigh)],
-    ['Cap impact', reduction == null ? '-' : `${formatLinearCapPercent(reduction)} percentage points`],
+    ['Cap impact', reduction == null ? '—' : `${formatLinearCapPercent(reduction)} percentage points`],
     ['Effective cap', formatLinearCapPercent(item.linear_effective_cap)],
   ];
   linearCapExplanationContentEl.innerHTML = `${renderActionPlanMetricList(metricRows)}${details.length ? `<section class="cap-explanation-details"><h4>Details</h4>${details.map((detail) => `<p>${escapeHtml(detail)}</p>`).join('')}</section>` : ''}`;
@@ -3566,13 +3566,13 @@ function renderLinearAllocationRows() {
     actionRows.forEach((item) => {
       const row = document.createElement('tr');
       const cagr = window.ActionPlanSorting.getLinearCagrValue(item);
-      const targetBand = `<span class="target-band-range">${formatPercent(item.linear_target_weight_low ?? item.target_weight_low)} - ${formatPercent(item.linear_target_weight_high ?? item.target_weight_high)}</span><span class="target-band-mid">(mid ${formatPercent(item.linear_target_weight_mid ?? item.target_weight_mid)})</span>`;
+      const targetBand = `<span class="target-band-range">${formatPercent(item.linear_target_weight_low ?? item.target_weight_low)} – ${formatPercent(item.linear_target_weight_high ?? item.target_weight_high)}</span><span class="target-band-mid">(mid ${formatPercent(item.linear_target_weight_mid ?? item.target_weight_mid)})</span>`;
       const releaseTitle = item.release_date ? `Next known earnings release date: ${formatLinearReleaseDate(item).replace(/ BMO| AMC/, '')}${item.release_timing ? `, ${item.release_timing}` : ''}.` : 'Next known earnings release date from BakingMoney earnings calendar.';
       const momentumTitle = Number.isFinite(Number(item.momentum_score)) ? `Momentum: ${Number(item.momentum_score).toFixed(1)}/5${item.momentum_label ? ` ${item.momentum_label}` : ''}${item.momentum_updated_at ? `. Updated: ${item.momentum_updated_at}` : ''}.` : 'Momentum score and label from the stored deterministic momentum snapshot.';
       const displayedPrice = getActionPlanPriceDisplay(item, manualMode);
       const execution = getLinearActionTableExecutionDisplay(item, manualMode);
-      const shares = execution.shares === '-' ? '-' : formatSuggestedShareCount({ suggested_share_count: execution.shares });
-      row.innerHTML = `<td class="symbol-cell"><button class="symbol-link linear-allocation-symbol" data-symbol="${escapeHtml(item.symbol)}">${escapeHtml(item.symbol)}</button></td><td class="action-cell">${escapeHtml((manualMode ? item.recommended_action : item.action) || 'Hold')}</td><td class="market-value-cell">${formatCurrencyValue(item.current_position_market_value ?? 0, 'USD')}</td><td class="target-gap-cell">${formatCurrencyValue(item.target_gap_amount, 'USD')}</td><td class="action-amount-cell">${escapeHtml(execution.actionAmount)}</td><td class="shares-cell">${shares}</td><td class="funding-cell">${escapeHtml(execution.funding)}</td><td class="current-price-cell" title="${escapeHtml(displayedPrice.title)}">${displayedPrice.price}${displayedPrice.warning ? ' ?' : ''}</td><td class="rating-cell">${escapeHtml(item.rating || 'Hold')}</td><td class="release-date-cell" title="${escapeHtml(releaseTitle)}">${escapeHtml(formatLinearReleaseDate(item))}${renderLinearReleaseDateWarning(item)}</td><td class="upside-cell ${valueClass(item.upside)}">${formatPercent(item.upside)}</td><td class="cagr-cell ${valueClass(cagr)}">${formatLinearCagrPercent(item)}</td><td class="core-confidence-cell">${formatConfidenceDiffDisplay(item.core_confidence_diff, item.core_bullish_confidence, item.core_bearish_confidence)}</td><td class="potential-confidence-cell">${formatConfidenceDiffDisplay(item.potential_confidence_diff, item.potential_bullish_confidence, item.potential_bearish_confidence)}</td><td class="momentum-cell" title="${escapeHtml(momentumTitle)}">${escapeHtml(formatLinearMomentum(item))}</td><td class="current-weight-cell">${formatPercent(item.current_position_weight)}</td><td class="target-band-cell">${targetBand}</td><td class="gap-cell ${valueClass(item.position_gap_to_mid)}">${formatPercent(item.position_gap_to_mid)}</td><td class="linear-score-cell">${formatNumber(item.linear_allocation_score)}</td>`;
+      const shares = execution.shares === '—' ? '—' : formatSuggestedShareCount({ suggested_share_count: execution.shares });
+      row.innerHTML = `<td class="symbol-cell"><button class="symbol-link linear-allocation-symbol" data-symbol="${escapeHtml(item.symbol)}">${escapeHtml(item.symbol)}</button></td><td class="action-cell">${escapeHtml((manualMode ? item.recommended_action : item.action) || 'Hold')}</td><td class="market-value-cell">${formatCurrencyValue(item.current_position_market_value ?? 0, 'USD')}</td><td class="target-gap-cell">${formatCurrencyValue(item.target_gap_amount, 'USD')}</td><td class="action-amount-cell">${escapeHtml(execution.actionAmount)}</td><td class="shares-cell">${shares}</td><td class="funding-cell">${escapeHtml(execution.funding)}</td><td class="current-price-cell" title="${escapeHtml(displayedPrice.title)}">${displayedPrice.price}${displayedPrice.warning ? ' ⚠' : ''}</td><td class="rating-cell">${escapeHtml(item.rating || 'Hold')}</td><td class="release-date-cell" title="${escapeHtml(releaseTitle)}">${escapeHtml(formatLinearReleaseDate(item))}${renderLinearReleaseDateWarning(item)}</td><td class="upside-cell ${valueClass(item.upside)}">${formatPercent(item.upside)}</td><td class="cagr-cell ${valueClass(cagr)}">${formatLinearCagrPercent(item)}</td><td class="core-confidence-cell">${formatConfidenceDiffDisplay(item.core_confidence_diff, item.core_bullish_confidence, item.core_bearish_confidence)}</td><td class="potential-confidence-cell">${formatConfidenceDiffDisplay(item.potential_confidence_diff, item.potential_bullish_confidence, item.potential_bearish_confidence)}</td><td class="momentum-cell" title="${escapeHtml(momentumTitle)}">${escapeHtml(formatLinearMomentum(item))}</td><td class="current-weight-cell">${formatPercent(item.current_position_weight)}</td><td class="target-band-cell">${targetBand}</td><td class="gap-cell ${valueClass(item.position_gap_to_mid)}">${formatPercent(item.position_gap_to_mid)}</td><td class="linear-score-cell">${formatNumber(item.linear_allocation_score)}</td>`;
       if (manualMode && manualExecutionCalculationState !== 'current') {
         const label = manualExecutionCalculationState === 'recalculating' ? 'Recalculating' : 'Outdated';
         for (const selector of ['.action-amount-cell', '.shares-cell', '.funding-cell']) row.querySelector(selector).textContent = label;
@@ -3585,7 +3585,7 @@ function renderLinearAllocationRows() {
         warningButton.dataset.symbol = item.symbol || '';
         warningButton.setAttribute('aria-label', `View target cap explanation for ${item.symbol || 'this stock'}`);
         warningButton.title = 'View target cap explanation';
-        warningButton.textContent = '?';
+        warningButton.textContent = '⚠';
         const targetBandRange = row.querySelector('.target-band-range');
         if (targetBandRange) targetBandRange.after(warningButton);
       }
@@ -3608,9 +3608,9 @@ function renderLinearAllocationRows() {
     sortLinearActionPlanDetailItems(rows).forEach((item) => {
       const row = document.createElement('tr');
       const cagr = window.ActionPlanSorting.getLinearCagrValue(item);
-      const targetBand = `<span class="target-band-range">${formatPercent(item.linear_target_weight_low ?? item.target_weight_low)} - ${formatPercent(item.linear_target_weight_high ?? item.target_weight_high)}</span><span class="target-band-mid">(mid ${formatPercent(item.linear_target_weight_mid ?? item.target_weight_mid)})</span>`;
+      const targetBand = `<span class="target-band-range">${formatPercent(item.linear_target_weight_low ?? item.target_weight_low)} – ${formatPercent(item.linear_target_weight_high ?? item.target_weight_high)}</span><span class="target-band-mid">(mid ${formatPercent(item.linear_target_weight_mid ?? item.target_weight_mid)})</span>`;
       row.innerHTML = `<td><button class="symbol-link linear-allocation-symbol" data-symbol="${escapeHtml(item.symbol)}">${escapeHtml(item.symbol)}</button></td>
-        <td>${escapeHtml(item.company_name || '-')}</td>
+        <td>${escapeHtml(item.company_name || '—')}</td>
         <td>${escapeHtml(item.rating || 'Hold')}</td>
         <td>${formatCurrencyValue(item.current_position_market_value, 'USD')}</td>
         <td>${formatPercent(item.current_position_weight)}</td>
@@ -3626,9 +3626,9 @@ function renderLinearAllocationRows() {
         <td>${formatNumber(item.core_bullish_confidence)}</td>
         <td>${formatNumber(item.core_bearish_confidence)}</td>
         <td>${formatPercent(item.cap_applied ?? item.linear_cap_applied)}</td>
-        <td>${escapeHtml(item.cap_reason || item.linear_cap_reason || '-')}</td>
+        <td>${escapeHtml(item.cap_reason || item.linear_cap_reason || '—')}</td>
         <td>${escapeHtml(item.funding_status || 'No funding needed')}</td>
-        <td>${escapeHtml(item.action_amount_label || '-')}</td>
+        <td>${escapeHtml(item.action_amount_label || '—')}</td>
         <td>${formatSuggestedShareCount(item)}</td>`;
       if (manualMode && manualExecutionCalculationState !== 'current') {
         const label = manualExecutionCalculationState === 'recalculating' ? 'Recalculating' : 'Outdated';
@@ -3713,8 +3713,8 @@ function renderActionPlan() {
   actionPlanTableBody.innerHTML = '';
   sortActionPlanItems(getFilteredActionPlanItems()).forEach((item) => {
     const row = document.createElement('tr');
-    const targetBand = `<span class="target-band-range">${formatPercent(item.target_weight_low)} - ${formatPercent(item.target_weight_high)}</span><span class="target-band-mid">(mid ${formatPercent(item.target_weight_mid)})</span>`;
-    row.innerHTML = `<td class="symbol-cell"><button class="symbol-link" data-symbol="${escapeHtml(item.symbol)}">${escapeHtml(item.symbol)}</button></td><td class="action-cell">${escapeHtml(item.action)}</td><td class="target-gap-cell">${formatCurrencyValue(item.target_gap_amount, 'USD')}</td><td class="action-amount-cell">${escapeHtml(item.action_amount_label || '-')}</td><td class="shares-cell">${formatSuggestedShareCount(item)}</td><td class="funding-cell">${escapeHtml(item.funding_status || 'No funding needed')}</td><td class="trigger-price-cell">${formatCurrencyValue(item.trigger_price, 'USD')}</td><td class="current-price-cell">${formatCurrencyValue(item.current_price, 'USD')}</td><td class="distance-cell ${valueClass(item.distance_to_trigger_percent)}">${formatPercent(item.distance_to_trigger_percent)}</td><td class="rating-cell">${escapeHtml(item.rating || 'Hold')}</td><td class="upside-cell ${valueClass(item.upside)}">${formatPercent(item.upside)}</td><td class="core-confidence-cell">${formatConfidenceDiffDisplay(item.core_confidence_diff, item.core_bullish_confidence, item.core_bearish_confidence)}</td><td class="potential-confidence-cell">${formatConfidenceDiffDisplay(item.potential_confidence_diff, item.potential_bullish_confidence, item.potential_bearish_confidence)}</td><td class="current-weight-cell">${formatPercent(item.current_position_weight)}</td><td class="target-band-cell">${targetBand}</td><td class="gap-cell ${valueClass(item.position_gap_to_mid)}">${formatPercent(item.position_gap_to_mid)}</td><td class="reason-cell">${escapeHtml(item.reason)}</td>`;
+    const targetBand = `<span class="target-band-range">${formatPercent(item.target_weight_low)} – ${formatPercent(item.target_weight_high)}</span><span class="target-band-mid">(mid ${formatPercent(item.target_weight_mid)})</span>`;
+    row.innerHTML = `<td class="symbol-cell"><button class="symbol-link" data-symbol="${escapeHtml(item.symbol)}">${escapeHtml(item.symbol)}</button></td><td class="action-cell">${escapeHtml(item.action)}</td><td class="target-gap-cell">${formatCurrencyValue(item.target_gap_amount, 'USD')}</td><td class="action-amount-cell">${escapeHtml(item.action_amount_label || '—')}</td><td class="shares-cell">${formatSuggestedShareCount(item)}</td><td class="funding-cell">${escapeHtml(item.funding_status || 'No funding needed')}</td><td class="trigger-price-cell">${formatCurrencyValue(item.trigger_price, 'USD')}</td><td class="current-price-cell">${formatCurrencyValue(item.current_price, 'USD')}</td><td class="distance-cell ${valueClass(item.distance_to_trigger_percent)}">${formatPercent(item.distance_to_trigger_percent)}</td><td class="rating-cell">${escapeHtml(item.rating || 'Hold')}</td><td class="upside-cell ${valueClass(item.upside)}">${formatPercent(item.upside)}</td><td class="core-confidence-cell">${formatConfidenceDiffDisplay(item.core_confidence_diff, item.core_bullish_confidence, item.core_bearish_confidence)}</td><td class="potential-confidence-cell">${formatConfidenceDiffDisplay(item.potential_confidence_diff, item.potential_bullish_confidence, item.potential_bearish_confidence)}</td><td class="current-weight-cell">${formatPercent(item.current_position_weight)}</td><td class="target-band-cell">${targetBand}</td><td class="gap-cell ${valueClass(item.position_gap_to_mid)}">${formatPercent(item.position_gap_to_mid)}</td><td class="reason-cell">${escapeHtml(item.reason)}</td>`;
     actionPlanTableBody.appendChild(row);
   });
   actionPlanTableBody.querySelectorAll('.symbol-link').forEach((btn) => btn.addEventListener('click', () => navigateToScreen({
@@ -3737,13 +3737,13 @@ function syncSelectAllCheckbox() {
 function showAnalysisList() { analysisListView.classList.remove('hidden'); analysisDetailView.classList.add('hidden'); }
 function updateAnalysisBackButton() {
   if (analysisDetailOrigin === 'positions') {
-    analysisBackBtn.textContent = ' Back to My Positions';
+    analysisBackBtn.textContent = '← Back to My Positions';
   } else if (analysisDetailOrigin === 'action_plan') {
-    analysisBackBtn.textContent = simulatorActive ? ' Back to Simulator' : ' Back to Action Plan';
+    analysisBackBtn.textContent = simulatorActive ? '← Back to Simulator' : '← Back to Action Plan';
   } else if (analysisDetailOrigin === 'earnings_review') {
-    analysisBackBtn.textContent = ' Back to Earnings Review';
+    analysisBackBtn.textContent = '← Back to Earnings Review';
   } else {
-    analysisBackBtn.textContent = ' Back to Analysis';
+    analysisBackBtn.textContent = '← Back to Analysis';
   }
 }
 function showAnalysisDetailFromOriginMenu(originView) {
@@ -3782,7 +3782,7 @@ async function restoreBackupFile() {
   const confirmed = window.confirm('Restore this backup and replace your current local database? This cannot be undone.');
   if (!confirmed) return;
 
-  backupStatusEl.textContent = 'Restoring backup.';
+  backupStatusEl.textContent = 'Restoring backup…';
   backupStatusEl.className = 'status';
   backupImportBtn.disabled = true;
   try {
@@ -3794,7 +3794,7 @@ async function restoreBackupFile() {
     });
     const payload = await response.json();
     if (!response.ok) throw new Error(extractErrorMessage(payload, 'Restore failed.'));
-    backupStatusEl.textContent = 'Backup restored successfully. Reloading app.';
+    backupStatusEl.textContent = 'Backup restored successfully. Reloading app…';
     backupStatusEl.className = 'status';
     setTimeout(() => window.location.reload(), 900);
   } catch (error) {
@@ -3820,7 +3820,7 @@ function parseDownloadFilename(contentDispositionValue, fallbackName) {
 }
 
 async function exportBackupFile() {
-  backupStatusEl.textContent = 'Preparing backup download.';
+  backupStatusEl.textContent = 'Preparing backup download…';
   backupStatusEl.className = 'status';
   backupExportBtn.disabled = true;
   try {
@@ -4036,7 +4036,7 @@ function renderSimulationControls() {
   const selector = simulationEl('select');
   selector.replaceChildren();
   for (const sim of savedSimulations) {
-    selector.add(new Option(sim.name + ' - +' + formatCurrencyValue(sim.additional_cash_usd, 'USD'), sim.id));
+    selector.add(new Option(sim.name + ' — +' + formatCurrencyValue(sim.additional_cash_usd, 'USD'), sim.id));
   }
   selector.value = selectedSimulation?.id ?? '';
   selector.disabled = simulationBusy || !savedSimulations.length;
@@ -4048,7 +4048,7 @@ function renderSimulationControls() {
   simulationEl('settings').hidden = !selectedSimulation;
   simulationEl('results').hidden = !selectedSimulation;
   simulationEl('summary').textContent = selectedSimulation
-    ? selectedSimulation.name + ' � +' + formatCurrencyValue(selectedSimulation.additional_cash_usd, 'USD') + ' � Simulation Triggers'
+    ? selectedSimulation.name + ' · +' + formatCurrencyValue(selectedSimulation.additional_cash_usd, 'USD') + ' · Simulation Triggers'
     : '';
 }
 
@@ -4112,7 +4112,7 @@ async function loadSimulations(options = {}) {
   const account = selectedPortfolioAccountId;
   simulationBusy = true;
   renderSimulationControls();
-  simulationEl('status').textContent = 'Loading simulations.';
+  simulationEl('status').textContent = 'Loading simulations…';
   try {
     const { simulations } = await simulationRequest('');
     if (generation !== simulationGeneration || account !== selectedPortfolioAccountId
@@ -4185,7 +4185,7 @@ simulationEl('rename').addEventListener('click', () => {
   if (name !== null && discardSimulationEdits()) mutateSimulation('/' + selectedSimulation.id, 'PUT', { name });
 });
 simulationEl('delete').addEventListener('click', () => {
-  if (window.confirm('Delete "' + selectedSimulation.name + '" and its simulation triggers?') && discardSimulationEdits()) {
+  if (window.confirm('Delete “' + selectedSimulation.name + '” and its simulation triggers?') && discardSimulationEdits()) {
     mutateSimulation('/' + selectedSimulation.id, 'DELETE');
   }
 });
@@ -4383,7 +4383,7 @@ function formatAnalysisReleaseEntry(entry) {
   const period = [entry.fiscal_quarter, entry.fiscal_year].filter(Boolean).join(' ');
   if (dateText && dateText !== 'N/A') parts.push(dateText);
   if (period) parts.push(period);
-  return parts.length ? parts.join('  ') : 'N/A';
+  return parts.length ? parts.join(' • ') : 'N/A';
 }
 
 function renderAnalysisReleaseSummaryCard() {
@@ -4489,7 +4489,7 @@ function updateExternalWeightSummary() {
   const bakingWeight = 100 - total;
   const warning = analysisExternalScenariosPanelEl.querySelector('.external-weight-warning');
   const summary = analysisExternalScenariosPanelEl.querySelector('.external-weight-summary');
-  if (summary) summary.textContent = `Pending external weight: ${formatPercent(total)}  Pending BakingMoney weight: ${formatPercent(bakingWeight)}`;
+  if (summary) summary.textContent = `Pending external weight: ${formatPercent(total)} • Pending BakingMoney weight: ${formatPercent(bakingWeight)}`;
   if (warning) {
     warning.textContent = total > 100 ? 'External scenario weights total more than 100%. Reduce weights before recalculating.' : '';
     warning.classList.toggle('hidden', total <= 100);
@@ -4500,7 +4500,7 @@ function renderExternalScenariosPanel() {
   const items = getCurrentExternalScenarios();
   const currentTotal = items.reduce((total, item) => total + externalScenarioWeightPercent(item), 0);
   const cards = items.map((item) => `<section class="external-scenario-card" data-external-id="${item.id}"><div class="view-header"><h4>${escapeHtml(item.title)}</h4><div class="table-actions"><button type="button" class="external-scenario-edit-btn" data-external-id="${item.id}">Edit</button><button type="button" class="external-scenario-remove-btn remove-btn" data-external-id="${item.id}">Remove</button></div></div><label class="external-scenario-weight-label">Weight (%) <input class="external-scenario-weight-input" data-external-id="${item.id}" type="number" min="0" max="100" step="0.1" value="${externalScenarioWeightPercent(item)}"></label>${item.source_notes ? `<p class="external-scenario-notes">${escapeHtml(item.source_notes)}</p>` : ''}${buildScenarioTableHtml(item.scenarios)}</section>`).join('');
-  analysisExternalScenariosPanelEl.innerHTML = `<div class="external-scenario-actions"><p class="status external-weight-summary">Pending external weight: ${formatPercent(currentTotal)}  Pending BakingMoney weight: ${formatPercent(100 - currentTotal)}</p><p class="status error external-weight-warning hidden"></p><div class="table-actions"><button type="button" id="analysis-external-add-another-btn">Add External Scenario</button><button type="button" id="analysis-external-recalculate-btn">Recalculate Final Scenario</button></div></div>${cards || '<p class="status">No external scenarios.</p>'}`;
+  analysisExternalScenariosPanelEl.innerHTML = `<div class="external-scenario-actions"><p class="status external-weight-summary">Pending external weight: ${formatPercent(currentTotal)} • Pending BakingMoney weight: ${formatPercent(100 - currentTotal)}</p><p class="status error external-weight-warning hidden"></p><div class="table-actions"><button type="button" id="analysis-external-add-another-btn">Add External Scenario</button><button type="button" id="analysis-external-recalculate-btn">Recalculate Final Scenario</button></div></div>${cards || '<p class="status">No external scenarios.</p>'}`;
   analysisExternalScenariosPanelEl.querySelectorAll('.external-scenario-weight-input').forEach((input) => input.addEventListener('input', updateExternalWeightSummary));
   updateExternalWeightSummary();
 }
@@ -4550,7 +4550,7 @@ async function refreshAnalysisDetailAfterExternalScenarioChange(targetTab = null
 }
 
 async function recalculateFinalScenario() {
-  analysisDetailStatus.textContent = 'Recalculating final scenario.';
+  analysisDetailStatus.textContent = 'Recalculating final scenario…';
   analysisDetailStatus.className = 'status';
   try {
     await savePendingExternalWeights();
@@ -4594,7 +4594,7 @@ async function saveExternalScenarioFromModal() {
     source_notes: analysisExternalScenarioNotesEl.value,
     scenario_json: analysisExternalScenarioJsonEl.value,
   };
-  analysisExternalScenarioStatusEl.textContent = 'Saving external scenario.';
+  analysisExternalScenarioStatusEl.textContent = 'Saving external scenario…';
   analysisExternalScenarioStatusEl.className = 'status';
   const url = editingExternalScenarioId
     ? `/api/analysis/versions/${encodeURIComponent(versionId)}/external-scenarios/${encodeURIComponent(editingExternalScenarioId)}`
@@ -4620,7 +4620,7 @@ async function saveExternalScenarioFromModal() {
 
 async function removeExternalScenario(id) {
   if (!window.confirm('Remove this external scenario?')) return;
-  analysisDetailStatus.textContent = 'Removing external scenario.';
+  analysisDetailStatus.textContent = 'Removing external scenario…';
   analysisDetailStatus.className = 'status';
   try {
     const response = await fetch(`/api/analysis/versions/${encodeURIComponent(analysisDetailState.selected_version_id)}/external-scenarios/${encodeURIComponent(id)}`, { method: 'DELETE' });
@@ -4836,7 +4836,7 @@ function renderVersionControls() {
   versions.forEach((version) => {
     const opt = document.createElement('option');
     opt.value = version.id;
-    opt.textContent = `V${version.version_number}  ${formatDateTime(version.created_at)}`;
+    opt.textContent = `V${version.version_number} • ${formatDateTime(version.created_at)}`;
     analysisVersionSelect.appendChild(opt);
   });
   analysisVersionSelect.value = String(analysisDetailState.selected_version_id);
@@ -5163,7 +5163,7 @@ function renderVariablesTable() {
     const driverCategory = normalizeDriverCategory(variable.driver_category);
     row.innerHTML = isEditingVariables
       ? `<td><textarea class="var-text var-text-input" rows="1">${escapeHtml(variable.variable_text || '')}</textarea></td><td><select class="var-type"><option value="Bullish" ${variableType === 'Bullish' ? 'selected' : ''}>Bullish</option><option value="Bearish" ${variableType === 'Bearish' ? 'selected' : ''}>Bearish</option></select></td><td>${renderDriverCategorySelect('var-driver-category', driverCategory)}</td><td><input class="var-confidence" type="number" min="0" max="10" step="1" value="${variable.confidence}"></td><td><input class="var-importance" type="number" min="0" max="10" step="1" value="${variable.importance}"></td><td><label>Change reason<textarea class="var-justification" rows="2" placeholder="Required when changed or new">${escapeHtml(variable.justification)}</textarea></label><button type="button" class="var-delete-btn remove-btn">Delete</button></td>`
-      : `<td>${escapeHtml(variable.variable_text || '')}</td><td>${escapeHtml(variableType)}</td><td>${escapeHtml(driverCategory)}</td><td>${formatNumber(variable.confidence, 2)}</td><td>${formatNumber(variable.importance, 2)}</td><td>${variable.justification ? '<button type="button" class="var-review-btn" aria-label="Show key variable justification">?</button>' : '-'}</td>`;
+      : `<td>${escapeHtml(variable.variable_text || '')}</td><td>${escapeHtml(variableType)}</td><td>${escapeHtml(driverCategory)}</td><td>${formatNumber(variable.confidence, 2)}</td><td>${formatNumber(variable.importance, 2)}</td><td>${variable.justification ? '<button type="button" class="var-review-btn" aria-label="Show key variable justification">ⓘ</button>' : '—'}</td>`;
     analysisVariablesBody.appendChild(row);
   });
 
@@ -5253,7 +5253,7 @@ async function openAnalysisDetailFromPositions(symbol) {
 }
 
 async function loadAnalysisDetail(symbol, versionId = null, options = {}) {
-  analysisDetailStatus.textContent = `Loading ${symbol} detail.`;
+  analysisDetailStatus.textContent = `Loading ${symbol} detail…`;
   analysisDetailStatus.className = 'status';
   if (!options.preserveAnalysisDetail) analysisSummary.classList.add('hidden');
   analysisListView.classList.add('hidden');
@@ -5311,7 +5311,7 @@ async function saveEditedBusinessModel() {
     return;
   }
 
-  analysisDetailStatus.textContent = 'Saving business model edit.';
+  analysisDetailStatus.textContent = 'Saving business model edit…';
   analysisDetailStatus.className = 'status';
   try {
     const response = await fetch(`/api/analysis/${encodeURIComponent(symbol)}/business-model`, {
@@ -5341,7 +5341,7 @@ async function saveEditedBusinessSummary() {
   const versionId = analysisDetailState.version.id;
   const businessSummary = document.getElementById('analysis-business-summary-input')?.value?.trim() || '';
 
-  analysisDetailStatus.textContent = 'Saving business summary edit.';
+  analysisDetailStatus.textContent = 'Saving business summary edit…';
   analysisDetailStatus.className = 'status';
   try {
     const response = await fetch(`/api/analysis/${encodeURIComponent(symbol)}/business-summary`, {
@@ -5512,7 +5512,7 @@ async function importKeyVariablesFromJson() {
 
   const versionId = analysisDetailState?.version?.id;
   if (!versionId) return;
-  analysisKeyVariableImportStatusEl.textContent = 'Importing key variables.';
+  analysisKeyVariableImportStatusEl.textContent = 'Importing key variables…';
   analysisKeyVariableImportStatusEl.className = 'status';
   try {
     const response = await fetch(`/api/analysis/${encodeURIComponent(currentSymbol)}/key-variables/import`, {
@@ -5541,7 +5541,7 @@ async function saveEditedVariables() {
   const variables = collectEditedVariables();
   const symbol = analysisDetailState.symbol;
   const versionId = analysisDetailState.version.id;
-  analysisDetailStatus.textContent = 'Saving key variable edits.';
+  analysisDetailStatus.textContent = 'Saving key variable edits…';
 
   try {
     const response = await fetch(`/api/analysis/${encodeURIComponent(symbol)}/key-variables`, {
@@ -5567,7 +5567,7 @@ function chooseRerunDestination() {
   if (choice === null) return null;
   if (choice.trim() === '1') return { destination: 'new_version' };
   if (choice.trim() !== '2') throw new Error('Enter 1 or 2.');
-  const weightText = window.prompt('External weight in percent (1-100); all external weights together must not exceed 100%.', '50');
+  const weightText = window.prompt('External weight in percent (1–100); all external weights together must not exceed 100%.', '50');
   if (weightText === null) return null;
   const weight = Number(weightText);
   if (!Number.isFinite(weight) || weight <= 0 || weight > 100) throw new Error('Enter a weight greater than 0% and at most 100%.');
@@ -5603,7 +5603,7 @@ async function rerunScenarios() {
 }
 
 async function loadPositions(options = {}) {
-  positionsStatusEl.textContent = options.refresh ? 'Refreshing positions from TWS.' : 'Loading saved positions.';
+  positionsStatusEl.textContent = options.refresh ? 'Refreshing positions from TWS…' : 'Loading saved positions…';
   positionsStatusEl.className = 'status';
   positionsTable.classList.add('hidden');
   if (options.refresh) refreshBtn.disabled = true;
@@ -5621,9 +5621,9 @@ async function loadPositions(options = {}) {
       positionsPayload = await positionsResponse.json();
       if (!positionsResponse.ok) throw createPortfolioApiError(positionsPayload, 'Request failed');
       if (options.refresh && attempt === 0 && shouldRetryTwsPositionsRefresh(positionsPayload)) {
-        positionsStatusEl.textContent = 'Connecting to TWS. retrying refresh once.';
+        positionsStatusEl.textContent = 'Connecting to TWS… retrying refresh once.';
         await delay(750);
-        positionsStatusEl.textContent = 'Refreshing positions from TWS.';
+        positionsStatusEl.textContent = 'Refreshing positions from TWS…';
         continue;
       }
       break;
@@ -5698,7 +5698,7 @@ async function loadPositions(options = {}) {
 
 
 async function loadAnalysis() {
-  analysisStatusEl.textContent = 'Loading analysis.'; analysisStatusEl.className = 'status'; analysisTable.classList.add('hidden');
+  analysisStatusEl.textContent = 'Loading analysis…'; analysisStatusEl.className = 'status'; analysisTable.classList.add('hidden');
   const ownershipRequestId = analysisOwnershipRequestId += 1;
   const requestAccountId = selectedPortfolioAccountId;
   const ownershipRequestCurrent = () => ownershipRequestId === analysisOwnershipRequestId && requestAccountId === selectedPortfolioAccountId;
@@ -5839,7 +5839,7 @@ async function checkRecentEventsForSelected() {
     return;
   }
 
-  analysisStatusEl.textContent = `Checking recent events for ${symbols.length} symbol(s).`;
+  analysisStatusEl.textContent = `Checking recent events for ${symbols.length} symbol(s)…`;
   analysisStatusEl.className = 'status';
   try {
     const response = await fetch('/api/alerts/check-recent-events', {
@@ -5870,7 +5870,7 @@ async function addAnalysisSymbol() {
 }
 
 async function importAnalysisFromPositions() {
-  analysisStatusEl.textContent = 'Importing from positions.'; analysisStatusEl.className = 'status';
+  analysisStatusEl.textContent = 'Importing from positions…'; analysisStatusEl.className = 'status';
   try { const response = await fetch('/api/analysis/import-from-positions', { method: 'POST' }); const payload = await response.json();
     if (!response.ok && response.status !== 207) throw new Error(extractErrorMessage(payload, 'Unable to import analysis'));
     await loadAnalysis();
@@ -5888,7 +5888,7 @@ async function importAnalysisFromPositions() {
 }
 
 async function refreshAnalysisPrices() {
-  analysisStatusEl.textContent = 'Updating current prices.'; analysisStatusEl.className = 'status';
+  analysisStatusEl.textContent = 'Updating current prices…'; analysisStatusEl.className = 'status';
   analysisRefreshPricesBtn.disabled = true;
   try {
     let payload = null;
@@ -5897,9 +5897,9 @@ async function refreshAnalysisPrices() {
       payload = await response.json();
       if (!response.ok) throw new Error(extractErrorMessage(payload, 'Unable to refresh analysis prices'));
       if (attempt === 0 && shouldRetryTwsAnalysisPriceRefresh(payload)) {
-        analysisStatusEl.textContent = 'Connecting to TWS. retrying price refresh once.';
+        analysisStatusEl.textContent = 'Connecting to TWS… retrying price refresh once.';
         await delay(750);
-        analysisStatusEl.textContent = 'Updating current prices.';
+        analysisStatusEl.textContent = 'Updating current prices…';
         continue;
       }
       break;
@@ -5935,7 +5935,7 @@ async function updateAnalysisMomentum() {
     analysisStatusEl.className = 'status error';
     return;
   }
-  analysisStatusEl.textContent = `Updating momentum for ${symbols.length} symbol(s).`;
+  analysisStatusEl.textContent = `Updating momentum for ${symbols.length} symbol(s)…`;
   analysisStatusEl.className = 'status';
   analysisUpdateMomentumBtn.disabled = true;
   try {
@@ -5964,7 +5964,7 @@ async function updateAnalysisMomentum() {
 
 
 async function deleteAnalysis(symbol) {
-  analysisStatusEl.textContent = `Deleting ${symbol}.`; analysisStatusEl.className = 'status';
+  analysisStatusEl.textContent = `Deleting ${symbol}…`; analysisStatusEl.className = 'status';
   try { const response = await fetch(`/api/analysis/${encodeURIComponent(symbol)}`, { method: 'DELETE' }); const payload = await response.json();
     if (!response.ok) throw new Error(extractErrorMessage(payload, 'Unable to delete')); await loadAnalysis();
   } catch (error) { analysisStatusEl.textContent = `Error: ${error.message}`; analysisStatusEl.className = 'status error'; }
@@ -6035,13 +6035,13 @@ function renderAlertSources(sources) {
   const items = Array.isArray(sources) ? sources : [];
   if (!items.length) {
     const li = document.createElement('li');
-    li.textContent = '-';
+    li.textContent = '—';
     alertDetailSourcesEl.appendChild(li);
     return;
   }
   items.forEach((source) => {
     const li = document.createElement('li');
-    const label = [source.source_name, source.published_at].filter(Boolean).join(' � ');
+    const label = [source.source_name, source.published_at].filter(Boolean).join(' · ');
     if (source.url) {
       const link = document.createElement('a');
       link.href = source.url;
@@ -6051,7 +6051,7 @@ function renderAlertSources(sources) {
       li.appendChild(link);
       if (label) li.append(` (${label})`);
     } else {
-      li.textContent = [source.title || 'Source', label].filter(Boolean).join(' � ');
+      li.textContent = [source.title || 'Source', label].filter(Boolean).join(' · ');
     }
     alertDetailSourcesEl.appendChild(li);
   });
@@ -6076,7 +6076,7 @@ function renderAlertDetailVariablesTable() {
     const driverCategory = normalizeDriverCategory(variable.driver_category);
     row.innerHTML = alertDetailIsEditingVariables
       ? `<td><input class="alert-var-text" type="text" value="${escapeHtml(variable.variable_text || '')}"></td><td><select class="alert-var-type"><option value="Bullish" ${variableType === 'Bullish' ? 'selected' : ''}>Bullish</option><option value="Bearish" ${variableType === 'Bearish' ? 'selected' : ''}>Bearish</option></select></td><td>${renderDriverCategorySelect('alert-var-driver-category', driverCategory)}</td><td><input class="alert-var-confidence" type="number" min="0" max="10" step="1" value="${Number(variable.confidence ?? 0)}"></td><td><input class="alert-var-importance" type="number" min="0" max="10" step="1" value="${Number(variable.importance ?? 0)}"></td><td><button class="alert-var-delete-btn">Delete</button></td>`
-      : `<td>${escapeHtml(variable.variable_text || '')}</td><td>${escapeHtml(variableType)}</td><td>${escapeHtml(driverCategory)}</td><td>${formatNumber(variable.confidence, 2)}</td><td>${formatNumber(variable.importance, 2)}</td><td>-</td>`;
+      : `<td>${escapeHtml(variable.variable_text || '')}</td><td>${escapeHtml(variableType)}</td><td>${escapeHtml(driverCategory)}</td><td>${formatNumber(variable.confidence, 2)}</td><td>${formatNumber(variable.importance, 2)}</td><td>—</td>`;
     alertDetailVarsBody.appendChild(row);
   });
 
@@ -6117,7 +6117,7 @@ async function loadAlertDetailAnalysis(symbol, options = {}) {
     alertDetailKeyvarsStatusEl.className = 'status error';
     return;
   }
-  alertDetailKeyvarsStatusEl.textContent = `Loading key variables for ${symbol}.`;
+  alertDetailKeyvarsStatusEl.textContent = `Loading key variables for ${symbol}…`;
   alertDetailKeyvarsStatusEl.className = 'status';
   alertDetailAnalysisState = null;
   alertDetailIsEditingVariables = false;
@@ -6142,7 +6142,7 @@ async function saveAlertDetailVariables() {
   const symbol = alertDetailAnalysisState.symbol;
   const versionId = alertDetailAnalysisState.version.id;
   const keyVariables = collectEditedAlertDetailVariables();
-  alertDetailKeyvarsStatusEl.textContent = 'Saving key variable edits.';
+  alertDetailKeyvarsStatusEl.textContent = 'Saving key variable edits…';
   alertDetailKeyvarsStatusEl.className = 'status';
   try {
     const response = await fetch(`/api/analysis/${encodeURIComponent(symbol)}/key-variables`, {
@@ -6199,8 +6199,8 @@ function renderAlertsList() {
   alertsTableBody.innerHTML = '';
   getFilteredAlerts().forEach((alert) => {
     const row = document.createElement('tr');
-    const affected = (alert.affected_variables || []).join(', ') || '-';
-    row.innerHTML = `<td><button class="symbol-link" data-alert-id="${alert.id}">${escapeHtml(alert.symbol || '')}</button></td><td>${escapeHtml(alert.alert_type || '-')}</td><td>${alert.event_date ? formatDate(alert.event_date) : formatDateTime(alert.created_at)}</td><td>${escapeHtml(alert.status || 'New')}</td><td>${escapeHtml(affected)}</td><td><button class="alert-review-btn" data-id="${alert.id}">Mark Reviewed</button> <button class="alert-dismiss-btn" data-id="${alert.id}">Dismiss</button></td>`;
+    const affected = (alert.affected_variables || []).join(', ') || '—';
+    row.innerHTML = `<td><button class="symbol-link" data-alert-id="${alert.id}">${escapeHtml(alert.symbol || '')}</button></td><td>${escapeHtml(alert.alert_type || '—')}</td><td>${alert.event_date ? formatDate(alert.event_date) : formatDateTime(alert.created_at)}</td><td>${escapeHtml(alert.status || 'New')}</td><td>${escapeHtml(affected)}</td><td><button class="alert-review-btn" data-id="${alert.id}">Mark Reviewed</button> <button class="alert-dismiss-btn" data-id="${alert.id}">Dismiss</button></td>`;
     alertsTableBody.appendChild(row);
   });
   alertsTableBody.querySelectorAll('.alert-review-btn').forEach((btn) => btn.addEventListener('click', async () => updateAlertStatus(btn.dataset.id, 'Reviewed')));
@@ -6215,7 +6215,7 @@ async function openAlertDetail(alertId, options = {}) {
   currentAlertNavigationIds = getFilteredAlerts().map((item) => String(item.id));
   alertsListView.classList.add('hidden');
   alertDetailView.classList.remove('hidden');
-  alertDetailStatusEl.textContent = 'Loading alert detail.';
+  alertDetailStatusEl.textContent = 'Loading alert detail…';
   alertDetailStatusEl.className = 'status';
   alertDetailPanelsEl.classList.add('hidden');
   try {
@@ -6225,12 +6225,12 @@ async function openAlertDetail(alertId, options = {}) {
     if (!response.ok) throw new Error(extractErrorMessage(payload, 'Unable to load alert detail'));
     const alert = payload.alert || {};
     currentAlertDetailSymbol = alert.symbol || null;
-    alertDetailTitleEl.textContent = `Alert Detail � ${alert.symbol || ''}`;
-    alertDetailTypeEl.textContent = alert.alert_type || '-';
-    alertDetailAffectedEl.textContent = (alert.affected_variables || []).join(', ') || '-';
-    alertDetailEventEl.textContent = alert.event_summary || '-';
+    alertDetailTitleEl.textContent = `Alert Detail · ${alert.symbol || ''}`;
+    alertDetailTypeEl.textContent = alert.alert_type || '—';
+    alertDetailAffectedEl.textContent = (alert.affected_variables || []).join(', ') || '—';
+    alertDetailEventEl.textContent = alert.event_summary || '—';
     alertDetailDateEl.textContent = alert.event_date ? formatDate(alert.event_date) : formatDateTime(alert.created_at);
-    alertDetailSuggestedEl.textContent = alert.suggested_action || '-';
+    alertDetailSuggestedEl.textContent = alert.suggested_action || '—';
     alertDetailReviewBtn.disabled = false;
     alertDetailDismissBtn.disabled = false;
     const currentIndex = getCurrentAlertIndexWithinFiltered();
@@ -6256,7 +6256,7 @@ async function openAlertDetail(alertId, options = {}) {
 
 async function loadAlerts() {
   showAlertsListView();
-  alertsStatusEl.textContent = 'Loading alerts.';
+  alertsStatusEl.textContent = 'Loading alerts…';
   alertsStatusEl.className = 'status';
   alertsTable.classList.add('hidden');
   try {
@@ -6512,7 +6512,7 @@ function renderEarningsCalendarTable() {
       const fiscalQuarter = row.querySelector('.earnings-calendar-fiscal-quarter')?.value || 'Q1';
       const releaseDate = dateParse.isoDate;
       const releaseTiming = row.querySelector('.earnings-calendar-timing')?.value || null;
-      earningsCalendarStatusEl.textContent = `Saving ${symbol} calendar entry.`;
+      earningsCalendarStatusEl.textContent = `Saving ${symbol} calendar entry…`;
       earningsCalendarStatusEl.className = 'status';
       btn.disabled = true;
       try {
@@ -6551,7 +6551,7 @@ function renderEarningsCalendarTable() {
       if (!entryId) return;
       const confirmed = window.confirm(`Remove ${symbol} from Earnings Calendar?\n\nThis will only remove this quarter-specific calendar entry. Analysis, Earnings Reviews, Alerts, and other data are kept.`);
       if (!confirmed) return;
-      earningsCalendarStatusEl.textContent = `Removing ${symbol} calendar entry.`;
+      earningsCalendarStatusEl.textContent = `Removing ${symbol} calendar entry…`;
       earningsCalendarStatusEl.className = 'status';
       btn.disabled = true;
       try {
@@ -6601,7 +6601,7 @@ async function createEarningsCalendarEntry() {
   earningsCalendarAddReleaseDateEl.classList.remove('input-error');
   const fiscalQuarter = earningsCalendarAddFiscalQuarterEl.value || 'Q1';
   const releaseTiming = earningsCalendarAddReleaseTimingEl.value || null;
-  earningsCalendarStatusEl.textContent = `Adding ${symbol} ${yearParse.year} ${fiscalQuarter}.`;
+  earningsCalendarStatusEl.textContent = `Adding ${symbol} ${yearParse.year} ${fiscalQuarter}…`;
   earningsCalendarStatusEl.className = 'status';
   earningsCalendarAddBtn.disabled = true;
   try {
@@ -6636,7 +6636,7 @@ async function createEarningsCalendarEntry() {
 async function loadEarningsCalendar() {
   applyEarningsCalendarEntryDefaults();
   setSelectedEarningsCalendarDateFilters(earningsCalendarDateFilters);
-  earningsCalendarStatusEl.textContent = 'Loading calendar entries.';
+  earningsCalendarStatusEl.textContent = 'Loading calendar entries…';
   earningsCalendarStatusEl.className = 'status';
   try {
     const response = await fetch('/api/earnings-review/calendar');
@@ -6658,7 +6658,7 @@ async function addEarningsReviewSymbol() {
     earningsReviewStatusEl.className = 'status error';
     return;
   }
-  earningsReviewStatusEl.textContent = `Adding ${normalized}.`;
+  earningsReviewStatusEl.textContent = `Adding ${normalized}…`;
   earningsReviewStatusEl.className = 'status';
   earningsReviewAddBtn.disabled = true;
   try {
@@ -6772,7 +6772,7 @@ async function uploadEarningsReviewDocument() {
   formData.append('document_type', earningsReviewDocumentTypeEl.value);
   formData.append('file', file);
   earningsReviewDocumentUploadBtn.disabled = true;
-  earningsReviewDocumentsStatusEl.textContent = 'Uploading document.';
+  earningsReviewDocumentsStatusEl.textContent = 'Uploading document…';
   earningsReviewDocumentsStatusEl.className = 'status';
   try {
     const response = await fetch(`/api/earnings-review/${encodeURIComponent(operationContext.symbol)}/${encodeURIComponent(operationContext.reviewId)}/documents`, {
@@ -6805,7 +6805,7 @@ async function deleteEarningsReviewDocument(documentId, fileName) {
     earningsReviewSelectedSymbol,
     earningsReviewSelectedRecordId,
   );
-  earningsReviewDocumentsStatusEl.textContent = 'Deleting document.';
+  earningsReviewDocumentsStatusEl.textContent = 'Deleting document…';
   earningsReviewDocumentsStatusEl.className = 'status';
   try {
     const response = await fetch(`/api/earnings-review/${encodeURIComponent(operationContext.symbol)}/${encodeURIComponent(operationContext.reviewId)}/documents/${encodeURIComponent(documentId)}`, {
@@ -6936,8 +6936,8 @@ async function openEarningsReviewSymbolHistory(symbol, options = {}) {
   earningsReviewSelectedRecordId = null;
   showEarningsReviewSymbolHistoryView();
   earningsReviewSymbolTitleEl.textContent = `Earnings History: ${normalized}`;
-  earningsReviewSymbolHeaderEl.textContent = `Loading ${normalized} earnings history.`;
-  earningsReviewSymbolStatusEl.textContent = 'Loading earnings history.';
+  earningsReviewSymbolHeaderEl.textContent = `Loading ${normalized} earnings history…`;
+  earningsReviewSymbolStatusEl.textContent = 'Loading earnings history…';
   earningsReviewSymbolStatusEl.className = 'status';
   earningsReviewCreateSubmitBtn.disabled = false;
   earningsReviewSymbolTableBody.innerHTML = '';
@@ -6948,7 +6948,7 @@ async function openEarningsReviewSymbolHistory(symbol, options = {}) {
     if (!response.ok) throw new Error(extractErrorMessage(payload, 'Unable to load earnings history.'));
     const item = payload.item || {};
     earningsReviewSymbolHistory = item;
-    earningsReviewSymbolHeaderEl.textContent = `${item.symbol || normalized} - ${item.company_name || 'Unknown company'}`;
+    earningsReviewSymbolHeaderEl.textContent = `${item.symbol || normalized} — ${item.company_name || 'Unknown company'}`;
     renderEarningsReviewSymbolHistoryTable(item.records || []);
     earningsReviewSymbolStatusEl.textContent = (item.records || []).length
       ? `Showing ${(item.records || []).length} earnings review record(s).`
@@ -6982,7 +6982,7 @@ async function loadEarningsReview() {
   earningsReviewSymbolView.classList.add('hidden');
   earningsReviewDetailView.classList.add('hidden');
   toggleEarningsReviewCreateForm(false);
-  earningsReviewStatusEl.textContent = 'Loading symbols.';
+  earningsReviewStatusEl.textContent = 'Loading symbols…';
   earningsReviewStatusEl.className = 'status';
   earningsReviewGenerateBtn.disabled = true;
   try {
@@ -7016,7 +7016,7 @@ async function createEarningsReviewRecord() {
     fiscal_quarter: earningsReviewCreateQuarterEl.value,
     release_date: earningsReviewCreateReleaseDateEl.value || null,
   };
-  earningsReviewSymbolStatusEl.textContent = 'Creating earnings review record.';
+  earningsReviewSymbolStatusEl.textContent = 'Creating earnings review record…';
   earningsReviewSymbolStatusEl.className = 'status';
   earningsReviewCreateSubmitBtn.disabled = true;
   try {
@@ -7054,7 +7054,7 @@ async function deleteEarningsReviewRecord({ reviewId, fiscalYear, fiscalQuarter 
   );
   if (!confirmed) return;
   const operationContext = captureEarningsReviewScreenContext();
-  earningsReviewSymbolStatusEl.textContent = 'Deleting earnings review record.';
+  earningsReviewSymbolStatusEl.textContent = 'Deleting earnings review record…';
   earningsReviewSymbolStatusEl.className = 'status';
   try {
     const response = await fetch(`/api/earnings-review/${encodeURIComponent(targetSymbol)}/${encodeURIComponent(reviewId)}`, {
@@ -7105,9 +7105,9 @@ async function openEarningsReviewRecordDetail(symbol, reviewId, options = {}) {
   earningsReviewSelectedSymbol = normalized;
   earningsReviewSelectedRecordId = Number(reviewId);
   showEarningsReviewDetail();
-  earningsReviewDetailTitleEl.textContent = `Loading ${normalized} review.`;
-  earningsReviewDetailHeaderEl.textContent = `Loading review detail.`;
-  earningsReviewDetailMetaEl.textContent = 'Loading earnings review record.';
+  earningsReviewDetailTitleEl.textContent = `Loading ${normalized} review…`;
+  earningsReviewDetailHeaderEl.textContent = `Loading review detail…`;
+  earningsReviewDetailMetaEl.textContent = 'Loading earnings review record…';
   earningsReviewDetailMetaEl.className = 'status';
   earningsReviewGenerateBtn.disabled = true;
   earningsReviewAnalyseBtn.disabled = true;
@@ -7115,7 +7115,7 @@ async function openEarningsReviewRecordDetail(symbol, reviewId, options = {}) {
   earningsReviewWatchpointsEl.innerHTML = '';
   earningsReviewSnapshotSummaryEl.innerHTML = '';
   earningsReviewDocumentsTableBody.innerHTML = '';
-  earningsReviewDocumentsStatusEl.textContent = 'Loading documents.';
+  earningsReviewDocumentsStatusEl.textContent = 'Loading documents…';
   earningsReviewDocumentsStatusEl.className = 'status';
   earningsReviewDocumentFileEl.value = '';
   earningsReviewDocumentFileNameEl.textContent = 'No file chosen';
@@ -7129,8 +7129,8 @@ async function openEarningsReviewRecordDetail(symbol, reviewId, options = {}) {
     const item = payload.item || {};
     const snapshot = item.thesis_snapshot || {};
     earningsReviewDetailTitleEl.textContent = `Earnings Review: ${item.symbol} ${item.fiscal_year} ${item.fiscal_quarter}`;
-    earningsReviewDetailHeaderEl.textContent = `${item.symbol} - ${item.company_name_snapshot || snapshot.company_name || item.symbol}`;
-    earningsReviewDetailMetaEl.textContent = `Status: ${item.status || 'Draft'}  Release Date: ${formatDate(item.release_date)}  Watchpoints generated: ${item.watchpoints_generated_at ? formatDateTime(item.watchpoints_generated_at) : 'Not yet generated'}  Updated: ${formatDateTime(item.updated_at)}`;
+    earningsReviewDetailHeaderEl.textContent = `${item.symbol} — ${item.company_name_snapshot || snapshot.company_name || item.symbol}`;
+    earningsReviewDetailMetaEl.textContent = `Status: ${item.status || 'Draft'} • Release Date: ${formatDate(item.release_date)} • Watchpoints generated: ${item.watchpoints_generated_at ? formatDateTime(item.watchpoints_generated_at) : 'Not yet generated'} • Updated: ${formatDateTime(item.updated_at)}`;
     const hasWatchpoints = Array.isArray(item.watchpoints_by_variable) && item.watchpoints_by_variable.length > 0;
     const hasDocuments = Array.isArray(item.documents) && item.documents.length > 0;
     earningsReviewGenerateBtn.textContent = hasWatchpoints
@@ -7158,7 +7158,7 @@ async function generateEarningsWatchpoints() {
   const targetReviewId = earningsReviewSelectedRecordId;
   const operationContext = captureEarningsReviewOperationContext(targetSymbol, targetReviewId);
   earningsReviewGenerateBtn.disabled = true;
-  earningsReviewDetailMetaEl.textContent = `Generating earnings watchpoints for ${targetSymbol} ${targetReviewId}.`;
+  earningsReviewDetailMetaEl.textContent = `Generating earnings watchpoints for ${targetSymbol} ${targetReviewId}…`;
   earningsReviewDetailMetaEl.className = 'status';
   try {
     const response = await fetch(`/api/earnings-review/${encodeURIComponent(targetSymbol)}/${encodeURIComponent(targetReviewId)}/generate-watchpoints`, {
@@ -7183,7 +7183,7 @@ async function analyseEarningsWatchpoints() {
   const targetReviewId = earningsReviewSelectedRecordId;
   const operationContext = captureEarningsReviewOperationContext(targetSymbol, targetReviewId);
   earningsReviewAnalyseBtn.disabled = true;
-  earningsReviewDetailMetaEl.textContent = `Analysing earnings watchpoints for ${targetSymbol} ${targetReviewId}.`;
+  earningsReviewDetailMetaEl.textContent = `Analysing earnings watchpoints for ${targetSymbol} ${targetReviewId}…`;
   earningsReviewDetailMetaEl.className = 'status';
   try {
     const response = await fetch(`/api/earnings-review/${encodeURIComponent(targetSymbol)}/${encodeURIComponent(targetReviewId)}/analyse-watchpoints`, {
@@ -7204,7 +7204,7 @@ async function analyseEarningsWatchpoints() {
 
 
 async function loadPromptConfiguration() {
-  promptStatusEl.textContent = 'Loading prompt configuration.';
+  promptStatusEl.textContent = 'Loading prompt configuration…';
   promptStatusEl.className = 'status';
   try { const response = await fetch('/api/configuration/prompts'); const payload = await response.json(); if (!response.ok) throw new Error(extractErrorMessage(payload, 'Unable to load prompt configuration'));
     const templates = payload.templates || {}; const sources = payload.sources || {};
@@ -7221,14 +7221,14 @@ async function loadPromptConfiguration() {
 }
 
 async function savePromptConfiguration() {
-  promptStatusEl.textContent = 'Saving prompts.'; promptStatusEl.className = 'status';
+  promptStatusEl.textContent = 'Saving prompts…'; promptStatusEl.className = 'status';
   try { const response = await fetch('/api/configuration/prompts', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ templates: { analysis_prompt_business_model: promptBusinessModelEl.value, analysis_prompt_key_variables: promptKeyVariablesEl.value, analysis_prompt_core_evidence_pack: promptCoreEvidencePackEl.value, analysis_prompt_scenarios: promptScenariosEl.value, analysis_prompt_recent_event_candidate: promptRecentEventCandidatesEl.value.trim(), analysis_prompt_recent_event_check: promptRecentEventsEl.value.trim(), earnings_watchpoints: promptEarningsWatchpointsEl.value.trim(), earnings_watchpoint_analysis: promptEarningsWatchpointAnalysisEl.value.trim() } }) });
     const payload = await response.json(); if (!response.ok) throw new Error(extractErrorMessage(payload, 'Unable to save prompts')); promptStatusEl.textContent = 'Prompts saved.';
   } catch (error) { promptStatusEl.textContent = `Error: ${error.message}`; promptStatusEl.className = 'status error'; }
 }
 
 async function resetPromptConfiguration() {
-  promptStatusEl.textContent = 'Restoring default prompts.'; promptStatusEl.className = 'status';
+  promptStatusEl.textContent = 'Restoring default prompts…'; promptStatusEl.className = 'status';
   try { const response = await fetch('/api/configuration/prompts/reset', { method: 'POST' }); const payload = await response.json(); if (!response.ok) throw new Error(extractErrorMessage(payload, 'Unable to reset prompts'));
     const templates = payload.templates || {}; promptBusinessModelEl.value = templates.analysis_prompt_business_model || ''; promptKeyVariablesEl.value = templates.analysis_prompt_key_variables || ''; promptCoreEvidencePackEl.value = templates.analysis_prompt_core_evidence_pack || ''; promptScenariosEl.value = templates.analysis_prompt_scenarios || ''; promptRecentEventCandidatesEl.value = templates.analysis_prompt_recent_event_candidate || ''; promptRecentEventsEl.value = templates.analysis_prompt_recent_event_check || ''; promptEarningsWatchpointsEl.value = templates.earnings_watchpoints || ''; promptEarningsWatchpointAnalysisEl.value = templates.earnings_watchpoint_analysis || '';
     promptStatusEl.textContent = 'Default prompts restored.';
@@ -7237,7 +7237,7 @@ async function resetPromptConfiguration() {
 
 async function previewPromptConfiguration() {
   const symbol = promptPreviewSymbolInput.value.trim().toUpperCase(); if (!symbol) { promptPreviewOutput.textContent = 'Enter a symbol to preview.'; return; }
-  promptPreviewOutput.textContent = 'Rendering preview.';
+  promptPreviewOutput.textContent = 'Rendering preview…';
   try { const response = await fetch('/api/configuration/prompts/preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ symbol }) });
     const payload = await response.json(); if (!response.ok) throw new Error(extractErrorMessage(payload, 'Unable to preview prompt'));
     const rendered = payload.rendered_prompts || {}; promptPreviewOutput.textContent = `Symbol: ${payload.symbol}
@@ -7487,7 +7487,7 @@ function restoreDefaultRatingSettings() {
 }
 
 async function loadGeneralConfiguration() {
-  configurationStatusEl.textContent = 'Loading configuration.'; configurationStatusEl.className = 'status';
+  configurationStatusEl.textContent = 'Loading configuration…'; configurationStatusEl.className = 'status';
   try { const response = await fetch('/api/configuration/general'); const payload = await response.json(); if (!response.ok) throw new Error(extractErrorMessage(payload, 'Unable to load configuration'));
     const settings = payload.settings || {};
     savedGeneralSettings = settings;
@@ -7546,7 +7546,7 @@ async function saveGeneralConfiguration() {
     return;
   }
 
-  configurationStatusEl.textContent = 'Saving configuration.'; configurationStatusEl.className = 'status';
+  configurationStatusEl.textContent = 'Saving configuration…'; configurationStatusEl.className = 'status';
   try { const response = await fetch('/api/configuration/general', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ settings: { ib_price_wait_seconds: waitSeconds, ib_delayed_price_extra_wait_seconds: delayedPriceExtraWaitSeconds, scenario_multi_pass_enabled: configScenarioMultiPassEnabledEl.checked, scenario_pass_count: passCount, scenario_probability_settings: scenarioProbabilitySettings, rating_settings: ratingSettings, action_plan_settings: actionPlanSettings } }) });
     const payload = await response.json(); if (!response.ok) throw new Error(extractErrorMessage(payload, 'Unable to save configuration')); savedGeneralSettings = payload.settings || null; configurationStatusEl.textContent = 'Configuration saved.';
     if (savedGeneralSettings) {

@@ -101,6 +101,8 @@ const analysisVersionBar = document.getElementById('analysis-version-bar');
 const analysisVersionMeta = document.getElementById('analysis-version-meta');
 const analysisVersionPrevBtn = document.getElementById('analysis-version-prev-btn');
 const analysisVersionNextBtn = document.getElementById('analysis-version-next-btn');
+const analysisVariablesVersionPrevBtn = document.getElementById('analysis-variables-version-prev-btn');
+const analysisVariablesVersionNextBtn = document.getElementById('analysis-variables-version-next-btn');
 const analysisVersionSelect = document.getElementById('analysis-version-select');
 const analysisEditVariablesBtn = document.getElementById('analysis-edit-variables-btn');
 const analysisCopyKeyVarsBtn = document.getElementById('analysis-copy-key-vars-btn');
@@ -4828,6 +4830,8 @@ function renderVersionControls() {
   analysisVersionSelect.value = String(analysisDetailState.selected_version_id);
   analysisVersionPrevBtn.disabled = idx <= 0;
   analysisVersionNextBtn.disabled = idx >= versions.length - 1;
+  analysisVariablesVersionPrevBtn.disabled = analysisVersionPrevBtn.disabled;
+  analysisVariablesVersionNextBtn.disabled = analysisVersionNextBtn.disabled;
   const current = versions[idx];
   analysisVersionMeta.textContent = current ? `Version ${current.version_number} created ${formatDateTime(current.created_at)} (${current.source_trigger || 'unknown'})` : '';
 }
@@ -7879,12 +7883,16 @@ analysisCancelVariablesBtn.addEventListener('click', () => {
 });
 analysisSaveVariablesBtn.addEventListener('click', saveEditedVariables);
 analysisRerunBtn.addEventListener('click', rerunScenarios);
-analysisVersionPrevBtn.addEventListener('click', () => {
+function navigateToPreviousAnalysisVersion() {
   const idx = selectedVersionIndex(); const prev = analysisDetailState.versions[idx - 1]; if (prev) navigateAnalysisVersion(prev.id);
-});
-analysisVersionNextBtn.addEventListener('click', () => {
+}
+function navigateToNextAnalysisVersion() {
   const idx = selectedVersionIndex(); const next = analysisDetailState.versions[idx + 1]; if (next) navigateAnalysisVersion(next.id);
-});
+}
+analysisVersionPrevBtn.addEventListener('click', navigateToPreviousAnalysisVersion);
+analysisVariablesVersionPrevBtn.addEventListener('click', navigateToPreviousAnalysisVersion);
+analysisVersionNextBtn.addEventListener('click', navigateToNextAnalysisVersion);
+analysisVariablesVersionNextBtn.addEventListener('click', navigateToNextAnalysisVersion);
 analysisVersionSelect.addEventListener('change', () => navigateAnalysisVersion(analysisVersionSelect.value));
 
 promptSaveBtn.addEventListener('click', savePromptConfiguration);

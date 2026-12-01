@@ -4224,7 +4224,13 @@ async function renderNavigationScreen(screen) {
   const viewOptions = detail
     ? { skipDiscard: true, skipLoad: true }
     : { skipDiscard: true };
-  if (setView(screen.view, viewOptions) === false) return false;
+  const currentScreen = browserNavigationController?.currentScreen();
+  const preserveAnalysisDetail = detail?.kind === 'analysis'
+    && currentScreen?.detail?.kind === 'analysis'
+    && currentScreen.view === screen.view
+    && currentScreen.detail.symbol === detail.symbol
+    && !analysisDetailView.classList.contains('hidden');
+  if (!preserveAnalysisDetail && setView(screen.view, viewOptions) === false) return false;
 
   if (!detail) {
     if (screen.view === 'earnings-review') {
@@ -4253,6 +4259,7 @@ async function renderNavigationScreen(screen) {
     await openAnalysisDetailForSymbol(detail.symbol, {
       origin,
       ...restoreOptions,
+      preserveAnalysisDetail,
       ...(detail.versionId ? { versionId: detail.versionId } : {}),
     });
   } else if (detail.kind === 'action') {
@@ -5172,7 +5179,7 @@ async function openAnalysisDetailForSymbol(symbol, options = {}) {
     showAnalysisDetailFromActionPlanOrigin();
   } else if (origin === 'earnings_review') {
     showAnalysisDetailFromEarningsReviewOrigin();
-  } else {
+  } else if (!options.preserveAnalysisDetail) {
     setView('analysis', options.skipNavigation ? { skipLoad: true, skipDiscard: true } : {});
   }
 
@@ -5188,7 +5195,7 @@ async function openAnalysisDetailFromPositions(symbol) {
 async function loadAnalysisDetail(symbol, versionId = null, options = {}) {
   analysisDetailStatus.textContent = `Loading ${symbol} detail…`;
   analysisDetailStatus.className = 'status';
-  analysisSummary.classList.add('hidden');
+  if (!options.preserveAnalysisDetail) analysisSummary.classList.add('hidden');
   analysisListView.classList.add('hidden');
   analysisDetailView.classList.remove('hidden');
   if (analysisDetailOrigin === 'positions') showAnalysisDetailFromPositionsOrigin();
@@ -5196,7 +5203,7 @@ async function loadAnalysisDetail(symbol, versionId = null, options = {}) {
   if (analysisDetailOrigin === 'earnings_review') showAnalysisDetailFromEarningsReviewOrigin();
   updateAnalysisBackButton();
   isEditingVariables = false;
-  activeAnalysisVariableCategory = 'Core Driver';
+  if (!options.preserveAnalysisDetail) activeAnalysisVariableCategory = 'Core Driver';
   editableAnalysisVariables = null;
   isEditingBusinessModel = false;
   isEditingBusinessSummary = false;
@@ -5210,7 +5217,13 @@ async function loadAnalysisDetail(symbol, versionId = null, options = {}) {
     analysisDetailState = payload.analysis;
     analysisDetailState.selected_release_index = 0;
     activeScenarioOverlayTab = hasExternalScenarioOverlay() ? 'final' : 'bakingmoney';
+    const keyVariablesTabs = options.preserveAnalysisDetail
+      ? document.getElementById('analysis-variable-tabs') : null;
+    const anchorTop = keyVariablesTabs?.getBoundingClientRect().top;
     renderAnalysisDetail();
+    if (Number.isFinite(anchorTop)) {
+      window.scrollBy(0, keyVariablesTabs.getBoundingClientRect().top - anchorTop);
+    }
     analysisDetailStatus.textContent = `Loaded ${symbol} detail.`;
     return true;
   } catch (error) {

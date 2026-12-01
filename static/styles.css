@@ -242,18 +242,18 @@ th.sortable {
 }
 
 th.sortable::after {
-  content: ' ';
+  content: ' ↕';
   color: var(--muted);
   font-size: 0.85em;
 }
 
 th.sortable[data-sort-direction='asc']::after {
-  content: ' ';
+  content: ' ↑';
   color: var(--accent);
 }
 
 th.sortable[data-sort-direction='desc']::after {
-  content: ' ';
+  content: ' ↓';
   color: var(--accent);
 }
 

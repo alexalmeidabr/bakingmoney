@@ -95,3 +95,43 @@ test('version loading keeps summary and tab selection stable and restores the an
   assert.equal(scrolls[0][1], 32);
 });
 
+test('failed version loads do not commit a different browser-history entry', async () => {
+  const context = vm.createContext({
+    navigationRenderGeneration: 0,
+    browserNavigationController: {
+      currentScreen: () => ({ view: 'analysis', detail: { kind: 'analysis', symbol: 'RBRK', versionId: '713' } }),
+    },
+    analysisDetailState: { symbol: 'RBRK' },
+    analysisDetailView: { classList: classList() },
+    setView: () => { throw new Error('The detail should stay mounted'); },
+    openAnalysisDetailForSymbol: async () => false,
+  });
+  vm.runInContext(section('async function renderNavigationScreen(screen)', 'function navigationRequestCurrent'), context);
+  const applied = await context.renderNavigationScreen({
+    view: 'analysis', detail: { kind: 'analysis', symbol: 'RBRK', versionId: '861' },
+  });
+  assert.equal(applied, false);
+});
+
+test('detail loader reports API failures without hiding the previous version', async () => {
+  const summary = classList();
+  const context = vm.createContext({
+    analysisDetailStatus: { textContent: '', className: '' },
+    analysisSummary: { classList: summary },
+    analysisListView: { classList: classList(true) },
+    analysisDetailView: { classList: classList() },
+    analysisDetailOrigin: 'analysis',
+    updateAnalysisBackButton() {},
+    isEditingVariables: false,
+    activeAnalysisVariableCategory: 'Core Driver',
+    editableAnalysisVariables: null,
+    isEditingBusinessModel: false,
+    isEditingBusinessSummary: false,
+    fetch: async () => { throw new Error('Temporary API failure'); },
+    navigationRequestCurrent: () => true,
+  });
+  vm.runInContext(section('async function loadAnalysisDetail(symbol', 'function collectEditedVariables'), context);
+  assert.equal(await context.loadAnalysisDetail('RBRK', 861, { preserveAnalysisDetail: true }), false);
+  assert.equal(summary.calls.length, 0);
+  assert.match(context.analysisDetailStatus.textContent, /Temporary API failure/);
+});

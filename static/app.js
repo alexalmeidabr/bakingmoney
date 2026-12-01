@@ -4256,12 +4256,13 @@ async function renderNavigationScreen(screen) {
     const origin = screen.view === 'positions' ? 'positions'
       : ['action-plan', 'action-plan-simulator'].includes(screen.view) ? 'action_plan'
         : screen.view === 'earnings-review' ? 'earnings_review' : 'analysis';
-    await openAnalysisDetailForSymbol(detail.symbol, {
+    const loaded = await openAnalysisDetailForSymbol(detail.symbol, {
       origin,
       ...restoreOptions,
       preserveAnalysisDetail,
       ...(detail.versionId ? { versionId: detail.versionId } : {}),
     });
+    if (loaded === false) return false;
   } else if (detail.kind === 'action') {
     await openActionPlanDetail(detail.symbol, restoreOptions);
   } else if (detail.kind === 'alert') {
@@ -5183,7 +5184,7 @@ async function openAnalysisDetailForSymbol(symbol, options = {}) {
     setView('analysis', options.skipNavigation ? { skipLoad: true, skipDiscard: true } : {});
   }
 
-  await loadAnalysisDetail(symbol, options.versionId ?? null, options);
+  return loadAnalysisDetail(symbol, options.versionId ?? null, options);
 }
 
 async function openAnalysisDetailFromPositions(symbol) {
@@ -5231,6 +5232,7 @@ async function loadAnalysisDetail(symbol, versionId = null, options = {}) {
     const noAnalysisMessage = 'No analysis found for this symbol.';
     analysisDetailStatus.textContent = /not found/i.test(error.message || '') ? noAnalysisMessage : `Error: ${error.message}`;
     analysisDetailStatus.className = 'status error';
+    return false;
   }
 }
 

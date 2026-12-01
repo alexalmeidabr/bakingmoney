@@ -519,11 +519,19 @@ th.sortable[data-sort-direction='desc']::after {
   width: 100%;
 }
 
-.key-variable-tabs {
+.key-variable-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+
+.key-variable-tabs,
+.key-variable-version-nav {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin: 0 0 12px;
 }
 
 .key-variable-tab {

@@ -29,6 +29,7 @@ function appNavigationHarness() {
   const calls = [];
   const context = vm.createContext({
     navigationRenderGeneration: 0,
+    browserNavigationController: null,
     selectedSimulation: { id: 1 },
     setView(view, options) { calls.push(['view', view, options]); return true; },
     setEarningsReviewTab(tab) { calls.push(['earnings-tab', tab]); },
@@ -476,11 +477,11 @@ test('application adapter restores nested screens with their source sidebar', as
   const cases = [
     [
       { view: 'analysis', detail: { kind: 'analysis', symbol: 'AMD' } },
-      ['analysis-detail', 'AMD', { origin: 'analysis', skipNavigation: true, navigationGeneration: 1 }],
+      ['analysis-detail', 'AMD', { origin: 'analysis', skipNavigation: true, navigationGeneration: 1, preserveAnalysisDetail: false }],
     ],
     [
       { view: 'positions', detail: { kind: 'analysis', symbol: 'NVDA' } },
-      ['analysis-detail', 'NVDA', { origin: 'positions', skipNavigation: true, navigationGeneration: 1 }],
+      ['analysis-detail', 'NVDA', { origin: 'positions', skipNavigation: true, navigationGeneration: 1, preserveAnalysisDetail: false }],
     ],
     [
       { view: 'action-plan', detail: { kind: 'action', symbol: 'MSFT' } },
@@ -492,7 +493,7 @@ test('application adapter restores nested screens with their source sidebar', as
     ],
     [
       { view: 'action-plan-simulator', detail: { kind: 'analysis', symbol: 'META' } },
-      ['analysis-detail', 'META', { origin: 'action_plan', skipNavigation: true, navigationGeneration: 1 }],
+      ['analysis-detail', 'META', { origin: 'action_plan', skipNavigation: true, navigationGeneration: 1, preserveAnalysisDetail: false }],
     ],
     [
       { view: 'alerts', detail: { kind: 'alert', alertId: '7' } },
@@ -520,6 +521,7 @@ test('application adapter selects the simulation stored in a restored nested scr
   const calls = [];
   const context = vm.createContext({
     navigationRenderGeneration: 0,
+    browserNavigationController: null,
     selectedSimulation: { id: 1 },
     setView: () => true,
     async selectSimulation(id) { calls.push(['simulation', id]); context.selectedSimulation = { id }; },
@@ -540,6 +542,7 @@ test('superseded Simulator restoration stops after its delayed list load', async
   let release;
   const context = vm.createContext({
     navigationRenderGeneration: 0,
+    browserNavigationController: null,
     selectedSimulation: null,
     setView(view) { calls.push(['view', view]); return true; },
     async loadSimulations() {
@@ -565,6 +568,7 @@ test('superseded Simulator restoration stops after its delayed list load', async
 test('application adapter returns false when the existing view guard rejects navigation', async () => {
   const context = vm.createContext({
     navigationRenderGeneration: 0,
+    browserNavigationController: null,
     setView: () => false,
   });
   vm.runInContext(`${functionSource('renderNavigationScreen')}; this.renderNavigationScreen = renderNavigationScreen;`, context);

@@ -1,0 +1,321 @@
+"""MCP bridge for BakingMoney's implemented local HTTP API routes."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import base64
+import re
+import sys
+from typing import Any
+from urllib.parse import urlencode
+
+
+SERVER_INFO = {"name": "bakingmoney", "version": "2.0.0"}
+S = r"[A-Za-z0-9._-]+"
+N = r"[0-9]+"
+ROUTES = {
+    "GET": [r"/api/(?:positions|ib-accounts|analysis|action-plan|manual-execution-triggers|earnings-review|earnings-review/calendar|configuration/prompts|configuration/general|alerts|backup/export)", rf"/api/analysis/{S}", rf"/api/analysis/versions/{N}/external-scenarios", rf"/api/action-plan/{S}", r"/api/action-plan-simulations(?:/[A-Za-z0-9._/-]+)?", rf"/api/manual-execution-triggers/{S}", rf"/api/earnings-review/{S}(?:/{N}(?:/documents(?:/{N}/download)?)?)?", rf"/api/alerts/{N}"],
+    "POST": [r"/api/(?:action-plan-simulations(?:/[A-Za-z0-9._/-]+)?|manual-execution-quotes/refresh|analysis|analysis/rerun-scenarios|analysis/refresh-prices|analysis/momentum/update|analysis/import-from-positions|earnings-review/symbols|earnings-review/calendar|configuration/prompts/preview|configuration/prompts/reset|alerts/check-recent-events|backup/import)", rf"/api/analysis/versions/{N}/(?:external-scenarios|final-scenario/recalculate)", rf"/api/analysis/{S}/(?:key-variables(?:/import)?|business-model|business-summary|frontier-optionality|rerun-scenarios|agent-scenarios)", rf"/api/earnings-review/calendar/{N}", rf"/api/earnings-review/{S}(?:/{N}/(?:generate-watchpoints|analyse-watchpoints|documents))?"],
+    "PUT": [r"/api/action-plan-simulations(?:/[A-Za-z0-9._/-]+)?", rf"/api/manual-execution-triggers/{S}", r"/api/configuration/(?:prompts|general)", rf"/api/analysis/versions/{N}/external-scenarios/{N}", rf"/api/alerts/{N}/status", rf"/api/earnings-review/calendar/{N}"],
+    "DELETE": [r"/api/action-plan-simulations(?:/[A-Za-z0-9._/-]+)?", rf"/api/manual-execution-triggers/{S}", rf"/api/analysis/versions/{N}/external-scenarios/{N}", rf"/api/analysis/{S}/versions/{N}", rf"/api/analysis/{S}", rf"/api/earnings-review/calendar/{N}", rf"/api/earnings-review/{S}/{N}(?:/documents/{N})?"],
+}
+ROUTES = {method: [re.compile(pattern) for pattern in patterns] for method, patterns in ROUTES.items()}
+QUERY_KEYS = {"account_id", "refresh", "ownership", "execution_modes", "version_id", "include_env", "restore_env"}
+
+# One exact API operation per named MCP tool. Paths are checked by call_api's
+# allowlist as well, so an argument cannot turn a named tool into another route.
+ENDPOINTS = [
+    # Portfolio, analysis, and action plan
+    ("get_positions", "GET", "/api/positions"),
+    ("get_ib_accounts", "GET", "/api/ib-accounts"),
+    ("list_analyses", "GET", "/api/analysis"),
+    ("get_analysis", "GET", "/api/analysis/{symbol}"),
+    ("create_analysis", "POST", "/api/analysis"),
+    ("delete_analysis", "DELETE", "/api/analysis/{symbol}"),
+    ("delete_analysis_version", "DELETE", "/api/analysis/{symbol}/versions/{version_id}"),
+    ("import_analyses_from_positions", "POST", "/api/analysis/import-from-positions"),
+    ("rerun_all_analysis_scenarios", "POST", "/api/analysis/rerun-scenarios"),
+    ("refresh_analysis_prices", "POST", "/api/analysis/refresh-prices"),
+    ("update_analysis_momentum", "POST", "/api/analysis/momentum/update"),
+    ("import_analysis_key_variables", "POST", "/api/analysis/{symbol}/key-variables/import"),
+    ("save_analysis_key_variables", "POST", "/api/analysis/{symbol}/key-variables"),
+    ("save_analysis_business_model", "POST", "/api/analysis/{symbol}/business-model"),
+    ("save_analysis_business_summary", "POST", "/api/analysis/{symbol}/business-summary"),
+    ("save_analysis_frontier_optionality", "POST", "/api/analysis/{symbol}/frontier-optionality"),
+    ("rerun_analysis_scenarios", "POST", "/api/analysis/{symbol}/rerun-scenarios"),
+    ("submit_agent_scenarios", "POST", "/api/analysis/{symbol}/agent-scenarios"),
+    ("list_external_scenarios", "GET", "/api/analysis/versions/{version_id}/external-scenarios"),
+    ("create_external_scenario", "POST", "/api/analysis/versions/{version_id}/external-scenarios"),
+    ("update_external_scenario", "PUT", "/api/analysis/versions/{version_id}/external-scenarios/{scenario_id}"),
+    ("delete_external_scenario", "DELETE", "/api/analysis/versions/{version_id}/external-scenarios/{scenario_id}"),
+    ("recalculate_final_scenario", "POST", "/api/analysis/versions/{version_id}/final-scenario/recalculate"),
+    ("get_action_plan", "GET", "/api/action-plan"),
+    ("get_action_plan_detail", "GET", "/api/action-plan/{symbol}"),
+    # Simulations
+    ("list_simulations", "GET", "/api/action-plan-simulations"),
+    ("create_simulation", "POST", "/api/action-plan-simulations"),
+    ("get_simulation", "GET", "/api/action-plan-simulations/{simulation_id}"),
+    ("update_simulation", "PUT", "/api/action-plan-simulations/{simulation_id}"),
+    ("delete_simulation", "DELETE", "/api/action-plan-simulations/{simulation_id}"),
+    ("duplicate_simulation", "POST", "/api/action-plan-simulations/{simulation_id}/duplicate"),
+    ("get_simulation_action_plan", "GET", "/api/action-plan-simulations/{simulation_id}/action-plan"),
+    ("get_simulation_action_plan_detail", "GET", "/api/action-plan-simulations/{simulation_id}/action-plan/{symbol}"),
+    ("list_simulation_triggers", "GET", "/api/action-plan-simulations/{simulation_id}/triggers"),
+    ("get_simulation_trigger", "GET", "/api/action-plan-simulations/{simulation_id}/triggers/{symbol}"),
+    ("save_simulation_trigger", "PUT", "/api/action-plan-simulations/{simulation_id}/triggers/{symbol}"),
+    ("delete_simulation_trigger", "DELETE", "/api/action-plan-simulations/{simulation_id}/triggers/{symbol}"),
+    # Execution triggers and quotes
+    ("list_manual_execution_triggers", "GET", "/api/manual-execution-triggers"),
+    ("get_manual_execution_trigger", "GET", "/api/manual-execution-triggers/{symbol}"),
+    ("save_manual_execution_trigger", "PUT", "/api/manual-execution-triggers/{symbol}"),
+    ("delete_manual_execution_trigger", "DELETE", "/api/manual-execution-triggers/{symbol}"),
+    ("refresh_manual_execution_quotes", "POST", "/api/manual-execution-quotes/refresh"),
+    # Earnings review
+    ("list_earnings_reviews", "GET", "/api/earnings-review"),
+    ("add_earnings_review_symbol", "POST", "/api/earnings-review/symbols"),
+    ("list_earnings_calendar", "GET", "/api/earnings-review/calendar"),
+    ("create_earnings_calendar_entry", "POST", "/api/earnings-review/calendar"),
+    ("save_earnings_calendar_entry_post", "POST", "/api/earnings-review/calendar/{entry_id}"),
+    ("save_earnings_calendar_entry", "PUT", "/api/earnings-review/calendar/{entry_id}"),
+    ("delete_earnings_calendar_entry", "DELETE", "/api/earnings-review/calendar/{entry_id}"),
+    ("get_earnings_review_symbol", "GET", "/api/earnings-review/{symbol}"),
+    ("create_earnings_review", "POST", "/api/earnings-review/{symbol}"),
+    ("get_earnings_review", "GET", "/api/earnings-review/{symbol}/{review_id}"),
+    ("delete_earnings_review", "DELETE", "/api/earnings-review/{symbol}/{review_id}"),
+    ("generate_earnings_watchpoints", "POST", "/api/earnings-review/{symbol}/{review_id}/generate-watchpoints"),
+    ("analyse_earnings_watchpoints", "POST", "/api/earnings-review/{symbol}/{review_id}/analyse-watchpoints"),
+    ("list_earnings_review_documents", "GET", "/api/earnings-review/{symbol}/{review_id}/documents"),
+    ("upload_earnings_review_document", "POST", "/api/earnings-review/{symbol}/{review_id}/documents"),
+    ("delete_earnings_review_document", "DELETE", "/api/earnings-review/{symbol}/{review_id}/documents/{document_id}"),
+    ("download_earnings_review_document", "GET", "/api/earnings-review/{symbol}/{review_id}/documents/{document_id}/download"),
+    # Settings, alerts, and backup
+    ("get_prompt_configuration", "GET", "/api/configuration/prompts"),
+    ("save_prompt_configuration", "PUT", "/api/configuration/prompts"),
+    ("preview_prompt_configuration", "POST", "/api/configuration/prompts/preview"),
+    ("reset_prompt_configuration", "POST", "/api/configuration/prompts/reset"),
+    ("get_general_configuration", "GET", "/api/configuration/general"),
+    ("save_general_configuration", "PUT", "/api/configuration/general"),
+    ("list_alerts", "GET", "/api/alerts"),
+    ("get_alert", "GET", "/api/alerts/{alert_id}"),
+    ("save_alert_status", "PUT", "/api/alerts/{alert_id}/status"),
+    ("check_recent_alert_events", "POST", "/api/alerts/check-recent-events"),
+    ("export_backup", "GET", "/api/backup/export"),
+    ("import_backup", "POST", "/api/backup/import"),
+]
+ENDPOINT_BY_NAME = {name: (method, template) for name, method, template in ENDPOINTS}
+PATH_PARAMETER = re.compile(r"\{([a-z_]+)\}")
+NUMERIC_PARAMETERS = {"version_id", "scenario_id", "simulation_id", "entry_id", "review_id", "document_id", "alert_id"}
+
+
+def endpoint_tool(name: str, method: str, template: str) -> dict[str, Any]:
+    params = PATH_PARAMETER.findall(template)
+    properties: dict[str, Any] = {
+        key: {"type": "integer", "minimum": 1} if key in NUMERIC_PARAMETERS else {"type": "string", "pattern": r"^[A-Za-z0-9._-]+$"}
+        for key in params
+    }
+    properties["query"] = {"type": "object", "properties": {key: {"type": "string"} for key in QUERY_KEYS}, "additionalProperties": False}
+    if method in {"POST", "PUT"}:
+        properties["json_body"] = {"description": "JSON request body; shape depends on the API operation"}
+        properties["body_base64"] = {"type": "string", "description": "Base64 binary or multipart body for uploads"}
+        properties["content_type"] = {"type": "string", "description": "Required with body_base64"}
+    return {
+        "name": name,
+        "description": f"{method} {template}. Calls BakingMoney's local API and returns its status and response.",
+        "inputSchema": {"type": "object", "properties": properties, "required": params, "additionalProperties": False},
+        "annotations": {"readOnlyHint": method == "GET", "destructiveHint": method == "DELETE" or name in {"import_backup", "reset_prompt_configuration"}},
+    }
+
+
+def call_endpoint(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    method, template = ENDPOINT_BY_NAME[name]
+    values = dict(arguments)
+    for key in PATH_PARAMETER.findall(template):
+        value = values.pop(key, None)
+        if key in NUMERIC_PARAMETERS:
+            if type(value) is not int or value < 1:
+                raise ValueError(f"{key} must be a positive integer")
+        elif not isinstance(value, str) or not re.fullmatch(S, value):
+            raise ValueError(f"{key} must be a valid path segment")
+        template = template.replace("{" + key + "}", str(value))
+    if set(values) - {"query", "json_body", "body_base64", "content_type"}:
+        raise ValueError("Unsupported endpoint arguments")
+    return call_api({"method": method, "path": template, **values})
+
+
+TOOLS = [
+    *(endpoint_tool(*endpoint) for endpoint in ENDPOINTS),
+    {
+        "name": "call_bakingmoney_api",
+        "description": (
+            "Call BakingMoney's local API. GET routes: /api/positions, /api/ib-accounts, "
+            "/api/analysis[/{symbol}], /api/analysis/versions/{id}/external-scenarios, "
+            "/api/action-plan[/{symbol}], /api/action-plan-simulations[/...], "
+            "/api/manual-execution-triggers[/{symbol}], /api/earnings-review[/calendar|/{symbol}/...], "
+            "/api/configuration/prompts, /api/configuration/general, /api/alerts[/{id}], "
+            "/api/backup/export. POST, PUT and DELETE support the corresponding analysis, "
+            "simulation, trigger, earnings review, configuration, alert and backup routes "
+            "implemented by BakingMoney; see the app's web_server.py for exact paths and bodies. "
+            "Supply an exact /api path and method; query is a separate object. POST and PUT may "
+            "change data; DELETE removes data. Use json_body for JSON, or body_base64 plus "
+            "content_type for binary and multipart uploads. Backup export excludes .env by default. "
+            "Responses over 3 MB and requests over 5 MB exceed bridge limits."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "method": {"type": "string", "enum": ["GET", "POST", "PUT", "DELETE"]},
+                "path": {"type": "string", "description": "Exact /api/... route without query or URL"},
+                "query": {"type": "object", "additionalProperties": {"type": "string"}},
+                "json_body": {"description": "JSON request body"},
+                "body_base64": {"type": "string"},
+                "content_type": {"type": "string"},
+            },
+            "required": ["method", "path"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": True},
+    },
+]
+
+
+def api_get(path: str) -> dict[str, Any]:
+    connection = http.client.HTTPConnection("127.0.0.1", 8080, timeout=30)
+    try:
+        connection.request("GET", path, headers={"Accept": "application/json"})
+        response = connection.getresponse()
+        payload = response.read(1_048_577)
+        if len(payload) > 1_048_576:
+            raise RuntimeError("BakingMoney response exceeded 1 MiB")
+        text = payload.decode("utf-8", errors="replace")
+        if response.status < 200 or response.status >= 300:
+            raise RuntimeError(f"BakingMoney returned HTTP {response.status}: {text[:500]}")
+        return json.loads(text)
+    finally:
+        connection.close()
+
+
+def call_api(arguments: dict[str, Any]) -> dict[str, Any]:
+    method, path = arguments.get("method"), arguments.get("path")
+    if not isinstance(method, str) or not isinstance(path, str):
+        raise ValueError("method and path must be strings")
+    if ".." in path or "//" in path or not any(
+        pattern.fullmatch(path) for pattern in ROUTES.get(method, [])
+    ):
+        raise ValueError(f"Unsupported BakingMoney route: {method} {path}")
+    query = arguments.get("query", {})
+    if not isinstance(query, dict) or not set(query) <= QUERY_KEYS or not all(
+        isinstance(value, str) and len(value) <= 200 for value in query.values()
+    ):
+        raise ValueError("Unsupported query parameters")
+    if path == "/api/backup/export" and "include_env" not in query:
+        query = {**query, "include_env": "0"}
+    if query:
+        path += "?" + urlencode(query)
+    if "json_body" in arguments and "body_base64" in arguments:
+        raise ValueError("Supply one body format")
+    body = None
+    headers = {"Accept": "application/json"}
+    if "json_body" in arguments:
+        body = json.dumps(arguments["json_body"], ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    elif "body_base64" in arguments:
+        encoded, mime = arguments["body_base64"], arguments.get("content_type")
+        if not isinstance(encoded, str) or not isinstance(mime, str) or not re.fullmatch(
+            r"[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+(?:;[ A-Za-z0-9=._-]+)?", mime
+        ):
+            raise ValueError("Binary request requires base64 body and valid content_type")
+        body = base64.b64decode(encoded, validate=True)
+        headers["Content-Type"] = mime
+    if body is not None and len(body) > 5_000_000:
+        raise ValueError("Request exceeds the 5 MB bridge limit")
+    if method == "GET" and body is not None:
+        raise ValueError("GET does not accept a body")
+    connection = http.client.HTTPConnection("127.0.0.1", 8080, timeout=90)
+    try:
+        connection.request(method, path, body=body, headers=headers)
+        response = connection.getresponse()
+        payload = response.read(3_000_001)
+        if len(payload) > 3_000_000:
+            raise ValueError("Response exceeds the 3 MB bridge limit")
+        result: dict[str, Any] = {"status_code": response.status}
+        mime = response.getheader("Content-Type", "")
+        if "json" in mime:
+            result["data"] = json.loads(payload)
+        else:
+            result["content_type"] = mime
+            result["body_base64"] = base64.b64encode(payload).decode("ascii")
+        return result
+    finally:
+        connection.close()
+
+
+def result_for(request: dict[str, Any]) -> dict[str, Any] | None:
+    request_id = request.get("id")
+    method = request.get("method")
+    params = request.get("params") or {}
+
+    if request_id is None:
+        return None
+
+    if method == "initialize":
+        requested_version = params.get("protocolVersion", "2025-03-26")
+        return {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "result": {
+                "protocolVersion": requested_version,
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": SERVER_INFO,
+            },
+        }
+
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": request_id, "result": {}}
+
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": request_id, "result": {"tools": TOOLS}}
+
+    if method == "tools/call":
+        name = params.get("name")
+        if name == "call_bakingmoney_api" or name in ENDPOINT_BY_NAME:
+            try:
+                arguments = params.get("arguments") or {}
+                data = call_api(arguments) if name == "call_bakingmoney_api" else call_endpoint(name, arguments)
+                return {"jsonrpc": "2.0", "id": request_id, "result": {
+                    "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}],
+                    "structuredContent": data, "isError": data["status_code"] >= 400}}
+            except Exception as exc:
+                return {"jsonrpc": "2.0", "id": request_id, "result": {
+                    "content": [{"type": "text", "text": str(exc)}], "isError": True}}
+        return error_response(request_id, -32602, f"Unknown tool: {name}")
+
+    return error_response(request_id, -32601, f"Method not found: {method}")
+
+
+def error_response(request_id: Any, code: int, message: str) -> dict[str, Any]:
+    return {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "error": {"code": code, "message": message},
+    }
+
+
+def main() -> None:
+    # The tunnel speaks UTF-8 JSON-RPC bytes. Windows text-mode stdin may use
+    # a legacy code page and silently corrupt non-ASCII analysis narratives.
+    for line in sys.stdin.buffer:
+        if not line.strip():
+            continue
+        try:
+            request = json.loads(line)
+            response = result_for(request)
+        except Exception as exc:
+            response = error_response(None, -32700, f"Parse error: {exc}")
+        if response is not None:
+            sys.stdout.write(json.dumps(response, separators=(",", ":")) + "\n")
+            sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    main()

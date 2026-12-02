@@ -21,6 +21,7 @@ const analysisTableBody = analysisTable.querySelector('tbody');
 const analysisSortHeaders = document.querySelectorAll('#analysis-table th.sortable');
 const analysisSelectAllEl = document.getElementById('analysis-select-all');
 const analysisSymbolInput = document.getElementById('analysis-symbol-input');
+const analysisNewPriceInput = document.getElementById('analysis-new-price-input');
 const analysisPortfolioFilterEl = document.getElementById('analysis-portfolio-filter');
 const analysisRatingFilterEl = document.getElementById('analysis-rating-filter');
 const analysisRatingFilterToggleEl = document.getElementById('analysis-rating-filter-toggle');
@@ -2338,7 +2339,7 @@ function renderAnalysisList() {
   sortAnalysis(getFilteredAnalysisItems()).forEach((item) => {
     const row = document.createElement('tr');
     const ownership = ownershipStatus.ownershipBadge(item.inPortfolio);
-    row.innerHTML = `<td><input type="checkbox" class="analysis-row-select" data-symbol="${item.symbol}" ${selectedAnalysisSymbols.has(item.symbol) ? 'checked' : ''}></td><td><button class="symbol-link" data-symbol="${item.symbol}">${item.symbol}</button></td><td>V${item.analysis_version || 'N/A'} / ${item.scenario_pass_count || 1}</td><td>${item.rating || 'Hold'}</td><td>${formatCurrencyValue(item.current_price, 'USD')}</td><td>${formatCurrencyValue(item.expected_price, 'USD')}</td><td class="${valueClass(item.expected_cagr)}">${formatPercent(item.expected_cagr)}</td><td class="${valueClass(item.upside)}">${formatPercent(item.upside)}</td><td>${formatMomentumListLabel(item.momentum_score, item.momentum_label, item.momentum_status)}</td><td>${formatMomentumListLabel(item.extension_risk, item.extension_label, item.momentum_status)}</td><td>${formatDateTime(item.momentum_updated_at)}</td><td><span class="badge ${ownership.className}">${ownership.label}</span></td><td>${formatCoreConfidenceDisplay(item)}</td><td>${formatPotentialConfidenceDisplay(item)}</td><td>${formatDate(item.latest_release_date)}</td><td>${formatDateTime(item.last_activity_at || item.updated_at)}</td><td><button class="remove-btn" data-symbol="${item.symbol}">Delete</button></td>`;
+    row.innerHTML = `<td><input type="checkbox" class="analysis-row-select" data-symbol="${item.symbol}" ${selectedAnalysisSymbols.has(item.symbol) ? 'checked' : ''}></td><td><button class="symbol-link" data-symbol="${item.symbol}">${item.symbol}</button></td><td>V${item.analysis_version || 'N/A'} / ${item.scenario_pass_count || 1}</td><td>${item.rating || 'Hold'}</td><td>${formatCurrencyValue(item.current_price, 'USD')}${item.manual_price != null ? ' (Manual)' : ''}</td><td>${formatCurrencyValue(item.expected_price, 'USD')}</td><td class="${valueClass(item.expected_cagr)}">${formatPercent(item.expected_cagr)}</td><td class="${valueClass(item.upside)}">${formatPercent(item.upside)}</td><td>${formatMomentumListLabel(item.momentum_score, item.momentum_label, item.momentum_status)}</td><td>${formatMomentumListLabel(item.extension_risk, item.extension_label, item.momentum_status)}</td><td>${formatDateTime(item.momentum_updated_at)}</td><td><span class="badge ${ownership.className}">${ownership.label}</span></td><td>${formatCoreConfidenceDisplay(item)}</td><td>${formatPotentialConfidenceDisplay(item)}</td><td>${formatDate(item.latest_release_date)}</td><td>${formatDateTime(item.last_activity_at || item.updated_at)}</td><td><button class="remove-btn" data-symbol="${item.symbol}">Delete</button></td>`;
     analysisTableBody.appendChild(row);
   });
   analysisTableBody.querySelectorAll('.remove-btn').forEach((btn) => btn.addEventListener('click', async () => deleteAnalysis(btn.dataset.symbol)));
@@ -4866,6 +4867,16 @@ function renderAnalysisDetail() {
   const releaseSummaryCard = renderAnalysisReleaseSummaryCard();
   analysisSummary.innerHTML = `<div class="summary-grid"><div class="summary-item"><div class="label">Symbol</div><div class="value">${item.symbol}</div></div><div class="summary-item"><div class="label">Company Name</div><div class="value">${item.company_name || 'N/A'}</div></div><div class="summary-item"><div class="label">Current Price</div><div class="value">${formatCurrencyValue(item.current_price, 'USD')}</div></div><div class="summary-item"><div class="label">Expected Price</div><div class="value">${formatCurrencyValue(item.expected_price, 'USD')}</div></div><div class="summary-item"><div class="label">Expected CAGR</div><div class="value ${valueClass(item.expected_cagr)}">${formatPercent(item.expected_cagr)}</div></div><div class="summary-item"><div class="label">Upside</div><div class="value ${valueClass(item.upside)}">${formatPercent(item.upside)}</div></div><div class="summary-item"><div class="label">Confidence</div><div class="value confidence-breakdown"><div>Core: ${formatCoreConfidenceDisplay(item)}</div><div>Potential: ${formatPotentialConfidenceDisplay(item)}</div></div></div>${releaseSummaryCard}<div class="summary-item"><div class="label">Rating</div><div class="value">${item.rating || 'Hold'}</div></div><div class="summary-item" title="Short-term technical momentum calculated from TWS historical price and volume data."><div class="label">Momentum</div><div class="value">${formatMomentumSummaryValue(item.momentum_score, item.momentum_label)}</div></div><div class="summary-item" title="Measures whether the stock appears technically extended based on price distance from trend, recent return, and volatility."><div class="label">Extension Risk</div><div class="value">${formatMomentumSummaryValue(item.extension_risk, item.extension_label)}</div></div></div>${businessModelSection}${businessSummarySection}${frontierOptionalitySection}<p><strong>Assumptions:</strong> ${safeAssumptions || 'N/A'}</p>`;
   analysisSummary.classList.remove('hidden');
+  const isLatestVersion = item.id === analysisDetailState.versions[analysisDetailState.versions.length - 1]?.id;
+  if (isLatestVersion) {
+    const manualLabel = analysisDetailState.manual_price != null
+      ? `Manual price set ${formatDateTime(analysisDetailState.manual_price_updated_at)}. IB price refreshes will skip this stock.`
+      : 'Using the latest available IB price when analysis prices are refreshed.';
+    analysisSummary.insertAdjacentHTML('beforeend',
+      `<div class="table-actions"><span>${escapeHtml(manualLabel)}</span><button id="analysis-set-price-btn" type="button">Set Current Price</button>${analysisDetailState.manual_price != null ? '<button id="analysis-clear-price-btn" type="button">Use IB Price</button>' : ''}</div>`);
+    analysisSummary.querySelector('#analysis-set-price-btn').addEventListener('click', () => setAnalysisManualPrice());
+    analysisSummary.querySelector('#analysis-clear-price-btn')?.addEventListener('click', () => setAnalysisManualPrice(true));
+  }
 
   renderScenarioOverlayArea();
 
@@ -5859,14 +5870,53 @@ async function checkRecentEventsForSelected() {
 
 async function addAnalysisSymbol() {
   const symbol = analysisSymbolInput.value.trim().toUpperCase(); if (!symbol) return;
+  const priceText = analysisNewPriceInput.value.trim();
+  const price = Number(priceText);
+  if (priceText && (!Number.isFinite(price) || price <= 0)) {
+    analysisStatusEl.textContent = 'Enter a positive current price.';
+    analysisStatusEl.className = 'status error';
+    return;
+  }
   analysisStatusEl.className = 'status';
   const scenarioPassCount = await getScenarioPassCountForStatus();
   analysisStatusEl.textContent = buildScenarioStatusMessage(symbol, scenarioPassCount);
-  try { const response = await fetch('/api/analysis', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ symbol }) });
+  try { const response = await fetch('/api/analysis', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ symbol, ...(priceText ? { currentPrice: price } : {}) }) });
     const payload = await response.json(); if (!response.ok) throw new Error(extractErrorMessage(payload, 'Unable to add analysis'));
-    analysisSymbolInput.value = ''; await loadAnalysis();
+    analysisSymbolInput.value = ''; analysisNewPriceInput.value = ''; await loadAnalysis();
     analysisStatusEl.textContent = `Analysis completed for ${symbol}.`;
   } catch (error) { analysisStatusEl.textContent = `Error: ${error.message}`; analysisStatusEl.className = 'status error'; }
+}
+
+async function setAnalysisManualPrice(clear = false) {
+  const symbol = analysisDetailState.symbol;
+  let price;
+  if (!clear) {
+    const entered = window.prompt(`Current price for ${symbol} in USD:`, String(analysisDetailState.manual_price ?? analysisDetailState.version.current_price ?? ''));
+    if (entered === null) return;
+    price = Number(entered.trim());
+    if (!entered.trim() || !Number.isFinite(price) || price <= 0) {
+      analysisDetailStatus.textContent = 'Enter a positive current price.';
+      analysisDetailStatus.className = 'status error';
+      return;
+    }
+  }
+  analysisDetailStatus.textContent = clear ? 'Loading IB price.' : 'Saving manual price.';
+  analysisDetailStatus.className = 'status';
+  try {
+    const response = await fetch(`/api/analysis/${encodeURIComponent(symbol)}/price`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ version_id: analysisDetailState.version.id, ...(clear ? { clear: true } : { price }) }),
+    });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(extractErrorMessage(payload, 'Unable to update current price'));
+    analysisDetailState = payload.analysis;
+    renderAnalysisDetail();
+    await loadAnalysis();
+    analysisDetailStatus.textContent = clear ? 'IB price restored.' : 'Manual price saved. Price-based metrics recalculated.';
+  } catch (error) {
+    analysisDetailStatus.textContent = `Error: ${error.message}`;
+    analysisDetailStatus.className = 'status error';
+  }
 }
 
 async function importAnalysisFromPositions() {
@@ -5917,6 +5967,7 @@ async function refreshAnalysisPrices() {
     if (payload.fallback_symbols?.length) statusParts.push(`fallback used for ${payload.fallback_symbols.length}: ${fallbackSymbolsText}`);
     if (payload.kept_previous) statusParts.push(`kept previous price for ${payload.kept_previous}: ${keptPreviousSymbolsText}`);
     if (payload.skipped) statusParts.push(`skipped ${payload.skipped}: ${skippedSymbolsText}`);
+    if (payload.manual_override_symbols?.length) statusParts.push(`manual prices kept for ${payload.manual_override_symbols.join(', ')}`);
     analysisStatusEl.textContent = `${statusParts.join(', ')}.`;
   } catch (error) {
     analysisStatusEl.textContent = `Error: ${error.message}`;

@@ -76,3 +76,18 @@ test('Key Variable textarea styles wrap and shrink within the existing Variable 
   const firstColumn = cssBlock('#analysis-variables-table th:nth-child(1),\n#analysis-variables-table td:nth-child(1)');
   assert.match(firstColumn, /width:\s*40%/);
 });
+
+test('Key Variable review shows the field changes before the rationale', () => {
+  const content = { textContent: '' };
+  const review = vm.runInNewContext(`
+    ${functionSource('showVariableReview')}
+    showVariableReview;
+  `, {
+    document: { getElementById: () => ({ textContent: '' }) },
+    analysisVariableReviewContent: content,
+    analysisVariableReviewDialog: { showModal() {} },
+  });
+  review('Key variable review', 'Latest filing weakened conviction.', 'Confidence: 6 → 5');
+  assert.equal(content.textContent, 'Confidence: 6 → 5\n\nJustification: Latest filing weakened conviction.');
+  assert.match(appJs, /function normalizeAnalysisVariableForUi[\s\S]*?change_summary: variable\.change_summary/);
+});

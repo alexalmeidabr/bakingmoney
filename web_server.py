@@ -7701,7 +7701,8 @@ def update_manual_analysis_price(conn, symbol, *, price=None, clear=False, versi
 def refresh_latest_analysis_market_prices(conn):
     rows = conn.execute(
         """
-        SELECT r.symbol, r.manual_price, v.id AS version_id, v.current_price, v.expected_price
+        SELECT r.id AS root_id, r.symbol, r.manual_price, r.manual_price_updated_at,
+               v.id AS version_id, v.current_price, v.expected_price
         FROM analysis_roots r
         JOIN analysis_versions v ON v.analysis_root_id = r.id
         WHERE v.id = (
@@ -7714,11 +7715,12 @@ def refresh_latest_analysis_market_prices(conn):
         """
     ).fetchall()
 
-    manual_override_symbols = [row["symbol"] for row in rows if is_valid_market_price(row["manual_price"])]
-    rows = [row for row in rows if not is_valid_market_price(row["manual_price"])]
+    manual_override_symbols = []
+    manual_replaced_symbols = []
     symbols = [row["symbol"] for row in rows]
+    manual_symbols = {row["symbol"] for row in rows if is_valid_market_price(row["manual_price"])}
     if not symbols:
-        return {"updated": 0, "skipped": 0, "manual_override_symbols": manual_override_symbols}
+        return {"updated": 0, "skipped": 0, "manual_override_symbols": [], "manual_replaced_symbols": []}
 
     fetch_details = fetch_ib_prices(symbols, return_details=True)
     if isinstance(fetch_details, tuple):
@@ -7755,6 +7757,8 @@ def refresh_latest_analysis_market_prices(conn):
     }
 
     for symbol in symbols:
+        if symbol in manual_symbols:
+            continue  # A cached historical close must never displace a manual price.
         if prices.get(symbol) is not None:
             continue
         if connection_failed:
@@ -7791,6 +7795,15 @@ def refresh_latest_analysis_market_prices(conn):
     for row in rows:
         symbol = row["symbol"]
         latest_price = prices.get(symbol)
+        if not is_valid_market_price(latest_price):
+            latest_price = None
+        has_manual_price = is_valid_market_price(row["manual_price"])
+        source = price_sources.get(symbol) or "unknown"
+        if has_manual_price and (latest_price is None or source in {
+            "unknown", "portfolio_market_price_fallback", "historical_daily_close_fallback"
+        }):
+            manual_override_symbols.append(symbol)
+            continue
         if latest_price is None:
             previous_price = previous_price_by_symbol.get(symbol)
             if previous_price is not None and previous_price > 0:
@@ -7806,6 +7819,25 @@ def refresh_latest_analysis_market_prices(conn):
             skipped += 1
             skipped_symbols.append(skipped_details_by_symbol.get(symbol) or make_price_skip_detail(symbol))
             continue
+        # The IB request may take time. Do not overwrite a manual edit or a new
+        # analysis version saved while the quote request was in flight.
+        matched = conn.execute(
+            """UPDATE analysis_roots SET updated_at = updated_at
+               WHERE id = ? AND manual_price IS ? AND manual_price_updated_at IS ?
+                 AND ? = (SELECT id FROM analysis_versions WHERE analysis_root_id = analysis_roots.id
+                          ORDER BY version_number DESC LIMIT 1)""",
+            (row["root_id"], row["manual_price"], row["manual_price_updated_at"], row["version_id"]),
+        ).rowcount
+        if not matched:
+            skipped += 1
+            skipped_symbols.append(make_price_skip_detail(symbol, {"reason": "Analysis price changed during refresh"}))
+            continue
+        if has_manual_price:
+            conn.execute(
+                """UPDATE analysis_roots SET manual_price = NULL, manual_price_updated_at = NULL,
+                   updated_at = ? WHERE id = ?""", (now, row["root_id"])
+            )
+            manual_replaced_symbols.append(symbol)
         conn.execute(
             "UPDATE analysis_versions SET current_price = ? WHERE id = ?",
             (latest_price, row["version_id"]),
@@ -7838,10 +7870,8 @@ def refresh_latest_analysis_market_prices(conn):
         conn.execute("UPDATE analysis_roots SET updated_at = ?", (now,))
     conn.commit()
     source_counts = {}
-    for symbol, price in prices.items():
-        if price is None:
-            continue
-        source = price_sources.get(symbol) or "unknown"
+    for item in updated_symbols:
+        source = item["source"]
         source_counts[source] = source_counts.get(source, 0) + 1
     if kept_previous:
         source_counts["previous_stored_price"] = kept_previous
@@ -7874,6 +7904,7 @@ def refresh_latest_analysis_market_prices(conn):
         "updated": updated,
         "skipped": skipped,
         "manual_override_symbols": manual_override_symbols,
+        "manual_replaced_symbols": manual_replaced_symbols,
         "kept_previous": kept_previous,
         "updated_symbols": updated_symbols,
         "fallback_symbols": fallback_symbols,
@@ -8069,6 +8100,48 @@ def validate_variable_change_review(conn, base_version_id, variables, removed_va
     return normalized_removed
 
 
+def describe_key_variable_changes(conn, variables):
+    """Derive field-level changes from saved lineage; keep rationale separate."""
+    source_ids = {source_id for variable in variables for source_id in variable["source_variable_ids"]}
+    previous = {}
+    if source_ids:
+        placeholders = ",".join("?" for _ in source_ids)
+        previous = {row["id"]: dict(row) for row in conn.execute(
+            f"""SELECT id, variable_text, variable_type, driver_category, confidence, importance
+                FROM analysis_version_key_variables WHERE id IN ({placeholders})""",
+            tuple(sorted(source_ids)),
+        )}
+    use_count = {source_id: sum(source_id in variable["source_variable_ids"] for variable in variables)
+                 for source_id in source_ids}
+    labels = (('variable_text', 'Text'), ('variable_type', 'Type'),
+              ('driver_category', 'Category'), ('confidence', 'Confidence'),
+              ('importance', 'Importance'))
+    for variable in variables:
+        sources = variable["source_variable_ids"]
+        if not sources:
+            variable["change_summary"] = f'Added: "{variable["variable_text"]}"'
+            continue
+        parts = []
+        if len(sources) > 1:
+            names = ', '.join(f'"{previous[source_id]["variable_text"]}"' for source_id in sources if source_id in previous)
+            parts.append(f'Merged {names} into "{variable["variable_text"]}"')
+        elif sources[0] in previous and use_count[sources[0]] > 1:
+            parts.append(f'Split "{previous[sources[0]]["variable_text"]}" into "{variable["variable_text"]}"')
+        for source_id in sources:
+            prior = previous.get(source_id)
+            if not prior:
+                continue  # Legacy rows may have incomplete lineage.
+            changes = [f'{label}: {prior[field]:g} → {variable[field]:g}'
+                       if field in ('confidence', 'importance') else
+                       f'{label}: {prior[field]} → {variable[field]}' for field, label in labels
+                       if prior[field] != variable[field]]
+            if changes:
+                parts.append((f'From "{prior["variable_text"]}": ' if len(sources) > 1 else '')
+                             + '; '.join(changes))
+        variable["change_summary"] = '\n'.join(parts)
+    return variables
+
+
 def _version_payload(conn, version_row):
     scenarios = conn.execute(
         """
@@ -8097,6 +8170,8 @@ def _version_payload(conn, version_row):
            FROM analysis_version_removed_variables WHERE analysis_version_id = ? ORDER BY id""",
         (version_row["id"],),
     )]
+    for removed in removed_variables:
+        removed["change_summary"] = f'Removed: "{removed["variable_text"]}"'
 
     scenario_passes = conn.execute(
         """
@@ -8221,8 +8296,10 @@ def _version_payload(conn, version_row):
         "probability_source_mode_used": probability_meta.get("probability_source_mode_used"),
         "backend_probability_meta": probability_meta.get("backend_probability_meta"),
         "scenarios": enriched_scenarios,
-        "key_variables": [{**dict(v), "source_variable_ids": json.loads(v["source_variable_ids_json"] or "[]")}
-                          for v in key_variables],
+        "key_variables": describe_key_variable_changes(conn, [
+            {**dict(v), "source_variable_ids": json.loads(v["source_variable_ids_json"] or "[]")}
+            for v in key_variables
+        ]),
         "removed_variables": removed_variables,
         "scenario_passes": [
             {
@@ -8814,8 +8891,12 @@ def get_analysis_detail(conn, symbol, version_id=None):
         "saved_key_variable_edits": {
             "based_on_version_id": draft["based_on_version_id"],
             "updated_at": draft["updated_at"],
-            "key_variables": normalize_key_variables_for_payload(json.loads(draft["key_variables_json"])),
-            "removed_variables": json.loads(draft["removed_variables_json"] or "[]"),
+            "key_variables": describe_key_variable_changes(
+                conn, normalize_key_variables_for_payload(json.loads(draft["key_variables_json"]))),
+            "removed_variables": [
+                {**item, "change_summary": f'Removed: "{item["variable_text"]}"'}
+                for item in json.loads(draft["removed_variables_json"] or "[]")
+            ],
         } if draft else None,
         "saved_business_model_edit": _get_saved_business_model_edit(conn, root["id"]),
         "saved_business_summary_edit": _get_saved_business_summary_edit(conn, root["id"]),

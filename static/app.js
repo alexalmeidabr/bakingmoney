@@ -4862,7 +4862,7 @@ function renderAnalysisPriceCard(item, isLatestVersion) {
   }
   const inputValue = Number.isFinite(item.current_price) && item.current_price > 0 ? item.current_price : '';
   const manualSource = analysisDetailState.manual_price != null
-    ? `<div class="analysis-price-source" title="Set ${escapeHtml(formatDateTime(analysisDetailState.manual_price_updated_at))}; IB price refreshes skip this stock.">Manual · <button id="analysis-clear-price-btn" type="button">Use IB Price</button></div>`
+    ? `<div class="analysis-price-source" title="Set ${escapeHtml(formatDateTime(analysisDetailState.manual_price_updated_at))}; the next successful direct IB price refresh replaces it.">Manual · <button id="analysis-clear-price-btn" type="button">Use IB Price</button></div>`
     : '';
   return `<div class="summary-item analysis-price-item">
     <div class="label">Current Price</div>
@@ -5157,6 +5157,7 @@ function normalizeAnalysisVariableForUi(variable = {}) {
     importance: Number.isFinite(Number(variable.importance)) ? Number(variable.importance) : 0,
     source_variable_ids: Array.isArray(variable.source_variable_ids)
       ? [...variable.source_variable_ids] : (variable.id != null ? [variable.id] : []),
+    change_summary: variable.change_summary || '',
     justification: variable.justification || '',
   };
 }
@@ -5274,7 +5275,7 @@ function renderVariablesTable() {
   analysisVariablesBody.querySelectorAll('.var-review-btn').forEach((button) => {
     button.addEventListener('click', () => {
       const item = variables[Number(button.closest('tr')?.dataset.variableIndex)];
-      showVariableReview('Change justification', item?.justification || '');
+      showVariableReview('Key variable review', item?.justification || '', item?.change_summary || '');
     });
   });
 
@@ -5288,9 +5289,10 @@ function renderVariablesTable() {
   analysisCancelVariablesBtn.classList.toggle('hidden', !isEditingVariables);
 }
 
-function showVariableReview(title, description) {
+function showVariableReview(title, description, changeSummary = '') {
   document.getElementById('analysis-variable-review-title').textContent = title;
-  analysisVariableReviewContent.textContent = description;
+  analysisVariableReviewContent.textContent = changeSummary
+    ? `${changeSummary}\n\nJustification: ${description}` : description;
   analysisVariableReviewDialog.showModal();
 }
 
@@ -6032,6 +6034,7 @@ async function refreshAnalysisPrices() {
     if (payload.fallback_symbols?.length) statusParts.push(`fallback used for ${payload.fallback_symbols.length}: ${fallbackSymbolsText}`);
     if (payload.kept_previous) statusParts.push(`kept previous price for ${payload.kept_previous}: ${keptPreviousSymbolsText}`);
     if (payload.skipped) statusParts.push(`skipped ${payload.skipped}: ${skippedSymbolsText}`);
+    if (payload.manual_replaced_symbols?.length) statusParts.push(`IB prices replaced manual prices for ${payload.manual_replaced_symbols.join(', ')}`);
     if (payload.manual_override_symbols?.length) statusParts.push(`manual prices kept for ${payload.manual_override_symbols.join(', ')}`);
     analysisStatusEl.textContent = `${statusParts.join(', ')}.`;
   } catch (error) {
@@ -8036,7 +8039,7 @@ analysisCopyReviewPromptBtn.addEventListener('click', copyAnalysisReviewPrompt);
 analysisRemovedVariablesBtn.addEventListener('click', () => {
   const removed = isEditingVariables ? editableRemovedVariables || [] : getCurrentRemovedVariables();
   showVariableReview('Removed key variables', removed.map((item) =>
-    `${item.variable_text}\nType: ${item.variable_type}; category: ${item.driver_category}; confidence: ${item.confidence}; importance: ${item.importance}\nReason: ${item.justification}`
+    `${item.change_summary || `Removed: "${item.variable_text}"`}\nType: ${item.variable_type}; category: ${item.driver_category}; confidence: ${item.confidence}; importance: ${item.importance}\nJustification: ${item.justification}`
   ).join('\n\n'));
 });
 document.getElementById('analysis-variable-review-close').addEventListener('click', () => analysisVariableReviewDialog.close());

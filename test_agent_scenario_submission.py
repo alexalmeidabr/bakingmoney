@@ -356,6 +356,28 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         self.assertEqual(version["removed_variables"][0]["variable_text"], removed["variable"])
         self.assertEqual(sum(item["source_variable_ids"] == revised[0]["source_variable_ids"]
                              for item in version["key_variables"]), 2)
+        self.assertTrue(any("Split" in item["change_summary"] for item in version["key_variables"]))
+        self.assertIn("Removed:", version["removed_variables"][0]["change_summary"])
+
+    def test_change_summary_precedes_separate_justification_in_version_and_draft(self):
+        revised = self.reviewed_variables()
+        revised[0]["type"] = "Bearish"
+        revised[0]["confidence"] = 4
+        revised[0]["importance"] = 9
+        revised[0]["justification"] = "New filings alter the downside likelihood."
+        draft = web_server.save_key_variable_edits(self.conn, "TEST", self.version_id, revised)
+        edited = draft["saved_key_variable_edits"]["key_variables"][0]
+        self.assertIn("Type: Bullish → Bearish", edited["change_summary"])
+        self.assertIn("Confidence:", edited["change_summary"])
+        self.assertIn("Importance:", edited["change_summary"])
+        self.assertEqual(edited["justification"], revised[0]["justification"])
+
+        payload = self.payload()
+        payload.update({"key_variables": revised, "core_evidence_pack": evidence_pack()})
+        saved = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        changed = saved["analysis"]["version"]["key_variables"][0]
+        self.assertEqual(changed["change_summary"], edited["change_summary"])
+        self.assertEqual(changed["justification"], revised[0]["justification"])
 
     def test_manual_and_import_drafts_require_complete_review(self):
         revised = self.reviewed_variables()

@@ -405,6 +405,70 @@ th.sortable[data-sort-direction='desc']::after {
   margin-top: 4px;
 }
 
+.analysis-price-display,
+.analysis-price-editor {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.analysis-price-display.hidden,
+.analysis-price-editor.hidden {
+  display: none;
+}
+
+.analysis-price-display .value {
+  margin-top: 0;
+}
+
+.analysis-price-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+
+.analysis-price-icon-btn:hover,
+.analysis-price-icon-btn:focus-visible {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.analysis-price-editor input {
+  width: 72px;
+  min-width: 0;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font: inherit;
+}
+
+.analysis-price-editor span,
+.analysis-price-source {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.analysis-price-source {
+  margin-top: 4px;
+}
+
+.analysis-price-source button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+}
+
 .earnings-release-summary-item .value,
 .confidence-breakdown {
   line-height: 1.35;

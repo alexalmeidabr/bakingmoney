@@ -115,6 +115,43 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         self.assertIsNone(result["analysis"]["version"]["core_evidence_pack"])
         self.assertTrue(all(not item["justification"] for item in result["analysis"]["version"]["key_variables"]))
 
+    def test_new_versions_keep_active_manual_price_and_explicit_price_replaces_it(self):
+        web_server.update_manual_analysis_price(self.conn, "TEST", price=35)
+        payload = self.payload()
+        payload["current_price"] = 40
+        payload["dry_run"] = True
+        web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(web_server.get_analysis_detail(self.conn, "TEST")["manual_price"], 35)
+
+        payload["dry_run"] = False
+        explicit = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(explicit["analysis"]["manual_price"], 40)
+        self.assertEqual(explicit["analysis"]["version"]["current_price"], 40)
+
+        # A historical base version must not revive its old price.
+        inherited = web_server.submit_agent_scenarios(self.conn, "TEST", self.payload())
+        self.assertEqual(inherited["analysis"]["version"]["current_price"], 40)
+        self.assertEqual(inherited["analysis"]["manual_price"], 40)
+
+    def test_in_app_new_version_uses_active_manual_price_with_historical_base(self):
+        web_server.update_manual_analysis_price(self.conn, "TEST", price=35)
+        valid = web_server.validate_scenario_output(run(), "TEST", current_price=35)["parsed"]
+        scenario_runs = [{
+            "pass_index": 1, "parsed_json": run(), "validation_status": "valid",
+            "rejection_reason": None, "is_outlier": False, "quality_score": 10,
+        }]
+        core = {"pack": evidence_pack(), "prompt": "Prompt", "generated_at": "2026-11-30T00:00:00Z",
+                "model": "test", "reasoning_effort": "low", "telemetry": {}}
+        with mock.patch.object(web_server, "generate_core_evidence_pack", return_value=core) as evidence, mock.patch.object(
+            web_server, "generate_scenarios_multi_pass", return_value=(valid, scenario_runs)
+        ) as generation, mock.patch.object(web_server, "request_ai_step_with_telemetry", side_effect=AssertionError("AI called")):
+            detail = web_server.rerun_scenarios_from_existing_version(
+                self.conn, "TEST", self.version_id, destination="new_version",
+            )
+        self.assertEqual(evidence.call_args.kwargs["current_price"], 35)
+        self.assertEqual(generation.call_args.kwargs["current_price"], 35)
+        self.assertEqual(detail["version"]["current_price"], 35)
+
     def test_review_requires_every_prior_id_and_a_reason_for_changes(self):
         payload = self.payload()
         payload.update({"key_variables": self.reviewed_variables(), "core_evidence_pack": evidence_pack(), "dry_run": True})

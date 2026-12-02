@@ -1,0 +1,102 @@
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+import web_server
+
+
+class ManualAnalysisPriceTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        patcher = mock.patch.object(web_server, "DB_PATH", os.path.join(self.tmp.name, "test.db"))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        web_server.init_db()
+        self.conn = web_server.get_db_connection()
+        self.addCleanup(self.conn.close)
+        now = web_server.utc_now_iso()
+        self.conn.execute(
+            "INSERT INTO analysis_roots (symbol, created_at, updated_at) VALUES ('TEST', ?, ?)",
+            (now, now),
+        )
+        root_id = self.conn.execute("SELECT id FROM analysis_roots WHERE symbol = 'TEST'").fetchone()["id"]
+        self.conn.execute(
+            """INSERT INTO analysis_versions
+               (analysis_root_id, version_number, symbol, company_name, current_price, expected_price,
+                confidence_level, assumptions_text, business_model_text, business_summary_text,
+                raw_ai_response, source_trigger, created_at)
+               VALUES (?, 1, 'TEST', 'Test Company', 100, 200, 5, '', '', '', '{}', 'test', ?)""",
+            (root_id, now),
+        )
+        self.version_id = self.conn.execute("SELECT id FROM analysis_versions WHERE symbol = 'TEST'").fetchone()["id"]
+        self.conn.commit()
+
+    def test_set_recalculates_metrics_and_refresh_preserves_manual_price(self):
+        detail = web_server.update_manual_analysis_price(self.conn, "TEST", price=125, version_id=self.version_id)
+        self.assertEqual(detail["manual_price"], 125)
+        self.assertEqual(detail["version"]["current_price"], 125)
+        self.assertAlmostEqual(detail["version"]["upside"], 60)
+        self.assertAlmostEqual(detail["version"]["expected_cagr"], ((200 / 125) ** 0.2 - 1) * 100)
+
+        with mock.patch.object(web_server, "fetch_ib_prices") as fetch:
+            result = web_server.refresh_latest_analysis_market_prices(self.conn)
+        fetch.assert_not_called()
+        self.assertEqual(result["manual_override_symbols"], ["TEST"])
+        self.assertEqual(result["updated"], 0)
+
+        with mock.patch.object(web_server, "request_ai_analysis", side_effect=RuntimeError("stop")) as generate:
+            with self.assertRaisesRegex(RuntimeError, "stop"):
+                web_server.upsert_analysis(self.conn, "TEST")
+        self.assertEqual(generate.call_args.kwargs["current_price"], 125)
+
+    def test_clear_requires_valid_ib_price_and_recalculates(self):
+        web_server.update_manual_analysis_price(self.conn, "TEST", price=125)
+        with mock.patch.object(web_server, "get_latest_price_for_symbol", return_value=None):
+            with self.assertRaisesRegex(ValueError, "manual price was kept"):
+                web_server.update_manual_analysis_price(self.conn, "TEST", clear=True)
+        self.assertEqual(web_server.get_analysis_detail(self.conn, "TEST")["manual_price"], 125)
+
+        with mock.patch.object(web_server, "get_latest_price_for_symbol", return_value=80):
+            detail = web_server.update_manual_analysis_price(self.conn, "TEST", clear=True)
+        self.assertIsNone(detail["manual_price"])
+        self.assertEqual(detail["version"]["current_price"], 80)
+        self.assertAlmostEqual(detail["version"]["upside"], 150)
+
+    def test_external_scenario_cagrs_follow_the_new_price(self):
+        web_server.create_external_scenario(self.conn, self.version_id, {
+            "title": "Independent", "external_weight": 0.4,
+            "scenarios": [
+                {"name": "Bear", "price_low": 50, "price_high": 80, "probability": 25},
+                {"name": "Base", "price_low": 150, "price_high": 200, "probability": 50},
+                {"name": "Bull", "price_low": 250, "price_high": 300, "probability": 25},
+            ],
+        })
+        original = web_server.list_external_scenarios(self.conn, self.version_id)[0]["scenarios"][1]["cagr_mid"]
+        detail = web_server.update_manual_analysis_price(self.conn, "TEST", price=125)
+        base = detail["external_scenarios"][0]["scenarios"][1]
+        self.assertNotAlmostEqual(base["cagr_mid"], original)
+        self.assertAlmostEqual(base["cagr_mid"], ((175 / 125) ** 0.2 - 1) * 100)
+
+    def test_invalid_price_and_stale_version_leave_saved_price_unchanged(self):
+        for bad in (None, 0, -1, float("nan"), float("inf"), True, "125"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                web_server.update_manual_analysis_price(self.conn, "TEST", price=bad)
+        with self.assertRaisesRegex(ValueError, "latest analysis version"):
+            web_server.update_manual_analysis_price(self.conn, "TEST", price=125, version_id=self.version_id + 1)
+        self.assertIsNone(web_server.get_analysis_detail(self.conn, "TEST")["manual_price"])
+
+    def test_add_symbol_with_explicit_price_saves_override_after_generation(self):
+        handler = object.__new__(web_server.BakingMoneyHandler)
+        handler._read_json_body = lambda: {"symbol": "TEST", "currentPrice": 135}
+        handler._send_json = mock.Mock()
+        with mock.patch.object(web_server, "upsert_analysis", return_value={}) as generate:
+            handler.handle_analysis_post()
+        self.assertEqual(generate.call_args.kwargs["current_price"], 135)
+        self.assertEqual(web_server.get_analysis_detail(self.conn, "TEST")["manual_price"], 135)
+        self.assertEqual(handler._send_json.call_args.kwargs["status"], 201)
+
+
+if __name__ == "__main__":
+    unittest.main()

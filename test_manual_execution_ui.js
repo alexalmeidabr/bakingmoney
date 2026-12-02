@@ -346,7 +346,8 @@ test('both Linear summary modes have the same retained common cards in order', (
   context.summary = summary;
   const { baseline, manual } = vm.runInNewContext(`${functionSource('renderLinearActionPlanCommonSummary')}\n${functionSource('renderActionPlanSummaryCards')}\n${functionSource('renderManualReservationSummary')}\n${functionSource('renderManualPlanSummary')}\n({baseline: renderActionPlanSummaryCards(summary, 'Linear Allocation'), manual: renderManualPlanSummary(summary)})`, context);
   const labels = (html) => Array.from(html.matchAll(/<div class="label">([^<]+)<\/div>/g), (match) => match[1]);
-  const common = ['Max Equity Allocation', 'Reserve Target Amount', 'Current Cash or cash-like',
+  const common = ['Default Max Equity Allocation', 'Default Reserve Target Amount', 'Current Cash or cash-like',
+    'Reserve Available for Qualifying Buys', 'Reserve Used for Funded Buys', 'Cash Protected From Buys',
     'Available Buy Budget', 'Total Linear Add Demand',
     'Funded Linear Add Amount', 'Unfunded Linear Add Demand', 'Eligible Stocks', 'Capped Stocks'];
   assert.deepEqual(labels(baseline), common);
@@ -389,9 +390,26 @@ test('With Triggers retains common cards but masks stale funding amounts', () =>
   const html = vm.runInNewContext(`${functionSource('renderLinearActionPlanCommonSummary')}\n${functionSource('renderManualReservationSummary')}\n${functionSource('renderManualPlanSummary')}\nrenderManualPlanSummary({target_reserve_amount: 100, current_cash_unallocated: 10, reserve_shortfall: 900, available_buy_budget: 800, funded_add_amount: 700}, false, 'Outdated')`, context);
   assert.match(html, /Max Equity Allocation/);
   assert.match(html, /Reserve Target Amount/);
-  assert.match(html, /status warning[\s\S]*Reserve Shortfall: Outdated/);
+  assert.match(html, /status warning[\s\S]*Default Reserve Shortfall: Outdated/);
   assert.match(html, /Funded Linear Add Amount<\/div><div class="value">Outdated/);
   assert.doesNotMatch(html, /Requested Manual Reservations|Reserve Excess Before Buys|\$900\.00|\$800\.00|\$700\.00/);
+});
+
+test('reserve release is shown separately from the default target and protected cash', () => {
+  const context = {
+    formatPercent: (value) => `${value}%`,
+    formatCurrencyValue: (value) => `$${Number(value).toFixed(2)}`,
+    formatNumber: String,
+    escapeHtml: String,
+  };
+  const html = vm.runInNewContext(`${functionSource('renderLinearActionPlanCommonSummary')}\nrenderLinearActionPlanCommonSummary({maximum_deployable_equity_pct: 95.68, target_reserve_amount: 5440.87, current_cash_unallocated: 3370.17, opportunity_release_budget: 3370.17, opportunity_release_used: 3368.75, protected_cash_after_release: 0, reserve_shortfall: 2070.70, cash_available_for_linear_buys: 3370.17})`, context);
+  assert.match(html, /Default Reserve Target Amount<\/div><div class="value">\$5440\.87/);
+  assert.match(html, /Reserve Available for Qualifying Buys<\/div><div class="value">\$3370\.17/);
+  assert.match(html, /Reserve Used for Funded Buys<\/div><div class="value">\$3368\.75/);
+  assert.match(html, /Cash Protected From Buys<\/div><div class="value">\$0\.00/);
+  assert.match(html, /Available Buy Budget<\/div><div class="value">\$3370\.17/);
+  assert.match(html, /Default Reserve Shortfall: \$2070\.70/);
+  assert.match(html, /Released reserve funds are available only for executable Buy or Strong Buy adds/);
 });
 
 test('Action Plan header presents selected cash plus cash-equivalent holdings without proceeds', () => {

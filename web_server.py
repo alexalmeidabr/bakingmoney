@@ -11478,6 +11478,30 @@ def _linear_portfolio_opportunity_score(rows, settings):
     return _clamp(weighted_attractiveness / total_weight, 0.0, 1.0)
 
 
+def _linear_qualifies_for_reserve_release(row, settings, minimum_trade):
+    """Use the execution price, which may differ from the allocation price in manual mode."""
+    if (str(row.get("rating") or "").strip().casefold() not in {"buy", "strong buy"}
+            or (safe_number(row.get("desired_whole_share_amount")) or 0.0) < minimum_trade
+            or row.get("minimum_trade_size_blocked")):
+        return False
+    minimum_excess = safe_number(settings.get("linear_min_equity_excess_cagr_pct"))
+    full_excess = safe_number(settings.get("linear_full_attractiveness_equity_excess_cagr_pct"))
+    if minimum_excess is None or full_excess is None or full_excess <= minimum_excess:
+        return False
+    expected_cagr, diagnostic = calculate_probability_weighted_expected_cagr(
+        row.get("effective_scenarios"), row.get("current_price"),
+    )
+    if diagnostic is not None:
+        return False
+    attractiveness = _linear_absolute_attractiveness(
+        expected_cagr, settings.get("linear_reserve_benchmark_yield_pct"),
+        minimum_excess, full_excess,
+    )
+    row["reserve_release_expected_cagr"] = expected_cagr
+    row["reserve_release_attractiveness"] = attractiveness
+    return attractiveness >= 1.0 - 1e-9
+
+
 def _linear_dynamic_reserve(opportunity_score, minimum_reserve, maximum_reserve):
     score = _clamp(safe_number(opportunity_score) or 0.0, 0.0, 1.0)
     minimum = safe_number(minimum_reserve)
@@ -11945,6 +11969,29 @@ def _apply_linear_cash_constrained_execution_layer(rows, total_portfolio_value, 
         and has_usable_action_plan_price(row)
         and not (manual_execution and row.get("manual_trigger_blocked"))
     ]
+    # The dynamic reserve is the default funding limit. A fully attractive,
+    # executable Buy/Strong Buy add may draw cash below it, but never below the
+    # configured minimum cash floor. Waiting triggers and other buy ideas do not
+    # release the reserve. Keep unfulfilled manual reservations out of this pool.
+    qualifying_buy_candidates = [
+        row for row in buy_candidates
+        if _linear_qualifies_for_reserve_release(row, settings, min_trade)
+    ]
+    qualifying_ids = {id(row) for row in qualifying_buy_candidates}
+    qualifying_demand = sum(row["desired_whole_share_amount"] for row in qualifying_buy_candidates)
+    unfulfilled_reservations = max(0.0, safe_number(manual_reservation_summary.get("unfulfilled_reservations")) or 0.0)
+    reservation_holdback = min(
+        unfulfilled_reservations,
+        max(0.0, projected_cash_before_buys - minimum_cash_reserve_amount - available_buy_budget
+            - (safe_number(manual_reservation_summary.get("fulfilled_reservations")) or 0.0)),
+    )
+    release_capacity = max(
+        0.0,
+        projected_cash_before_buys - minimum_cash_reserve_amount - available_buy_budget
+        - (safe_number(manual_reservation_summary.get("fulfilled_reservations")) or 0.0)
+        - reservation_holdback,
+    )
+    opportunity_release_budget = min(release_capacity, qualifying_demand)
     for row in buy_candidates:
         gap_score = min((row["desired_whole_share_amount"] / total / 0.05), 1.0) if total > 0 else 0.0
         row["linear_action_priority"] = (
@@ -11954,12 +12001,16 @@ def _apply_linear_cash_constrained_execution_layer(rows, total_portfolio_value, 
             + (safe_number(row.get("linear_core_net_score")) or 0.0) * 0.10
         )
         row["funding_priority_score"] = row["linear_action_priority"]
-    remaining_budget = available_buy_budget
-    sorted_candidates = sorted(buy_candidates, key=lambda row: (-(safe_number(row.get("linear_action_priority")) or 0.0), -(safe_number(row.get("linear_allocation_score")) or 0.0), -(safe_number(row.get("expected_cagr")) or 0.0), -(safe_number(row.get("upside")) or 0.0), row.get("symbol") or ""))
+    remaining_base_budget = available_buy_budget
+    remaining_release_budget = opportunity_release_budget
+    sorted_candidates = sorted(buy_candidates, key=lambda row: (id(row) not in qualifying_ids, -(safe_number(row.get("linear_action_priority")) or 0.0), -(safe_number(row.get("linear_allocation_score")) or 0.0), -(safe_number(row.get("expected_cagr")) or 0.0), -(safe_number(row.get("upside")) or 0.0), row.get("symbol") or ""))
     for row in sorted_candidates:
         desired_shares = int(row.get("desired_share_count") or 0)
         price = safe_number(row.get("current_price"))
-        affordable_shares = whole_shares_for_amount(remaining_budget, price)
+        qualified = id(row) in qualifying_ids
+        affordable_shares = whole_shares_for_amount(
+            remaining_base_budget + (remaining_release_budget if qualified else 0.0), price,
+        )
         funded_shares = min(desired_shares, affordable_shares)
         amount = _whole_share_amount(funded_shares, price)
         below_minimum_trade_amount = 0.0 < amount < min_trade
@@ -11974,7 +12025,14 @@ def _apply_linear_cash_constrained_execution_layer(rows, total_portfolio_value, 
         row["funding_status"] = "Fully funded" if funded_shares == desired_shares and desired_shares > 0 else ("Partially funded" if funded_shares > 0 else "Unfunded / Watch")
         if below_minimum_trade_amount:
             _mark_minimum_trade_amount_non_executable(row, "Watch")
-        remaining_budget = max(0.0, remaining_budget - amount)
+        if qualified:
+            from_release = min(remaining_release_budget, amount)
+            remaining_release_budget = max(0.0, remaining_release_budget - from_release)
+            remaining_base_budget = max(0.0, remaining_base_budget - (amount - from_release))
+        else:
+            remaining_base_budget = max(0.0, remaining_base_budget - amount)
+    opportunity_release_used = opportunity_release_budget - remaining_release_budget
+    total_available_buy_budget = available_buy_budget + opportunity_release_budget
     total_add_demand = sum(row.get("desired_whole_share_amount", 0.0) for row in buy_candidates)
     funded_add_amount = sum(row.get("executable_action_amount", 0.0) for row in buy_candidates)
     unfunded_add_demand = sum(row.get("unfunded_action_amount", 0.0) for row in buy_candidates)
@@ -12006,11 +12064,16 @@ def _apply_linear_cash_constrained_execution_layer(rows, total_portfolio_value, 
             total_add_demand = bootstrap_result["total_add_demand"] + preserved_normal_unfunded_demand
             funded_add_amount = bootstrap_result["funded_add_amount"]
             unfunded_add_demand = bootstrap_result["unfunded_add_demand"] + preserved_normal_unfunded_demand
+    protected_cash_after_release = max(
+        0.0,
+        projected_cash_before_buys - total_available_buy_budget
+        - (safe_number(manual_reservation_summary.get("fulfilled_reservations")) or 0.0),
+    )
     for row in rows:
         executable = safe_number(row.get("executable_action_amount")) or 0.0
         row["action_amount"] = executable
         row["action_amount_label"] = _format_action_amount_label(row.get("action_amount_direction"), executable)
-        row["available_buy_budget"] = available_buy_budget
+        row["available_buy_budget"] = total_available_buy_budget
         row["total_add_demand"] = total_add_demand
         row["funded_add_amount"] = funded_add_amount
         row["unfunded_add_demand"] = unfunded_add_demand
@@ -12021,13 +12084,22 @@ def _apply_linear_cash_constrained_execution_layer(rows, total_portfolio_value, 
         row["projected_cash_before_buys"] = projected_cash_before_buys
         row["reserve_shortfall"] = reserve_shortfall
         row["reserve_excess"] = reserve_excess
-        row["cash_available_for_linear_buys"] = available_buy_budget
+        row["cash_available_for_linear_buys"] = total_available_buy_budget
+        row["opportunity_release_budget"] = opportunity_release_budget
+        row["opportunity_release_used"] = opportunity_release_used
+        row["protected_cash_after_release"] = protected_cash_after_release
         if manual_execution:
             row["available_buy_budget_before_manual_reservations"] = available_buy_budget_before_manual_reservations
         _mark_unfunded_add_as_watch(row)
     result = {
-        "available_buy_budget": available_buy_budget,
-        "cash_available_for_linear_buys": available_buy_budget,
+        "available_buy_budget": total_available_buy_budget,
+        "cash_available_for_linear_buys": total_available_buy_budget,
+        "opportunity_release_budget": opportunity_release_budget,
+        "opportunity_release_used": opportunity_release_used,
+        "qualifying_buy_demand": qualifying_demand,
+        "qualifying_buy_count": len(qualifying_buy_candidates),
+        "protected_cash_after_release": protected_cash_after_release,
+        "reservation_holdback": reservation_holdback,
         "total_add_demand": total_add_demand,
         "funded_add_amount": funded_add_amount,
         "unfunded_add_demand": unfunded_add_demand,
@@ -12046,7 +12118,7 @@ def _apply_linear_cash_constrained_execution_layer(rows, total_portfolio_value, 
     }
     if manual_execution:
         result.update(manual_reservation_summary)
-        result["remaining_buy_budget"] = max(0.0, available_buy_budget - funded_add_amount)
+        result["remaining_buy_budget"] = max(0.0, total_available_buy_budget - funded_add_amount)
     return result
 
 

@@ -72,8 +72,21 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         self.conn.commit()
 
     def payload(self, mode="new_version"):
-        return {"mode": mode, "base_version_id": self.version_id,
-                "scenario_runs": [run(0), run(1), run(2), run(3), run(4)]}
+        result = {"mode": mode, "base_version_id": self.version_id,
+                  "scenario_runs": [run(0), run(1), run(2), run(3), run(4)]}
+        if mode == "new_version":
+            result["expected_latest_version_id"] = self.conn.execute(
+                "SELECT id FROM analysis_versions ORDER BY version_number DESC LIMIT 1"
+            ).fetchone()["id"]
+        return result
+
+    def reviewed_variables(self):
+        source_ids = [row[0] for row in self.conn.execute(
+            "SELECT id FROM analysis_version_key_variables WHERE analysis_version_id = ? ORDER BY id",
+            (self.version_id,),
+        )]
+        return [{**item, "source_variable_ids": [source_id], "justification": ""}
+                for item, source_id in zip(variables(), source_ids)]
 
     def reviewed_variables(self):
         source_ids = [row[0] for row in self.conn.execute(
@@ -114,6 +127,168 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         self.assertEqual(result["key_variable_count"], 6)
         self.assertIsNone(result["analysis"]["version"]["core_evidence_pack"])
         self.assertTrue(all(not item["justification"] for item in result["analysis"]["version"]["key_variables"]))
+
+    def test_identical_work_agent_save_reuses_version(self):
+        payload = self.payload()
+        first = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        again = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(again["version_id"], first["version_id"])
+        self.assertTrue(again["already_saved"])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 2)
+
+    def test_legacy_payload_without_latest_version_precondition(self):
+        payload = self.payload()
+        del payload["expected_latest_version_id"]
+        payload["dry_run"] = True
+        self.assertTrue(web_server.submit_agent_scenarios(self.conn, "TEST", payload)["dry_run"])
+        payload["dry_run"] = False
+        saved = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(saved["analysis"]["version"]["version_number"], 2)
+        self.assertEqual(web_server.submit_agent_scenarios(self.conn, "TEST", payload)["version_id"], saved["version_id"])
+        changed = {**payload, "business_summary": "New conclusion"}
+        with self.assertRaisesRegex(web_server.AnalysisConflictError, "latest version"):
+            web_server.submit_agent_scenarios(self.conn, "TEST", changed)
+
+    def test_identical_retry_uses_saved_preview_after_settings_change(self):
+        payload = self.payload()
+        first = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.conn.execute(
+            "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)",
+            (web_server.SCENARIO_PROBABILITY_SETTING_SOURCE_MODE, "ai", web_server.utc_now_iso()),
+        )
+        self.conn.commit()
+        retry = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertTrue(retry["already_saved"])
+        self.assertEqual(retry["version_id"], first["version_id"])
+        self.assertEqual(retry["scenario_set_expected_price"], first["scenario_set_expected_price"])
+        self.assertEqual(retry["scenarios"], first["scenarios"])
+        self.assertEqual(retry["probability_meta"], first["probability_meta"])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 2)
+
+    def test_identical_retry_reflects_saved_version_price_refresh(self):
+        payload = self.payload()
+        saved = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        web_server.update_manual_analysis_price(self.conn, "TEST", price=35)
+        retry = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(retry["version_id"], saved["version_id"])
+        self.assertEqual(retry["scenario_set_expected_cagr"], retry["analysis"]["version"]["expected_cagr"])
+        self.assertEqual(retry["scenarios"], retry["analysis"]["version"]["scenarios"])
+
+    def test_changed_save_from_stale_base_is_rejected(self):
+        web_server.submit_agent_scenarios(self.conn, "TEST", self.payload())
+        changed = self.payload()
+        changed["business_summary"] = "A corrected summary"
+        changed["expected_latest_version_id"] = self.version_id
+        with self.assertRaisesRegex(web_server.AnalysisConflictError, "latest version"):
+            web_server.submit_agent_scenarios(self.conn, "TEST", changed)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 2)
+
+    def test_mojibake_in_nested_run_is_rejected_even_in_dry_run(self):
+        payload = self.payload()
+        payload["dry_run"] = True
+        payload["scenario_runs"][0]["assumptions"] += " Q3 sales â‚¬10bn."
+        with self.assertRaisesRegex(web_server.AnalysisValidationError, "encoding.*scenario_runs\\[0\\].assumptions"):
+            web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
+
+    def test_inherited_corrupted_summary_is_rejected_but_explicit_correction_saves(self):
+        bad = "Revenue " + "\u00e2\u201a\u00ac" + "10bn"
+        self.conn.execute("UPDATE analysis_versions SET business_summary_text = ? WHERE id = ?",
+                          (bad, self.version_id))
+        self.conn.commit()
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                payload = self.payload()
+                payload["dry_run"] = dry_run
+                with self.assertRaisesRegex(web_server.AnalysisValidationError, "encoding.*business_summary"):
+                    web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        corrected = self.payload()
+        corrected["business_summary"] = "Revenue €10bn"
+        saved = web_server.submit_agent_scenarios(self.conn, "TEST", corrected)
+        self.assertEqual(saved["analysis"]["version"]["business_summary"], "Revenue €10bn")
+
+    def test_price_change_during_work_submission_rejects_stale_calculation(self):
+        other = web_server.get_db_connection()
+        self.addCleanup(other.close)
+        original = web_server.get_scenario_probability_settings
+        changed = False
+
+        def change_price(conn):
+            nonlocal changed
+            if not changed:
+                changed = True
+                web_server.update_manual_analysis_price(other, "TEST", price=35)
+            return original(conn)
+
+        with mock.patch.object(web_server, "get_scenario_probability_settings", side_effect=change_price):
+            with self.assertRaisesRegex(web_server.AnalysisConflictError, "price changed"):
+                web_server.submit_agent_scenarios(self.conn, "TEST", self.payload())
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
+
+    def test_valid_unicode_narrative_survives_save_and_readback(self):
+        payload = self.payload()
+        payload["business_summary"] = "Revenue €10bn — 2029–30 outlook."
+        saved = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(saved["analysis"]["version"]["business_summary"], payload["business_summary"])
+        self.assertEqual(web_server.get_analysis_detail(self.conn, "TEST")["version"]["business_summary"], payload["business_summary"])
+
+    def test_delete_route_dispatches_only_the_exact_symbol_and_version(self):
+        class Capture(web_server.BakingMoneyHandler):
+            def handle_analysis_version_delete(self, symbol, version_id):
+                self.called = (symbol, version_id)
+
+            def _send_json(self, payload, status=200):
+                self.called = (status, payload)
+
+        handler = Capture.__new__(Capture)
+        handler.path = "/api/analysis/ASML/versions/864"
+        web_server.BakingMoneyHandler.do_DELETE(handler)
+        self.assertEqual(handler.called, ("ASML", 864))
+        handler.path = "/api/analysis/ASML/versions/not-an-id"
+        web_server.BakingMoneyHandler.do_DELETE(handler)
+        self.assertEqual(handler.called[0], 400)
+
+    def test_delete_unreferenced_version_preserves_later_version_number(self):
+        first = web_server.submit_agent_scenarios(self.conn, "TEST", self.payload())
+        # Simulate a historical correction created from v1 before stale-base
+        # protection existed, as with ASML v8/v9.
+        root_id = self.conn.execute("SELECT id FROM analysis_roots WHERE symbol = 'TEST'").fetchone()["id"]
+        second_id = web_server._insert_analysis_version(
+            self.conn, root_id, "TEST", "Test Co", 25, "Model", "Corrected summary", "Assumptions",
+            [{"scenario_name": name, "price_low": lo, "price_high": hi, "probability": p}
+             for name, lo, hi, p in (("Bear", 10, 20, .25), ("Base", 30, 40, .5), ("Bull", 60, 80, .25))],
+            web_server.normalize_key_variables_for_payload(variables()), "{}", "test", base_version_id=self.version_id,
+        )
+        self.conn.commit()
+        deleted = web_server.delete_analysis_version(self.conn, "TEST", first["version_id"])
+        self.assertEqual(deleted["deleted_version_id"], first["version_id"])
+        detail = web_server.get_analysis_detail(self.conn, "TEST")
+        self.assertEqual(detail["selected_version_id"], second_id)
+        self.assertEqual([v["version_number"] for v in detail["versions"]], [1, 3])
+        self.assertEqual(self.conn.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_delete_rejects_version_used_for_variable_lineage(self):
+        first = web_server.submit_agent_scenarios(self.conn, "TEST", self.payload())
+        later = self.payload()
+        later["base_version_id"] = first["version_id"]
+        web_server.submit_agent_scenarios(self.conn, "TEST", later)
+        with self.assertRaisesRegex(ValueError, "referenced"):
+            web_server.delete_analysis_version(self.conn, "TEST", first["version_id"])
+
+    def test_delete_rejects_last_version_and_wrong_symbol(self):
+        with self.assertRaisesRegex(ValueError, "last version"):
+            web_server.delete_analysis_version(self.conn, "TEST", self.version_id)
+        saved = web_server.submit_agent_scenarios(self.conn, "TEST", self.payload())
+        with self.assertRaisesRegex(ValueError, "not found"):
+            web_server.delete_analysis_version(self.conn, "OTHER", saved["version_id"])
+
+    def test_version_number_is_not_reused_after_deleting_latest(self):
+        second = web_server.submit_agent_scenarios(self.conn, "TEST", self.payload())
+        web_server.delete_analysis_version(self.conn, "TEST", second["version_id"])
+        web_server.init_db()  # A restart or restore must retain the high-water mark.
+        third = web_server.submit_agent_scenarios(self.conn, "TEST", self.payload())
+        self.assertEqual([v["version_number"] for v in third["analysis"]["versions"]], [1, 3])
+        self.assertNotEqual(third["version_id"], second["version_id"])
 
     def test_new_versions_keep_active_manual_price_and_explicit_price_replaces_it(self):
         web_server.update_manual_analysis_price(self.conn, "TEST", price=35)
@@ -261,6 +436,73 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "more than 100"):
             web_server.submit_agent_scenarios(self.conn, "TEST", payload)
         self.assertEqual(len(web_server.list_external_scenarios(self.conn, self.version_id)), 1)
+
+    def test_identical_external_set_retry_does_not_increase_weight(self):
+        payload = self.payload("add_to_existing")
+        payload.update({"title": "Agent set", "external_weight": .4,
+                        "core_evidence_pack": evidence_pack()})
+        first = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        retry = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertTrue(retry["already_saved"])
+        self.assertEqual(retry["external_scenario"]["id"], first["external_scenario"]["id"])
+        self.assertAlmostEqual(retry["final_scenario_overlay"]["external_total_weight"], .4)
+        self.assertEqual(len(web_server.list_external_scenarios(self.conn, self.version_id)), 1)
+
+    def test_external_retry_reflects_manual_scenario_edit(self):
+        payload = self.payload("add_to_existing")
+        payload.update({"title": "Agent set", "external_weight": .4,
+                        "core_evidence_pack": evidence_pack()})
+        saved = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        edit = json.loads(saved["external_scenario"]["scenario_json"])
+        edit["scenarios"][0]["price_low"] += 1
+        web_server.update_external_scenario(self.conn, self.version_id,
+            saved["external_scenario"]["id"], {"title": "Edited set", "external_weight": 40,
+            "scenario_json": edit})
+        web_server.recalculate_final_scenario_overlay(self.conn, self.version_id)
+        retry = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertTrue(retry["already_saved"])
+        self.assertEqual(retry["scenarios"], retry["external_scenario"]["scenarios"])
+        self.assertEqual(retry["scenario_set_expected_price"],
+                         web_server.calculate_expected_price(retry["external_scenario"]["scenarios"]))
+        self.assertIsNone(retry["probability_meta"])
+        self.assertIsNone(retry["external_scenario"]["agent_runs"])
+        self.assertEqual(len(web_server.list_external_scenarios(self.conn, self.version_id)), 1)
+
+    def test_external_retry_reflects_manual_weight_edit(self):
+        payload = self.payload("add_to_existing")
+        payload.update({"title": "Agent set", "external_weight": .4})
+        saved = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        web_server.update_external_scenario(self.conn, self.version_id,
+            saved["external_scenario"]["id"], {"title": "Renamed set", "external_weight": 50,
+            "scenario_json": saved["external_scenario"]["scenario_json"]})
+        retry = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(retry["external_scenario"]["external_weight"], .5)
+        self.assertAlmostEqual(retry["external_total_weight_after"], .5)
+        self.assertEqual(len(web_server.list_external_scenarios(self.conn, self.version_id)), 1)
+
+    def test_external_set_rechecks_weight_inside_save_transaction(self):
+        payload = self.payload("add_to_existing")
+        payload.update({"title": "Agent set", "external_weight": .4})
+        other = web_server.get_db_connection()
+        self.addCleanup(other.close)
+        original = web_server.list_external_scenarios
+        changed = False
+
+        def add_competing_set(conn, version_id):
+            nonlocal changed
+            result = original(conn, version_id)
+            if not changed:
+                changed = True
+                web_server.create_external_scenario(other, version_id, {
+                    "title": "Competing set", "external_weight": .7,
+                    "scenarios": run()["scenarios"],
+                })
+            return result
+
+        with mock.patch.object(web_server, "list_external_scenarios", side_effect=add_competing_set):
+            with self.assertRaisesRegex(ValueError, "more than 100"):
+                web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(len(original(self.conn, self.version_id)), 1)
 
     def test_existing_version_validates_evidence_before_preview_or_save(self):
         payload = self.payload("add_to_existing")

@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import logging
 import math
@@ -4911,6 +4912,11 @@ def init_db():
         )
         ensure_column_exists(conn, "analysis_external_scenarios", "agent_runs_json", "TEXT")
         ensure_column_exists(conn, "analysis_external_scenarios", "core_evidence_pack_json", "TEXT")
+        ensure_column_exists(conn, "analysis_external_scenarios", "agent_submission_hash", "TEXT")
+        ensure_column_exists(conn, "analysis_external_scenarios", "agent_submission_preview_json", "TEXT")
+        conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS idx_external_agent_submission_hash
+                        ON analysis_external_scenarios(analysis_version_id, agent_submission_hash)
+                        WHERE agent_submission_hash IS NOT NULL""")
         conn.execute(
             """
             CREATE INDEX IF NOT EXISTS idx_analysis_external_scenarios_version
@@ -5299,12 +5305,18 @@ def init_db():
         ensure_column_exists(conn, "analysis_versions", "expected_cagr", "REAL")
         ensure_column_exists(conn, "analysis_roots", "manual_price", "REAL")
         ensure_column_exists(conn, "analysis_roots", "manual_price_updated_at", "TEXT")
+        ensure_column_exists(conn, "analysis_roots", "last_version_number", "INTEGER NOT NULL DEFAULT 0")
+        conn.execute("""UPDATE analysis_roots SET last_version_number = MAX(last_version_number,
+            COALESCE((SELECT MAX(version_number) FROM analysis_versions WHERE analysis_root_id = analysis_roots.id), 0))""")
         ensure_column_exists(conn, "analysis_versions", "core_evidence_pack_json", "TEXT")
         ensure_column_exists(conn, "analysis_versions", "core_evidence_generated_at", "TEXT")
         ensure_column_exists(conn, "analysis_versions", "core_evidence_model", "TEXT")
         ensure_column_exists(conn, "analysis_versions", "core_evidence_reasoning_effort", "TEXT")
         ensure_column_exists(conn, "analysis_versions", "core_evidence_telemetry_json", "TEXT")
         ensure_column_exists(conn, "analysis_versions", "scenario_generation_wall_duration_ms", "REAL")
+        ensure_column_exists(conn, "analysis_versions", "agent_submission_hash", "TEXT")
+        ensure_column_exists(conn, "analysis_versions", "agent_submission_preview_json", "TEXT")
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_analysis_agent_submission_hash ON analysis_versions(analysis_root_id, agent_submission_hash) WHERE agent_submission_hash IS NOT NULL")
         ensure_column_exists(conn, "analysis_scenarios", "price_mid", "REAL")
         ensure_column_exists(conn, "analysis_scenarios", "cagr_mid", "REAL")
         ensure_column_exists(conn, "analysis_version_scenarios", "price_mid", "REAL")
@@ -8842,7 +8854,9 @@ def _insert_analysis_version(
         conn, base_version_id, key_variables, removed_variables, require_review=require_variable_review
     )
     latest = conn.execute(
-        "SELECT COALESCE(MAX(version_number), 0) AS latest FROM analysis_versions WHERE analysis_root_id = ?",
+        """SELECT MAX(r.last_version_number, COALESCE(MAX(v.version_number), 0)) AS latest
+           FROM analysis_roots r LEFT JOIN analysis_versions v ON v.analysis_root_id = r.id
+           WHERE r.id = ?""",
         (root_id,),
     ).fetchone()["latest"]
     version_number = latest + 1
@@ -8969,8 +8983,8 @@ def _insert_analysis_version(
         )
 
     conn.execute(
-        "UPDATE analysis_roots SET updated_at = ? WHERE id = ?",
-        (now, root_id),
+        "UPDATE analysis_roots SET updated_at = ?, last_version_number = ? WHERE id = ?",
+        (now, version_number, root_id),
     )
     return version_id
 
@@ -9213,10 +9227,159 @@ def save_frontier_optionality(conn, symbol, score, notes=None):
     return get_analysis_detail(conn, normalized)
 
 
+class AnalysisConflictError(ValueError):
+    """A save or deletion conflicts with the current analysis history."""
+
+
+def _agent_submission_hash(payload):
+    # dry_run is transport intent, not part of the analysis being saved.
+    canonical = {key: value for key, value in payload.items() if key != "dry_run"}
+    body = json.dumps(canonical, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def _saved_agent_submission_result(conn, symbol, base_version_id, row):
+    analysis = get_analysis_detail(conn, symbol, version_id=row["id"])
+    version = analysis["version"]
+    preview = json.loads(row["agent_submission_preview_json"] or "null")
+    if not isinstance(preview, dict):
+        # Versions saved before the preview column was added still return their
+        # stored calculation rather than a preview made with today's settings.
+        passes = version["scenario_passes"]
+        raw = json.loads(row["raw_ai_response"] or "{}")
+        preview = {
+            "mode": "new_version", "symbol": symbol, "base_version_id": base_version_id,
+            "key_variable_count": len(version["key_variables"]), "run_count": len(passes),
+            "retained_run_count": sum(not item["is_outlier"] for item in passes),
+            "outlier_pass_indices": [item["pass_index"] for item in passes if item["is_outlier"]],
+            "assumptions": version["assumptions"], "scenarios": version["scenarios"],
+            "probability_meta": raw.get("probability_meta", {}),
+            "scenario_set_expected_price": row["expected_price"],
+            "scenario_set_expected_cagr": row["expected_cagr"],
+        }
+    # A later market-price refresh can update this version's CAGR without
+    # changing the submission or its saved probability calculation.
+    preview.update({
+        "assumptions": version["assumptions"],
+        "scenarios": version["scenarios"],
+        "scenario_set_expected_price": row["expected_price"],
+        "scenario_set_expected_cagr": row["expected_cagr"],
+    })
+    return {"dry_run": False, **preview, "version_id": row["id"],
+            "already_saved": True, "analysis": analysis}
+
+
+def _saved_external_submission_result(conn, row):
+    preview = json.loads(row["agent_submission_preview_json"] or "{}")
+    item = _serialize_external_scenario_row(row)
+    version = conn.execute(
+        "SELECT current_price FROM analysis_versions WHERE id = ?", (row["analysis_version_id"],)
+    ).fetchone()
+    total_weight = conn.execute(
+        "SELECT COALESCE(SUM(external_weight), 0) FROM analysis_external_scenarios WHERE analysis_version_id = ?",
+        (row["analysis_version_id"],),
+    ).fetchone()[0]
+    expected_price = calculate_expected_price(item["scenarios"])
+    preview.update({
+        "scenarios": item["scenarios"],
+        "scenario_set_expected_price": expected_price,
+        "scenario_set_expected_cagr": calculate_expected_cagr_from_price(expected_price, version["current_price"]),
+        "external_total_weight_after": total_weight,
+    })
+    if item["agent_runs"] is None:
+        # A manual scenario edit clears the saved agent provenance. The old
+        # probability details and assumptions no longer describe this set.
+        preview["probability_meta"] = None
+        preview["assumptions"] = None
+    return {"dry_run": False, **preview, "external_scenario": item,
+            "final_scenario_overlay": get_final_scenario_overlay(conn, row["analysis_version_id"]),
+            "already_saved": True}
+
+
+def _reject_corrupted_analysis_text(value, path="payload"):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _reject_corrupted_analysis_text(item, f"{path}.{key}")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            _reject_corrupted_analysis_text(item, f"{path}[{index}]")
+    elif isinstance(value, str) and (
+        "\ufffd" in value
+        or any(marker in value for marker in ("â‚¬", "â€“", "â€”", "â€™", "â€˜", "â€œ", "â€�", "Â "))
+        or re.search(r"Ã[\u0080-\u00bf]", value)
+    ):
+        raise AnalysisValidationError(f"Possible text encoding corruption in {path}; resend UTF-8 JSON")
+
+
+def delete_analysis_version(conn, symbol, version_id):
+    """Delete one unreferenced version, retaining all other version numbers."""
+    normalized = normalize_symbol(symbol)
+    try:
+        version_id = int(version_id)
+    except (TypeError, ValueError):
+        raise ValueError("Invalid analysis version id")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        root = conn.execute("SELECT id FROM analysis_roots WHERE symbol = ?", (normalized,)).fetchone()
+        version = conn.execute(
+            "SELECT id FROM analysis_versions WHERE id = ? AND analysis_root_id = ?",
+            (version_id, root["id"] if root else -1),
+        ).fetchone()
+        if not version:
+            raise ValueError("Analysis version not found for symbol")
+        versions = conn.execute(
+            "SELECT id, raw_ai_response FROM analysis_versions WHERE analysis_root_id = ? ORDER BY version_number",
+            (root["id"],),
+        ).fetchall()
+        if len(versions) <= 1:
+            raise AnalysisConflictError("Cannot delete the last version of an analysis")
+        for table in ("analysis_key_variable_edits", "analysis_business_model_edits", "analysis_business_summary_edits"):
+            if conn.execute(f"SELECT 1 FROM {table} WHERE based_on_version_id = ? LIMIT 1", (version_id,)).fetchone():
+                raise AnalysisConflictError("Analysis version is referenced by a saved edit")
+        source_ids = {row["id"] for row in conn.execute(
+            "SELECT id FROM analysis_version_key_variables WHERE analysis_version_id = ?", (version_id,),
+        )}
+        for other in versions:
+            if other["id"] == version_id:
+                continue
+            try:
+                raw = json.loads(other["raw_ai_response"] or "{}")
+            except (TypeError, ValueError):
+                raw = {}
+            if isinstance(raw, dict) and raw.get("base_version_id") == version_id:
+                raise AnalysisConflictError("Analysis version is referenced by a later version")
+        if source_ids:
+            linked = conn.execute(
+                """SELECT source_variable_ids_json FROM analysis_version_key_variables
+                   WHERE analysis_version_id != ? AND source_variable_ids_json IS NOT NULL""",
+                (version_id,),
+            ).fetchall()
+            for row in linked:
+                try:
+                    ids = json.loads(row["source_variable_ids_json"])
+                except (TypeError, ValueError):
+                    ids = []
+                if isinstance(ids, list) and source_ids.intersection(ids):
+                    raise AnalysisConflictError("Analysis version is referenced by variable lineage")
+            placeholders = ",".join("?" for _ in source_ids)
+            if conn.execute(
+                f"SELECT 1 FROM analysis_version_removed_variables WHERE source_variable_id IN ({placeholders}) LIMIT 1",
+                tuple(source_ids),
+            ).fetchone():
+                raise AnalysisConflictError("Analysis version is referenced by removed-variable lineage")
+        conn.execute("DELETE FROM analysis_versions WHERE id = ?", (version_id,))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return {"deleted_version_id": version_id, "analysis": get_analysis_detail(conn, normalized)}
+
+
 def submit_agent_scenarios(conn, symbol, payload):
     """Import Work-agent passes using the existing scenario and probability calculations."""
     if not isinstance(payload, dict):
         raise ValueError("JSON object is required")
+    _reject_corrupted_analysis_text(payload)
     mode = payload.get("mode")
     if mode not in ("new_version", "add_to_existing"):
         raise ValueError("mode must be new_version or add_to_existing")
@@ -9224,6 +9387,16 @@ def submit_agent_scenarios(conn, symbol, payload):
         base_version_id = int(payload["base_version_id"])
     except (KeyError, TypeError, ValueError):
         raise ValueError("base_version_id is required")
+    expected_latest = base_version_id
+    if mode == "new_version" and "expected_latest_version_id" in payload:
+        try:
+            if isinstance(payload["expected_latest_version_id"], bool):
+                raise ValueError
+            expected_latest = int(payload["expected_latest_version_id"])
+            if expected_latest <= 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ValueError("expected_latest_version_id must be a positive version id")
     root = conn.execute("SELECT id, manual_price FROM analysis_roots WHERE symbol = ?", (symbol,)).fetchone()
     if not root:
         raise ValueError("Analysis symbol not found")
@@ -9233,6 +9406,39 @@ def submit_agent_scenarios(conn, symbol, payload):
     ).fetchone()
     if not base:
         raise ValueError("Base version not found for symbol")
+
+    submission_hash = None
+    if mode == "new_version" and payload.get("dry_run") is not True:
+        submission_hash = _agent_submission_hash(payload)
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            existing = conn.execute(
+                "SELECT * FROM analysis_versions WHERE analysis_root_id = ? AND agent_submission_hash = ?",
+                (root["id"], submission_hash),
+            ).fetchone()
+            result = _saved_agent_submission_result(conn, symbol, base_version_id, existing) if existing else None
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        if result:
+            return result
+    if mode == "add_to_existing" and payload.get("dry_run") is not True:
+        submission_hash = _agent_submission_hash(payload)
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            existing = conn.execute(
+                """SELECT * FROM analysis_external_scenarios
+                   WHERE analysis_version_id = ? AND agent_submission_hash = ?""",
+                (base_version_id, submission_hash),
+            ).fetchone()
+            result = _saved_external_submission_result(conn, existing) if existing else None
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        if result:
+            return result
 
     supplied_variables = payload.get("key_variables")
     if supplied_variables is None and payload.get("removed_variables"):
@@ -9355,6 +9561,10 @@ def submit_agent_scenarios(conn, symbol, payload):
         })
         business_model = validated_business["business_model"]
         business_summary = validated_business["business_summary"]
+        _reject_corrupted_analysis_text({
+            "company_name": base["company_name"], "business_model": business_model,
+            "business_summary": business_summary, "key_variables": variables,
+        }, path="analysis")
     else:
         if any(name in payload for name in ("business_model", "business_summary")):
             raise ValueError("Business changes require a new version")
@@ -9371,8 +9581,30 @@ def submit_agent_scenarios(conn, symbol, payload):
         return {"dry_run": True, **preview}
 
     if mode == "new_version":
-        conn.execute("BEGIN")
+        conn.execute("BEGIN IMMEDIATE")
         try:
+            existing = conn.execute(
+                "SELECT * FROM analysis_versions WHERE analysis_root_id = ? AND agent_submission_hash = ?",
+                (root["id"], submission_hash),
+            ).fetchone()
+            if existing:
+                result = _saved_agent_submission_result(conn, symbol, base_version_id, existing)
+                conn.commit()
+                return result
+            latest = conn.execute(
+                "SELECT id FROM analysis_versions WHERE analysis_root_id = ? ORDER BY version_number DESC LIMIT 1",
+                (root["id"],),
+            ).fetchone()
+            if latest["id"] != expected_latest:
+                raise AnalysisConflictError("The latest version changed; refresh before saving")
+            locked_root = conn.execute(
+                "SELECT manual_price FROM analysis_roots WHERE id = ?", (root["id"],)
+            ).fetchone()
+            locked_base = conn.execute(
+                "SELECT current_price FROM analysis_versions WHERE id = ?", (base_version_id,)
+            ).fetchone()
+            if locked_root["manual_price"] != root["manual_price"] or locked_base["current_price"] != base["current_price"]:
+                raise AnalysisConflictError("The analysis price changed; rerun the dry run before saving")
             if (is_valid_market_price(root["manual_price"]) and "current_price" in payload
                     and current_price != root["manual_price"]):
                 now = utc_now_iso()
@@ -9393,6 +9625,9 @@ def submit_agent_scenarios(conn, symbol, payload):
                 removed_variables=removed_variables if supplied_variables is not None else None,
                 require_variable_review=supplied_variables is not None,
             )
+            conn.execute("""UPDATE analysis_versions
+                            SET agent_submission_hash = ?, agent_submission_preview_json = ? WHERE id = ?""",
+                         (submission_hash, json.dumps(preview, ensure_ascii=False), version_id))
             conn.commit()
         except Exception:
             conn.rollback()
@@ -9409,8 +9644,26 @@ def submit_agent_scenarios(conn, symbol, payload):
             for s in final_scenarios
         ],
     }
-    conn.execute("BEGIN")
+    conn.execute("BEGIN IMMEDIATE")
     try:
+        existing = conn.execute(
+            """SELECT * FROM analysis_external_scenarios
+               WHERE analysis_version_id = ? AND agent_submission_hash = ?""",
+            (base_version_id, submission_hash),
+        ).fetchone()
+        if existing:
+            result = _saved_external_submission_result(conn, existing)
+            conn.commit()
+            return result
+        locked_base = conn.execute(
+            "SELECT current_price FROM analysis_versions WHERE id = ?", (base_version_id,)
+        ).fetchone()
+        if not locked_base or locked_base["current_price"] != base["current_price"]:
+            raise AnalysisConflictError("The analysis price changed; rerun the dry run before saving")
+        current_weight = sum(item["external_weight"] for item in list_external_scenarios(conn, base_version_id))
+        if current_weight + normalized_weight > 1.0 + 1e-9:
+            raise ValueError("External scenario weights total more than 100%")
+        preview["external_total_weight_after"] = current_weight + normalized_weight
         item = create_external_scenario(
             conn, base_version_id, external_payload, commit=False,
             agent_runs=[
@@ -9420,6 +9673,9 @@ def submit_agent_scenarios(conn, symbol, payload):
             ],
             evidence_pack=evidence,
         )
+        conn.execute("""UPDATE analysis_external_scenarios
+                        SET agent_submission_hash = ?, agent_submission_preview_json = ? WHERE id = ?""",
+                     (submission_hash, json.dumps(preview, ensure_ascii=False), item["id"]))
         overlay = recalculate_final_scenario_overlay(conn, base_version_id, commit=False)
         conn.commit()
     except Exception:
@@ -15585,6 +15841,14 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
 
         analysis_prefix = "/api/analysis/"
         if path.startswith(analysis_prefix):
+            parts = [part for part in path[len(analysis_prefix):].split("/") if part]
+            if len(parts) == 3 and parts[1] == "versions" and parts[2].isdigit():
+                symbol = normalize_symbol(parts[0])
+                if not symbol:
+                    return self._send_json({"error": "Invalid symbol"}, status=400)
+                return self.handle_analysis_version_delete(symbol, int(parts[2]))
+            if len(parts) != 1:
+                return self._send_json({"error": "Invalid analysis delete path"}, status=400)
             symbol = normalize_symbol(path[len(analysis_prefix) :])
             if not symbol:
                 return self._send_json({"error": "Invalid symbol"}, status=400)
@@ -16823,7 +17087,9 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
         conn = get_db_connection()
         try:
             result = submit_agent_scenarios(conn, symbol, payload)
-            self._send_json({"ok": True, **result}, status=200 if result["dry_run"] else 201)
+            self._send_json({"ok": True, **result}, status=200 if result["dry_run"] or result.get("already_saved") else 201)
+        except AnalysisConflictError as exc:
+            self._send_json({"error": str(exc)}, status=409)
         except (AnalysisValidationError, ValueError) as exc:
             self._send_json({"error": str(exc)}, status=400)
         except Exception as exc:
@@ -16921,6 +17187,20 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
                 },
                 status=207 if failures else 200,
             )
+        finally:
+            conn.close()
+
+    def handle_analysis_version_delete(self, symbol, version_id):
+        conn = get_db_connection()
+        try:
+            self._send_json({"ok": True, **delete_analysis_version(conn, symbol, version_id)})
+        except AnalysisConflictError as exc:
+            self._send_json({"error": str(exc)}, status=409)
+        except ValueError as exc:
+            self._send_json({"error": str(exc)}, status=404)
+        except Exception as exc:
+            logger.exception("Unable to delete version %s of %s", version_id, symbol)
+            self._send_json({"error": "Unable to delete analysis version.", "details": str(exc)}, status=500)
         finally:
             conn.close()
 

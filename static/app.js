@@ -95,6 +95,9 @@ const analysisExternalScenarioTemplateBtn = document.getElementById('analysis-ex
 const analysisExternalScenarioCancelBtn = document.getElementById('analysis-external-scenario-cancel-btn');
 const analysisExternalScenarioCancelFormBtn = document.getElementById('analysis-external-scenario-cancel-form-btn');
 const analysisVariablesBody = document.querySelector('#analysis-variables-table tbody');
+const analysisRemovedVariablesBtn = document.getElementById('analysis-removed-variables-btn');
+const analysisVariableReviewDialog = document.getElementById('analysis-variable-review-dialog');
+const analysisVariableReviewContent = document.getElementById('analysis-variable-review-content');
 const analysisVariableTabButtons = document.querySelectorAll('.analysis-variable-tab');
 const analysisVariablesEmptyEl = document.getElementById('analysis-variables-empty');
 const analysisVersionBar = document.getElementById('analysis-version-bar');
@@ -317,6 +320,7 @@ let analysisDetailOrigin = 'analysis';
 let isEditingVariables = false;
 let activeAnalysisVariableCategory = 'Core Driver';
 let editableAnalysisVariables = null;
+let editableRemovedVariables = null;
 let activeScenarioOverlayTab = 'bakingmoney';
 let editingExternalScenarioId = null;
 let isEditingBusinessModel = false;
@@ -4879,6 +4883,18 @@ function getCurrentAnalysisKeyVariables() {
     : analysisDetailState.version.key_variables || [];
 }
 
+function getCurrentRemovedVariables() {
+  const draft = analysisDetailState?.saved_key_variable_edits;
+  return draft?.based_on_version_id === analysisDetailState?.version?.id
+    ? draft.removed_variables || [] : analysisDetailState?.version?.removed_variables || [];
+}
+
+function getReviewSourceIds(item) {
+  const draft = analysisDetailState?.saved_key_variable_edits;
+  if (draft?.based_on_version_id === analysisDetailState?.version?.id) return item.source_variable_ids || [];
+  return item.id != null ? [item.id] : [];
+}
+
 function numberOrNull(value) {
   const number = Number(value);
   return Number.isFinite(number) ? number : null;
@@ -4892,11 +4908,15 @@ function probabilityToPercent(value) {
 
 function normalizeCopiedKeyVariable(variable = {}) {
   return {
+    ...(variable.id != null ? { id: variable.id } : {}),
     variable: variable.variable_text || variable.variable || '',
     type: variable.variable_type || variable.type || 'Bullish',
     driver_category: normalizeDriverCategory(variable.driver_category),
     confidence: numberOrNull(variable.confidence),
     importance: numberOrNull(variable.importance),
+    source_variable_ids: getReviewSourceIds(variable),
+    justification: analysisDetailState?.saved_key_variable_edits?.based_on_version_id === analysisDetailState?.version?.id
+      ? variable.justification || '' : '',
   };
 }
 
@@ -4974,6 +4994,7 @@ function buildCompanyReviewData() {
     confidence: buildCopiedConfidence(item),
     scenario_summary: scenarioSummary,
     key_variables: getCurrentAnalysisKeyVariables().map(normalizeCopiedKeyVariable),
+    removed_variables: getCurrentRemovedVariables(),
   };
 }
 
@@ -4992,6 +5013,8 @@ function buildKeyVariablesCopyPayload() {
     expected_cagr: numberOrNull(item.expected_cagr),
     confidence: buildCopiedConfidence(item),
     key_variables: getCurrentAnalysisKeyVariables().map(normalizeCopiedKeyVariable),
+    removed_variables: analysisDetailState?.saved_key_variable_edits?.based_on_version_id === item.id
+      ? getCurrentRemovedVariables() : [],
   };
 }
 
@@ -5007,7 +5030,7 @@ If changes are needed:
 1. Identify the strongest variables.
 2. Identify weak, overlapping, or secondary variables.
 3. Explain any missing risks or drivers.
-4. Provide a revised full key-variable JSON.
+4. Provide a revised full key-variable JSON. For every retained variable, include source_variable_ids (saved row IDs) and a justification for any change; new variables use [] and a justification. Include removed_variables with source_variable_id and justification for each deleted variable. Account for every saved ID. Explain splits and merges.
 5. If the scenario should be changed, provide an improved external scenario JSON using only name, price_low, price_high, and probability.
 
 Company data:
@@ -5061,17 +5084,22 @@ async function copyAnalysisReviewPrompt() {
 
 function normalizeAnalysisVariableForUi(variable = {}) {
   return {
+    id: variable.id ?? null,
     variable_text: variable.variable_text || '',
     variable_type: variable.variable_type === 'Bearish' ? 'Bearish' : 'Bullish',
     driver_category: normalizeDriverCategory(variable.driver_category),
     confidence: Number.isFinite(Number(variable.confidence)) ? Number(variable.confidence) : 0,
     importance: Number.isFinite(Number(variable.importance)) ? Number(variable.importance) : 0,
+    source_variable_ids: Array.isArray(variable.source_variable_ids)
+      ? [...variable.source_variable_ids] : (variable.id != null ? [variable.id] : []),
+    justification: variable.justification || '',
   };
 }
 
 function getAnalysisVariableEditDraft() {
   if (!editableAnalysisVariables) {
     editableAnalysisVariables = getCurrentAnalysisKeyVariables().map(normalizeAnalysisVariableForUi);
+    editableRemovedVariables = getCurrentRemovedVariables().map((item) => ({ ...item }));
   }
   return editableAnalysisVariables;
 }
@@ -5082,11 +5110,13 @@ function syncActiveAnalysisVariableRowsFromDom() {
     const index = Number(row.dataset.variableIndex);
     if (!Number.isInteger(index) || !editableAnalysisVariables[index]) return;
     editableAnalysisVariables[index] = {
+      ...editableAnalysisVariables[index],
       variable_text: row.querySelector('.var-text')?.value?.trim() || '',
       variable_type: row.querySelector('.var-type')?.value === 'Bearish' ? 'Bearish' : 'Bullish',
       driver_category: normalizeDriverCategory(row.querySelector('.var-driver-category')?.value),
       confidence: Number(row.querySelector('.var-confidence')?.value),
       importance: Number(row.querySelector('.var-importance')?.value),
+      justification: row.querySelector('.var-justification')?.value?.trim() || '',
     };
   });
 }
@@ -5132,8 +5162,8 @@ function renderVariablesTable() {
     const variableType = variable.variable_type || 'Bullish';
     const driverCategory = normalizeDriverCategory(variable.driver_category);
     row.innerHTML = isEditingVariables
-      ? `<td><textarea class="var-text var-text-input" rows="1">${escapeHtml(variable.variable_text || '')}</textarea></td><td><select class="var-type"><option value="Bullish" ${variableType === 'Bullish' ? 'selected' : ''}>Bullish</option><option value="Bearish" ${variableType === 'Bearish' ? 'selected' : ''}>Bearish</option></select></td><td>${renderDriverCategorySelect('var-driver-category', driverCategory)}</td><td><input class="var-confidence" type="number" min="0" max="10" step="1" value="${variable.confidence}"></td><td><input class="var-importance" type="number" min="0" max="10" step="1" value="${variable.importance}"></td><td><button type="button" class="var-delete-btn remove-btn">Delete</button></td>`
-      : `<td>${escapeHtml(variable.variable_text || '')}</td><td>${escapeHtml(variableType)}</td><td>${escapeHtml(driverCategory)}</td><td>${formatNumber(variable.confidence, 2)}</td><td>${formatNumber(variable.importance, 2)}</td><td>—</td>`;
+      ? `<td><textarea class="var-text var-text-input" rows="1">${escapeHtml(variable.variable_text || '')}</textarea></td><td><select class="var-type"><option value="Bullish" ${variableType === 'Bullish' ? 'selected' : ''}>Bullish</option><option value="Bearish" ${variableType === 'Bearish' ? 'selected' : ''}>Bearish</option></select></td><td>${renderDriverCategorySelect('var-driver-category', driverCategory)}</td><td><input class="var-confidence" type="number" min="0" max="10" step="1" value="${variable.confidence}"></td><td><input class="var-importance" type="number" min="0" max="10" step="1" value="${variable.importance}"></td><td><label>Change reason<textarea class="var-justification" rows="2" placeholder="Required when changed or new">${escapeHtml(variable.justification)}</textarea></label><button type="button" class="var-delete-btn remove-btn">Delete</button></td>`
+      : `<td>${escapeHtml(variable.variable_text || '')}</td><td>${escapeHtml(variableType)}</td><td>${escapeHtml(driverCategory)}</td><td>${formatNumber(variable.confidence, 2)}</td><td>${formatNumber(variable.importance, 2)}</td><td>${variable.justification ? '<button type="button" class="var-review-btn" aria-label="Show key variable justification">ⓘ</button>' : '—'}</td>`;
     analysisVariablesBody.appendChild(row);
   });
 
@@ -5152,7 +5182,20 @@ function renderVariablesTable() {
       button.addEventListener('click', () => {
         syncActiveAnalysisVariableRowsFromDom();
         const index = Number(button.closest('tr')?.dataset.variableIndex);
-        if (Number.isInteger(index)) editableAnalysisVariables.splice(index, 1);
+        if (Number.isInteger(index)) {
+          const item = editableAnalysisVariables[index];
+          if (item.source_variable_ids.length) {
+            const reason = window.prompt('Why is this key variable being removed?');
+            if (!reason?.trim()) return;
+            const previous = analysisDetailState.version.key_variables || [];
+            editableRemovedVariables ||= [];
+            for (const sourceId of item.source_variable_ids) {
+              const original = previous.find((entry) => entry.id === sourceId);
+              if (original) editableRemovedVariables.push({ ...original, source_variable_id: sourceId, justification: reason.trim() });
+            }
+          }
+          editableAnalysisVariables.splice(index, 1);
+        }
         renderVariablesTable();
       });
     });
@@ -5163,11 +5206,27 @@ function renderVariablesTable() {
       });
     });
   }
+  analysisVariablesBody.querySelectorAll('.var-review-btn').forEach((button) => {
+    button.addEventListener('click', () => {
+      const item = variables[Number(button.closest('tr')?.dataset.variableIndex)];
+      showVariableReview('Change justification', item?.justification || '');
+    });
+  });
+
+  const removed = isEditingVariables ? editableRemovedVariables || [] : getCurrentRemovedVariables();
+  analysisRemovedVariablesBtn.textContent = `Removed Variables (${removed.length})`;
+  analysisRemovedVariablesBtn.classList.toggle('hidden', removed.length === 0);
 
   analysisEditVariablesBtn.classList.toggle('hidden', isEditingVariables);
   analysisAddVariableBtn.classList.toggle('hidden', !isEditingVariables);
   analysisSaveVariablesBtn.classList.toggle('hidden', !isEditingVariables);
   analysisCancelVariablesBtn.classList.toggle('hidden', !isEditingVariables);
+}
+
+function showVariableReview(title, description) {
+  document.getElementById('analysis-variable-review-title').textContent = title;
+  analysisVariableReviewContent.textContent = description;
+  analysisVariableReviewDialog.showModal();
 }
 
 async function openAnalysisDetailForSymbol(symbol, options = {}) {
@@ -5206,6 +5265,7 @@ async function loadAnalysisDetail(symbol, versionId = null, options = {}) {
   isEditingVariables = false;
   if (!options.preserveAnalysisDetail) activeAnalysisVariableCategory = 'Core Driver';
   editableAnalysisVariables = null;
+  editableRemovedVariables = null;
   isEditingBusinessModel = false;
   isEditingBusinessSummary = false;
 
@@ -5369,22 +5429,12 @@ async function saveFrontierScore(rawScore) {
 function getKeyVariableImportTemplate() {
   return JSON.stringify({
     symbol: analysisDetailState?.symbol || 'SYMBOL',
-    key_variables: [
-      {
-        variable: 'Example bullish core driver',
-        type: 'Bullish',
-        driver_category: 'Core Driver',
-        confidence: 7,
-        importance: 8,
-      },
-      {
-        variable: 'Example bearish potential risk',
-        type: 'Bearish',
-        driver_category: 'Potential Driver',
-        confidence: 4,
-        importance: 7,
-      },
-    ],
+    key_variables: getCurrentAnalysisKeyVariables().map((item) => ({
+      ...normalizeCopiedKeyVariable(item),
+      source_variable_ids: getReviewSourceIds(item),
+    })),
+    removed_variables: analysisDetailState?.saved_key_variable_edits?.based_on_version_id === analysisDetailState?.version?.id
+      ? getCurrentRemovedVariables() : [],
   }, null, 2);
 }
 
@@ -5430,12 +5480,15 @@ function parseKeyVariableImportPayload() {
       driver_category: driverCategory,
       confidence,
       importance,
+      source_variable_ids: item.source_variable_ids,
+      justification: item.justification,
     };
   });
 
   return {
     symbol: typeof payload.symbol === 'string' ? payload.symbol.trim() : '',
     key_variables: normalized,
+    removed_variables: payload.removed_variables,
   };
 }
 
@@ -5492,7 +5545,7 @@ async function saveEditedVariables() {
 
   try {
     const response = await fetch(`/api/analysis/${encodeURIComponent(symbol)}/key-variables`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version_id: versionId, key_variables: variables }),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version_id: versionId, key_variables: variables, removed_variables: editableRemovedVariables || [] }),
     });
     const payload = await response.json();
     if (!response.ok) throw new Error(extractErrorMessage(payload, 'Unable to save key variables'));
@@ -7864,8 +7917,20 @@ analysisVariableTabButtons.forEach((button) => {
 });
 analysisCopyKeyVarsBtn.addEventListener('click', copyAnalysisKeyVariablesJson);
 analysisCopyReviewPromptBtn.addEventListener('click', copyAnalysisReviewPrompt);
+analysisRemovedVariablesBtn.addEventListener('click', () => {
+  const removed = isEditingVariables ? editableRemovedVariables || [] : getCurrentRemovedVariables();
+  showVariableReview('Removed key variables', removed.map((item) =>
+    `${item.variable_text}\nType: ${item.variable_type}; category: ${item.driver_category}; confidence: ${item.confidence}; importance: ${item.importance}\nReason: ${item.justification}`
+  ).join('\n\n'));
+});
+document.getElementById('analysis-variable-review-close').addEventListener('click', () => analysisVariableReviewDialog.close());
 analysisEditVariablesBtn.addEventListener('click', () => {
-  editableAnalysisVariables = getCurrentAnalysisKeyVariables().map(normalizeAnalysisVariableForUi);
+  editableAnalysisVariables = getCurrentAnalysisKeyVariables().map((item) => ({
+    ...normalizeAnalysisVariableForUi(item), source_variable_ids: getReviewSourceIds(item),
+    justification: analysisDetailState?.saved_key_variable_edits?.based_on_version_id === analysisDetailState?.version?.id
+      ? item.justification || '' : '',
+  }));
+  editableRemovedVariables = getCurrentRemovedVariables().map((item) => ({ ...item }));
   isEditingVariables = true;
   renderVariablesTable();
 });
@@ -7886,6 +7951,8 @@ analysisAddVariableBtn.addEventListener('click', () => {
     driver_category: normalizeDriverCategory(activeAnalysisVariableCategory),
     confidence: 5,
     importance: 5,
+    source_variable_ids: [],
+    justification: '',
   }) - 1;
   renderVariablesTable();
   const newRow = analysisVariablesBody.querySelector(`tr[data-variable-index="${newIndex}"]`);
@@ -7894,6 +7961,7 @@ analysisAddVariableBtn.addEventListener('click', () => {
 analysisCancelVariablesBtn.addEventListener('click', () => {
   isEditingVariables = false;
   editableAnalysisVariables = null;
+  editableRemovedVariables = null;
   renderVariablesTable();
 });
 analysisSaveVariablesBtn.addEventListener('click', saveEditedVariables);

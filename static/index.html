@@ -162,6 +162,7 @@
                 <div class="view-header">
                   <h3>Key Variables</h3>
                   <div class="table-actions">
+                    <button id="analysis-removed-variables-btn" type="button" class="hidden">Removed Variables (0)</button>
                     <button id="analysis-copy-key-vars-btn" type="button">Copy Key Variables JSON</button>
                     <button id="analysis-copy-review-prompt-btn" type="button">Copy Review Prompt</button>
                     <button id="analysis-edit-variables-btn">Edit Key Variables</button>
@@ -199,6 +200,12 @@
                 </div>
               </section>
             </div>
+
+            <dialog id="analysis-variable-review-dialog" aria-labelledby="analysis-variable-review-title">
+              <h3 id="analysis-variable-review-title">Key variable review</h3>
+              <div id="analysis-variable-review-content"></div>
+              <button type="button" id="analysis-variable-review-close">Close</button>
+            </dialog>
 
 
             <div id="analysis-key-variable-import-modal" class="modal hidden">

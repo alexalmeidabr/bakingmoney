@@ -75,10 +75,19 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         return {"mode": mode, "base_version_id": self.version_id,
                 "scenario_runs": [run(0), run(1), run(2), run(3), run(4)]}
 
+    def reviewed_variables(self):
+        source_ids = [row[0] for row in self.conn.execute(
+            "SELECT id FROM analysis_version_key_variables WHERE analysis_version_id = ? ORDER BY id",
+            (self.version_id,),
+        )]
+        return [{**item, "source_variable_ids": [source_id], "justification": ""}
+                for item, source_id in zip(variables(), source_ids)]
+
     def test_full_analysis_dry_run_and_new_version(self):
         payload = self.payload()
-        payload["key_variables"] = variables()
+        payload["key_variables"] = self.reviewed_variables()
         payload["key_variables"][0]["confidence"] = 6
+        payload["key_variables"][0]["justification"] = "Confidence rose with verified demand."
         payload["core_evidence_pack"] = evidence_pack()
         payload["dry_run"] = True
         with mock.patch.object(web_server, "request_ai_step_with_telemetry", side_effect=AssertionError("AI called")):
@@ -104,10 +113,56 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         self.assertEqual(result["analysis"]["version"]["version_number"], 2)
         self.assertEqual(result["key_variable_count"], 6)
         self.assertIsNone(result["analysis"]["version"]["core_evidence_pack"])
+        self.assertTrue(all(not item["justification"] for item in result["analysis"]["version"]["key_variables"]))
+
+    def test_review_requires_every_prior_id_and_a_reason_for_changes(self):
+        payload = self.payload()
+        payload.update({"key_variables": self.reviewed_variables(), "core_evidence_pack": evidence_pack(), "dry_run": True})
+        payload["key_variables"].pop()
+        payload["key_variables"].append({**variables()[-1], "source_variable_ids": [],
+                                         "justification": "New material driver discovered."})
+        with self.assertRaisesRegex(web_server.AnalysisValidationError, "missing IDs"):
+            web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        payload["key_variables"] = self.reviewed_variables()
+        payload["key_variables"][0]["importance"] = 9
+        with self.assertRaisesRegex(web_server.AnalysisValidationError, "justification is required"):
+            web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
+
+    def test_removed_snapshot_and_split_lineage_survive_save(self):
+        payload = self.payload()
+        revised = self.reviewed_variables()
+        removed = revised.pop()
+        revised.append({**revised[0], "variable": "Separate market mechanism", "source_variable_ids": revised[0]["source_variable_ids"],
+                        "justification": "Demand and adoption have separate mechanisms."})
+        revised[0]["justification"] = "Separates demand from adoption."
+        payload.update({"key_variables": revised, "removed_variables": [{"source_variable_id": removed["source_variable_ids"][0],
+                        "justification": "No longer material at five years."}], "core_evidence_pack": evidence_pack()})
+        result = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        version = result["analysis"]["version"]
+        self.assertEqual(len(version["removed_variables"]), 1)
+        self.assertEqual(version["removed_variables"][0]["variable_text"], removed["variable"])
+        self.assertEqual(sum(item["source_variable_ids"] == revised[0]["source_variable_ids"]
+                             for item in version["key_variables"]), 2)
+
+    def test_manual_and_import_drafts_require_complete_review(self):
+        revised = self.reviewed_variables()
+        revised[0]["variable"] = "Updated demand mechanism"
+        with self.assertRaisesRegex(web_server.AnalysisValidationError, "justification is required"):
+            web_server.save_key_variable_edits(self.conn, "TEST", self.version_id, revised)
+        revised[0]["justification"] = "Demand is now measurable through renewals."
+        removed = revised.pop()
+        with self.assertRaisesRegex(web_server.AnalysisValidationError, "missing IDs"):
+            web_server.import_key_variable_edits(self.conn, "TEST", self.version_id,
+                                                 {"key_variables": revised})
+        result = web_server.save_key_variable_edits(self.conn, "TEST", self.version_id, revised,
+            [{"source_variable_id": removed["source_variable_ids"][0], "justification": "Risk is immaterial."}])
+        self.assertEqual(len(result["saved_key_variable_edits"]["removed_variables"]), 1)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
 
     def test_full_analysis_rejects_missing_or_wrong_company_evidence(self):
         payload = self.payload()
-        payload["key_variables"] = variables()
+        payload["key_variables"] = self.reviewed_variables()
         for dry_run in (True, False):
             payload["dry_run"] = dry_run
             with self.assertRaisesRegex(ValueError, "core_evidence_pack is required"):

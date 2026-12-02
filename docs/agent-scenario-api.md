@@ -40,7 +40,11 @@ Example:
   },
   "key_variables": [
     {"variable": "A material five-year business outcome", "type": "Bullish",
-     "driver_category": "Core Driver", "confidence": 5, "importance": 9}
+     "driver_category": "Core Driver", "confidence": 5, "importance": 9,
+     "source_variable_ids": [123], "justification": "Revised confidence after the latest filing."}
+  ],
+  "removed_variables": [
+    {"source_variable_id": 124, "justification": "No longer a distinct material driver."}
   ],
   "scenario_runs": [
     {
@@ -56,7 +60,9 @@ Example:
 }
 ```
 
-The example's single key variable is illustrative; full analysis must supply the six or more material variables required by the existing validator. For `add_to_existing`, omit `key_variables` and `current_price`, and provide e.g. `"title": "Work analysis 2026-11-30"` and `"external_weight": 0.4`. You can include `core_evidence_pack` to record the agents' factual context with the external set. Existing external weights plus the new weight must not exceed 1.0.
+The example's single variable and predecessor IDs are illustrative; a full analysis must supply at least six material variables and account for **every** key variable in the selected base version. Each resulting row has `source_variable_ids` and `justification`. Use a single base row ID and an empty justification only if text, type, driver category, confidence and importance are all unchanged. Explain every modified row, including any change of type or category. Use an empty ID array and a reason for a new variable. For a split, repeat the predecessor ID on each resulting row and justify both. For a merge, list all predecessor IDs on the resulting row and justify the combination. Put deleted IDs and reasons in `removed_variables`; they are saved as snapshots outside the active table. The API rejects unknown IDs, missing dispositions, conflicting retained/deleted IDs, and missing reasons in both dry runs and saves. Legacy versions remain readable without backfilled reasons.
+
+Manual key-variable saves and JSON imports use the same fields and validation. The built-in full analysis receives the saved variable IDs and must provide the same review. Scenario-only new versions copy the saved variables unchanged and do not require new explanations. For `add_to_existing`, omit `key_variables` and `current_price`, and provide e.g. `"title": "Work analysis 2026-11-30"` and `"external_weight": 0.4`. You can include `core_evidence_pack` to record the agents' factual context with the external set. Existing external weights plus the new weight must not exceed 1.0.
 
 ## BakingMoney's own Re-run Scenarios action
 

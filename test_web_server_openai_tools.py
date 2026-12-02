@@ -86,6 +86,8 @@ class ScenarioPromptRenderingTests(unittest.TestCase):
             {"variable": "Execution", "type": "Bearish", "confidence": 3, "importance": 4},
         ]
 
+        key_variables = [{**item, "driver_category": "Core Driver", "source_variable_ids": [],
+                          "justification": "Material to the five-year outcome."} for item in key_variables]
         captured = {}
 
         def fake_request_ai_step(step_name, prompt_text, _schema):
@@ -98,7 +100,7 @@ class ScenarioPromptRenderingTests(unittest.TestCase):
                 }
             if step_name == "key_variables":
                 captured["key_variables_prompt"] = prompt_text
-                return {"symbol": "NBIS", "key_variables": key_variables}
+                return {"symbol": "NBIS", "key_variables": key_variables, "removed_variables": []}
             raise AssertionError(f"Unexpected step: {step_name}")
 
         def fake_generate_scenarios_multi_pass(**kwargs):
@@ -194,6 +196,8 @@ class ScenarioPromptRenderingTests(unittest.TestCase):
             {"variable": "Execution", "type": "Bearish", "confidence": 3, "importance": 4},
         ]
 
+        key_variables = [{**item, "driver_category": "Core Driver", "source_variable_ids": [],
+                          "justification": "Material to the five-year outcome."} for item in key_variables]
         with tempfile.TemporaryDirectory() as tmp:
             db_path = os.path.join(tmp, "test.db")
             with mock.patch.object(web_server, "DB_PATH", db_path):
@@ -221,7 +225,7 @@ class ScenarioPromptRenderingTests(unittest.TestCase):
                             "business_summary": "Summary text",
                         }
                     if step_name == "key_variables":
-                        return {"symbol": "NBIS", "key_variables": key_variables}
+                        return {"symbol": "NBIS", "key_variables": key_variables, "removed_variables": []}
                     raise AssertionError(f"Unexpected step: {step_name}")
 
                 def fake_generate_scenarios_multi_pass(**_kwargs):

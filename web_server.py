@@ -7614,6 +7614,18 @@ def recalculate_version_dynamic_price_metrics(conn, version_id, current_price):
         (expected_cagr, upside, version_id),
     )
 
+    external_rows = conn.execute(
+        "SELECT id, scenarios_json FROM analysis_external_scenarios WHERE analysis_version_id = ?",
+        (version_id,),
+    ).fetchall()
+    for external in external_rows:
+        scenarios = json.loads(external["scenarios_json"])
+        enriched = enrich_scenarios_with_midpoints(scenarios, current_price=current_price, default_cagr=None)
+        conn.execute(
+            "UPDATE analysis_external_scenarios SET scenarios_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(enriched), utc_now_iso(), external["id"]),
+        )
+
     overlay = conn.execute(
         "SELECT final_scenarios_json, expected_price, is_stale FROM analysis_final_scenario_overlays WHERE analysis_version_id = ?",
         (version_id,),
@@ -9212,7 +9224,7 @@ def submit_agent_scenarios(conn, symbol, payload):
         base_version_id = int(payload["base_version_id"])
     except (KeyError, TypeError, ValueError):
         raise ValueError("base_version_id is required")
-    root = conn.execute("SELECT id FROM analysis_roots WHERE symbol = ?", (symbol,)).fetchone()
+    root = conn.execute("SELECT id, manual_price FROM analysis_roots WHERE symbol = ?", (symbol,)).fetchone()
     if not root:
         raise ValueError("Analysis symbol not found")
     base = conn.execute(
@@ -9251,7 +9263,11 @@ def submit_agent_scenarios(conn, symbol, payload):
     raw_runs = payload.get("scenario_runs")
     if not isinstance(raw_runs, list) or not 1 <= len(raw_runs) <= 20:
         raise ValueError("scenario_runs must contain 1 to 20 independent runs")
-    current_price = base["current_price"]
+    current_price = (
+        root["manual_price"]
+        if mode == "new_version" and is_valid_market_price(root["manual_price"])
+        else base["current_price"]
+    )
     if mode == "new_version" and "current_price" in payload:
         current_price = _safe_external_float(payload["current_price"], "current_price")
         if current_price <= 0:
@@ -9357,6 +9373,13 @@ def submit_agent_scenarios(conn, symbol, payload):
     if mode == "new_version":
         conn.execute("BEGIN")
         try:
+            if (is_valid_market_price(root["manual_price"]) and "current_price" in payload
+                    and current_price != root["manual_price"]):
+                now = utc_now_iso()
+                conn.execute(
+                    "UPDATE analysis_roots SET manual_price = ?, manual_price_updated_at = ?, updated_at = ? WHERE id = ?",
+                    (current_price, now, now, root["id"]),
+                )
             version_id = _insert_analysis_version(
                 conn, root["id"], symbol, base["company_name"], current_price,
                 business_model, business_summary, aggregated["assumptions"],
@@ -9407,7 +9430,7 @@ def submit_agent_scenarios(conn, symbol, payload):
 
 
 def rerun_scenarios_from_saved_edits(conn, symbol, base_version_id):
-    root = conn.execute("SELECT id FROM analysis_roots WHERE symbol = ?", (symbol,)).fetchone()
+    root = conn.execute("SELECT id, manual_price FROM analysis_roots WHERE symbol = ?", (symbol,)).fetchone()
     if not root:
         raise ValueError("Analysis symbol not found")
 
@@ -9426,6 +9449,7 @@ def rerun_scenarios_from_saved_edits(conn, symbol, base_version_id):
     ).fetchone()
     if not base_version:
         raise ValueError("Base version not found")
+    current_price = root["manual_price"] if is_valid_market_price(root["manual_price"]) else base_version["current_price"]
 
     key_variables = normalize_key_variables_for_payload(json.loads(draft["key_variables_json"]))
     removed_variables = json.loads(draft["removed_variables_json"] or "[]")
@@ -9448,7 +9472,7 @@ def rerun_scenarios_from_saved_edits(conn, symbol, base_version_id):
     scenario_wall_started_at = time.monotonic()
     core_evidence = generate_core_evidence_pack(
         symbol=symbol,
-        current_price=base_version["current_price"],
+        current_price=current_price,
         company_name=base_version["company_name"] or "",
         business_model=effective_business_model or "",
         business_summary=effective_business_summary or "",
@@ -9456,7 +9480,7 @@ def rerun_scenarios_from_saved_edits(conn, symbol, base_version_id):
     )
     prompt = build_scenario_generation_prompt(
         symbol,
-        base_version["current_price"],
+        current_price,
         template=templates[ANALYSIS_PROMPT_SETTING_KEY_SCENARIOS],
         company_name=base_version["company_name"] or "",
         business_model=effective_business_model or "",
@@ -9471,13 +9495,13 @@ def rerun_scenarios_from_saved_edits(conn, symbol, base_version_id):
         prompt_text=prompt,
         pass_count=pass_count,
         outlier_filter_enabled=scenario_settings["scenario_outlier_filter_enabled"],
-        current_price=base_version["current_price"],
+        current_price=current_price,
     )
     scenario_generation_wall_duration_ms = round((time.monotonic() - scenario_wall_started_at) * 1000)
     parsed = validate_step3_scenarios(
         {
             "symbol": symbol,
-            "current_price": base_version["current_price"],
+            "current_price": current_price,
             "assumptions": scenario_parsed["assumptions"],
             "scenarios": [
                 {
@@ -9515,7 +9539,7 @@ def rerun_scenarios_from_saved_edits(conn, symbol, base_version_id):
             root_id=root["id"],
             symbol=symbol,
             company_name=base_version["company_name"],
-            current_price=base_version["current_price"],
+            current_price=current_price,
             business_model=effective_business_model,
             business_summary=effective_business_summary,
             assumptions=parsed["assumptions"],
@@ -9558,7 +9582,7 @@ def rerun_scenarios_from_existing_version(
     conn, symbol, base_version_id, *, destination="new_version",
     external_weight=None, external_title=None,
 ):
-    root = conn.execute("SELECT id FROM analysis_roots WHERE symbol = ?", (symbol,)).fetchone()
+    root = conn.execute("SELECT id, manual_price FROM analysis_roots WHERE symbol = ?", (symbol,)).fetchone()
     if not root:
         raise ValueError("Analysis symbol not found")
 
@@ -9570,6 +9594,11 @@ def rerun_scenarios_from_existing_version(
         raise ValueError("Base version not found")
     if destination not in ("new_version", "add_to_existing"):
         raise ValueError("destination must be new_version or add_to_existing")
+    current_price = (
+        root["manual_price"]
+        if destination == "new_version" and is_valid_market_price(root["manual_price"])
+        else base_version["current_price"]
+    )
     if destination == "add_to_existing":
         saved_variables = conn.execute(
             "SELECT based_on_version_id FROM analysis_key_variable_edits WHERE analysis_root_id = ?",
@@ -9622,7 +9651,7 @@ def rerun_scenarios_from_existing_version(
     scenario_wall_started_at = time.monotonic()
     core_evidence = generate_core_evidence_pack(
         symbol=symbol,
-        current_price=base_version["current_price"],
+        current_price=current_price,
         company_name=base_version["company_name"] or "",
         business_model=effective_business_model or "",
         business_summary=effective_business_summary or "",
@@ -9630,7 +9659,7 @@ def rerun_scenarios_from_existing_version(
     )
     prompt = build_scenario_generation_prompt(
         symbol,
-        base_version["current_price"],
+        current_price,
         template=templates[ANALYSIS_PROMPT_SETTING_KEY_SCENARIOS],
         company_name=base_version["company_name"] or "",
         business_model=effective_business_model or "",
@@ -9645,13 +9674,13 @@ def rerun_scenarios_from_existing_version(
         prompt_text=prompt,
         pass_count=pass_count,
         outlier_filter_enabled=scenario_settings["scenario_outlier_filter_enabled"],
-        current_price=base_version["current_price"],
+        current_price=current_price,
     )
     scenario_generation_wall_duration_ms = round((time.monotonic() - scenario_wall_started_at) * 1000)
     parsed = validate_step3_scenarios(
         {
             "symbol": symbol,
-            "current_price": base_version["current_price"],
+            "current_price": current_price,
             "assumptions": scenario_parsed["assumptions"],
             "scenarios": [
                 {
@@ -9721,7 +9750,7 @@ def rerun_scenarios_from_existing_version(
             root_id=root["id"],
             symbol=symbol,
             company_name=base_version["company_name"],
-            current_price=base_version["current_price"],
+            current_price=current_price,
             business_model=effective_business_model,
             business_summary=effective_business_summary,
             assumptions=parsed["assumptions"],

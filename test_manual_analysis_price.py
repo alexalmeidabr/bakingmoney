@@ -64,6 +64,21 @@ class ManualAnalysisPriceTests(unittest.TestCase):
         self.assertEqual(detail["version"]["current_price"], 80)
         self.assertAlmostEqual(detail["version"]["upside"], 150)
 
+    def test_external_scenario_cagrs_follow_the_new_price(self):
+        web_server.create_external_scenario(self.conn, self.version_id, {
+            "title": "Independent", "external_weight": 0.4,
+            "scenarios": [
+                {"name": "Bear", "price_low": 50, "price_high": 80, "probability": 25},
+                {"name": "Base", "price_low": 150, "price_high": 200, "probability": 50},
+                {"name": "Bull", "price_low": 250, "price_high": 300, "probability": 25},
+            ],
+        })
+        original = web_server.list_external_scenarios(self.conn, self.version_id)[0]["scenarios"][1]["cagr_mid"]
+        detail = web_server.update_manual_analysis_price(self.conn, "TEST", price=125)
+        base = detail["external_scenarios"][0]["scenarios"][1]
+        self.assertNotAlmostEqual(base["cagr_mid"], original)
+        self.assertAlmostEqual(base["cagr_mid"], ((175 / 125) ** 0.2 - 1) * 100)
+
     def test_invalid_price_and_stale_version_leave_saved_price_unchanged(self):
         for bad in (None, 0, -1, float("nan"), float("inf"), True, "125"):
             with self.subTest(bad=bad), self.assertRaises(ValueError):

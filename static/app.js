@@ -4849,6 +4849,62 @@ function renderVersionControls() {
   analysisVersionMeta.textContent = current ? `Version ${current.version_number} created ${formatDateTime(current.created_at)} (${current.source_trigger || 'unknown'})` : '';
 }
 
+function renderAnalysisPriceCard(item, isLatestVersion) {
+  const price = formatCurrencyValue(item.current_price, 'USD');
+  if (!isLatestVersion) {
+    return `<div class="summary-item"><div class="label">Current Price</div><div class="value">${price}</div></div>`;
+  }
+  const inputValue = Number.isFinite(item.current_price) && item.current_price > 0 ? item.current_price : '';
+  const manualSource = analysisDetailState.manual_price != null
+    ? `<div class="analysis-price-source" title="Set ${escapeHtml(formatDateTime(analysisDetailState.manual_price_updated_at))}; IB price refreshes skip this stock.">Manual · <button id="analysis-clear-price-btn" type="button">Use IB Price</button></div>`
+    : '';
+  return `<div class="summary-item analysis-price-item">
+    <div class="label">Current Price</div>
+    <div class="analysis-price-display"><span class="value">${price}</span>
+      <button id="analysis-price-edit-btn" class="analysis-price-icon-btn" type="button" title="Edit current price" aria-label="Edit current price">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+      </button>
+    </div>
+    <div class="analysis-price-editor hidden">
+      <input id="analysis-price-input" type="number" min="0.000001" step="any" value="${inputValue}" aria-label="Current price in USD">
+      <span>USD</span>
+      <button id="analysis-price-save-btn" class="analysis-price-icon-btn" type="button" title="Save current price" aria-label="Save current price">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+      </button>
+      <button id="analysis-price-cancel-btn" class="analysis-price-icon-btn" type="button" title="Cancel editing" aria-label="Cancel editing">×</button>
+    </div>
+    ${manualSource}
+  </div>`;
+}
+
+function wireAnalysisPriceCard() {
+  const display = analysisSummary.querySelector('.analysis-price-display');
+  const editor = analysisSummary.querySelector('.analysis-price-editor');
+  const input = analysisSummary.querySelector('#analysis-price-input');
+  if (!editor || !input) return;
+  const cancel = () => {
+    input.value = Number.isFinite(analysisDetailState.version.current_price)
+      ? String(analysisDetailState.version.current_price) : '';
+    editor.classList.add('hidden');
+    display.classList.remove('hidden');
+    analysisDetailStatus.textContent = 'Price edit canceled.';
+    analysisDetailStatus.className = 'status';
+  };
+  analysisSummary.querySelector('#analysis-price-edit-btn').addEventListener('click', () => {
+    display.classList.add('hidden');
+    editor.classList.remove('hidden');
+    input.focus();
+    input.select();
+  });
+  analysisSummary.querySelector('#analysis-price-save-btn').addEventListener('click', () => setAnalysisManualPrice());
+  analysisSummary.querySelector('#analysis-price-cancel-btn').addEventListener('click', cancel);
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') setAnalysisManualPrice();
+    if (event.key === 'Escape') cancel();
+  });
+  analysisSummary.querySelector('#analysis-clear-price-btn')?.addEventListener('click', () => setAnalysisManualPrice(true));
+}
+
 function renderAnalysisDetail() {
   const item = analysisDetailState.version;
   analysisDetailTitle.textContent = `Analysis: ${analysisDetailState.symbol}`;
@@ -4865,18 +4921,10 @@ function renderAnalysisDetail() {
     : `<div class="business-model-editor"><p><strong>Business Summary:</strong> ${safeBusinessSummary || 'N/A'}</p><div class="table-actions"><button id="analysis-business-summary-edit-btn">Edit Business Summary</button></div></div>`;
   const frontierOptionalitySection = renderFrontierOptionalitySection();
   const releaseSummaryCard = renderAnalysisReleaseSummaryCard();
-  analysisSummary.innerHTML = `<div class="summary-grid"><div class="summary-item"><div class="label">Symbol</div><div class="value">${item.symbol}</div></div><div class="summary-item"><div class="label">Company Name</div><div class="value">${item.company_name || 'N/A'}</div></div><div class="summary-item"><div class="label">Current Price</div><div class="value">${formatCurrencyValue(item.current_price, 'USD')}</div></div><div class="summary-item"><div class="label">Expected Price</div><div class="value">${formatCurrencyValue(item.expected_price, 'USD')}</div></div><div class="summary-item"><div class="label">Expected CAGR</div><div class="value ${valueClass(item.expected_cagr)}">${formatPercent(item.expected_cagr)}</div></div><div class="summary-item"><div class="label">Upside</div><div class="value ${valueClass(item.upside)}">${formatPercent(item.upside)}</div></div><div class="summary-item"><div class="label">Confidence</div><div class="value confidence-breakdown"><div>Core: ${formatCoreConfidenceDisplay(item)}</div><div>Potential: ${formatPotentialConfidenceDisplay(item)}</div></div></div>${releaseSummaryCard}<div class="summary-item"><div class="label">Rating</div><div class="value">${item.rating || 'Hold'}</div></div><div class="summary-item" title="Short-term technical momentum calculated from TWS historical price and volume data."><div class="label">Momentum</div><div class="value">${formatMomentumSummaryValue(item.momentum_score, item.momentum_label)}</div></div><div class="summary-item" title="Measures whether the stock appears technically extended based on price distance from trend, recent return, and volatility."><div class="label">Extension Risk</div><div class="value">${formatMomentumSummaryValue(item.extension_risk, item.extension_label)}</div></div></div>${businessModelSection}${businessSummarySection}${frontierOptionalitySection}<p><strong>Assumptions:</strong> ${safeAssumptions || 'N/A'}</p>`;
-  analysisSummary.classList.remove('hidden');
   const isLatestVersion = item.id === analysisDetailState.versions[analysisDetailState.versions.length - 1]?.id;
-  if (isLatestVersion) {
-    const manualLabel = analysisDetailState.manual_price != null
-      ? `Manual price set ${formatDateTime(analysisDetailState.manual_price_updated_at)}. IB price refreshes will skip this stock.`
-      : 'Using the latest available IB price when analysis prices are refreshed.';
-    analysisSummary.insertAdjacentHTML('beforeend',
-      `<div class="table-actions"><span>${escapeHtml(manualLabel)}</span><button id="analysis-set-price-btn" type="button">Set Current Price</button>${analysisDetailState.manual_price != null ? '<button id="analysis-clear-price-btn" type="button">Use IB Price</button>' : ''}</div>`);
-    analysisSummary.querySelector('#analysis-set-price-btn').addEventListener('click', () => setAnalysisManualPrice());
-    analysisSummary.querySelector('#analysis-clear-price-btn')?.addEventListener('click', () => setAnalysisManualPrice(true));
-  }
+  analysisSummary.innerHTML = `<div class="summary-grid"><div class="summary-item"><div class="label">Symbol</div><div class="value">${item.symbol}</div></div><div class="summary-item"><div class="label">Company Name</div><div class="value">${item.company_name || 'N/A'}</div></div>${renderAnalysisPriceCard(item, isLatestVersion)}<div class="summary-item"><div class="label">Expected Price</div><div class="value">${formatCurrencyValue(item.expected_price, 'USD')}</div></div><div class="summary-item"><div class="label">Expected CAGR</div><div class="value ${valueClass(item.expected_cagr)}">${formatPercent(item.expected_cagr)}</div></div><div class="summary-item"><div class="label">Upside</div><div class="value ${valueClass(item.upside)}">${formatPercent(item.upside)}</div></div><div class="summary-item"><div class="label">Confidence</div><div class="value confidence-breakdown"><div>Core: ${formatCoreConfidenceDisplay(item)}</div><div>Potential: ${formatPotentialConfidenceDisplay(item)}</div></div></div>${releaseSummaryCard}<div class="summary-item"><div class="label">Rating</div><div class="value">${item.rating || 'Hold'}</div></div><div class="summary-item" title="Short-term technical momentum calculated from TWS historical price and volume data."><div class="label">Momentum</div><div class="value">${formatMomentumSummaryValue(item.momentum_score, item.momentum_label)}</div></div><div class="summary-item" title="Measures whether the stock appears technically extended based on price distance from trend, recent return, and volatility."><div class="label">Extension Risk</div><div class="value">${formatMomentumSummaryValue(item.extension_risk, item.extension_label)}</div></div></div>${businessModelSection}${businessSummarySection}${frontierOptionalitySection}<p><strong>Assumptions:</strong> ${safeAssumptions || 'N/A'}</p>`;
+  analysisSummary.classList.remove('hidden');
+  wireAnalysisPriceCard();
 
   renderScenarioOverlayArea();
 
@@ -5889,17 +5937,25 @@ async function addAnalysisSymbol() {
 
 async function setAnalysisManualPrice(clear = false) {
   const symbol = analysisDetailState.symbol;
+  const input = analysisSummary.querySelector('#analysis-price-input');
+  const controls = [
+    analysisSummary.querySelector('#analysis-price-save-btn'),
+    analysisSummary.querySelector('#analysis-price-cancel-btn'),
+    analysisSummary.querySelector('#analysis-clear-price-btn'),
+  ].filter(Boolean);
   let price;
   if (!clear) {
-    const entered = window.prompt(`Current price for ${symbol} in USD:`, String(analysisDetailState.manual_price ?? analysisDetailState.version.current_price ?? ''));
-    if (entered === null) return;
-    price = Number(entered.trim());
-    if (!entered.trim() || !Number.isFinite(price) || price <= 0) {
+    const entered = input?.value.trim() || '';
+    price = Number(entered);
+    if (!entered || !Number.isFinite(price) || price <= 0) {
       analysisDetailStatus.textContent = 'Enter a positive current price.';
       analysisDetailStatus.className = 'status error';
+      input?.focus();
       return;
     }
   }
+  controls.forEach((button) => { button.disabled = true; });
+  if (input) input.disabled = true;
   analysisDetailStatus.textContent = clear ? 'Loading IB price.' : 'Saving manual price.';
   analysisDetailStatus.className = 'status';
   try {
@@ -5916,6 +5972,9 @@ async function setAnalysisManualPrice(clear = false) {
   } catch (error) {
     analysisDetailStatus.textContent = `Error: ${error.message}`;
     analysisDetailStatus.className = 'status error';
+  } finally {
+    controls.forEach((button) => { button.disabled = false; });
+    if (input) input.disabled = false;
   }
 }
 

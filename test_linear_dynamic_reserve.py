@@ -919,6 +919,80 @@ class LinearReserveFundingTests(unittest.TestCase):
         self.assertEqual(add["action_amount_direction"], "none")
         self.assertEqual(add["funding_status"], "Unfunded / Watch")
 
+    def test_full_attractiveness_buy_can_draw_reserve_without_funding_weak_buy(self):
+        strong = self.row("Add", 4_000.0, 100.0, "add", symbol="STRONG", rating="Buy", effective_scenarios=[scenario_for_cagr(20.0)])
+        weak = self.row("Add", 4_000.0, 100.0, "add", symbol="WEAK", rating="Buy", effective_scenarios=[scenario_for_cagr(8.0)])
+        summary = web_server._apply_linear_cash_constrained_execution_layer(
+            [weak, strong], 125_000.0, 3_370.0,
+            reserve_settings(action_min_cash_unallocated_target=0.0), dynamic_reserve_pct=4.32,
+        )
+        self.assertEqual(summary["target_reserve_amount"], 5_400.0)
+        self.assertEqual(summary["reserve_shortfall"], 2_030.0)
+        self.assertEqual(summary["qualifying_buy_count"], 1)
+        self.assertEqual(summary["opportunity_release_budget"], 3_370.0)
+        self.assertEqual(summary["opportunity_release_used"], 3_300.0)
+        self.assertEqual(summary["protected_cash_after_release"], 0.0)
+        self.assertEqual(strong["suggested_share_count"], 33)
+        self.assertEqual(weak["suggested_share_count"], 0)
+        self.assertEqual(summary["funded_add_amount"], 3_300.0)
+
+    def test_release_respects_minimum_cash_floor_and_ineligible_actions(self):
+        strong = self.row("Add", 3_000.0, 100.0, "add", symbol="STRONG", rating="Strong Buy", effective_scenarios=[scenario_for_cagr(20.0)])
+        blocked = self.row("Watch / Extended", 2_000.0, 100.0, "none", symbol="BLOCKED", rating="Buy", effective_scenarios=[scenario_for_cagr(20.0)])
+        summary = web_server._apply_linear_cash_constrained_execution_layer(
+            [blocked, strong], 100_000.0, 6_000.0, reserve_settings(), dynamic_reserve_pct=25.0,
+        )
+        self.assertEqual(summary["opportunity_release_budget"], 1_000.0)
+        self.assertEqual(summary["protected_cash_after_release"], 5_000.0)
+        self.assertEqual(strong["suggested_share_count"], 10)
+        self.assertEqual(blocked["suggested_share_count"], 0)
+
+    def test_release_preserves_baseline_budget_for_other_buys(self):
+        strong = self.row("Add", 3_000.0, 100.0, "add", symbol="STRONG", rating="Buy", effective_scenarios=[scenario_for_cagr(20.0)])
+        weak = self.row("Add", 3_000.0, 100.0, "add", symbol="WEAK", rating="Buy", effective_scenarios=[scenario_for_cagr(8.0)])
+        summary = web_server._apply_linear_cash_constrained_execution_layer(
+            [weak, strong], 100_000.0, 6_000.0,
+            reserve_settings(action_min_cash_unallocated_target=0.0), dynamic_reserve_pct=5.0,
+        )
+        self.assertEqual(summary["opportunity_release_budget"], 3_000.0)
+        self.assertEqual(summary["available_buy_budget"], 4_000.0)
+        self.assertEqual(strong["executable_action_amount"], 3_000.0)
+        self.assertEqual(weak["executable_action_amount"], 1_000.0)
+        self.assertEqual(summary["opportunity_release_used"], 3_000.0)
+
+    def test_waiting_manual_trigger_is_not_released_and_reservation_is_held_back(self):
+        strong = self.row("Add", 3_000.0, 100.0, "add", symbol="STRONG", rating="Buy", effective_scenarios=[scenario_for_cagr(20.0)])
+        waiting = self.row(
+            "Add", 2_000.0, 100.0, "add", symbol="WAITING", rating="Strong Buy",
+            effective_scenarios=[scenario_for_cagr(20.0)], manual_trigger_blocked=True,
+            manual_trigger_status="waiting", requested_reservation=1_000.0,
+        )
+        summary = web_server._apply_linear_cash_constrained_execution_layer(
+            [waiting, strong], 100_000.0, 3_000.0,
+            reserve_settings(action_min_cash_unallocated_target=0.0),
+            dynamic_reserve_pct=25.0, manual_execution=True,
+        )
+        self.assertEqual(summary["qualifying_buy_count"], 1)
+        self.assertEqual(summary["reservation_holdback"], 1_000.0)
+        self.assertEqual(summary["opportunity_release_budget"], 2_000.0)
+        self.assertEqual(summary["protected_cash_after_release"], 1_000.0)
+        self.assertEqual(strong["executable_action_amount"], 2_000.0)
+        self.assertEqual(waiting["executable_action_amount"], 0.0)
+
+    def test_verified_execution_price_can_remove_reserve_release_eligibility(self):
+        scenario = scenario_for_cagr(12.0, current_price=100.0)
+        add = self.row(
+            "Add", 3_000.0, 200.0, "add", symbol="PRICE_CHANGED", rating="Buy",
+            absolute_attractiveness=1.0, effective_scenarios=[scenario],
+        )
+        summary = web_server._apply_linear_cash_constrained_execution_layer(
+            [add], 100_000.0, 3_000.0,
+            reserve_settings(action_min_cash_unallocated_target=0.0), dynamic_reserve_pct=25.0,
+            manual_execution=True,
+        )
+        self.assertEqual(summary["opportunity_release_budget"], 0.0)
+        self.assertEqual(add["executable_action_amount"], 0.0)
+
     def test_minimum_trade_amount_blocks_final_low_budget_add_without_consuming_cash(self):
         upst = self.row("Add", 1_000.0, 31.08, "add", symbol="UPST")
         summary = web_server._apply_linear_cash_constrained_execution_layer(

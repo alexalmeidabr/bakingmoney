@@ -6524,6 +6524,9 @@ def request_ai_analysis(symbol, current_price=None, base_version_id=None):
             "required": ["symbol", "company_name", "business_model", "business_summary"],
         },
     }
+    # Constrain structured output to the same 0.1 grid enforced by the API
+    # validator; an unconstrained number can fail the entire AI review.
+    score_options = [round(tenth / 10, 1) for tenth in range(101)]
     schema_step2 = {
         "name": "analysis_key_variables",
         "schema": {
@@ -6541,8 +6544,8 @@ def request_ai_analysis(symbol, current_price=None, base_version_id=None):
                             "variable": {"type": "string"},
                             "type": {"type": "string", "enum": ["Bullish", "Bearish"]},
                             "driver_category": {"type": "string", "enum": ["Core Driver", "Potential Driver"]},
-                            "confidence": {"type": "number", "minimum": 0, "maximum": 10},
-                            "importance": {"type": "number", "minimum": 0, "maximum": 10},
+                            "confidence": {"type": "number", "enum": score_options},
+                            "importance": {"type": "number", "enum": score_options},
                             "source_variable_ids": {"type": "array", "items": {"type": "integer"}},
                             "justification": {"type": "string"},
                         },

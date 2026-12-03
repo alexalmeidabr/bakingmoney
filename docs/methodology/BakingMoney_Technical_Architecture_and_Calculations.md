@@ -1,8 +1,10 @@
 # BakingMoney technical architecture, functionality and calculations
 
-**Reviewed:** 29 November 2026  
-**Source revision:** [alexalmeidabr/bakingmoney, 3538ec1](https://github.com/alexalmeidabr/bakingmoney/tree/3538ec1d829e0e39edb3c1b1d50413dc95bc3567)  
-**Settings:** live General Configuration snapshot taken on the review date. These values can change in the application.  
+**Reviewed:** 3 December 2026
+
+**Initial source revision:** [alexalmeidabr/bakingmoney, 3538ec1](https://github.com/alexalmeidabr/bakingmoney/tree/3538ec1d829e0e39edb3c1b1d50413dc95bc3567); subsequent updates through the key-variable calibration PR are documented below.
+
+**Settings:** General Configuration snapshot from the initial review. These values can change in the application.
 **Scope:** implemented code, including the legacy Action Plan response and the current Linear Allocation calculation.
 
 ## 1. Architecture and execution

@@ -138,9 +138,10 @@ Buy:
 
 Speculative Buy:
 - minimum upside = 75%
-- minimum diff = +0.10
-- minimum bullish confidence = 4.7
+- minimum Core or Potential diff = +0.10, with bullish confidence >= 4.7 for the same category
 - minimum Core diff floor = -0.15
+- minimum Potential bullish confidence = 5.0
+- minimum bullish Potential Drivers = 3
 
 Strong Sell:
 - maximum upside = 5%

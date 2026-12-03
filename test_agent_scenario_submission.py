@@ -380,15 +380,19 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         self.assertEqual(changed["justification"], revised[0]["justification"])
 
     def test_legacy_variable_without_valid_lineage_is_not_mislabeled_added(self):
-        source_id = self.conn.execute(
-            "SELECT id FROM analysis_version_key_variables WHERE analysis_version_id = ? ORDER BY id LIMIT 1",
+        variable_ids = [row["id"] for row in self.conn.execute(
+            "SELECT id FROM analysis_version_key_variables WHERE analysis_version_id = ? ORDER BY id LIMIT 2",
             (self.version_id,),
-        ).fetchone()["id"]
+        )]
         for malformed in ('["unknown"]', '17'):
             with self.subTest(malformed=malformed):
                 self.conn.execute(
                     "UPDATE analysis_version_key_variables SET source_variable_ids_json = ? WHERE id = ?",
-                    (malformed, source_id),
+                    (malformed, variable_ids[0]),
+                )
+                self.conn.execute(
+                    "UPDATE analysis_version_key_variables SET source_variable_ids_json = ? WHERE id = ?",
+                    (f'[{variable_ids[0]}]', variable_ids[1]),
                 )
                 self.conn.commit()
                 detail = web_server.get_analysis_detail(self.conn, "TEST")

@@ -92,6 +92,37 @@ class ManualAnalysisPriceTests(unittest.TestCase):
         self.assertEqual(result["updated"], 0)
         self.assertEqual(web_server.get_analysis_detail(self.conn, "TEST")["manual_price"], 125)
 
+    def test_refresh_only_touches_roots_with_updated_prices(self):
+        web_server.update_manual_analysis_price(self.conn, "TEST", price=125)
+        old_time = "2000-01-01T00:00:00+00:00"
+        self.conn.execute("UPDATE analysis_roots SET updated_at = ? WHERE symbol = 'TEST'", (old_time,))
+        self.conn.execute(
+            "INSERT INTO analysis_roots (symbol, created_at, updated_at) VALUES ('OTHER', ?, ?)",
+            (old_time, old_time),
+        )
+        other_root = self.conn.execute("SELECT id FROM analysis_roots WHERE symbol = 'OTHER'").fetchone()["id"]
+        self.conn.execute(
+            """INSERT INTO analysis_versions
+               (analysis_root_id, version_number, symbol, company_name, current_price, expected_price,
+                confidence_level, assumptions_text, business_model_text, business_summary_text,
+                raw_ai_response, source_trigger, created_at)
+               VALUES (?, 1, 'OTHER', 'Other Company', 100, 200, 5, '', '', '', '{}', 'test', ?)""",
+            (other_root, old_time),
+        )
+        self.conn.commit()
+        with mock.patch.object(web_server, "fetch_ib_prices", return_value={
+            "prices": {"TEST": 80, "OTHER": 90},
+            "price_sources": {"TEST": "portfolio_market_price_fallback", "OTHER": "last"},
+            "diagnostics": {}, "skipped_symbols": [],
+        }):
+            result = web_server.refresh_latest_analysis_market_prices(self.conn)
+        timestamps = {row["symbol"]: row["updated_at"] for row in self.conn.execute(
+            "SELECT symbol, updated_at FROM analysis_roots"
+        )}
+        self.assertEqual(result["updated"], 1)
+        self.assertEqual(timestamps["TEST"], old_time)
+        self.assertNotEqual(timestamps["OTHER"], old_time)
+
     def test_refresh_does_not_override_manual_edit_while_ib_request_runs(self):
         web_server.update_manual_analysis_price(self.conn, "TEST", price=125)
         def quote_after_edit(symbols, return_details):

@@ -7842,6 +7842,7 @@ def refresh_latest_analysis_market_prices(conn):
             (latest_price, row["version_id"]),
         )
         recalculate_version_dynamic_price_metrics(conn, row["version_id"], latest_price)
+        conn.execute("UPDATE analysis_roots SET updated_at = ? WHERE id = ?", (now, row["root_id"]))
         source = price_sources.get(symbol) or "unknown"
         direct_warning = diagnostics.get(symbol)
         warning = None
@@ -7865,8 +7866,6 @@ def refresh_latest_analysis_market_prices(conn):
             })
         updated += 1
 
-    if updated:
-        conn.execute("UPDATE analysis_roots SET updated_at = ?", (now,))
     conn.commit()
     source_counts = {}
     for item in updated_symbols:
@@ -8113,7 +8112,8 @@ def describe_key_variable_changes(conn, variables):
                 FROM analysis_version_key_variables WHERE id IN ({placeholders})""",
             tuple(sorted(source_ids)),
         )}
-    use_count = {source_id: sum(source_id in variable["source_variable_ids"] for variable in variables)
+    use_count = {source_id: sum(source_id in variable["source_variable_ids"]
+                                for variable in variables if isinstance(variable.get("source_variable_ids"), list))
                  for source_id in source_ids}
     labels = (('variable_text', 'Text'), ('variable_type', 'Type'),
               ('driver_category', 'Category'), ('confidence', 'Confidence'),

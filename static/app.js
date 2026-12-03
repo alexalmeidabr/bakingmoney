@@ -5154,18 +5154,31 @@ async function copyAnalysisReviewPrompt() {
 }
 
 function normalizeAnalysisVariableForUi(variable = {}) {
+  const scoreForUi = (value) => value == null || value === '' || !Number.isFinite(Number(value)) ? '' : Number(value);
   return {
     id: variable.id ?? null,
     variable_text: variable.variable_text || '',
     variable_type: variable.variable_type === 'Bearish' ? 'Bearish' : 'Bullish',
     driver_category: normalizeDriverCategory(variable.driver_category),
-    confidence: Number.isFinite(Number(variable.confidence)) ? Number(variable.confidence) : 0,
-    importance: Number.isFinite(Number(variable.importance)) ? Number(variable.importance) : 0,
+    confidence: scoreForUi(variable.confidence),
+    importance: scoreForUi(variable.importance),
     source_variable_ids: Array.isArray(variable.source_variable_ids)
       ? [...variable.source_variable_ids] : (variable.id != null ? [variable.id] : []),
     change_summary: variable.change_summary || '',
     justification: variable.justification || '',
   };
+}
+
+function readEditedVariableScore(input) {
+  const raw = input?.value?.trim();
+  return raw == null || raw === '' ? null : Number(raw);
+}
+
+function validateEditedVariableScore(value, label) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 10
+      || !/^(?:10|[0-9](?:\.[0-9])?)$/.test(String(value))) {
+    throw new Error(`${label} must use 0.1 increments from 0 to 10.`);
+  }
 }
 
 function getAnalysisVariableEditDraft() {
@@ -5206,8 +5219,8 @@ function syncActiveAnalysisVariableRowsFromDom() {
       variable_text: row.querySelector('.var-text')?.value?.trim() || '',
       variable_type: row.querySelector('.var-type')?.value === 'Bearish' ? 'Bearish' : 'Bullish',
       driver_category: normalizeDriverCategory(row.querySelector('.var-driver-category')?.value),
-      confidence: Number(row.querySelector('.var-confidence')?.value),
-      importance: Number(row.querySelector('.var-importance')?.value),
+      confidence: readEditedVariableScore(row.querySelector('.var-confidence')),
+      importance: readEditedVariableScore(row.querySelector('.var-importance')),
       justification: row.querySelector('.var-justification')?.value?.trim() || '',
     };
   });
@@ -5254,7 +5267,7 @@ function renderVariablesTable() {
     const variableType = variable.variable_type || 'Bullish';
     const driverCategory = normalizeDriverCategory(variable.driver_category);
     row.innerHTML = isEditingVariables
-      ? `<td><textarea class="var-text var-text-input" rows="1">${escapeHtml(variable.variable_text || '')}</textarea></td><td><select class="var-type"><option value="Bullish" ${variableType === 'Bullish' ? 'selected' : ''}>Bullish</option><option value="Bearish" ${variableType === 'Bearish' ? 'selected' : ''}>Bearish</option></select></td><td>${renderDriverCategorySelect('var-driver-category', driverCategory)}</td><td><input class="var-confidence" type="number" min="0" max="10" step="1" value="${variable.confidence}"></td><td><input class="var-importance" type="number" min="0" max="10" step="1" value="${variable.importance}"></td><td><label>Change reason<textarea class="var-justification" rows="2" placeholder="Required when changed or new">${escapeHtml(variable.justification)}</textarea></label><button type="button" class="var-delete-btn remove-btn">Delete</button></td>`
+      ? `<td><textarea class="var-text var-text-input" rows="1">${escapeHtml(variable.variable_text || '')}</textarea></td><td><select class="var-type"><option value="Bullish" ${variableType === 'Bullish' ? 'selected' : ''}>Bullish</option><option value="Bearish" ${variableType === 'Bearish' ? 'selected' : ''}>Bearish</option></select></td><td>${renderDriverCategorySelect('var-driver-category', driverCategory)}</td><td><input class="var-confidence" type="number" min="0" max="10" step="0.1" value="${variable.confidence}"></td><td><input class="var-importance" type="number" min="0" max="10" step="0.1" value="${variable.importance}"></td><td><label>Change reason<textarea class="var-justification" rows="2" placeholder="Required when changed or new">${escapeHtml(variable.justification)}</textarea></label><button type="button" class="var-delete-btn remove-btn">Delete</button></td>`
       : `<td>${escapeHtml(variable.variable_text || '')}</td><td>${escapeHtml(variableType)}</td><td>${escapeHtml(driverCategory)}</td><td>${formatNumber(variable.confidence, 2)}</td><td>${formatNumber(variable.importance, 2)}</td><td>${variable.justification || variable.change_summary ? '<button type="button" class="var-review-btn" aria-label="Show key variable review">ⓘ</button>' : '—'}</td>`;
     analysisVariablesBody.appendChild(row);
   });
@@ -5385,7 +5398,12 @@ async function loadAnalysisDetail(symbol, versionId = null, options = {}) {
 
 function collectEditedVariables() {
   syncActiveAnalysisVariableRowsFromDom();
-  return getAnalysisVariableEditDraft().map(normalizeAnalysisVariableForUi);
+  const draft = getAnalysisVariableEditDraft();
+  draft.forEach((variable, index) => {
+    validateEditedVariableScore(variable.confidence, `Row ${index + 1}: confidence`);
+    validateEditedVariableScore(variable.importance, `Row ${index + 1}: importance`);
+  });
+  return draft.map(normalizeAnalysisVariableForUi);
 }
 
 async function saveEditedBusinessModel() {
@@ -5557,10 +5575,10 @@ function parseKeyVariableImportPayload() {
     if (!['Bullish', 'Bearish'].includes(item.type)) throw new Error(`Row ${rowNumber}: type must be Bullish or Bearish.`);
     const driverCategory = item.driver_category == null || item.driver_category === '' ? 'Core Driver' : item.driver_category;
     if (!['Core Driver', 'Potential Driver'].includes(driverCategory)) throw new Error(`Row ${rowNumber}: driver_category must be Core Driver or Potential Driver.`);
-    const confidence = Number(item.confidence);
-    const importance = Number(item.importance);
-    if (!Number.isInteger(confidence) || confidence < 0 || confidence > 10) throw new Error(`Row ${rowNumber}: confidence must be an integer from 0 to 10.`);
-    if (!Number.isInteger(importance) || importance < 0 || importance > 10) throw new Error(`Row ${rowNumber}: importance must be an integer from 0 to 10.`);
+    const confidence = typeof item.confidence === 'number' || (typeof item.confidence === 'string' && item.confidence.trim()) ? Number(item.confidence) : null;
+    const importance = typeof item.importance === 'number' || (typeof item.importance === 'string' && item.importance.trim()) ? Number(item.importance) : null;
+    validateEditedVariableScore(confidence, `Row ${rowNumber}: confidence`);
+    validateEditedVariableScore(importance, `Row ${rowNumber}: importance`);
     return {
       variable,
       type: item.type,
@@ -5625,12 +5643,12 @@ async function importKeyVariablesFromJson() {
 }
 
 async function saveEditedVariables() {
-  const variables = collectEditedVariables();
   const symbol = analysisDetailState.symbol;
   const versionId = analysisDetailState.version.id;
   analysisDetailStatus.textContent = 'Saving key variable edits…';
 
   try {
+    const variables = collectEditedVariables();
     const response = await fetch(`/api/analysis/${encodeURIComponent(symbol)}/key-variables`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version_id: versionId, key_variables: variables, removed_variables: editableRemovedVariables || [] }),
     });
@@ -6214,7 +6232,7 @@ function renderAlertDetailVariablesTable() {
     const variableType = variable.variable_type || 'Bullish';
     const driverCategory = normalizeDriverCategory(variable.driver_category);
     row.innerHTML = alertDetailIsEditingVariables
-      ? `<td><input class="alert-var-text" type="text" value="${escapeHtml(variable.variable_text || '')}"></td><td><select class="alert-var-type"><option value="Bullish" ${variableType === 'Bullish' ? 'selected' : ''}>Bullish</option><option value="Bearish" ${variableType === 'Bearish' ? 'selected' : ''}>Bearish</option></select></td><td>${renderDriverCategorySelect('alert-var-driver-category', driverCategory)}</td><td><input class="alert-var-confidence" type="number" min="0" max="10" step="1" value="${Number(variable.confidence ?? 0)}"></td><td><input class="alert-var-importance" type="number" min="0" max="10" step="1" value="${Number(variable.importance ?? 0)}"></td><td><button class="alert-var-delete-btn">Delete</button></td>`
+      ? `<td><input class="alert-var-text" type="text" value="${escapeHtml(variable.variable_text || '')}"></td><td><select class="alert-var-type"><option value="Bullish" ${variableType === 'Bullish' ? 'selected' : ''}>Bullish</option><option value="Bearish" ${variableType === 'Bearish' ? 'selected' : ''}>Bearish</option></select></td><td>${renderDriverCategorySelect('alert-var-driver-category', driverCategory)}</td><td><input class="alert-var-confidence" type="number" min="0" max="10" step="0.1" value="${Number(variable.confidence ?? 0)}"></td><td><input class="alert-var-importance" type="number" min="0" max="10" step="0.1" value="${Number(variable.importance ?? 0)}"></td><td><button class="alert-var-delete-btn">Delete</button></td>`
       : `<td>${escapeHtml(variable.variable_text || '')}</td><td>${escapeHtml(variableType)}</td><td>${escapeHtml(driverCategory)}</td><td>${formatNumber(variable.confidence, 2)}</td><td>${formatNumber(variable.importance, 2)}</td><td>—</td>`;
     alertDetailVarsBody.appendChild(row);
   });
@@ -6240,8 +6258,8 @@ function collectEditedAlertDetailVariables() {
     variable_text: row.querySelector('.alert-var-text')?.value?.trim() || '',
     variable_type: row.querySelector('.alert-var-type')?.value || 'Bullish',
     driver_category: normalizeDriverCategory(row.querySelector('.alert-var-driver-category')?.value),
-    confidence: Number(row.querySelector('.alert-var-confidence')?.value),
-    importance: Number(row.querySelector('.alert-var-importance')?.value),
+    confidence: readEditedVariableScore(row.querySelector('.alert-var-confidence')),
+    importance: readEditedVariableScore(row.querySelector('.alert-var-importance')),
   }));
 }
 
@@ -6280,10 +6298,14 @@ async function saveAlertDetailVariables() {
   if (!alertDetailAnalysisState?.version) return;
   const symbol = alertDetailAnalysisState.symbol;
   const versionId = alertDetailAnalysisState.version.id;
-  const keyVariables = collectEditedAlertDetailVariables();
   alertDetailKeyvarsStatusEl.textContent = 'Saving key variable edits…';
   alertDetailKeyvarsStatusEl.className = 'status';
   try {
+    const keyVariables = collectEditedAlertDetailVariables();
+    keyVariables.forEach((variable, index) => {
+      validateEditedVariableScore(variable.confidence, `Row ${index + 1}: confidence`);
+      validateEditedVariableScore(variable.importance, `Row ${index + 1}: importance`);
+    });
     const response = await fetch(`/api/analysis/${encodeURIComponent(symbol)}/key-variables`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -7943,7 +7965,7 @@ alertDetailEditVarsBtn.addEventListener('click', () => {
 });
 alertDetailAddVarBtn.addEventListener('click', () => {
   const row = document.createElement('tr');
-  row.innerHTML = '<td><input class="alert-var-text" type="text" value=""></td><td><select class="alert-var-type"><option value="Bullish">Bullish</option><option value="Bearish">Bearish</option></select></td><td><select class="alert-var-driver-category"><option value="Core Driver" selected>Core Driver</option><option value="Potential Driver">Potential Driver</option></select></td><td><input class="alert-var-confidence" type="number" min="0" max="10" step="1" value="5"></td><td><input class="alert-var-importance" type="number" min="0" max="10" step="1" value="5"></td><td><button class="alert-var-delete-btn">Delete</button></td>';
+  row.innerHTML = '<td><input class="alert-var-text" type="text" value=""></td><td><select class="alert-var-type"><option value="Bullish">Bullish</option><option value="Bearish">Bearish</option></select></td><td><select class="alert-var-driver-category"><option value="Core Driver" selected>Core Driver</option><option value="Potential Driver">Potential Driver</option></select></td><td><input class="alert-var-confidence" type="number" min="0" max="10" step="0.1" value="5"></td><td><input class="alert-var-importance" type="number" min="0" max="10" step="0.1" value="5"></td><td><button class="alert-var-delete-btn">Delete</button></td>';
   alertDetailVarsBody.appendChild(row);
   row.querySelector('.alert-var-delete-btn')?.addEventListener('click', () => row.remove());
 });

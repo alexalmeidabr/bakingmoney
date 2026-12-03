@@ -151,14 +151,28 @@ class AnalysisServiceTests(unittest.TestCase):
         with self.assertRaises(AnalysisValidationError):
             parse_analysis_payload(payload)
 
-    def test_confidence_and_importance_must_be_integers(self):
+    def test_confidence_and_importance_accept_tenths_only(self):
         payload = build_valid_payload()
         payload["key_variables"][0]["confidence"] = 9.5
+        self.assertEqual(parse_analysis_payload(payload)["key_variables"][0]["confidence"], 9.5)
+
+        payload["key_variables"][0]["confidence"] = 9.55
+        with self.assertRaises(AnalysisValidationError):
+            parse_analysis_payload(payload)
+
+        payload["key_variables"][0]["confidence"] = 5.300000001
+        with self.assertRaises(AnalysisValidationError):
+            parse_analysis_payload(payload)
+
+        payload["key_variables"][0]["confidence"] = 5.30000000001
         with self.assertRaises(AnalysisValidationError):
             parse_analysis_payload(payload)
 
         payload = build_valid_payload()
         payload["key_variables"][0]["importance"] = 4.2
+        self.assertEqual(parse_analysis_payload(payload)["key_variables"][0]["importance"], 4.2)
+
+        payload["key_variables"][0]["importance"] = 4.25
         with self.assertRaises(AnalysisValidationError):
             parse_analysis_payload(payload)
 

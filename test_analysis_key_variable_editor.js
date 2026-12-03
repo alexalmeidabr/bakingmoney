@@ -145,3 +145,45 @@ test('Editing a new version does not carry removed rows from the previous review
     removed_variables: [{ source_variable_id: 5 }] };
   assert.equal(draftRemoved()[0].source_variable_id, 5);
 });
+
+test('Key variable import accepts confidence tenths and rejects finer precision', () => {
+  const input = { value: '' };
+  const parse = vm.runInNewContext(`${functionSource('validateEditedVariableScore')}\n${functionSource('parseKeyVariableImportPayload')}\nparseKeyVariableImportPayload;`,
+    { analysisKeyVariableImportJsonEl: input });
+  const payload = { symbol: 'TEST', key_variables: [{ variable: 'Material outcome', type: 'Bullish',
+    driver_category: 'Core Driver', confidence: 5.3, importance: 8.5, source_variable_ids: [],
+    justification: 'Evidence supports the outcome.' }], removed_variables: [] };
+  input.value = JSON.stringify(payload);
+  assert.equal(parse().key_variables[0].confidence, 5.3);
+  assert.equal(parse().key_variables[0].importance, 8.5);
+  payload.key_variables[0].confidence = 5.35;
+  input.value = JSON.stringify(payload);
+  assert.throws(() => parse(), /0\.1 increments/);
+  payload.key_variables[0].confidence = 5.3;
+  payload.key_variables[0].importance = 8.55;
+  input.value = JSON.stringify(payload);
+  assert.throws(() => parse(), /importance must use 0\.1 increments/);
+  payload.key_variables[0].importance = null;
+  input.value = JSON.stringify(payload);
+  assert.throws(() => parse(), /importance must use 0\.1 increments/);
+  for (const invalid of ['', '   ', []]) {
+    payload.key_variables[0].importance = invalid;
+    input.value = JSON.stringify(payload);
+    assert.throws(() => parse(), /importance must use 0\.1 increments/);
+  }
+});
+
+test('Cleared editor scores stay blank and fail validation before saving', () => {
+  const helpers = vm.runInNewContext(`
+    ${functionSource('readEditedVariableScore')}
+    ${functionSource('validateEditedVariableScore')}
+    ({ readEditedVariableScore, validateEditedVariableScore });
+  `);
+  const blank = helpers.readEditedVariableScore({ value: '' });
+  assert.equal(blank, null);
+  assert.match(appJs, /confidence: scoreForUi\(variable\.confidence\)/);
+  assert.throws(() => helpers.validateEditedVariableScore(blank, 'Row 1: confidence'), /0\.1 increments/);
+  assert.throws(() => helpers.validateEditedVariableScore(5.30000000001, 'Row 1: confidence'), /0\.1 increments/);
+  assert.match(functionSource('collectEditedVariables'), /validateEditedVariableScore\(variable\.confidence/);
+  assert.match(functionSource('collectEditedAlertDetailVariables'), /readEditedVariableScore/);
+});

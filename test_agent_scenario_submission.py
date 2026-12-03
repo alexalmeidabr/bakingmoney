@@ -121,6 +121,30 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
             (self.version_id,),
         ).fetchone()[0], 6)
 
+    def test_tenth_scores_survive_draft_and_work_agent_save(self):
+        revised = self.reviewed_variables()
+        revised[0]["confidence"] = 5.3
+        revised[0]["importance"] = 8.5
+        revised[0]["justification"] = "Incremental evidence raises the outcome likelihood."
+        draft = web_server.save_key_variable_edits(self.conn, "TEST", self.version_id, revised)
+        self.assertEqual(draft["saved_key_variable_edits"]["key_variables"][0]["confidence"], 5.3)
+        self.assertEqual(draft["saved_key_variable_edits"]["key_variables"][0]["importance"], 8.5)
+        payload = self.payload()
+        payload.update({"key_variables": revised, "core_evidence_pack": evidence_pack()})
+        saved = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(saved["analysis"]["version"]["key_variables"][0]["confidence"], 5.3)
+        self.assertEqual(saved["analysis"]["version"]["key_variables"][0]["importance"], 8.5)
+        self.assertIn("5 → 5.3", saved["analysis"]["version"]["key_variables"][0]["change_summary"])
+
+        revised[0]["confidence"] = 5.35
+        with self.assertRaisesRegex(web_server.AnalysisValidationError, "0.1 increments"):
+            web_server.save_key_variable_edits(self.conn, "TEST", self.version_id, revised)
+        revised[0]["confidence"] = 5.3
+        revised[0]["importance"] = 8.55
+        with self.assertRaisesRegex(web_server.AnalysisValidationError, "0.1 increments"):
+            web_server.import_key_variable_edits(self.conn, "TEST", self.version_id,
+                                                 {"key_variables": revised})
+
     def test_scenario_only_new_version_copies_variables(self):
         result = web_server.submit_agent_scenarios(self.conn, "TEST", self.payload())
         self.assertEqual(result["analysis"]["version"]["version_number"], 2)

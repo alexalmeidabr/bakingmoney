@@ -100,6 +100,7 @@ class ScenarioPromptRenderingTests(unittest.TestCase):
                 }
             if step_name == "key_variables":
                 captured["key_variables_prompt"] = prompt_text
+                captured["key_variables_schema"] = _schema
                 return {"symbol": "NBIS", "key_variables": key_variables, "removed_variables": []}
             raise AssertionError(f"Unexpected step: {step_name}")
 
@@ -167,6 +168,12 @@ class ScenarioPromptRenderingTests(unittest.TestCase):
                  "backend_base_min_probability": 35.0,
              }):
             result = web_server.request_ai_analysis("NBIS", current_price=50.25)
+
+        fields = captured["key_variables_schema"]["schema"]["properties"]["key_variables"]["items"]["properties"]
+        for field in ("confidence", "importance"):
+            self.assertEqual(fields[field]["type"], "number")
+            self.assertEqual(fields[field]["enum"], [round(tenth / 10, 1) for tenth in range(101)])
+            self.assertNotIn(5.35, fields[field]["enum"])
 
         expected_prompt = web_server.build_scenario_generation_prompt(
             "NBIS",

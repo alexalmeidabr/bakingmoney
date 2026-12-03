@@ -37,6 +37,7 @@ from analysis_service import (
     extract_json_payload,
     normalize_driver_category,
     parse_analysis_payload,
+    _safe_tenth_0_10,
 )
 
 load_dotenv()
@@ -552,7 +553,7 @@ Return ONLY valid JSON in this exact structure:
 }
 
 Rules:
-- Return 6 to 8 key variables only.
+- Return at least 6 distinct, financially material key variables; there is no fixed maximum.
 - Include both Bullish and Bearish variables.
 - The set should focus on the few most material 5-year drivers of the stock.
 - Include only the variables that most likely determine the 5-year outcome, exclude secondary variables unless they are clearly more important than a core driver/risk.
@@ -561,9 +562,10 @@ Rules:
 - Each variable must include driver_category.
 - driver_category must be exactly one of: Core Driver, Potential Driver.
 - Avoid overlap between variables, if two candidate variables describe the same mechanism, keep only the stronger one.
+- For major topics, compare meaningful Bull and Bear outcomes around Base, but do not create mechanical mirror variables. Score each complete outcome independently; one new fact does not automatically change both scores.
 - Keep each variable text concise. Prefer a short phrase or one short sentence, not a full explanation. Do not explicitly include “mechanism:” or “financial consequence:” in the variable text.
-- confidence must be an integer from 0 to 10.
-- importance must be an integer from 0 to 10.
+- confidence may use 0.1 increments from 0 to 10; use small changes only when the evidence supports them.
+- importance may use 0.1 increments from 0 to 10; score the size of the distinct per-share effect.
 - Use score discipline: reserve the highest scores for only the most central and well-supported variables.
 - JSON only.
 - No markdown.
@@ -2132,6 +2134,39 @@ class _ManualQuoteObservations:
         return _manual_live_quote_sides(
             ticker, contract_key, self, now or datetime.now(timezone.utc),
         ) is not None
+
+
+class _DirectPriceRefreshObservations(_ManualQuoteObservations):
+    """Require a price tick received after subscription, rather than cached ticker state."""
+
+    require_price_tick = True
+
+    def ready(self, ticker, contract_key, now=None):
+        if not self.is_active(ticker, contract_key):
+            return False
+        price = extract_price(ticker)
+        source = _ticker_price_source(ticker, price)
+        evidence = self._price_evidence_by_ticker.get(id(ticker), {})
+        data_type = getattr(ticker, "marketDataType", None)
+        # Frozen quotes and previous closes can be older than a manual edit,
+        # even when IB sends their values in a new packet.
+        if data_type in {2, 4}:
+            return False
+
+        def matches(field, value):
+            observed = evidence.get((field, data_type)) or {}
+            valid = normalize_market_price(value)
+            return valid is not None and normalize_market_price(observed.get("price")) == valid
+
+        if source == "last":
+            return matches("last", price)
+        if source == "marketPrice":
+            bid = normalize_market_price(getattr(ticker, "bid", None))
+            ask = normalize_market_price(getattr(ticker, "ask", None))
+            return (bid is not None and ask is not None and ask >= bid
+                    and price == (bid + ask) / 2
+                    and matches("bid", bid) and matches("ask", ask))
+        return False
 
 
 def _manual_live_quote_sides(ticker, contract_key, observations, now):
@@ -3722,7 +3757,10 @@ def request_ib_tickers_batched(ib, qualified_contracts, purpose, quote_observati
                         if extract_price(batch_tickers[idx]) is not None:
                             unresolved.remove(idx)
                     pending_manual = False
-                    if quote_subscribed and time.monotonic() < deadline:
+                    observation_deadline = (extended_deadline if delayed_warning_seen
+                                            and getattr(quote_observations, "require_price_tick", False)
+                                            else deadline)
+                    if quote_subscribed and time.monotonic() < observation_deadline:
                         for ticker in batch_tickers:
                             contract = getattr(ticker, "contract", None)
                             key = market_data_contract_key(contract)
@@ -3731,8 +3769,11 @@ def request_ib_tickers_batched(ib, qualified_contracts, purpose, quote_observati
                             diagnostic = diagnostics.get(key) or diagnostics.get(
                                 normalize_symbol(getattr(contract, "symbol", None))
                             ) or {}
-                            if (diagnostic.get("fatal") or diagnostic.get("delayed")
-                                    or getattr(ticker, "marketDataType", None) in {2, 3, 4}):
+                            if (diagnostic.get("fatal") or (
+                                not getattr(quote_observations, "require_price_tick", False)
+                                and (diagnostic.get("delayed")
+                                     or getattr(ticker, "marketDataType", None) in {2, 3, 4})
+                            )):
                                 continue
                             if not quote_observations.ready(ticker, key):
                                 pending_manual = True
@@ -5573,11 +5614,12 @@ def summarize_momentum_snapshot(symbol, snapshot, updated_at):
     }
 
 
-def fetch_ib_prices(symbols, return_details=False):
+def fetch_ib_prices(symbols, return_details=False, require_fresh_symbols=None):
     prices = {symbol: None for symbol in symbols}
     warnings = {symbol: None for symbol in symbols}
     price_sources = {symbol: None for symbol in symbols}
     diagnostics = {symbol: None for symbol in symbols}
+    fresh_quote_symbols = set()
     if not symbols:
         return {"prices": prices, "warnings": warnings, "price_sources": price_sources, "diagnostics": diagnostics, "skipped_symbols": []} if return_details else (prices, warnings)
     ensure_event_loop()
@@ -5636,10 +5678,17 @@ def fetch_ib_prices(symbols, return_details=False):
         }
 
         if qualified:
+            fresh_keys = {
+                market_data_contract_key(contract) for contract in qualified
+                if normalize_symbol(getattr(contract, "symbol", None)) in (require_fresh_symbols or ())
+            }
+            price_observations = (_DirectPriceRefreshObservations(required_contract_keys=fresh_keys)
+                                  if fresh_keys else None)
             tickers, request_diagnostics = request_ib_tickers_batched(
                 ib,
                 qualified,
                 purpose="price_fetch",
+                **({"quote_observations": price_observations} if price_observations else {}),
             )
             for ticker in tickers:
                 contract = getattr(ticker, "contract", None)
@@ -5652,6 +5701,10 @@ def fetch_ib_prices(symbols, return_details=False):
 
                 price = extract_price(ticker)
                 prices[symbol] = price
+                if (price is not None and price_observations
+                        and price_observations.requires(market_data_contract_key(contract))
+                        and price_observations.ready(ticker, market_data_contract_key(contract))):
+                    fresh_quote_symbols.add(symbol)
                 if symbol in request_diagnostics:
                     diagnostics[symbol] = request_diagnostics[symbol]
                 if price is not None:
@@ -5719,6 +5772,7 @@ def fetch_ib_prices(symbols, return_details=False):
             "prices": prices,
             "warnings": warnings,
             "price_sources": price_sources,
+            "fresh_quote_symbols": sorted(fresh_quote_symbols),
             "diagnostics": diagnostics,
             "skipped_symbols": skipped_symbols,
         }
@@ -6522,6 +6576,9 @@ def request_ai_analysis(symbol, current_price=None, base_version_id=None):
             "required": ["symbol", "company_name", "business_model", "business_summary"],
         },
     }
+    # Constrain structured output to the same 0.1 grid enforced by the API
+    # validator; an unconstrained number can fail the entire AI review.
+    score_options = [round(tenth / 10, 1) for tenth in range(101)]
     schema_step2 = {
         "name": "analysis_key_variables",
         "schema": {
@@ -6539,8 +6596,8 @@ def request_ai_analysis(symbol, current_price=None, base_version_id=None):
                             "variable": {"type": "string"},
                             "type": {"type": "string", "enum": ["Bullish", "Bearish"]},
                             "driver_category": {"type": "string", "enum": ["Core Driver", "Potential Driver"]},
-                            "confidence": {"type": "integer", "minimum": 0, "maximum": 10},
-                            "importance": {"type": "integer", "minimum": 0, "maximum": 10},
+                            "confidence": {"type": "number", "enum": score_options},
+                            "importance": {"type": "number", "enum": score_options},
                             "source_variable_ids": {"type": "array", "items": {"type": "integer"}},
                             "justification": {"type": "string"},
                         },
@@ -7729,13 +7786,13 @@ def _refresh_latest_analysis_market_prices(conn):
 
     manual_override_symbols = []
     manual_replaced_symbols = []
-    direct_ib_sources = {"marketPrice", "last", "close", "prevClose", "market_data", "delayed_market_data"}
+    direct_ib_sources = {"marketPrice", "last", "delayed_market_data"}
     symbols = [row["symbol"] for row in rows]
     manual_symbols = {row["symbol"] for row in rows if is_valid_market_price(row["manual_price"])}
     if not symbols:
         return {"updated": 0, "skipped": 0, "manual_override_symbols": [], "manual_replaced_symbols": []}
 
-    fetch_details = fetch_ib_prices(symbols, return_details=True)
+    fetch_details = fetch_ib_prices(symbols, return_details=True, require_fresh_symbols=manual_symbols)
     if isinstance(fetch_details, tuple):
         prices, warnings = fetch_details
         skipped_details_by_symbol = {
@@ -7744,11 +7801,13 @@ def _refresh_latest_analysis_market_prices(conn):
             if prices.get(symbol) is None
         }
         price_sources = {}
+        fresh_quote_symbols = set()
         diagnostics = {}
     else:
         prices = fetch_details["prices"]
         skipped_details_by_symbol = {item["symbol"]: item for item in fetch_details.get("skipped_symbols", [])}
         price_sources = fetch_details.get("price_sources", {})
+        fresh_quote_symbols = set(fetch_details.get("fresh_quote_symbols") or [])
         diagnostics = fetch_details.get("diagnostics", {})
     connection_failed = any(
         isinstance(diagnostics.get(symbol), dict)
@@ -7812,7 +7871,8 @@ def _refresh_latest_analysis_market_prices(conn):
             latest_price = None
         has_manual_price = is_valid_market_price(row["manual_price"])
         source = price_sources.get(symbol) or "unknown"
-        if has_manual_price and (latest_price is None or source not in direct_ib_sources):
+        if has_manual_price and (latest_price is None or source not in direct_ib_sources
+                                 or symbol not in fresh_quote_symbols):
             manual_override_symbols.append(symbol)
             continue
         if latest_price is None:
@@ -7952,8 +8012,8 @@ def _normalize_imported_key_variables_payload(payload):
         except AnalysisValidationError:
             raise AnalysisValidationError(f"Row {index}: driver_category must be Core Driver or Potential Driver")
 
-        confidence = _strict_import_score(item.get("confidence"), f"Row {index}: confidence")
-        importance = _strict_import_score(item.get("importance"), f"Row {index}: importance")
+        confidence = _strict_variable_score(item.get("confidence"), f"Row {index}: confidence")
+        importance = _strict_variable_score(item.get("importance"), f"Row {index}: importance")
         normalized.append(
             {
                 "variable_text": variable_text,
@@ -7969,19 +8029,8 @@ def _normalize_imported_key_variables_payload(payload):
     return normalized
 
 
-def _strict_import_score(value, label):
-    if isinstance(value, bool):
-        raise AnalysisValidationError(f"{label} must be an integer from 0 to 10")
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        raise AnalysisValidationError(f"{label} must be an integer from 0 to 10")
-    if not math.isfinite(number) or not number.is_integer():
-        raise AnalysisValidationError(f"{label} must be an integer from 0 to 10")
-    integer = int(number)
-    if integer < 0 or integer > 10:
-        raise AnalysisValidationError(f"{label} must be an integer from 0 to 10")
-    return integer
+def _strict_variable_score(value, label):
+    return _safe_tenth_0_10(value, label)
 
 
 def import_key_variable_edits(conn, symbol, version_id, import_payload):
@@ -8012,16 +8061,8 @@ def _normalize_manual_key_variables(raw_key_variables):
         except AnalysisValidationError:
             raise AnalysisValidationError(f"key_variables[{index}].driver_category must be Core Driver or Potential Driver")
 
-        try:
-            confidence = int(round(float(item.get("confidence"))))
-            importance = int(round(float(item.get("importance"))))
-        except (TypeError, ValueError):
-            raise AnalysisValidationError(f"key_variables[{index}] confidence/importance must be numeric")
-
-        if confidence < 0 or confidence > 10:
-            raise AnalysisValidationError(f"key_variables[{index}].confidence must be in [0, 10]")
-        if importance < 0 or importance > 10:
-            raise AnalysisValidationError(f"key_variables[{index}].importance must be in [0, 10]")
+        confidence = _strict_variable_score(item.get("confidence"), f"key_variables[{index}].confidence")
+        importance = _strict_variable_score(item.get("importance"), f"key_variables[{index}].importance")
 
         normalized.append(
             {

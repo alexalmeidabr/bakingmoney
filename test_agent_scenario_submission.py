@@ -379,6 +379,22 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         self.assertEqual(changed["change_summary"], edited["change_summary"])
         self.assertEqual(changed["justification"], revised[0]["justification"])
 
+    def test_legacy_variable_without_valid_lineage_is_not_mislabeled_added(self):
+        source_id = self.conn.execute(
+            "SELECT id FROM analysis_version_key_variables WHERE analysis_version_id = ? ORDER BY id LIMIT 1",
+            (self.version_id,),
+        ).fetchone()["id"]
+        for malformed in ('["unknown"]', '17'):
+            with self.subTest(malformed=malformed):
+                self.conn.execute(
+                    "UPDATE analysis_version_key_variables SET source_variable_ids_json = ? WHERE id = ?",
+                    (malformed, source_id),
+                )
+                self.conn.commit()
+                detail = web_server.get_analysis_detail(self.conn, "TEST")
+                self.assertEqual(detail["version"]["key_variables"][0]["change_summary"],
+                                 "Prior change details unavailable")
+
     def test_manual_and_import_drafts_require_complete_review(self):
         revised = self.reviewed_variables()
         revised[0]["variable"] = "Updated demand mechanism"

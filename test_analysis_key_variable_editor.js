@@ -89,5 +89,8 @@ test('Key Variable review shows the field changes before the rationale', () => {
   });
   review('Key variable review', 'Latest filing weakened conviction.', 'Confidence: 6 → 5');
   assert.equal(content.textContent, 'Confidence: 6 → 5\n\nJustification: Latest filing weakened conviction.');
+  review('Key variable review', '', 'Prior change details unavailable');
+  assert.equal(content.textContent, 'Prior change details unavailable');
   assert.match(appJs, /function normalizeAnalysisVariableForUi[\s\S]*?change_summary: variable\.change_summary/);
+  assert.match(functionSource('renderVariablesTable'), /variable\.justification \|\| variable\.change_summary/);
 });

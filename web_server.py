@@ -7717,6 +7717,7 @@ def refresh_latest_analysis_market_prices(conn):
 
     manual_override_symbols = []
     manual_replaced_symbols = []
+    direct_ib_sources = {"marketPrice", "last", "close", "prevClose", "market_data", "delayed_market_data"}
     symbols = [row["symbol"] for row in rows]
     manual_symbols = {row["symbol"] for row in rows if is_valid_market_price(row["manual_price"])}
     if not symbols:
@@ -7799,9 +7800,7 @@ def refresh_latest_analysis_market_prices(conn):
             latest_price = None
         has_manual_price = is_valid_market_price(row["manual_price"])
         source = price_sources.get(symbol) or "unknown"
-        if has_manual_price and (latest_price is None or source in {
-            "unknown", "portfolio_market_price_fallback", "historical_daily_close_fallback"
-        }):
+        if has_manual_price and (latest_price is None or source not in direct_ib_sources):
             manual_override_symbols.append(symbol)
             continue
         if latest_price is None:
@@ -8102,7 +8101,10 @@ def validate_variable_change_review(conn, base_version_id, variables, removed_va
 
 def describe_key_variable_changes(conn, variables):
     """Derive field-level changes from saved lineage; keep rationale separate."""
-    source_ids = {source_id for variable in variables for source_id in variable["source_variable_ids"]}
+    source_ids = {source_id for variable in variables
+                  for source_id in (variable.get("source_variable_ids")
+                                    if isinstance(variable.get("source_variable_ids"), list) else [])
+                  if type(source_id) is int}
     previous = {}
     if source_ids:
         placeholders = ",".join("?" for _ in source_ids)
@@ -8116,10 +8118,20 @@ def describe_key_variable_changes(conn, variables):
     labels = (('variable_text', 'Text'), ('variable_type', 'Type'),
               ('driver_category', 'Category'), ('confidence', 'Confidence'),
               ('importance', 'Importance'))
+    def display_change_value(field, value):
+        return f'{value:g}' if field in ('confidence', 'importance') and isinstance(value, (int, float)) else str(value)
+
     for variable in variables:
-        sources = variable["source_variable_ids"]
+        raw_sources = variable.get("source_variable_ids")
+        if raw_sources is not None and not isinstance(raw_sources, list):
+            variable["change_summary"] = "Prior change details unavailable"
+            continue
+        raw_sources = raw_sources or []
+        sources = [source_id for source_id in raw_sources
+                   if type(source_id) is int]
         if not sources:
-            variable["change_summary"] = f'Added: "{variable["variable_text"]}"'
+            variable["change_summary"] = ("Prior change details unavailable" if raw_sources else
+                                          f'Added: "{variable["variable_text"]}"' if variable.get("justification") else "")
             continue
         parts = []
         if len(sources) > 1:
@@ -8130,10 +8142,10 @@ def describe_key_variable_changes(conn, variables):
         for source_id in sources:
             prior = previous.get(source_id)
             if not prior:
-                continue  # Legacy rows may have incomplete lineage.
-            changes = [f'{label}: {prior[field]:g} → {variable[field]:g}'
-                       if field in ('confidence', 'importance') else
-                       f'{label}: {prior[field]} → {variable[field]}' for field, label in labels
+                parts.append(f'Prior variable {source_id} unavailable')
+                continue
+            changes = [f'{label}: {display_change_value(field, prior[field])} → {display_change_value(field, variable[field])}'
+                       for field, label in labels
                        if prior[field] != variable[field]]
             if changes:
                 parts.append((f'From "{prior["variable_text"]}": ' if len(sources) > 1 else '')

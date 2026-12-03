@@ -81,6 +81,17 @@ class ManualAnalysisPriceTests(unittest.TestCase):
         self.assertEqual(result["manual_replaced_symbols"], [])
         self.assertEqual(web_server.get_analysis_detail(self.conn, "TEST")["version"]["current_price"], 125)
 
+    def test_unknown_quote_source_does_not_clear_manual_price(self):
+        web_server.update_manual_analysis_price(self.conn, "TEST", price=125)
+        with mock.patch.object(web_server, "fetch_ib_prices", return_value={
+            "prices": {"TEST": 80}, "price_sources": {"TEST": "new_unverified_fallback"},
+            "diagnostics": {}, "skipped_symbols": [],
+        }):
+            result = web_server.refresh_latest_analysis_market_prices(self.conn)
+        self.assertEqual(result["manual_override_symbols"], ["TEST"])
+        self.assertEqual(result["updated"], 0)
+        self.assertEqual(web_server.get_analysis_detail(self.conn, "TEST")["manual_price"], 125)
+
     def test_refresh_does_not_override_manual_edit_while_ib_request_runs(self):
         web_server.update_manual_analysis_price(self.conn, "TEST", price=125)
         def quote_after_edit(symbols, return_details):

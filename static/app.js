@@ -5229,7 +5229,7 @@ function renderVariablesTable() {
     const driverCategory = normalizeDriverCategory(variable.driver_category);
     row.innerHTML = isEditingVariables
       ? `<td><textarea class="var-text var-text-input" rows="1">${escapeHtml(variable.variable_text || '')}</textarea></td><td><select class="var-type"><option value="Bullish" ${variableType === 'Bullish' ? 'selected' : ''}>Bullish</option><option value="Bearish" ${variableType === 'Bearish' ? 'selected' : ''}>Bearish</option></select></td><td>${renderDriverCategorySelect('var-driver-category', driverCategory)}</td><td><input class="var-confidence" type="number" min="0" max="10" step="1" value="${variable.confidence}"></td><td><input class="var-importance" type="number" min="0" max="10" step="1" value="${variable.importance}"></td><td><label>Change reason<textarea class="var-justification" rows="2" placeholder="Required when changed or new">${escapeHtml(variable.justification)}</textarea></label><button type="button" class="var-delete-btn remove-btn">Delete</button></td>`
-      : `<td>${escapeHtml(variable.variable_text || '')}</td><td>${escapeHtml(variableType)}</td><td>${escapeHtml(driverCategory)}</td><td>${formatNumber(variable.confidence, 2)}</td><td>${formatNumber(variable.importance, 2)}</td><td>${variable.justification ? '<button type="button" class="var-review-btn" aria-label="Show key variable justification">ⓘ</button>' : '—'}</td>`;
+      : `<td>${escapeHtml(variable.variable_text || '')}</td><td>${escapeHtml(variableType)}</td><td>${escapeHtml(driverCategory)}</td><td>${formatNumber(variable.confidence, 2)}</td><td>${formatNumber(variable.importance, 2)}</td><td>${variable.justification || variable.change_summary ? '<button type="button" class="var-review-btn" aria-label="Show key variable review">ⓘ</button>' : '—'}</td>`;
     analysisVariablesBody.appendChild(row);
   });
 
@@ -5292,7 +5292,7 @@ function renderVariablesTable() {
 function showVariableReview(title, description, changeSummary = '') {
   document.getElementById('analysis-variable-review-title').textContent = title;
   analysisVariableReviewContent.textContent = changeSummary
-    ? `${changeSummary}\n\nJustification: ${description}` : description;
+    ? `${changeSummary}${description ? `\n\nJustification: ${description}` : ''}` : description;
   analysisVariableReviewDialog.showModal();
 }
 

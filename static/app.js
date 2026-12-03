@@ -5176,7 +5176,7 @@ function readEditedVariableScore(input) {
 
 function validateEditedVariableScore(value, label) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 10
-      || Math.abs(value * 10 - Math.round(value * 10)) > 1e-9) {
+      || !/^(?:10|[0-9](?:\.[0-9])?)$/.test(String(value))) {
     throw new Error(`${label} must use 0.1 increments from 0 to 10.`);
   }
 }
@@ -5575,10 +5575,8 @@ function parseKeyVariableImportPayload() {
     if (!['Bullish', 'Bearish'].includes(item.type)) throw new Error(`Row ${rowNumber}: type must be Bullish or Bearish.`);
     const driverCategory = item.driver_category == null || item.driver_category === '' ? 'Core Driver' : item.driver_category;
     if (!['Core Driver', 'Potential Driver'].includes(driverCategory)) throw new Error(`Row ${rowNumber}: driver_category must be Core Driver or Potential Driver.`);
-    const confidence = item.confidence == null ? null : Number(item.confidence);
-    const importance = item.importance == null ? null : Number(item.importance);
-    if (typeof item.confidence === 'boolean') throw new Error(`Row ${rowNumber}: confidence must use 0.1 increments from 0 to 10.`);
-    if (typeof item.importance === 'boolean') throw new Error(`Row ${rowNumber}: importance must use 0.1 increments from 0 to 10.`);
+    const confidence = typeof item.confidence === 'number' || (typeof item.confidence === 'string' && item.confidence.trim()) ? Number(item.confidence) : null;
+    const importance = typeof item.importance === 'number' || (typeof item.importance === 'string' && item.importance.trim()) ? Number(item.importance) : null;
     validateEditedVariableScore(confidence, `Row ${rowNumber}: confidence`);
     validateEditedVariableScore(importance, `Row ${rowNumber}: importance`);
     return {

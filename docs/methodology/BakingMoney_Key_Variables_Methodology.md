@@ -287,17 +287,17 @@ Why:
 
 Core Net Confidence has an unusually large effect on BakingMoney allocation.
 
-The positive Core Net contribution is mapped linearly in the allocation methodology:
+As of December 3, 2026, the saved Linear Score settings map positive Core Net from 0 to 1.5. Verify the current settings before each review. Before the other score components, penalties, bonuses and normalization, the Core contribution is approximately:
 
 Core Net = 0      -> 0 Core allocation points
-Core Net = 0.5    -> approximately 11.25 / 45
-Core Net = 1.0    -> approximately 22.5 / 45
-Core Net = 1.5    -> approximately 33.75 / 45
-Core Net = 2.0    -> 45 / 45
+Core Net = 0.5    -> approximately 15 / 45
+Core Net = 1.0    -> approximately 30 / 45
+Core Net = 1.5    -> 45 / 45
+Core Net = 2.0    -> 45 / 45 (capped)
 
 Core contributes approximately 45% of the allocation score.
 
-Potential Net contributes only approximately 3%.
+Potential Net has a weight of approximately 4% under those settings.
 
 Therefore even modest scoring bias in Core variables can massively distort portfolio allocation.
 

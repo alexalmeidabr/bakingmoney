@@ -1,5 +1,6 @@
 import json
 import math
+from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Optional
 
 SCENARIO_ORDER = ["Bear", "Base", "Bull"]
@@ -41,7 +42,11 @@ def _safe_tenth_0_10(value: Any, name: str) -> float:
     if isinstance(value, bool):
         raise AnalysisValidationError(f"{name} must be a number in 0.1 increments from 0 to 10")
     number = _safe_float(value, name)
-    if number < 0 or number > 10 or not math.isclose(number * 10, round(number * 10), rel_tol=0, abs_tol=1e-9):
+    try:
+        exact = Decimal(str(value))
+    except InvalidOperation:
+        raise AnalysisValidationError(f"{name} must be a number in 0.1 increments from 0 to 10")
+    if number < 0 or number > 10 or exact * 10 != (exact * 10).to_integral_value():
         raise AnalysisValidationError(f"{name} must be a number in 0.1 increments from 0 to 10")
     return round(number, 1)
 

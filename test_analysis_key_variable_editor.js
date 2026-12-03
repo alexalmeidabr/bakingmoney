@@ -166,6 +166,11 @@ test('Key variable import accepts confidence tenths and rejects finer precision'
   payload.key_variables[0].importance = null;
   input.value = JSON.stringify(payload);
   assert.throws(() => parse(), /importance must use 0\.1 increments/);
+  for (const invalid of ['', '   ', []]) {
+    payload.key_variables[0].importance = invalid;
+    input.value = JSON.stringify(payload);
+    assert.throws(() => parse(), /importance must use 0\.1 increments/);
+  }
 });
 
 test('Cleared editor scores stay blank and fail validation before saving', () => {
@@ -178,6 +183,7 @@ test('Cleared editor scores stay blank and fail validation before saving', () =>
   assert.equal(blank, null);
   assert.match(appJs, /confidence: scoreForUi\(variable\.confidence\)/);
   assert.throws(() => helpers.validateEditedVariableScore(blank, 'Row 1: confidence'), /0\.1 increments/);
+  assert.throws(() => helpers.validateEditedVariableScore(5.30000000001, 'Row 1: confidence'), /0\.1 increments/);
   assert.match(functionSource('collectEditedVariables'), /validateEditedVariableScore\(variable\.confidence/);
   assert.match(functionSource('collectEditedAlertDetailVariables'), /readEditedVariableScore/);
 });

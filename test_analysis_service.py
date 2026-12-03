@@ -164,6 +164,10 @@ class AnalysisServiceTests(unittest.TestCase):
         with self.assertRaises(AnalysisValidationError):
             parse_analysis_payload(payload)
 
+        payload["key_variables"][0]["confidence"] = 5.30000000001
+        with self.assertRaises(AnalysisValidationError):
+            parse_analysis_payload(payload)
+
         payload = build_valid_payload()
         payload["key_variables"][0]["importance"] = 4.2
         self.assertEqual(parse_analysis_payload(payload)["key_variables"][0]["importance"], 4.2)

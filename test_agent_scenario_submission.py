@@ -370,6 +370,10 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         payload.update({"key_variables": revised, "core_evidence_pack": evidence_pack(),
                         "removed_variables": [{"source_variable_id": removed["source_variable_ids"][0],
                                                "justification": "Replaced by a distinct driver."}]})
+        draft = web_server.save_key_variable_edits(self.conn, "TEST", self.version_id,
+            revised, payload["removed_variables"])
+        self.assertIn('Added: "New material driver"',
+                      draft["saved_key_variable_edits"]["key_variables"][-1]["change_summary"])
         result = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
         version = result["analysis"]["version"]
         summary = version["key_variables"][-1]["change_summary"]
@@ -406,11 +410,13 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
             "SELECT id FROM analysis_version_key_variables WHERE analysis_version_id = ? ORDER BY id LIMIT 2",
             (self.version_id,),
         )]
-        for malformed in ('["unknown"]', '17'):
+        for malformed in (None, '', '[]', '["unknown"]', '17'):
             with self.subTest(malformed=malformed):
                 self.conn.execute(
-                    "UPDATE analysis_version_key_variables SET source_variable_ids_json = ? WHERE id = ?",
-                    (malformed, variable_ids[0]),
+                    """UPDATE analysis_version_key_variables
+                       SET source_variable_ids_json = ?, justification = ?, reviewed_new_variable = NULL
+                       WHERE id = ?""",
+                    (malformed, "Historical note", variable_ids[0]),
                 )
                 self.conn.execute(
                     "UPDATE analysis_version_key_variables SET source_variable_ids_json = ? WHERE id = ?",

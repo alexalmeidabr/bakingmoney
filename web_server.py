@@ -3932,7 +3932,7 @@ def safe_driver_category(value):
         return "Core Driver"
 
 
-def normalize_key_variables_for_payload(key_variables):
+def normalize_key_variables_for_payload(key_variables, *, include_review_provenance=False):
     normalized = []
     for item in key_variables or []:
         if not isinstance(item, dict):
@@ -3949,6 +3949,8 @@ def normalize_key_variables_for_payload(key_variables):
                 "importance": item.get("importance"),
                 "source_variable_ids": item.get("source_variable_ids", []),
                 "justification": item.get("justification", ""),
+                **({"reviewed_new_variable": item.get("reviewed_new_variable") is True}
+                   if include_review_provenance else {}),
             }
         )
     return normalized
@@ -4855,6 +4857,7 @@ def init_db():
               importance REAL NOT NULL,
               source_variable_ids_json TEXT,
               justification TEXT,
+              reviewed_new_variable INTEGER,
               created_at TEXT NOT NULL,
               FOREIGN KEY (analysis_version_id) REFERENCES analysis_versions(id) ON DELETE CASCADE
             )
@@ -5326,6 +5329,7 @@ def init_db():
         ensure_column_exists(conn, "analysis_version_key_variables", "driver_category", "TEXT NOT NULL DEFAULT 'Core Driver'")
         ensure_column_exists(conn, "analysis_version_key_variables", "source_variable_ids_json", "TEXT")
         ensure_column_exists(conn, "analysis_version_key_variables", "justification", "TEXT")
+        ensure_column_exists(conn, "analysis_version_key_variables", "reviewed_new_variable", "INTEGER")
         ensure_column_exists(conn, "analysis_key_variable_edits", "removed_variables_json", "TEXT")
         ensure_column_exists(conn, "portfolio_summary_cache", "ledger_cash_usd", "REAL")
         ensure_column_exists(conn, "portfolio_summary_cache", "actual_cash", "REAL")
@@ -8143,6 +8147,10 @@ def describe_key_variable_changes(conn, variables):
 
     for variable in variables:
         raw_sources = variable.get("source_variable_ids")
+        reviewed_new = variable.pop("reviewed_new_variable", False) is True
+        if raw_sources is None:
+            variable["change_summary"] = "Prior change details unavailable" if variable.get("justification") else ""
+            continue
         if raw_sources is not None and not isinstance(raw_sources, list):
             variable["change_summary"] = "Prior change details unavailable"
             continue
@@ -8151,8 +8159,8 @@ def describe_key_variable_changes(conn, variables):
                    if type(source_id) is int]
         if not sources:
             variable["change_summary"] = ("Prior change details unavailable" if raw_sources else
-                                          describe_key_variable_presence_change(variable)
-                                          if variable.get("justification") else "")
+                                          describe_key_variable_presence_change(variable) if reviewed_new else
+                                          "Prior change details unavailable" if variable.get("justification") else "")
             continue
         parts = []
         if len(sources) > 1:
@@ -8189,7 +8197,7 @@ def _version_payload(conn, version_row):
     key_variables = conn.execute(
         """
         SELECT id, variable_text, variable_type, COALESCE(driver_category, 'Core Driver') AS driver_category,
-               confidence, importance, source_variable_ids_json, justification
+               confidence, importance, source_variable_ids_json, justification, reviewed_new_variable
         FROM analysis_version_key_variables
         WHERE analysis_version_id = ?
         ORDER BY id ASC
@@ -8330,7 +8338,9 @@ def _version_payload(conn, version_row):
         "backend_probability_meta": probability_meta.get("backend_probability_meta"),
         "scenarios": enriched_scenarios,
         "key_variables": describe_key_variable_changes(conn, [
-            {**dict(v), "source_variable_ids": json.loads(v["source_variable_ids_json"] or "[]")}
+            {**dict(v), "source_variable_ids": json.loads(v["source_variable_ids_json"])
+             if v["source_variable_ids_json"] else None,
+             "reviewed_new_variable": v["reviewed_new_variable"] == 1}
             for v in key_variables
         ]),
         "removed_variables": removed_variables,
@@ -8925,7 +8935,8 @@ def get_analysis_detail(conn, symbol, version_id=None):
             "based_on_version_id": draft["based_on_version_id"],
             "updated_at": draft["updated_at"],
             "key_variables": describe_key_variable_changes(
-                conn, normalize_key_variables_for_payload(json.loads(draft["key_variables_json"]))),
+                conn, normalize_key_variables_for_payload(json.loads(draft["key_variables_json"]),
+                                                          include_review_provenance=True)),
             "removed_variables": [
                 {**item, "change_summary": describe_key_variable_presence_change(item, removed=True)}
                 for item in json.loads(draft["removed_variables_json"] or "[]")
@@ -9045,8 +9056,8 @@ def _insert_analysis_version(
             """
             INSERT INTO analysis_version_key_variables (
                 analysis_version_id, variable_text, variable_type, driver_category, confidence, importance,
-                source_variable_ids_json, justification, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                source_variable_ids_json, justification, reviewed_new_variable, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 version_id,
@@ -9057,6 +9068,7 @@ def _insert_analysis_version(
                 variable["importance"],
                 json.dumps(variable.get("source_variable_ids", [])),
                 variable.get("justification") or None,
+                1 if require_variable_review and not variable.get("source_variable_ids") else None,
                 now,
             ),
         )
@@ -9180,6 +9192,8 @@ def save_key_variable_edits(conn, symbol, version_id, key_variables, removed_var
         raise ValueError("Base version not found")
 
     normalized_removed = validate_variable_change_review(conn, version_id, normalized, removed_variables)
+    for variable in normalized:
+        variable["reviewed_new_variable"] = not variable["source_variable_ids"]
 
     now = utc_now_iso()
     conn.execute(

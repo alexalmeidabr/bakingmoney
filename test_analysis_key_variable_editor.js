@@ -148,7 +148,7 @@ test('Editing a new version does not carry removed rows from the previous review
 
 test('Key variable import accepts confidence tenths and rejects finer precision', () => {
   const input = { value: '' };
-  const parse = vm.runInNewContext(`${functionSource('parseKeyVariableImportPayload')}\nparseKeyVariableImportPayload;`,
+  const parse = vm.runInNewContext(`${functionSource('validateEditedVariableScore')}\n${functionSource('parseKeyVariableImportPayload')}\nparseKeyVariableImportPayload;`,
     { analysisKeyVariableImportJsonEl: input });
   const payload = { symbol: 'TEST', key_variables: [{ variable: 'Material outcome', type: 'Bullish',
     driver_category: 'Core Driver', confidence: 5.3, importance: 8.5, source_variable_ids: [],
@@ -163,4 +163,21 @@ test('Key variable import accepts confidence tenths and rejects finer precision'
   payload.key_variables[0].importance = 8.55;
   input.value = JSON.stringify(payload);
   assert.throws(() => parse(), /importance must use 0\.1 increments/);
+  payload.key_variables[0].importance = null;
+  input.value = JSON.stringify(payload);
+  assert.throws(() => parse(), /importance must use 0\.1 increments/);
+});
+
+test('Cleared editor scores stay blank and fail validation before saving', () => {
+  const helpers = vm.runInNewContext(`
+    ${functionSource('readEditedVariableScore')}
+    ${functionSource('validateEditedVariableScore')}
+    ({ readEditedVariableScore, validateEditedVariableScore });
+  `);
+  const blank = helpers.readEditedVariableScore({ value: '' });
+  assert.equal(blank, null);
+  assert.match(appJs, /confidence: scoreForUi\(variable\.confidence\)/);
+  assert.throws(() => helpers.validateEditedVariableScore(blank, 'Row 1: confidence'), /0\.1 increments/);
+  assert.match(functionSource('collectEditedVariables'), /validateEditedVariableScore\(variable\.confidence/);
+  assert.match(functionSource('collectEditedAlertDetailVariables'), /readEditedVariableScore/);
 });

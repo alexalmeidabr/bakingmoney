@@ -411,7 +411,7 @@ The full live inventory below allows reproduction of the November 2026 settings.
 
 ### Important current-vs-default distinction
 
-Code defaults are used when saved settings are missing/invalid. The live minimum Linear Score is **0.30**. A separate September review-methodology note cites **0.15** and is stale for this application's live setting. Similarly, code default rating thresholds differ from the live values above. Record configuration, account, analysis version, effective overlay freshness and price provenance when reproducing any result.
+Code defaults are used when saved settings are missing/invalid. The live minimum Linear Score is **0.30** as of December 3, 2026; verify saved settings before each review. Similarly, code default rating thresholds differ from the live values above. Record configuration, account, analysis version, effective overlay freshness and price provenance when reproducing any result.
 
 ## 8. Source and verification map
 

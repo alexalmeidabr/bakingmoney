@@ -5154,18 +5154,31 @@ async function copyAnalysisReviewPrompt() {
 }
 
 function normalizeAnalysisVariableForUi(variable = {}) {
+  const scoreForUi = (value) => value == null || value === '' || !Number.isFinite(Number(value)) ? '' : Number(value);
   return {
     id: variable.id ?? null,
     variable_text: variable.variable_text || '',
     variable_type: variable.variable_type === 'Bearish' ? 'Bearish' : 'Bullish',
     driver_category: normalizeDriverCategory(variable.driver_category),
-    confidence: Number.isFinite(Number(variable.confidence)) ? Number(variable.confidence) : 0,
-    importance: Number.isFinite(Number(variable.importance)) ? Number(variable.importance) : 0,
+    confidence: scoreForUi(variable.confidence),
+    importance: scoreForUi(variable.importance),
     source_variable_ids: Array.isArray(variable.source_variable_ids)
       ? [...variable.source_variable_ids] : (variable.id != null ? [variable.id] : []),
     change_summary: variable.change_summary || '',
     justification: variable.justification || '',
   };
+}
+
+function readEditedVariableScore(input) {
+  const raw = input?.value?.trim();
+  return raw == null || raw === '' ? null : Number(raw);
+}
+
+function validateEditedVariableScore(value, label) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 10
+      || Math.abs(value * 10 - Math.round(value * 10)) > 1e-9) {
+    throw new Error(`${label} must use 0.1 increments from 0 to 10.`);
+  }
 }
 
 function getAnalysisVariableEditDraft() {
@@ -5206,8 +5219,8 @@ function syncActiveAnalysisVariableRowsFromDom() {
       variable_text: row.querySelector('.var-text')?.value?.trim() || '',
       variable_type: row.querySelector('.var-type')?.value === 'Bearish' ? 'Bearish' : 'Bullish',
       driver_category: normalizeDriverCategory(row.querySelector('.var-driver-category')?.value),
-      confidence: Number(row.querySelector('.var-confidence')?.value),
-      importance: Number(row.querySelector('.var-importance')?.value),
+      confidence: readEditedVariableScore(row.querySelector('.var-confidence')),
+      importance: readEditedVariableScore(row.querySelector('.var-importance')),
       justification: row.querySelector('.var-justification')?.value?.trim() || '',
     };
   });
@@ -5385,7 +5398,12 @@ async function loadAnalysisDetail(symbol, versionId = null, options = {}) {
 
 function collectEditedVariables() {
   syncActiveAnalysisVariableRowsFromDom();
-  return getAnalysisVariableEditDraft().map(normalizeAnalysisVariableForUi);
+  const draft = getAnalysisVariableEditDraft();
+  draft.forEach((variable, index) => {
+    validateEditedVariableScore(variable.confidence, `Row ${index + 1}: confidence`);
+    validateEditedVariableScore(variable.importance, `Row ${index + 1}: importance`);
+  });
+  return draft.map(normalizeAnalysisVariableForUi);
 }
 
 async function saveEditedBusinessModel() {
@@ -5557,10 +5575,12 @@ function parseKeyVariableImportPayload() {
     if (!['Bullish', 'Bearish'].includes(item.type)) throw new Error(`Row ${rowNumber}: type must be Bullish or Bearish.`);
     const driverCategory = item.driver_category == null || item.driver_category === '' ? 'Core Driver' : item.driver_category;
     if (!['Core Driver', 'Potential Driver'].includes(driverCategory)) throw new Error(`Row ${rowNumber}: driver_category must be Core Driver or Potential Driver.`);
-    const confidence = Number(item.confidence);
-    const importance = Number(item.importance);
-    if (typeof item.confidence === 'boolean' || !Number.isFinite(confidence) || confidence < 0 || confidence > 10 || Math.abs(confidence * 10 - Math.round(confidence * 10)) > 1e-9) throw new Error(`Row ${rowNumber}: confidence must use 0.1 increments from 0 to 10.`);
-    if (typeof item.importance === 'boolean' || !Number.isFinite(importance) || importance < 0 || importance > 10 || Math.abs(importance * 10 - Math.round(importance * 10)) > 1e-9) throw new Error(`Row ${rowNumber}: importance must use 0.1 increments from 0 to 10.`);
+    const confidence = item.confidence == null ? null : Number(item.confidence);
+    const importance = item.importance == null ? null : Number(item.importance);
+    if (typeof item.confidence === 'boolean') throw new Error(`Row ${rowNumber}: confidence must use 0.1 increments from 0 to 10.`);
+    if (typeof item.importance === 'boolean') throw new Error(`Row ${rowNumber}: importance must use 0.1 increments from 0 to 10.`);
+    validateEditedVariableScore(confidence, `Row ${rowNumber}: confidence`);
+    validateEditedVariableScore(importance, `Row ${rowNumber}: importance`);
     return {
       variable,
       type: item.type,
@@ -5625,12 +5645,12 @@ async function importKeyVariablesFromJson() {
 }
 
 async function saveEditedVariables() {
-  const variables = collectEditedVariables();
   const symbol = analysisDetailState.symbol;
   const versionId = analysisDetailState.version.id;
   analysisDetailStatus.textContent = 'Saving key variable edits…';
 
   try {
+    const variables = collectEditedVariables();
     const response = await fetch(`/api/analysis/${encodeURIComponent(symbol)}/key-variables`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version_id: versionId, key_variables: variables, removed_variables: editableRemovedVariables || [] }),
     });
@@ -6240,8 +6260,8 @@ function collectEditedAlertDetailVariables() {
     variable_text: row.querySelector('.alert-var-text')?.value?.trim() || '',
     variable_type: row.querySelector('.alert-var-type')?.value || 'Bullish',
     driver_category: normalizeDriverCategory(row.querySelector('.alert-var-driver-category')?.value),
-    confidence: Number(row.querySelector('.alert-var-confidence')?.value),
-    importance: Number(row.querySelector('.alert-var-importance')?.value),
+    confidence: readEditedVariableScore(row.querySelector('.alert-var-confidence')),
+    importance: readEditedVariableScore(row.querySelector('.alert-var-importance')),
   }));
 }
 
@@ -6280,10 +6300,14 @@ async function saveAlertDetailVariables() {
   if (!alertDetailAnalysisState?.version) return;
   const symbol = alertDetailAnalysisState.symbol;
   const versionId = alertDetailAnalysisState.version.id;
-  const keyVariables = collectEditedAlertDetailVariables();
   alertDetailKeyvarsStatusEl.textContent = 'Saving key variable edits…';
   alertDetailKeyvarsStatusEl.className = 'status';
   try {
+    const keyVariables = collectEditedAlertDetailVariables();
+    keyVariables.forEach((variable, index) => {
+      validateEditedVariableScore(variable.confidence, `Row ${index + 1}: confidence`);
+      validateEditedVariableScore(variable.importance, `Row ${index + 1}: importance`);
+    });
     const response = await fetch(`/api/analysis/${encodeURIComponent(symbol)}/key-variables`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

@@ -170,13 +170,13 @@ Current Linear Allocation uses:
 - position caps;
 - a minimum Linear Score eligibility threshold.
 
-CURRENT MINIMUM LINEAR SCORE THRESHOLD:
+CURRENT MINIMUM LINEAR SCORE THRESHOLD (verify against saved BakingMoney settings before each review):
 
-0.15
+0.30 as of December 3, 2026
 
 Rule:
 
-If Linear Score < 0.15,
+If Linear Score < the saved minimum threshold,
 target allocation = 0 before final target normalization / redistribution.
 
 The threshold is intended as a portfolio-noise filter, not as a second high-conviction rating hurdle.

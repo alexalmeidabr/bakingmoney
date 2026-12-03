@@ -8106,6 +8106,18 @@ def validate_variable_change_review(conn, base_version_id, variables, removed_va
     return normalized_removed
 
 
+def describe_key_variable_presence_change(variable, *, removed=False):
+    action = "Removed" if removed else "Added"
+    fields = (("variable_type", "Type"), ("driver_category", "Category"),
+              ("confidence", "Confidence"), ("importance", "Importance"))
+    changes = []
+    for field, label in fields:
+        value = variable.get(field)
+        value_text = f"{value:g}" if isinstance(value, (int, float)) else str(value)
+        changes.append(f"{label}: {value_text} → N/A" if removed else f"{label}: N/A → {value_text}")
+    return f'{action}: "{variable["variable_text"]}"\n' + "; ".join(changes)
+
+
 def describe_key_variable_changes(conn, variables):
     """Derive field-level changes from saved lineage; keep rationale separate."""
     source_ids = {source_id for variable in variables
@@ -8139,7 +8151,8 @@ def describe_key_variable_changes(conn, variables):
                    if type(source_id) is int]
         if not sources:
             variable["change_summary"] = ("Prior change details unavailable" if raw_sources else
-                                          f'Added: "{variable["variable_text"]}"' if variable.get("justification") else "")
+                                          describe_key_variable_presence_change(variable)
+                                          if variable.get("justification") else "")
             continue
         parts = []
         if len(sources) > 1:
@@ -8191,7 +8204,7 @@ def _version_payload(conn, version_row):
         (version_row["id"],),
     )]
     for removed in removed_variables:
-        removed["change_summary"] = f'Removed: "{removed["variable_text"]}"'
+        removed["change_summary"] = describe_key_variable_presence_change(removed, removed=True)
 
     scenario_passes = conn.execute(
         """
@@ -8914,7 +8927,7 @@ def get_analysis_detail(conn, symbol, version_id=None):
             "key_variables": describe_key_variable_changes(
                 conn, normalize_key_variables_for_payload(json.loads(draft["key_variables_json"]))),
             "removed_variables": [
-                {**item, "change_summary": f'Removed: "{item["variable_text"]}"'}
+                {**item, "change_summary": describe_key_variable_presence_change(item, removed=True)}
                 for item in json.loads(draft["removed_variables_json"] or "[]")
             ],
         } if draft else None,

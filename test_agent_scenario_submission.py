@@ -358,6 +358,28 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
                              for item in version["key_variables"]), 2)
         self.assertTrue(any("Split" in item["change_summary"] for item in version["key_variables"]))
         self.assertIn("Removed:", version["removed_variables"][0]["change_summary"])
+        self.assertIn("Type: Bearish → N/A", version["removed_variables"][0]["change_summary"])
+
+    def test_added_variable_review_precedes_reason_with_full_scoring_fields(self):
+        revised = self.reviewed_variables()
+        removed = revised.pop()
+        added = {**variables()[-1], "variable": "New material driver", "type": "Bullish", "source_variable_ids": [],
+                 "justification": "New evidence establishes this as material."}
+        revised.append(added)
+        payload = self.payload()
+        payload.update({"key_variables": revised, "core_evidence_pack": evidence_pack(),
+                        "removed_variables": [{"source_variable_id": removed["source_variable_ids"][0],
+                                               "justification": "Replaced by a distinct driver."}]})
+        result = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        version = result["analysis"]["version"]
+        summary = version["key_variables"][-1]["change_summary"]
+        self.assertIn('Added: "New material driver"', summary)
+        self.assertIn("Type: N/A → Bullish", summary)
+        self.assertIn("Category: N/A → Core Driver", summary)
+        self.assertIn("Confidence: N/A → 5", summary)
+        self.assertIn("Importance: N/A → 8", summary)
+        self.assertEqual(version["key_variables"][-1]["justification"], added["justification"])
+        self.assertIn("Confidence: 5 → N/A", version["removed_variables"][0]["change_summary"])
 
     def test_change_summary_precedes_separate_justification_in_version_and_draft(self):
         revised = self.reviewed_variables()

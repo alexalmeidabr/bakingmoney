@@ -94,3 +94,15 @@ test('Key Variable review shows the field changes before the rationale', () => {
   assert.match(appJs, /function normalizeAnalysisVariableForUi[\s\S]*?change_summary: variable\.change_summary/);
   assert.match(functionSource('renderVariablesTable'), /variable\.justification \|\| variable\.change_summary/);
 });
+
+test('Removed-variable review shows prior type and scores without a stale change', () => {
+  const format = vm.runInNewContext(`
+    ${functionSource('formatRemovedVariableReview')}
+    formatRemovedVariableReview;
+  `);
+  const result = format({ variable_text: 'Old risk', variable_type: 'Bearish',
+    driver_category: 'Potential Driver', confidence: 4, importance: 7,
+    change_summary: '', justification: 'No longer material.' });
+  assert.match(result, /Removed: "Old risk"\nType: Bearish → N\/A; Category: Potential Driver → N\/A; Confidence: 4 → N\/A; Importance: 7 → N\/A\nJustification: No longer material\./);
+  assert.match(appJs, /change_summary: '', justification: reason\.trim\(\)/);
+});

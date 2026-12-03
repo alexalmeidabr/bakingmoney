@@ -5257,7 +5257,8 @@ function renderVariablesTable() {
             editableRemovedVariables ||= [];
             for (const sourceId of item.source_variable_ids) {
               const original = previous.find((entry) => entry.id === sourceId);
-              if (original) editableRemovedVariables.push({ ...original, source_variable_id: sourceId, justification: reason.trim() });
+              if (original) editableRemovedVariables.push({ ...original, source_variable_id: sourceId,
+                change_summary: '', justification: reason.trim() });
             }
           }
           editableAnalysisVariables.splice(index, 1);
@@ -8036,11 +8037,13 @@ analysisVariableTabButtons.forEach((button) => {
 });
 analysisCopyKeyVarsBtn.addEventListener('click', copyAnalysisKeyVariablesJson);
 analysisCopyReviewPromptBtn.addEventListener('click', copyAnalysisReviewPrompt);
+function formatRemovedVariableReview(item) {
+  const summary = item.change_summary || `Removed: "${item.variable_text}"\nType: ${item.variable_type} → N/A; Category: ${item.driver_category} → N/A; Confidence: ${item.confidence} → N/A; Importance: ${item.importance} → N/A`;
+  return `${summary}\nJustification: ${item.justification}`;
+}
 analysisRemovedVariablesBtn.addEventListener('click', () => {
   const removed = isEditingVariables ? editableRemovedVariables || [] : getCurrentRemovedVariables();
-  showVariableReview('Removed key variables', removed.map((item) =>
-    `${item.change_summary || `Removed: "${item.variable_text}"`}\nType: ${item.variable_type}; category: ${item.driver_category}; confidence: ${item.confidence}; importance: ${item.importance}\nJustification: ${item.justification}`
-  ).join('\n\n'));
+  showVariableReview('Removed key variables', removed.map(formatRemovedVariableReview).join('\n\n'));
 });
 document.getElementById('analysis-variable-review-close').addEventListener('click', () => analysisVariableReviewDialog.close());
 analysisEditVariablesBtn.addEventListener('click', () => {

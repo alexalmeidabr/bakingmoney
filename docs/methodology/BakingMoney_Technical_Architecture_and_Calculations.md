@@ -417,13 +417,13 @@ Code defaults are used when saved settings are missing/invalid. The live minimum
 
 ## 8. Source and verification map
 
-| Topic | Revision-pinned source |
+| Topic | Source on main after PR #65 merges (before merge, use [PR #65](https://github.com/alexalmeidabr/bakingmoney/pull/65)) |
 | --- | --- |
-| Server, environment, settings and database | [web_server.py](https://github.com/alexalmeidabr/bakingmoney/blob/3538ec1d829e0e39edb3c1b1d50413dc95bc3567/web_server.py), especially lines 151–437, 2411–3450, 4517–5413 |
-| Confidence, expected price and upside | [analysis_service.py](https://github.com/alexalmeidabr/bakingmoney/blob/3538ec1d829e0e39edb3c1b1d50413dc95bc3567/analysis_service.py) |
-| Probability, scenarios, external overlay | [web_server.py](https://github.com/alexalmeidabr/bakingmoney/blob/3538ec1d829e0e39edb3c1b1d50413dc95bc3567/web_server.py#L2675-L2940), [generation](https://github.com/alexalmeidabr/bakingmoney/blob/3538ec1d829e0e39edb3c1b1d50413dc95bc3567/web_server.py#L6423-L7043), [overlay](https://github.com/alexalmeidabr/bakingmoney/blob/3538ec1d829e0e39edb3c1b1d50413dc95bc3567/web_server.py#L8028-L8444) |
-| Cash summary, allocation and funding | [cash](https://github.com/alexalmeidabr/bakingmoney/blob/3538ec1d829e0e39edb3c1b1d50413dc95bc3567/web_server.py#L9760-L9854), [Linear](https://github.com/alexalmeidabr/bakingmoney/blob/3538ec1d829e0e39edb3c1b1d50413dc95bc3567/web_server.py#L10814-L12211), [plan assembly](https://github.com/alexalmeidabr/bakingmoney/blob/3538ec1d829e0e39edb3c1b1d50413dc95bc3567/web_server.py#L12213-L12764) |
-| Quotes and triggers | [action_plan_prices.py](https://github.com/alexalmeidabr/bakingmoney/blob/3538ec1d829e0e39edb3c1b1d50413dc95bc3567/action_plan_prices.py) |
-| Momentum | [momentum_service.py](https://github.com/alexalmeidabr/bakingmoney/blob/3538ec1d829e0e39edb3c1b1d50413dc95bc3567/momentum_service.py) |
+| Server, environment, settings and database | [web_server.py](https://github.com/alexalmeidabr/bakingmoney/blob/main/web_server.py) |
+| Confidence, expected price and upside | [analysis_service.py](https://github.com/alexalmeidabr/bakingmoney/blob/main/analysis_service.py) |
+| Probability, scenarios, external overlay | [web_server.py](https://github.com/alexalmeidabr/bakingmoney/blob/main/web_server.py) |
+| Cash summary, allocation and funding | [web_server.py](https://github.com/alexalmeidabr/bakingmoney/blob/main/web_server.py) |
+| Quotes and triggers | [action_plan_prices.py](https://github.com/alexalmeidabr/bakingmoney/blob/main/action_plan_prices.py) |
+| Momentum | [momentum_service.py](https://github.com/alexalmeidabr/bakingmoney/blob/main/momentum_service.py) |
 
 This is a source review plus a read-only live settings check, not a test against a particular private portfolio. No analysis, settings, positions or orders were modified.

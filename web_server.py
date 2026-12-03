@@ -2136,6 +2136,37 @@ class _ManualQuoteObservations:
         ) is not None
 
 
+class _DirectPriceRefreshObservations(_ManualQuoteObservations):
+    """Require a price tick received after subscription, rather than cached ticker state."""
+
+    require_price_tick = True
+
+    def ready(self, ticker, contract_key, now=None):
+        if not self.is_active(ticker, contract_key):
+            return False
+        price = extract_price(ticker)
+        source = _ticker_price_source(ticker, price)
+        evidence = self._price_evidence_by_ticker.get(id(ticker), {})
+        data_type = getattr(ticker, "marketDataType", None)
+
+        def matches(field, value):
+            observed = evidence.get((field, data_type)) or {}
+            valid = normalize_market_price(value)
+            return valid is not None and normalize_market_price(observed.get("price")) == valid
+
+        if source == "last":
+            return matches("last", price)
+        if source == "close":
+            return matches("close", price)
+        if source == "marketPrice":
+            bid = normalize_market_price(getattr(ticker, "bid", None))
+            ask = normalize_market_price(getattr(ticker, "ask", None))
+            return (bid is not None and ask is not None and ask >= bid
+                    and price == (bid + ask) / 2
+                    and matches("bid", bid) and matches("ask", ask))
+        return False
+
+
 def _manual_live_quote_sides(ticker, contract_key, observations, now):
     if (ticker is None or observations is None or not observations.is_active(ticker, contract_key)
             or getattr(ticker, "marketDataType", None) != 1
@@ -3733,8 +3764,11 @@ def request_ib_tickers_batched(ib, qualified_contracts, purpose, quote_observati
                             diagnostic = diagnostics.get(key) or diagnostics.get(
                                 normalize_symbol(getattr(contract, "symbol", None))
                             ) or {}
-                            if (diagnostic.get("fatal") or diagnostic.get("delayed")
-                                    or getattr(ticker, "marketDataType", None) in {2, 3, 4}):
+                            if (diagnostic.get("fatal") or (
+                                not getattr(quote_observations, "require_price_tick", False)
+                                and (diagnostic.get("delayed")
+                                     or getattr(ticker, "marketDataType", None) in {2, 3, 4})
+                            )):
                                 continue
                             if not quote_observations.ready(ticker, key):
                                 pending_manual = True
@@ -5575,11 +5609,12 @@ def summarize_momentum_snapshot(symbol, snapshot, updated_at):
     }
 
 
-def fetch_ib_prices(symbols, return_details=False):
+def fetch_ib_prices(symbols, return_details=False, require_fresh_symbols=None):
     prices = {symbol: None for symbol in symbols}
     warnings = {symbol: None for symbol in symbols}
     price_sources = {symbol: None for symbol in symbols}
     diagnostics = {symbol: None for symbol in symbols}
+    fresh_quote_symbols = set()
     if not symbols:
         return {"prices": prices, "warnings": warnings, "price_sources": price_sources, "diagnostics": diagnostics, "skipped_symbols": []} if return_details else (prices, warnings)
     ensure_event_loop()
@@ -5638,10 +5673,17 @@ def fetch_ib_prices(symbols, return_details=False):
         }
 
         if qualified:
+            fresh_keys = {
+                market_data_contract_key(contract) for contract in qualified
+                if normalize_symbol(getattr(contract, "symbol", None)) in (require_fresh_symbols or ())
+            }
+            price_observations = (_DirectPriceRefreshObservations(required_contract_keys=fresh_keys)
+                                  if fresh_keys else None)
             tickers, request_diagnostics = request_ib_tickers_batched(
                 ib,
                 qualified,
                 purpose="price_fetch",
+                **({"quote_observations": price_observations} if price_observations else {}),
             )
             for ticker in tickers:
                 contract = getattr(ticker, "contract", None)
@@ -5654,6 +5696,10 @@ def fetch_ib_prices(symbols, return_details=False):
 
                 price = extract_price(ticker)
                 prices[symbol] = price
+                if (price is not None and price_observations
+                        and price_observations.requires(market_data_contract_key(contract))
+                        and price_observations.ready(ticker, market_data_contract_key(contract))):
+                    fresh_quote_symbols.add(symbol)
                 if symbol in request_diagnostics:
                     diagnostics[symbol] = request_diagnostics[symbol]
                 if price is not None:
@@ -5721,6 +5767,7 @@ def fetch_ib_prices(symbols, return_details=False):
             "prices": prices,
             "warnings": warnings,
             "price_sources": price_sources,
+            "fresh_quote_symbols": sorted(fresh_quote_symbols),
             "diagnostics": diagnostics,
             "skipped_symbols": skipped_symbols,
         }
@@ -7740,7 +7787,7 @@ def _refresh_latest_analysis_market_prices(conn):
     if not symbols:
         return {"updated": 0, "skipped": 0, "manual_override_symbols": [], "manual_replaced_symbols": []}
 
-    fetch_details = fetch_ib_prices(symbols, return_details=True)
+    fetch_details = fetch_ib_prices(symbols, return_details=True, require_fresh_symbols=manual_symbols)
     if isinstance(fetch_details, tuple):
         prices, warnings = fetch_details
         skipped_details_by_symbol = {
@@ -7749,11 +7796,13 @@ def _refresh_latest_analysis_market_prices(conn):
             if prices.get(symbol) is None
         }
         price_sources = {}
+        fresh_quote_symbols = set()
         diagnostics = {}
     else:
         prices = fetch_details["prices"]
         skipped_details_by_symbol = {item["symbol"]: item for item in fetch_details.get("skipped_symbols", [])}
         price_sources = fetch_details.get("price_sources", {})
+        fresh_quote_symbols = set(fetch_details.get("fresh_quote_symbols") or [])
         diagnostics = fetch_details.get("diagnostics", {})
     connection_failed = any(
         isinstance(diagnostics.get(symbol), dict)
@@ -7817,7 +7866,8 @@ def _refresh_latest_analysis_market_prices(conn):
             latest_price = None
         has_manual_price = is_valid_market_price(row["manual_price"])
         source = price_sources.get(symbol) or "unknown"
-        if has_manual_price and (latest_price is None or source not in direct_ib_sources):
+        if has_manual_price and (latest_price is None or source not in direct_ib_sources
+                                 or symbol not in fresh_quote_symbols):
             manual_override_symbols.append(symbol)
             continue
         if latest_price is None:

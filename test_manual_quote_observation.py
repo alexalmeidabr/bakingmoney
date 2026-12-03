@@ -1,4 +1,5 @@
 import sqlite3
+import sys
 import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -101,6 +102,54 @@ class ManualQuoteObservationTests(unittest.TestCase):
         self.now = datetime.now(timezone.utc)
         self.contract = SimpleNamespace(symbol="NVDA", conId=101, secType="STK", currency="USD")
         self.key = web_server.market_data_contract_key(self.contract)
+
+    def test_cached_ticker_needs_new_price_tick_for_manual_price_replacement(self):
+        for packets, expected in (([], False), ([('last', 90, 1, self.now)], True)):
+            with self.subTest(fresh_tick=expected):
+                ib = PacketIB(self.contract, packets)
+                cached = PacketTicker(self.contract)
+                cached.last = 80
+                ib.tickers_by_key[self.key] = cached
+                observed = web_server._DirectPriceRefreshObservations(required_contract_keys={self.key})
+                with mock.patch.object(web_server, "get_ib_price_wait_seconds", return_value=0.02), \
+                     mock.patch.object(web_server, "get_ib_delayed_price_extra_wait_seconds", return_value=0):
+                    tickers, _ = web_server.request_ib_tickers_batched(
+                        ib, [self.contract], "price_fetch", quote_observations=observed,
+                    )
+                self.assertEqual(observed.ready(tickers[0], self.key), expected)
+                self.assertEqual(web_server.extract_price(tickers[0]), 90 if expected else 80)
+                self.assertFalse(ib.pendingTickersEvent.handlers)
+
+    def test_price_fetch_reports_only_observed_direct_quotes_as_fresh(self):
+        class RefreshIB(PacketIB):
+            def positions(self):
+                return []
+
+            def portfolio(self):
+                return []
+
+            def qualifyContracts(self, *_contracts):
+                return [self.contract]
+
+        for packets, expected in (([], []), ([('last', 90, 1, self.now)], ['NVDA'])):
+            with self.subTest(fresh_symbols=expected):
+                ib = RefreshIB(self.contract, packets)
+                cached = PacketTicker(self.contract)
+                cached.last = 80
+                ib.tickers_by_key[self.key] = cached
+                with mock.patch.object(web_server, "get_ib_connection", return_value=ib), \
+                     mock.patch.object(web_server, "ensure_event_loop"), \
+                     mock.patch.dict(sys.modules, {"ib_insync": SimpleNamespace(
+                         Stock=lambda *_args: self.contract,
+                     )}), \
+                     mock.patch.object(web_server, "get_ib_price_wait_seconds", return_value=0.02), \
+                     mock.patch.object(web_server, "get_ib_delayed_price_extra_wait_seconds", return_value=0):
+                    details = web_server.fetch_ib_prices(
+                        ['NVDA'], return_details=True, require_fresh_symbols={'NVDA'},
+                    )
+                self.assertEqual(details['fresh_quote_symbols'], expected)
+                self.assertEqual(details['price_sources']['NVDA'], 'last')
+                self.assertEqual(details['prices']['NVDA'], 90 if expected else 80)
 
     def collect(self, packets, market_data_type=1, fail_request=False):
         ib = PacketIB(self.contract, packets, market_data_type, fail_request)

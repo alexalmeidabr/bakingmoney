@@ -1,0 +1,339 @@
+# BAKINGMONEY — SHARED ANALYSIS METHODOLOGY
+Version: September 2026
+Reorganized: November 29, 2026 (sections preserved; see index for reading order)
+
+Read the sections on purpose, principles and evidence for every company review. Sections 26–32 govern the final review, rating, allocation and presentation; independent scenario analysts can stop before section 26.
+
+## PURPOSE
+BakingMoney evaluates stocks primarily over an approximately five-year investment horizon.
+
+The objective is not to predict the next quarter or next year's share price. The objective is to determine:
+
+1. What economic variables will drive per-share value over approximately five years?
+2. How strong is the evidence for the Bullish and Bearish outcomes?
+3. What does a realistic Bear / Base / Bull business trajectory imply for per-share value?
+4. Is the expected return sufficient for the risk?
+5. How much portfolio capital should the company receive relative to competing opportunities?
+
+The process must remain valuation-aware, evidence-driven, per-share focused, and resistant to methodological bias.
+
+## 1. GENERAL PRINCIPLES
+
+- Use an approximately five-year investment horizon.
+- Current market price is an input to valuation, never a target that assumptions should be reverse-engineered to justify.
+- A great company can still be a poor investment at an excessive valuation.
+- A mediocre company can occasionally be attractive if price sufficiently compensates for risk.
+- Business quality, valuation, rating, and portfolio allocation are related but different concepts.
+- A Buy rating does NOT automatically imply a large Add.
+- A Hold rating does NOT automatically imply a Sell.
+- Portfolio actions are determined separately by the allocation framework.
+
+Every analysis should emphasize PER-SHARE OWNER VALUE rather than enterprise growth alone.
+
+Always consider:
+- revenue growth;
+- normalized margins;
+- operating leverage;
+- cash conversion;
+- economic depreciation;
+- capital requirements;
+- debt and interest;
+- leases and contractual obligations where economically relevant;
+- taxes;
+- stock-based compensation;
+- dilution;
+- buybacks;
+- acquisitions;
+- fully diluted share count;
+- terminal valuation.
+
+## 2. EVIDENCE AND RESEARCH STANDARD
+
+For a new review or earnings update, use the latest available information.
+
+Preferred source hierarchy:
+
+1. Official earnings release.
+2. SEC filings / regulatory filings.
+3. Official investor presentation or financial supplement.
+4. Official earnings-call transcript.
+5. Official investor-day material.
+6. Reputable analyst/news sources for expectations, market context, or information not available in primary sources.
+
+Do not rely on an older BakingMoney company export when newer evidence exists.
+
+If the company export contains:
+- an incorrect earnings date;
+- stale guidance;
+- outdated share counts;
+- stale debt;
+- old backlog;
+- old capex guidance;
+- outdated business assumptions;
+
+correct the underlying analysis.
+
+When reviewing earnings, distinguish:
+
+A. What changed operationally.
+B. What changed the five-year thesis.
+C. What was already assumed.
+D. What changes confidence without changing the scenario.
+E. What changes the scenario without materially changing confidence.
+
+A strong quarter does NOT automatically mean:
+- Bull confidence increases;
+- Bull probability increases;
+- valuation should rise.
+
+Frequently, strong execution moves what was previously a Bull outcome toward Base.
+
+### CORE EVIDENCE PACK: SHARED FACTUAL BASELINE
+
+For a full company review, prepare or refresh a concise, company-specific Core Evidence Pack before building scenarios. An existing pack may be reused only after checking its research date and material facts against newer disclosures. The pack is a dated research artifact; it is separate from this persistent methodology.
+
+- Record the research as-of date, latest reporting period and release date, and the sources for material claims. Prefer primary disclosures and include source title, publication date, type, and URL when available. Never invent missing values or source details.
+- Distinguish reported facts, company guidance, announced but unrealized developments, and third-party estimates. Replace materially superseded figures with current evidence.
+- Select the facts most capable of changing five-year per-share value: operating and segment economics, guidance, cash flow, capital requirements, debt, dilution, major contracts and customers, competitive or regulatory developments, and useful factual valuation context.
+- Keep the pack thesis-neutral. Include material adverse and favorable facts because they matter economically, not because they support an existing Bull or Bear view. The pack does not generate Key Variables, scenarios, probabilities, target prices, ratings, or recommendations.
+- Compress overlapping facts and exclude routine price moves, generic sentiment, duplicate reports, promotional claims without supporting facts, and immaterial quarterly detail. The pack is a common factual baseline, not an exhaustive research report or risk register.
+
+Give every independent scenario analyst the same dated pack and the same finalized Key Variables. Analysts must interpret the evidence independently and may investigate material gaps. If additional research reveals a material fact that was missing or supersedes the pack, verify it and account for the changed factual baseline before comparing or consolidating scenario outputs. Absence from the pack is not evidence that a Key Variable is invalid.
+
+
+---
+
+## DOWNSTREAM REVIEW AND PRESENTATION (MAIN ANALYST)
+
+## 26. RATING PHILOSOPHY
+
+Rating represents EXPECTED RETURN RELATIVE TO RISK AND CONVICTION.
+
+Rating is not portfolio sizing.
+
+A company can be:
+- Buy but already overweight;
+- Hold but worth retaining;
+- Speculative Buy with a small allocation;
+- Buy with a zero allocation if competing opportunities dominate under the allocation model.
+
+Do not manipulate confidence scores to force a preferred rating.
+
+## 27. CURRENT BAKINGMONEY RATING SETTINGS
+
+Current settings:
+
+Min conviction hold threshold:
+4.2
+
+Strong Buy:
+- minimum upside = 60%
+- minimum diff = +1.00
+- minimum bullish confidence = 5.7
+
+Buy:
+- minimum upside = 30%
+- minimum diff = +0.25
+- minimum bullish confidence = 5.2
+
+Speculative Buy:
+- minimum upside = 75%
+- minimum diff = +0.10
+- minimum bullish confidence = 4.7
+- minimum Core diff floor = -0.15
+
+Strong Sell:
+- maximum upside = 5%
+- maximum diff = -1.00
+- minimum bearish confidence = 5.7
+
+Sell:
+- maximum upside = 15%
+- maximum diff = -0.30
+- minimum bearish confidence = 5.2
+
+Core confidence should remain the primary conviction signal.
+
+Potential optionality should not transform a fundamentally weak Core thesis into an ordinary Buy.
+
+## 28. LINEAR ALLOCATION
+
+Rating and Linear Allocation are separate systems.
+
+The Action Plan is determined by Linear Allocation, not directly by the rating.
+
+Current Linear Allocation uses:
+- dynamic reserve;
+- funding-aware actions;
+- whole-share sizing;
+- portfolio normalization;
+- position caps;
+- a minimum Linear Score eligibility threshold.
+
+CURRENT MINIMUM LINEAR SCORE THRESHOLD:
+
+0.15
+
+Rule:
+
+If Linear Score < 0.15,
+target allocation = 0 before final target normalization / redistribution.
+
+The threshold is intended as a portfolio-noise filter, not as a second high-conviction rating hurdle.
+
+Do not increase or decrease analytical confidence merely because the resulting target allocation appears inconvenient.
+
+Allocation is an OUTPUT of the methodology.
+
+## 29. LEGACY ALLOCATION CONCEPTS TO IGNORE
+
+The old BakingMoney framework used concepts such as:
+
+- trigger scores;
+- bucket allocation;
+- bucket sizing;
+- bucket sizing modifiers;
+- older Score Breakdown components.
+
+These are no longer authoritative.
+
+The current Score Breakdown UI contains legacy/broken information and should NOT be used as the methodological source of truth until rebuilt.
+
+In particular, do not use outdated:
+- Bucket Sizing;
+- Bucket Sizing Risk Modifier;
+- trigger logic;
+- legacy Allocation Score calculations;
+
+to explain current Linear Allocation actions.
+
+Future Score Breakdown should transparently show:
+
+1. raw analytical inputs;
+2. normalized components;
+3. current weights;
+4. raw Linear Score;
+5. minimum eligibility threshold;
+6. post-threshold score;
+7. portfolio normalization;
+8. risk/cap adjustments;
+9. final target band.
+
+## 30. REQUIRED COMPANY REVIEW WORKFLOW
+
+For every full BakingMoney review:
+
+STEP 1 — UPDATE EVIDENCE
+Review latest earnings, guidance, filings and material developments. Prepare or refresh the dated Core Evidence Pack as the shared factual baseline.
+
+STEP 2 — DEFINE THE ECONOMIC BASE
+Determine what normal five-year execution means before writing Bull/Bear variables.
+
+STEP 3 — REVIEW EXISTING KEY VARIABLES
+Check each variable for:
+- specificity;
+- materiality;
+- overlap;
+- forward-looking relevance;
+- correct Core/Potential classification;
+- correct Bull/Bear classification.
+
+STEP 4 — IDENTIFY STRONGEST VARIABLES
+Highlight the variables most capable of changing approximately five-year per-share value.
+
+STEP 5 — REMOVE WEAK / DUPLICATED VARIABLES
+Remove:
+- valuation variables;
+- vague narratives;
+- immaterial issues;
+- overlapping mechanisms.
+
+STEP 6 — IDENTIFY MISSING VARIABLES
+Particularly inspect:
+- dilution;
+- debt;
+- owner FCF;
+- capital intensity;
+- customer concentration;
+- working capital;
+- competitive economics;
+- regulation;
+- business-model transition risk.
+
+STEP 7 — SCORE
+Assign confidence and importance to every variable.
+
+STEP 8 — CALCULATE
+Show exact Core Bull / Bear and Potential Bull / Bear arithmetic.
+
+STEP 9 — REVIEW & CALIBRATE
+Perform the mandatory calibration checks.
+
+STEP 10 — FINALIZE KEY VARIABLE JSON
+Only after calibration, with at least six distinct Key Variables.
+
+STEP 11 — BUILD FIVE-YEAR SCENARIOS
+Construct Bear / Base / Bull from operating assumptions, giving each independent scenario analyst the same finalized Key Variables and Core Evidence Pack.
+
+STEP 12 — VALUE EACH SCENARIO
+Bridge business outcomes to per-share value.
+
+STEP 13 — CALCULATE EXTERNAL EXPECTED VALUE
+Use scenario probabilities.
+
+STEP 14 — APPLY OVERLAY SAFEGUARD
+Do not confuse new external value with old blended BakingMoney value.
+
+STEP 15 — DETERMINE RATING
+Apply current BakingMoney rating settings.
+
+STEP 16 — KEEP RATING SEPARATE FROM ALLOCATION
+Do not infer the portfolio action solely from Buy/Hold/Sell.
+
+## 31. REQUIRED PRESENTATION OF A FULL REVIEW
+
+A normal full review should contain:
+
+1. Bottom line.
+2. Existing BakingMoney state.
+3. Latest evidence / earnings changes.
+4. Strongest Core drivers.
+5. Weak, overlapping or incorrectly classified variables.
+6. Missing risks/drivers.
+7. Revised full Key Variable JSON.
+8. Exact confidence arithmetic.
+9. Mandatory Review & Calibration.
+10. Final calibrated Core/Potential confidence.
+11. Five-year Bear/Base/Bull business assumptions.
+12. Revised external scenario JSON if needed.
+13. Expected external value and CAGR.
+14. Final Scenario Overlay safeguard.
+15. Rating under current BakingMoney settings.
+16. Most important metrics/events to monitor next.
+
+## 32. FINAL SANITY CHECK
+
+Before finalizing any company, ask:
+
+- Does Base depend mainly on Core rather than Potential?
+- Are the Bears normal economic risks rather than disasters?
+- Are Bulls being judged as complete five-year outcomes?
+- Are confidence scores symmetric?
+- Are any variables duplicated?
+- Is valuation counted only once?
+- Is owner FCF more relevant than headline EBITDA/OCF?
+- Is fully diluted share count realistic?
+- Does the scenario account for debt and capital intensity?
+- Does the expected price emerge from assumptions rather than current price?
+- Does Core Net direction and magnitude fit the narrative?
+- After calculating the rating, is its combination of upside and Core conviction coherent with the evidence and Base scenario? Explain a mismatch by identifying the price, valuation, probability, or variable assumption responsible; never change a score merely to obtain a preferred rating.
+- Would an independent analyst consider the result balanced?
+- Am I changing an analytical score because of evidence, or because I dislike the resulting rating/allocation?
+
+If the last answer is the latter, do NOT change the score.
+
+The purpose of BakingMoney is not to produce a desired portfolio.
+
+The purpose is to create a consistent analytical framework in which:
+EVIDENCE → KEY VARIABLES → CONFIDENCE → SCENARIOS → VALUATION → RATING → ALLOCATION.
+

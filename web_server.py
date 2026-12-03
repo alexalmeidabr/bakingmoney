@@ -37,6 +37,7 @@ from analysis_service import (
     extract_json_payload,
     normalize_driver_category,
     parse_analysis_payload,
+    _safe_tenth_0_10,
 )
 
 load_dotenv()
@@ -552,7 +553,7 @@ Return ONLY valid JSON in this exact structure:
 }
 
 Rules:
-- Return 6 to 8 key variables only.
+- Return at least 6 distinct, financially material key variables; there is no fixed maximum.
 - Include both Bullish and Bearish variables.
 - The set should focus on the few most material 5-year drivers of the stock.
 - Include only the variables that most likely determine the 5-year outcome, exclude secondary variables unless they are clearly more important than a core driver/risk.
@@ -561,9 +562,10 @@ Rules:
 - Each variable must include driver_category.
 - driver_category must be exactly one of: Core Driver, Potential Driver.
 - Avoid overlap between variables, if two candidate variables describe the same mechanism, keep only the stronger one.
+- For major topics, compare meaningful Bull and Bear outcomes around Base, but do not create mechanical mirror variables. Score each complete outcome independently; one new fact does not automatically change both scores.
 - Keep each variable text concise. Prefer a short phrase or one short sentence, not a full explanation. Do not explicitly include “mechanism:” or “financial consequence:” in the variable text.
-- confidence must be an integer from 0 to 10.
-- importance must be an integer from 0 to 10.
+- confidence may use 0.1 increments from 0 to 10; use small changes only when the evidence supports them.
+- importance may use 0.1 increments from 0 to 10; score the size of the distinct per-share effect.
 - Use score discipline: reserve the highest scores for only the most central and well-supported variables.
 - JSON only.
 - No markdown.
@@ -6539,8 +6541,8 @@ def request_ai_analysis(symbol, current_price=None, base_version_id=None):
                             "variable": {"type": "string"},
                             "type": {"type": "string", "enum": ["Bullish", "Bearish"]},
                             "driver_category": {"type": "string", "enum": ["Core Driver", "Potential Driver"]},
-                            "confidence": {"type": "integer", "minimum": 0, "maximum": 10},
-                            "importance": {"type": "integer", "minimum": 0, "maximum": 10},
+                            "confidence": {"type": "number", "minimum": 0, "maximum": 10},
+                            "importance": {"type": "number", "minimum": 0, "maximum": 10},
                             "source_variable_ids": {"type": "array", "items": {"type": "integer"}},
                             "justification": {"type": "string"},
                         },
@@ -7952,8 +7954,8 @@ def _normalize_imported_key_variables_payload(payload):
         except AnalysisValidationError:
             raise AnalysisValidationError(f"Row {index}: driver_category must be Core Driver or Potential Driver")
 
-        confidence = _strict_import_score(item.get("confidence"), f"Row {index}: confidence")
-        importance = _strict_import_score(item.get("importance"), f"Row {index}: importance")
+        confidence = _strict_variable_score(item.get("confidence"), f"Row {index}: confidence")
+        importance = _strict_variable_score(item.get("importance"), f"Row {index}: importance")
         normalized.append(
             {
                 "variable_text": variable_text,
@@ -7969,19 +7971,8 @@ def _normalize_imported_key_variables_payload(payload):
     return normalized
 
 
-def _strict_import_score(value, label):
-    if isinstance(value, bool):
-        raise AnalysisValidationError(f"{label} must be an integer from 0 to 10")
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        raise AnalysisValidationError(f"{label} must be an integer from 0 to 10")
-    if not math.isfinite(number) or not number.is_integer():
-        raise AnalysisValidationError(f"{label} must be an integer from 0 to 10")
-    integer = int(number)
-    if integer < 0 or integer > 10:
-        raise AnalysisValidationError(f"{label} must be an integer from 0 to 10")
-    return integer
+def _strict_variable_score(value, label):
+    return _safe_tenth_0_10(value, label)
 
 
 def import_key_variable_edits(conn, symbol, version_id, import_payload):
@@ -8012,16 +8003,8 @@ def _normalize_manual_key_variables(raw_key_variables):
         except AnalysisValidationError:
             raise AnalysisValidationError(f"key_variables[{index}].driver_category must be Core Driver or Potential Driver")
 
-        try:
-            confidence = int(round(float(item.get("confidence"))))
-            importance = int(round(float(item.get("importance"))))
-        except (TypeError, ValueError):
-            raise AnalysisValidationError(f"key_variables[{index}] confidence/importance must be numeric")
-
-        if confidence < 0 or confidence > 10:
-            raise AnalysisValidationError(f"key_variables[{index}].confidence must be in [0, 10]")
-        if importance < 0 or importance > 10:
-            raise AnalysisValidationError(f"key_variables[{index}].importance must be in [0, 10]")
+        confidence = _strict_variable_score(item.get("confidence"), f"key_variables[{index}].confidence")
+        importance = _strict_variable_score(item.get("importance"), f"key_variables[{index}].importance")
 
         normalized.append(
             {

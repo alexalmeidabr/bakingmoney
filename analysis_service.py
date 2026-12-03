@@ -37,6 +37,15 @@ def _safe_int_0_10(value: Any, name: str) -> int:
     return integer
 
 
+def _safe_tenth_0_10(value: Any, name: str) -> float:
+    if isinstance(value, bool):
+        raise AnalysisValidationError(f"{name} must be a number in 0.1 increments from 0 to 10")
+    number = _safe_float(value, name)
+    if number < 0 or number > 10 or not math.isclose(number * 10, round(number * 10), abs_tol=1e-9):
+        raise AnalysisValidationError(f"{name} must be a number in 0.1 increments from 0 to 10")
+    return round(number, 1)
+
+
 def _normalize_probability(value: float) -> float:
     return value / 100.0 if value > 1 else value
 
@@ -149,8 +158,8 @@ def parse_analysis_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
         if not isinstance(variable_type, str) or variable_type not in VARIABLE_TYPES:
             raise AnalysisValidationError(f"key_variables[{index}].type must be Bullish or Bearish")
 
-        confidence = _safe_int_0_10(item.get("confidence"), f"key_variables[{index}].confidence")
-        importance = _safe_int_0_10(item.get("importance"), f"key_variables[{index}].importance")
+        confidence = _safe_tenth_0_10(item.get("confidence"), f"key_variables[{index}].confidence")
+        importance = _safe_tenth_0_10(item.get("importance"), f"key_variables[{index}].importance")
         try:
             driver_category = normalize_driver_category(item.get("driver_category"))
         except AnalysisValidationError:

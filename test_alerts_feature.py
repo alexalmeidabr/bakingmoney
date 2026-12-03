@@ -1039,6 +1039,16 @@ class RatingCorePotentialConfidenceTests(unittest.TestCase):
 
 
 class ScenarioProbabilityDriverWeightTests(unittest.TestCase):
+    def test_fractional_importance_changes_backend_evidence_weight(self):
+        variables = [
+            {"variable_type": "Bullish", "driver_category": "Core Driver", "confidence": 5.3, "importance": 8.5},
+            {"variable_type": "Bearish", "driver_category": "Core Driver", "confidence": 4.2, "importance": 8},
+        ]
+        details = web_server.compute_backend_probability_details(variables, 60.0, 35.0)
+        self.assertAlmostEqual(details["meta"]["core_bull_score"], 45.05)
+        self.assertAlmostEqual(details["meta"]["core_bear_score"], 33.6)
+        self.assertGreater(details["probabilities"]["Bull"], details["probabilities"]["Bear"])
+
     def test_effective_potential_driver_weight_formula_and_cap(self):
         weight_meta = web_server.calculate_effective_potential_driver_probability_weight([
             {"variable_type": "Bullish", "driver_category": "Potential Driver", "confidence": 5, "importance": 8},
@@ -1154,9 +1164,9 @@ class KeyVariableDriverCategoryTests(unittest.TestCase):
                         "NVDA",
                         version_id,
                         [
-                            {"variable_text": "AI accelerator demand", "variable_type": "Bullish", "driver_category": "Core Driver", "confidence": 8, "importance": 9},
-                            {"variable_text": "New robotics optionality", "variable_type": "Bullish", "driver_category": "Potential Driver", "confidence": 4, "importance": 8},
-                            {"variable_text": "Export controls", "variable_type": "Bearish", "confidence": 5, "importance": 7},
+                            {"variable_text": "AI accelerator demand", "variable_type": "Bullish", "driver_category": "Core Driver", "confidence": 8, "importance": 9, "justification": "Initial material demand driver."},
+                            {"variable_text": "New robotics optionality", "variable_type": "Bullish", "driver_category": "Potential Driver", "confidence": 4, "importance": 8, "justification": "Initial optional growth driver."},
+                            {"variable_text": "Export controls", "variable_type": "Bearish", "confidence": 5, "importance": 7, "justification": "Initial material policy risk."},
                         ],
                     )
 
@@ -1194,7 +1204,7 @@ class KeyVariableDriverCategoryTests(unittest.TestCase):
                         conn,
                         "NVDA",
                         version_id,
-                        [{"variable_text": "Old driver", "variable_type": "Bullish", "driver_category": "Core Driver", "confidence": 5, "importance": 5}],
+                        [{"variable_text": "Old driver", "variable_type": "Bullish", "driver_category": "Core Driver", "confidence": 5, "importance": 5, "justification": "Initial draft driver."}],
                     )
                     detail = web_server.import_key_variable_edits(
                         conn,
@@ -1203,8 +1213,8 @@ class KeyVariableDriverCategoryTests(unittest.TestCase):
                         {
                             "symbol": "NVDA",
                             "key_variables": [
-                                {"variable": "Imported core demand", "type": "Bullish", "driver_category": "Core Driver", "confidence": 8, "importance": 9},
-                                {"variable": "Imported optional risk", "type": "Bearish", "driver_category": "Potential Driver", "confidence": 4, "importance": 7},
+                                {"variable": "Imported core demand", "type": "Bullish", "driver_category": "Core Driver", "confidence": 8, "importance": 9, "justification": "Material demand replaces the draft."},
+                                {"variable": "Imported optional risk", "type": "Bearish", "driver_category": "Potential Driver", "confidence": 4, "importance": 7, "justification": "Material optional risk replaces the draft."},
                             ],
                         },
                     )
@@ -1245,8 +1255,10 @@ class KeyVariableDriverCategoryTests(unittest.TestCase):
             web_server._normalize_imported_key_variables_payload({"key_variables": [{"variable": "Driver", "type": "bullish", "driver_category": "Core Driver", "confidence": 5, "importance": 5}]})
         with self.assertRaisesRegex(web_server.AnalysisValidationError, "Row 1: driver_category must be Core Driver or Potential Driver"):
             web_server._normalize_imported_key_variables_payload({"key_variables": [{"variable": "Driver", "type": "Bullish", "driver_category": "core driver", "confidence": 5, "importance": 5}]})
-        with self.assertRaisesRegex(web_server.AnalysisValidationError, "Row 1: confidence must be an integer from 0 to 10"):
-            web_server._normalize_imported_key_variables_payload({"key_variables": [{"variable": "Driver", "type": "Bullish", "driver_category": "Core Driver", "confidence": 5.5, "importance": 5}]})
+        valid = web_server._normalize_imported_key_variables_payload({"key_variables": [{"variable": "Driver", "type": "Bullish", "driver_category": "Core Driver", "confidence": 5.5, "importance": 5}]})
+        self.assertEqual(valid[0]["confidence"], 5.5)
+        with self.assertRaisesRegex(web_server.AnalysisValidationError, "Row 1: confidence must be a number in 0.1 increments"):
+            web_server._normalize_imported_key_variables_payload({"key_variables": [{"variable": "Driver", "type": "Bullish", "driver_category": "Core Driver", "confidence": 5.55, "importance": 5}]})
 
     def test_save_key_variable_edits_rejects_invalid_driver_category(self):
         with tempfile.TemporaryDirectory() as tmp:

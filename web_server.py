@@ -7699,6 +7699,14 @@ def update_manual_analysis_price(conn, symbol, *, price=None, clear=False, versi
 
 
 def refresh_latest_analysis_market_prices(conn):
+    try:
+        return _refresh_latest_analysis_market_prices(conn)
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def _refresh_latest_analysis_market_prices(conn):
     rows = conn.execute(
         """
         SELECT r.id AS root_id, r.symbol, r.manual_price, r.manual_price_updated_at,

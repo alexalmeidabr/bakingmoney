@@ -134,6 +134,24 @@ class ManualAnalysisPriceTests(unittest.TestCase):
         self.assertEqual(result["updated"], 0)
         self.assertEqual(web_server.get_analysis_detail(self.conn, "TEST")["manual_price"], 130)
 
+    def test_failed_recalculation_rolls_back_manual_price_replacement(self):
+        web_server.update_manual_analysis_price(self.conn, "TEST", price=125)
+        quote = {"prices": {"TEST": 80}, "price_sources": {"TEST": "last"},
+                 "diagnostics": {}, "skipped_symbols": []}
+        with mock.patch.object(web_server, "fetch_ib_prices", return_value=quote), mock.patch.object(
+            web_server, "recalculate_version_dynamic_price_metrics", side_effect=RuntimeError("recalculation failed")
+        ):
+            with self.assertRaisesRegex(RuntimeError, "recalculation failed"):
+                web_server.refresh_latest_analysis_market_prices(self.conn)
+        self.assertFalse(self.conn.in_transaction)
+        detail = web_server.get_analysis_detail(self.conn, "TEST")
+        self.assertEqual(detail["manual_price"], 125)
+        self.assertEqual(detail["version"]["current_price"], 125)
+
+        with mock.patch.object(web_server, "fetch_ib_prices", return_value=quote):
+            result = web_server.refresh_latest_analysis_market_prices(self.conn)
+        self.assertEqual(result["manual_replaced_symbols"], ["TEST"])
+
     def test_clear_requires_valid_ib_price_and_recalculates(self):
         web_server.update_manual_analysis_price(self.conn, "TEST", price=125)
         with mock.patch.object(web_server, "get_latest_price_for_symbol", return_value=None):

@@ -4954,6 +4954,12 @@ function getCurrentRemovedVariables() {
     ? draft.removed_variables || [] : analysisDetailState?.version?.removed_variables || [];
 }
 
+function getDraftRemovedVariables() {
+  const draft = analysisDetailState?.saved_key_variable_edits;
+  return draft?.based_on_version_id === analysisDetailState?.version?.id
+    ? draft.removed_variables || [] : [];
+}
+
 function getReviewSourceIds(item) {
   const draft = analysisDetailState?.saved_key_variable_edits;
   if (draft?.based_on_version_id === analysisDetailState?.version?.id) return item.source_variable_ids || [];
@@ -5165,9 +5171,29 @@ function normalizeAnalysisVariableForUi(variable = {}) {
 function getAnalysisVariableEditDraft() {
   if (!editableAnalysisVariables) {
     editableAnalysisVariables = getCurrentAnalysisKeyVariables().map(normalizeAnalysisVariableForUi);
-    editableRemovedVariables = getCurrentRemovedVariables().map((item) => ({ ...item }));
+    editableRemovedVariables = getDraftRemovedVariables().map((item) => ({ ...item }));
   }
   return editableAnalysisVariables;
+}
+
+function removeAnalysisVariableFromDraft(variables, removedVariables, index, previous, askReason) {
+  const item = variables[index];
+  if (!item) return null;
+  const remaining = variables.filter((_, position) => position !== index);
+  const retainedIds = new Set(remaining.flatMap((entry) => entry.source_variable_ids || []));
+  const removals = (removedVariables || []).filter((entry) => !retainedIds.has(entry.source_variable_id));
+  const newlyRemoved = (item.source_variable_ids || [])
+    .filter((sourceId) => !retainedIds.has(sourceId) && !removals.some((entry) => entry.source_variable_id === sourceId))
+    .map((sourceId) => ({ sourceId, original: previous.find((entry) => entry.id === sourceId) }))
+    .filter(({ original }) => original);
+  if (newlyRemoved.length) {
+    const reason = askReason()?.trim();
+    if (!reason) return null;
+    for (const { sourceId, original } of newlyRemoved) {
+      removals.push({ ...original, source_variable_id: sourceId, change_summary: '', justification: reason });
+    }
+  }
+  return { variables: remaining, removedVariables: removals };
 }
 
 function syncActiveAnalysisVariableRowsFromDom() {
@@ -5249,19 +5275,12 @@ function renderVariablesTable() {
         syncActiveAnalysisVariableRowsFromDom();
         const index = Number(button.closest('tr')?.dataset.variableIndex);
         if (Number.isInteger(index)) {
-          const item = editableAnalysisVariables[index];
-          if (item.source_variable_ids.length) {
-            const reason = window.prompt('Why is this key variable being removed?');
-            if (!reason?.trim()) return;
-            const previous = analysisDetailState.version.key_variables || [];
-            editableRemovedVariables ||= [];
-            for (const sourceId of item.source_variable_ids) {
-              const original = previous.find((entry) => entry.id === sourceId);
-              if (original) editableRemovedVariables.push({ ...original, source_variable_id: sourceId,
-                change_summary: '', justification: reason.trim() });
-            }
-          }
-          editableAnalysisVariables.splice(index, 1);
+          const result = removeAnalysisVariableFromDraft(editableAnalysisVariables, editableRemovedVariables,
+            index, analysisDetailState.version.key_variables || [],
+            () => window.prompt('Why is this key variable being removed?'));
+          if (!result) return;
+          editableAnalysisVariables = result.variables;
+          editableRemovedVariables = result.removedVariables;
         }
         renderVariablesTable();
       });
@@ -8052,7 +8071,7 @@ analysisEditVariablesBtn.addEventListener('click', () => {
     justification: analysisDetailState?.saved_key_variable_edits?.based_on_version_id === analysisDetailState?.version?.id
       ? item.justification || '' : '',
   }));
-  editableRemovedVariables = getCurrentRemovedVariables().map((item) => ({ ...item }));
+  editableRemovedVariables = getDraftRemovedVariables().map((item) => ({ ...item }));
   isEditingVariables = true;
   renderVariablesTable();
 });

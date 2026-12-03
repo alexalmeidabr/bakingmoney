@@ -57,7 +57,7 @@ class ManualAnalysisPriceTests(unittest.TestCase):
     def test_direct_ib_quote_replaces_manual_price(self):
         web_server.update_manual_analysis_price(self.conn, "TEST", price=125)
         with mock.patch.object(web_server, "fetch_ib_prices", return_value={
-            "prices": {"TEST": 80}, "price_sources": {"TEST": "market_data"},
+            "prices": {"TEST": 80}, "price_sources": {"TEST": "last"},
             "fresh_quote_symbols": ["TEST"],
             "diagnostics": {}, "skipped_symbols": [],
         }):
@@ -140,7 +140,7 @@ class ManualAnalysisPriceTests(unittest.TestCase):
         def quote_after_edit(symbols, return_details, require_fresh_symbols):
             self.assertEqual(require_fresh_symbols, {"TEST"})
             web_server.update_manual_analysis_price(self.conn, "TEST", price=130)
-            return {"prices": {"TEST": 80}, "price_sources": {"TEST": "market_data"},
+            return {"prices": {"TEST": 80}, "price_sources": {"TEST": "last"},
                     "fresh_quote_symbols": ["TEST"],
                     "diagnostics": {}, "skipped_symbols": []}
         with mock.patch.object(web_server, "fetch_ib_prices", side_effect=quote_after_edit):

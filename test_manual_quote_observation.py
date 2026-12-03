@@ -151,6 +151,68 @@ class ManualQuoteObservationTests(unittest.TestCase):
                 self.assertEqual(details['price_sources']['NVDA'], 'last')
                 self.assertEqual(details['prices']['NVDA'], 90 if expected else 80)
 
+    def test_frozen_and_previous_close_ticks_do_not_replace_manual_prices(self):
+        class RefreshIB(PacketIB):
+            def positions(self):
+                return []
+
+            def portfolio(self):
+                return []
+
+            def qualifyContracts(self, *_contracts):
+                return [self.contract]
+
+        for data_type, side in ((2, 'last'), (4, 'last'), (2, 'close'), (1, 'close')):
+            with self.subTest(market_data_type=data_type, side=side):
+                ib = RefreshIB(self.contract, [(side, 80, 1, self.now)], market_data_type=data_type)
+                with mock.patch.object(web_server, "get_ib_connection", return_value=ib), \
+                     mock.patch.object(web_server, "ensure_event_loop"), \
+                     mock.patch.dict(sys.modules, {"ib_insync": SimpleNamespace(
+                         Stock=lambda *_args: self.contract,
+                     )}), \
+                     mock.patch.object(web_server, "get_ib_price_wait_seconds", return_value=0.02), \
+                     mock.patch.object(web_server, "get_ib_delayed_price_extra_wait_seconds", return_value=0):
+                    details = web_server.fetch_ib_prices(
+                        ['NVDA'], return_details=True, require_fresh_symbols={'NVDA'},
+                    )
+                self.assertEqual(details['prices']['NVDA'], 80)
+                self.assertEqual(details['fresh_quote_symbols'], [])
+
+    def test_delayed_price_observation_uses_extra_wait_window(self):
+        class DelayedIB(PacketIB):
+            def __init__(self, contract, packets):
+                super().__init__(contract, packets, market_data_type=3)
+                self.clock = SimpleNamespace(value=0.0)
+                self.sleep_count = 0
+
+            def reqMktData(self, contract, *_args):
+                ticker = super().reqMktData(contract, *_args)
+                for handler in list(self.errorEvent.handlers):
+                    handler(1, 10167, 'Delayed market data', contract)
+                return ticker
+
+            def sleep(self, seconds):
+                self.sleep_count += 1
+                if self.sleep_count == 1:
+                    self.clock.value += seconds
+                    return
+                super().sleep(seconds)
+
+        ib = DelayedIB(self.contract, [('last', 90, 1, self.now)])
+        cached = PacketTicker(self.contract, market_data_type=3)
+        cached.last = 80
+        ib.tickers_by_key[self.key] = cached
+        observed = web_server._DirectPriceRefreshObservations(required_contract_keys={self.key})
+        with mock.patch.object(web_server.time, "monotonic", side_effect=lambda: ib.clock.value), \
+             mock.patch.object(web_server, "get_ib_price_wait_seconds", return_value=0.2), \
+             mock.patch.object(web_server, "get_ib_delayed_price_extra_wait_seconds", return_value=0.6):
+            tickers, _ = web_server.request_ib_tickers_batched(
+                ib, [self.contract], 'price_fetch', quote_observations=observed,
+            )
+        self.assertEqual(ib.sleep_count, 2)
+        self.assertEqual(web_server.extract_price(tickers[0]), 90)
+        self.assertTrue(observed.ready(tickers[0], self.key))
+
     def collect(self, packets, market_data_type=1, fail_request=False):
         ib = PacketIB(self.contract, packets, market_data_type, fail_request)
         observations = web_server._ManualQuoteObservations()

@@ -2148,6 +2148,10 @@ class _DirectPriceRefreshObservations(_ManualQuoteObservations):
         source = _ticker_price_source(ticker, price)
         evidence = self._price_evidence_by_ticker.get(id(ticker), {})
         data_type = getattr(ticker, "marketDataType", None)
+        # Frozen quotes and previous closes can be older than a manual edit,
+        # even when IB sends their values in a new packet.
+        if data_type in {2, 4}:
+            return False
 
         def matches(field, value):
             observed = evidence.get((field, data_type)) or {}
@@ -2156,8 +2160,6 @@ class _DirectPriceRefreshObservations(_ManualQuoteObservations):
 
         if source == "last":
             return matches("last", price)
-        if source == "close":
-            return matches("close", price)
         if source == "marketPrice":
             bid = normalize_market_price(getattr(ticker, "bid", None))
             ask = normalize_market_price(getattr(ticker, "ask", None))
@@ -3755,7 +3757,10 @@ def request_ib_tickers_batched(ib, qualified_contracts, purpose, quote_observati
                         if extract_price(batch_tickers[idx]) is not None:
                             unresolved.remove(idx)
                     pending_manual = False
-                    if quote_subscribed and time.monotonic() < deadline:
+                    observation_deadline = (extended_deadline if delayed_warning_seen
+                                            and getattr(quote_observations, "require_price_tick", False)
+                                            else deadline)
+                    if quote_subscribed and time.monotonic() < observation_deadline:
                         for ticker in batch_tickers:
                             contract = getattr(ticker, "contract", None)
                             key = market_data_contract_key(contract)
@@ -7781,7 +7786,7 @@ def _refresh_latest_analysis_market_prices(conn):
 
     manual_override_symbols = []
     manual_replaced_symbols = []
-    direct_ib_sources = {"marketPrice", "last", "close", "prevClose", "market_data", "delayed_market_data"}
+    direct_ib_sources = {"marketPrice", "last", "delayed_market_data"}
     symbols = [row["symbol"] for row in rows]
     manual_symbols = {row["symbol"] for row in rows if is_valid_market_price(row["manual_price"])}
     if not symbols:

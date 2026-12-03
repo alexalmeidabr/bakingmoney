@@ -3932,7 +3932,7 @@ def safe_driver_category(value):
         return "Core Driver"
 
 
-def normalize_key_variables_for_payload(key_variables):
+def normalize_key_variables_for_payload(key_variables, *, include_review_provenance=False):
     normalized = []
     for item in key_variables or []:
         if not isinstance(item, dict):
@@ -3949,6 +3949,8 @@ def normalize_key_variables_for_payload(key_variables):
                 "importance": item.get("importance"),
                 "source_variable_ids": item.get("source_variable_ids", []),
                 "justification": item.get("justification", ""),
+                **({"reviewed_new_variable": item.get("reviewed_new_variable") is True}
+                   if include_review_provenance else {}),
             }
         )
     return normalized
@@ -4855,6 +4857,7 @@ def init_db():
               importance REAL NOT NULL,
               source_variable_ids_json TEXT,
               justification TEXT,
+              reviewed_new_variable INTEGER,
               created_at TEXT NOT NULL,
               FOREIGN KEY (analysis_version_id) REFERENCES analysis_versions(id) ON DELETE CASCADE
             )
@@ -5326,6 +5329,7 @@ def init_db():
         ensure_column_exists(conn, "analysis_version_key_variables", "driver_category", "TEXT NOT NULL DEFAULT 'Core Driver'")
         ensure_column_exists(conn, "analysis_version_key_variables", "source_variable_ids_json", "TEXT")
         ensure_column_exists(conn, "analysis_version_key_variables", "justification", "TEXT")
+        ensure_column_exists(conn, "analysis_version_key_variables", "reviewed_new_variable", "INTEGER")
         ensure_column_exists(conn, "analysis_key_variable_edits", "removed_variables_json", "TEXT")
         ensure_column_exists(conn, "portfolio_summary_cache", "ledger_cash_usd", "REAL")
         ensure_column_exists(conn, "portfolio_summary_cache", "actual_cash", "REAL")
@@ -7699,9 +7703,18 @@ def update_manual_analysis_price(conn, symbol, *, price=None, clear=False, versi
 
 
 def refresh_latest_analysis_market_prices(conn):
+    try:
+        return _refresh_latest_analysis_market_prices(conn)
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def _refresh_latest_analysis_market_prices(conn):
     rows = conn.execute(
         """
-        SELECT r.symbol, r.manual_price, v.id AS version_id, v.current_price, v.expected_price
+        SELECT r.id AS root_id, r.symbol, r.manual_price, r.manual_price_updated_at,
+               v.id AS version_id, v.current_price, v.expected_price
         FROM analysis_roots r
         JOIN analysis_versions v ON v.analysis_root_id = r.id
         WHERE v.id = (
@@ -7714,11 +7727,13 @@ def refresh_latest_analysis_market_prices(conn):
         """
     ).fetchall()
 
-    manual_override_symbols = [row["symbol"] for row in rows if is_valid_market_price(row["manual_price"])]
-    rows = [row for row in rows if not is_valid_market_price(row["manual_price"])]
+    manual_override_symbols = []
+    manual_replaced_symbols = []
+    direct_ib_sources = {"marketPrice", "last", "close", "prevClose", "market_data", "delayed_market_data"}
     symbols = [row["symbol"] for row in rows]
+    manual_symbols = {row["symbol"] for row in rows if is_valid_market_price(row["manual_price"])}
     if not symbols:
-        return {"updated": 0, "skipped": 0, "manual_override_symbols": manual_override_symbols}
+        return {"updated": 0, "skipped": 0, "manual_override_symbols": [], "manual_replaced_symbols": []}
 
     fetch_details = fetch_ib_prices(symbols, return_details=True)
     if isinstance(fetch_details, tuple):
@@ -7755,6 +7770,8 @@ def refresh_latest_analysis_market_prices(conn):
     }
 
     for symbol in symbols:
+        if symbol in manual_symbols:
+            continue  # A cached historical close must never displace a manual price.
         if prices.get(symbol) is not None:
             continue
         if connection_failed:
@@ -7791,6 +7808,13 @@ def refresh_latest_analysis_market_prices(conn):
     for row in rows:
         symbol = row["symbol"]
         latest_price = prices.get(symbol)
+        if not is_valid_market_price(latest_price):
+            latest_price = None
+        has_manual_price = is_valid_market_price(row["manual_price"])
+        source = price_sources.get(symbol) or "unknown"
+        if has_manual_price and (latest_price is None or source not in direct_ib_sources):
+            manual_override_symbols.append(symbol)
+            continue
         if latest_price is None:
             previous_price = previous_price_by_symbol.get(symbol)
             if previous_price is not None and previous_price > 0:
@@ -7806,11 +7830,31 @@ def refresh_latest_analysis_market_prices(conn):
             skipped += 1
             skipped_symbols.append(skipped_details_by_symbol.get(symbol) or make_price_skip_detail(symbol))
             continue
+        # The IB request may take time. Do not overwrite a manual edit or a new
+        # analysis version saved while the quote request was in flight.
+        matched = conn.execute(
+            """UPDATE analysis_roots SET updated_at = updated_at
+               WHERE id = ? AND manual_price IS ? AND manual_price_updated_at IS ?
+                 AND ? = (SELECT id FROM analysis_versions WHERE analysis_root_id = analysis_roots.id
+                          ORDER BY version_number DESC LIMIT 1)""",
+            (row["root_id"], row["manual_price"], row["manual_price_updated_at"], row["version_id"]),
+        ).rowcount
+        if not matched:
+            skipped += 1
+            skipped_symbols.append(make_price_skip_detail(symbol, {"reason": "Analysis price changed during refresh"}))
+            continue
+        if has_manual_price:
+            conn.execute(
+                """UPDATE analysis_roots SET manual_price = NULL, manual_price_updated_at = NULL,
+                   updated_at = ? WHERE id = ?""", (now, row["root_id"])
+            )
+            manual_replaced_symbols.append(symbol)
         conn.execute(
             "UPDATE analysis_versions SET current_price = ? WHERE id = ?",
             (latest_price, row["version_id"]),
         )
         recalculate_version_dynamic_price_metrics(conn, row["version_id"], latest_price)
+        conn.execute("UPDATE analysis_roots SET updated_at = ? WHERE id = ?", (now, row["root_id"]))
         source = price_sources.get(symbol) or "unknown"
         direct_warning = diagnostics.get(symbol)
         warning = None
@@ -7834,14 +7878,10 @@ def refresh_latest_analysis_market_prices(conn):
             })
         updated += 1
 
-    if updated:
-        conn.execute("UPDATE analysis_roots SET updated_at = ?", (now,))
     conn.commit()
     source_counts = {}
-    for symbol, price in prices.items():
-        if price is None:
-            continue
-        source = price_sources.get(symbol) or "unknown"
+    for item in updated_symbols:
+        source = item["source"]
         source_counts[source] = source_counts.get(source, 0) + 1
     if kept_previous:
         source_counts["previous_stored_price"] = kept_previous
@@ -7874,6 +7914,7 @@ def refresh_latest_analysis_market_prices(conn):
         "updated": updated,
         "skipped": skipped,
         "manual_override_symbols": manual_override_symbols,
+        "manual_replaced_symbols": manual_replaced_symbols,
         "kept_previous": kept_previous,
         "updated_symbols": updated_symbols,
         "fallback_symbols": fallback_symbols,
@@ -8069,6 +8110,79 @@ def validate_variable_change_review(conn, base_version_id, variables, removed_va
     return normalized_removed
 
 
+def describe_key_variable_presence_change(variable, *, removed=False):
+    action = "Removed" if removed else "Added"
+    fields = (("variable_type", "Type"), ("driver_category", "Category"),
+              ("confidence", "Confidence"), ("importance", "Importance"))
+    changes = []
+    for field, label in fields:
+        value = variable.get(field)
+        value_text = f"{value:g}" if isinstance(value, (int, float)) else str(value)
+        changes.append(f"{label}: {value_text} → N/A" if removed else f"{label}: N/A → {value_text}")
+    return f'{action}: "{variable["variable_text"]}"\n' + "; ".join(changes)
+
+
+def describe_key_variable_changes(conn, variables):
+    """Derive field-level changes from saved lineage; keep rationale separate."""
+    source_ids = {source_id for variable in variables
+                  for source_id in (variable.get("source_variable_ids")
+                                    if isinstance(variable.get("source_variable_ids"), list) else [])
+                  if type(source_id) is int}
+    previous = {}
+    if source_ids:
+        placeholders = ",".join("?" for _ in source_ids)
+        previous = {row["id"]: dict(row) for row in conn.execute(
+            f"""SELECT id, variable_text, variable_type, driver_category, confidence, importance
+                FROM analysis_version_key_variables WHERE id IN ({placeholders})""",
+            tuple(sorted(source_ids)),
+        )}
+    use_count = {source_id: sum(source_id in variable["source_variable_ids"]
+                                for variable in variables if isinstance(variable.get("source_variable_ids"), list))
+                 for source_id in source_ids}
+    labels = (('variable_text', 'Text'), ('variable_type', 'Type'),
+              ('driver_category', 'Category'), ('confidence', 'Confidence'),
+              ('importance', 'Importance'))
+    def display_change_value(field, value):
+        return f'{value:g}' if field in ('confidence', 'importance') and isinstance(value, (int, float)) else str(value)
+
+    for variable in variables:
+        raw_sources = variable.get("source_variable_ids")
+        reviewed_new = variable.pop("reviewed_new_variable", False) is True
+        if raw_sources is None:
+            variable["change_summary"] = "Prior change details unavailable" if variable.get("justification") else ""
+            continue
+        if raw_sources is not None and not isinstance(raw_sources, list):
+            variable["change_summary"] = "Prior change details unavailable"
+            continue
+        raw_sources = raw_sources or []
+        sources = [source_id for source_id in raw_sources
+                   if type(source_id) is int]
+        if not sources:
+            variable["change_summary"] = ("Prior change details unavailable" if raw_sources else
+                                          describe_key_variable_presence_change(variable) if reviewed_new else
+                                          "Prior change details unavailable" if variable.get("justification") else "")
+            continue
+        parts = []
+        if len(sources) > 1:
+            names = ', '.join(f'"{previous[source_id]["variable_text"]}"' for source_id in sources if source_id in previous)
+            parts.append(f'Merged {names} into "{variable["variable_text"]}"')
+        elif sources[0] in previous and use_count[sources[0]] > 1:
+            parts.append(f'Split "{previous[sources[0]]["variable_text"]}" into "{variable["variable_text"]}"')
+        for source_id in sources:
+            prior = previous.get(source_id)
+            if not prior:
+                parts.append(f'Prior variable {source_id} unavailable')
+                continue
+            changes = [f'{label}: {display_change_value(field, prior[field])} → {display_change_value(field, variable[field])}'
+                       for field, label in labels
+                       if prior[field] != variable[field]]
+            if changes:
+                parts.append((f'From "{prior["variable_text"]}": ' if len(sources) > 1 else '')
+                             + '; '.join(changes))
+        variable["change_summary"] = '\n'.join(parts)
+    return variables
+
+
 def _version_payload(conn, version_row):
     scenarios = conn.execute(
         """
@@ -8083,7 +8197,7 @@ def _version_payload(conn, version_row):
     key_variables = conn.execute(
         """
         SELECT id, variable_text, variable_type, COALESCE(driver_category, 'Core Driver') AS driver_category,
-               confidence, importance, source_variable_ids_json, justification
+               confidence, importance, source_variable_ids_json, justification, reviewed_new_variable
         FROM analysis_version_key_variables
         WHERE analysis_version_id = ?
         ORDER BY id ASC
@@ -8097,6 +8211,8 @@ def _version_payload(conn, version_row):
            FROM analysis_version_removed_variables WHERE analysis_version_id = ? ORDER BY id""",
         (version_row["id"],),
     )]
+    for removed in removed_variables:
+        removed["change_summary"] = describe_key_variable_presence_change(removed, removed=True)
 
     scenario_passes = conn.execute(
         """
@@ -8221,8 +8337,12 @@ def _version_payload(conn, version_row):
         "probability_source_mode_used": probability_meta.get("probability_source_mode_used"),
         "backend_probability_meta": probability_meta.get("backend_probability_meta"),
         "scenarios": enriched_scenarios,
-        "key_variables": [{**dict(v), "source_variable_ids": json.loads(v["source_variable_ids_json"] or "[]")}
-                          for v in key_variables],
+        "key_variables": describe_key_variable_changes(conn, [
+            {**dict(v), "source_variable_ids": json.loads(v["source_variable_ids_json"])
+             if v["source_variable_ids_json"] else None,
+             "reviewed_new_variable": v["reviewed_new_variable"] == 1}
+            for v in key_variables
+        ]),
         "removed_variables": removed_variables,
         "scenario_passes": [
             {
@@ -8814,8 +8934,13 @@ def get_analysis_detail(conn, symbol, version_id=None):
         "saved_key_variable_edits": {
             "based_on_version_id": draft["based_on_version_id"],
             "updated_at": draft["updated_at"],
-            "key_variables": normalize_key_variables_for_payload(json.loads(draft["key_variables_json"])),
-            "removed_variables": json.loads(draft["removed_variables_json"] or "[]"),
+            "key_variables": describe_key_variable_changes(
+                conn, normalize_key_variables_for_payload(json.loads(draft["key_variables_json"]),
+                                                          include_review_provenance=True)),
+            "removed_variables": [
+                {**item, "change_summary": describe_key_variable_presence_change(item, removed=True)}
+                for item in json.loads(draft["removed_variables_json"] or "[]")
+            ],
         } if draft else None,
         "saved_business_model_edit": _get_saved_business_model_edit(conn, root["id"]),
         "saved_business_summary_edit": _get_saved_business_summary_edit(conn, root["id"]),
@@ -8931,8 +9056,8 @@ def _insert_analysis_version(
             """
             INSERT INTO analysis_version_key_variables (
                 analysis_version_id, variable_text, variable_type, driver_category, confidence, importance,
-                source_variable_ids_json, justification, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                source_variable_ids_json, justification, reviewed_new_variable, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 version_id,
@@ -8943,6 +9068,7 @@ def _insert_analysis_version(
                 variable["importance"],
                 json.dumps(variable.get("source_variable_ids", [])),
                 variable.get("justification") or None,
+                1 if require_variable_review and not variable.get("source_variable_ids") else None,
                 now,
             ),
         )
@@ -9066,6 +9192,8 @@ def save_key_variable_edits(conn, symbol, version_id, key_variables, removed_var
         raise ValueError("Base version not found")
 
     normalized_removed = validate_variable_change_review(conn, version_id, normalized, removed_variables)
+    for variable in normalized:
+        variable["reviewed_new_variable"] = not variable["source_variable_ids"]
 
     now = utc_now_iso()
     conn.execute(

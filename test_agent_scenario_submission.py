@@ -356,6 +356,76 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         self.assertEqual(version["removed_variables"][0]["variable_text"], removed["variable"])
         self.assertEqual(sum(item["source_variable_ids"] == revised[0]["source_variable_ids"]
                              for item in version["key_variables"]), 2)
+        self.assertTrue(any("Split" in item["change_summary"] for item in version["key_variables"]))
+        self.assertIn("Removed:", version["removed_variables"][0]["change_summary"])
+        self.assertIn("Type: Bearish → N/A", version["removed_variables"][0]["change_summary"])
+
+    def test_added_variable_review_precedes_reason_with_full_scoring_fields(self):
+        revised = self.reviewed_variables()
+        removed = revised.pop()
+        added = {**variables()[-1], "variable": "New material driver", "type": "Bullish", "source_variable_ids": [],
+                 "justification": "New evidence establishes this as material."}
+        revised.append(added)
+        payload = self.payload()
+        payload.update({"key_variables": revised, "core_evidence_pack": evidence_pack(),
+                        "removed_variables": [{"source_variable_id": removed["source_variable_ids"][0],
+                                               "justification": "Replaced by a distinct driver."}]})
+        draft = web_server.save_key_variable_edits(self.conn, "TEST", self.version_id,
+            revised, payload["removed_variables"])
+        self.assertIn('Added: "New material driver"',
+                      draft["saved_key_variable_edits"]["key_variables"][-1]["change_summary"])
+        result = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        version = result["analysis"]["version"]
+        summary = version["key_variables"][-1]["change_summary"]
+        self.assertIn('Added: "New material driver"', summary)
+        self.assertIn("Type: N/A → Bullish", summary)
+        self.assertIn("Category: N/A → Core Driver", summary)
+        self.assertIn("Confidence: N/A → 5", summary)
+        self.assertIn("Importance: N/A → 8", summary)
+        self.assertEqual(version["key_variables"][-1]["justification"], added["justification"])
+        self.assertIn("Confidence: 5 → N/A", version["removed_variables"][0]["change_summary"])
+
+    def test_change_summary_precedes_separate_justification_in_version_and_draft(self):
+        revised = self.reviewed_variables()
+        revised[0]["type"] = "Bearish"
+        revised[0]["confidence"] = 4
+        revised[0]["importance"] = 9
+        revised[0]["justification"] = "New filings alter the downside likelihood."
+        draft = web_server.save_key_variable_edits(self.conn, "TEST", self.version_id, revised)
+        edited = draft["saved_key_variable_edits"]["key_variables"][0]
+        self.assertIn("Type: Bullish → Bearish", edited["change_summary"])
+        self.assertIn("Confidence:", edited["change_summary"])
+        self.assertIn("Importance:", edited["change_summary"])
+        self.assertEqual(edited["justification"], revised[0]["justification"])
+
+        payload = self.payload()
+        payload.update({"key_variables": revised, "core_evidence_pack": evidence_pack()})
+        saved = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        changed = saved["analysis"]["version"]["key_variables"][0]
+        self.assertEqual(changed["change_summary"], edited["change_summary"])
+        self.assertEqual(changed["justification"], revised[0]["justification"])
+
+    def test_legacy_variable_without_valid_lineage_is_not_mislabeled_added(self):
+        variable_ids = [row["id"] for row in self.conn.execute(
+            "SELECT id FROM analysis_version_key_variables WHERE analysis_version_id = ? ORDER BY id LIMIT 2",
+            (self.version_id,),
+        )]
+        for malformed in (None, '', '[]', '["unknown"]', '17'):
+            with self.subTest(malformed=malformed):
+                self.conn.execute(
+                    """UPDATE analysis_version_key_variables
+                       SET source_variable_ids_json = ?, justification = ?, reviewed_new_variable = NULL
+                       WHERE id = ?""",
+                    (malformed, "Historical note", variable_ids[0]),
+                )
+                self.conn.execute(
+                    "UPDATE analysis_version_key_variables SET source_variable_ids_json = ? WHERE id = ?",
+                    (f'[{variable_ids[0]}]', variable_ids[1]),
+                )
+                self.conn.commit()
+                detail = web_server.get_analysis_detail(self.conn, "TEST")
+                self.assertEqual(detail["version"]["key_variables"][0]["change_summary"],
+                                 "Prior change details unavailable")
 
     def test_manual_and_import_drafts_require_complete_review(self):
         revised = self.reviewed_variables()

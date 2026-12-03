@@ -4862,7 +4862,7 @@ function renderAnalysisPriceCard(item, isLatestVersion) {
   }
   const inputValue = Number.isFinite(item.current_price) && item.current_price > 0 ? item.current_price : '';
   const manualSource = analysisDetailState.manual_price != null
-    ? `<div class="analysis-price-source" title="Set ${escapeHtml(formatDateTime(analysisDetailState.manual_price_updated_at))}; IB price refreshes skip this stock.">Manual · <button id="analysis-clear-price-btn" type="button">Use IB Price</button></div>`
+    ? `<div class="analysis-price-source" title="Set ${escapeHtml(formatDateTime(analysisDetailState.manual_price_updated_at))}; the next successful direct IB price refresh replaces it.">Manual · <button id="analysis-clear-price-btn" type="button">Use IB Price</button></div>`
     : '';
   return `<div class="summary-item analysis-price-item">
     <div class="label">Current Price</div>
@@ -4952,6 +4952,12 @@ function getCurrentRemovedVariables() {
   const draft = analysisDetailState?.saved_key_variable_edits;
   return draft?.based_on_version_id === analysisDetailState?.version?.id
     ? draft.removed_variables || [] : analysisDetailState?.version?.removed_variables || [];
+}
+
+function getDraftRemovedVariables() {
+  const draft = analysisDetailState?.saved_key_variable_edits;
+  return draft?.based_on_version_id === analysisDetailState?.version?.id
+    ? draft.removed_variables || [] : [];
 }
 
 function getReviewSourceIds(item) {
@@ -5157,6 +5163,7 @@ function normalizeAnalysisVariableForUi(variable = {}) {
     importance: Number.isFinite(Number(variable.importance)) ? Number(variable.importance) : 0,
     source_variable_ids: Array.isArray(variable.source_variable_ids)
       ? [...variable.source_variable_ids] : (variable.id != null ? [variable.id] : []),
+    change_summary: variable.change_summary || '',
     justification: variable.justification || '',
   };
 }
@@ -5164,9 +5171,29 @@ function normalizeAnalysisVariableForUi(variable = {}) {
 function getAnalysisVariableEditDraft() {
   if (!editableAnalysisVariables) {
     editableAnalysisVariables = getCurrentAnalysisKeyVariables().map(normalizeAnalysisVariableForUi);
-    editableRemovedVariables = getCurrentRemovedVariables().map((item) => ({ ...item }));
+    editableRemovedVariables = getDraftRemovedVariables().map((item) => ({ ...item }));
   }
   return editableAnalysisVariables;
+}
+
+function removeAnalysisVariableFromDraft(variables, removedVariables, index, previous, askReason) {
+  const item = variables[index];
+  if (!item) return null;
+  const remaining = variables.filter((_, position) => position !== index);
+  const retainedIds = new Set(remaining.flatMap((entry) => entry.source_variable_ids || []));
+  const removals = (removedVariables || []).filter((entry) => !retainedIds.has(entry.source_variable_id));
+  const newlyRemoved = (item.source_variable_ids || [])
+    .filter((sourceId) => !retainedIds.has(sourceId) && !removals.some((entry) => entry.source_variable_id === sourceId))
+    .map((sourceId) => ({ sourceId, original: previous.find((entry) => entry.id === sourceId) }))
+    .filter(({ original }) => original);
+  if (newlyRemoved.length) {
+    const reason = askReason()?.trim();
+    if (!reason) return null;
+    for (const { sourceId, original } of newlyRemoved) {
+      removals.push({ ...original, source_variable_id: sourceId, change_summary: '', justification: reason });
+    }
+  }
+  return { variables: remaining, removedVariables: removals };
 }
 
 function syncActiveAnalysisVariableRowsFromDom() {
@@ -5228,7 +5255,7 @@ function renderVariablesTable() {
     const driverCategory = normalizeDriverCategory(variable.driver_category);
     row.innerHTML = isEditingVariables
       ? `<td><textarea class="var-text var-text-input" rows="1">${escapeHtml(variable.variable_text || '')}</textarea></td><td><select class="var-type"><option value="Bullish" ${variableType === 'Bullish' ? 'selected' : ''}>Bullish</option><option value="Bearish" ${variableType === 'Bearish' ? 'selected' : ''}>Bearish</option></select></td><td>${renderDriverCategorySelect('var-driver-category', driverCategory)}</td><td><input class="var-confidence" type="number" min="0" max="10" step="1" value="${variable.confidence}"></td><td><input class="var-importance" type="number" min="0" max="10" step="1" value="${variable.importance}"></td><td><label>Change reason<textarea class="var-justification" rows="2" placeholder="Required when changed or new">${escapeHtml(variable.justification)}</textarea></label><button type="button" class="var-delete-btn remove-btn">Delete</button></td>`
-      : `<td>${escapeHtml(variable.variable_text || '')}</td><td>${escapeHtml(variableType)}</td><td>${escapeHtml(driverCategory)}</td><td>${formatNumber(variable.confidence, 2)}</td><td>${formatNumber(variable.importance, 2)}</td><td>${variable.justification ? '<button type="button" class="var-review-btn" aria-label="Show key variable justification">ⓘ</button>' : '—'}</td>`;
+      : `<td>${escapeHtml(variable.variable_text || '')}</td><td>${escapeHtml(variableType)}</td><td>${escapeHtml(driverCategory)}</td><td>${formatNumber(variable.confidence, 2)}</td><td>${formatNumber(variable.importance, 2)}</td><td>${variable.justification || variable.change_summary ? '<button type="button" class="var-review-btn" aria-label="Show key variable review">ⓘ</button>' : '—'}</td>`;
     analysisVariablesBody.appendChild(row);
   });
 
@@ -5248,18 +5275,12 @@ function renderVariablesTable() {
         syncActiveAnalysisVariableRowsFromDom();
         const index = Number(button.closest('tr')?.dataset.variableIndex);
         if (Number.isInteger(index)) {
-          const item = editableAnalysisVariables[index];
-          if (item.source_variable_ids.length) {
-            const reason = window.prompt('Why is this key variable being removed?');
-            if (!reason?.trim()) return;
-            const previous = analysisDetailState.version.key_variables || [];
-            editableRemovedVariables ||= [];
-            for (const sourceId of item.source_variable_ids) {
-              const original = previous.find((entry) => entry.id === sourceId);
-              if (original) editableRemovedVariables.push({ ...original, source_variable_id: sourceId, justification: reason.trim() });
-            }
-          }
-          editableAnalysisVariables.splice(index, 1);
+          const result = removeAnalysisVariableFromDraft(editableAnalysisVariables, editableRemovedVariables,
+            index, analysisDetailState.version.key_variables || [],
+            () => window.prompt('Why is this key variable being removed?'));
+          if (!result) return;
+          editableAnalysisVariables = result.variables;
+          editableRemovedVariables = result.removedVariables;
         }
         renderVariablesTable();
       });
@@ -5274,7 +5295,7 @@ function renderVariablesTable() {
   analysisVariablesBody.querySelectorAll('.var-review-btn').forEach((button) => {
     button.addEventListener('click', () => {
       const item = variables[Number(button.closest('tr')?.dataset.variableIndex)];
-      showVariableReview('Change justification', item?.justification || '');
+      showVariableReview('Key variable review', item?.justification || '', item?.change_summary || '');
     });
   });
 
@@ -5288,9 +5309,10 @@ function renderVariablesTable() {
   analysisCancelVariablesBtn.classList.toggle('hidden', !isEditingVariables);
 }
 
-function showVariableReview(title, description) {
+function showVariableReview(title, description, changeSummary = '') {
   document.getElementById('analysis-variable-review-title').textContent = title;
-  analysisVariableReviewContent.textContent = description;
+  analysisVariableReviewContent.textContent = changeSummary
+    ? `${changeSummary}${description ? `\n\nJustification: ${description}` : ''}` : description;
   analysisVariableReviewDialog.showModal();
 }
 
@@ -6032,6 +6054,7 @@ async function refreshAnalysisPrices() {
     if (payload.fallback_symbols?.length) statusParts.push(`fallback used for ${payload.fallback_symbols.length}: ${fallbackSymbolsText}`);
     if (payload.kept_previous) statusParts.push(`kept previous price for ${payload.kept_previous}: ${keptPreviousSymbolsText}`);
     if (payload.skipped) statusParts.push(`skipped ${payload.skipped}: ${skippedSymbolsText}`);
+    if (payload.manual_replaced_symbols?.length) statusParts.push(`IB prices replaced manual prices for ${payload.manual_replaced_symbols.join(', ')}`);
     if (payload.manual_override_symbols?.length) statusParts.push(`manual prices kept for ${payload.manual_override_symbols.join(', ')}`);
     analysisStatusEl.textContent = `${statusParts.join(', ')}.`;
   } catch (error) {
@@ -8033,11 +8056,13 @@ analysisVariableTabButtons.forEach((button) => {
 });
 analysisCopyKeyVarsBtn.addEventListener('click', copyAnalysisKeyVariablesJson);
 analysisCopyReviewPromptBtn.addEventListener('click', copyAnalysisReviewPrompt);
+function formatRemovedVariableReview(item) {
+  const summary = item.change_summary || `Removed: "${item.variable_text}"\nType: ${item.variable_type} → N/A; Category: ${item.driver_category} → N/A; Confidence: ${item.confidence} → N/A; Importance: ${item.importance} → N/A`;
+  return `${summary}\nJustification: ${item.justification}`;
+}
 analysisRemovedVariablesBtn.addEventListener('click', () => {
   const removed = isEditingVariables ? editableRemovedVariables || [] : getCurrentRemovedVariables();
-  showVariableReview('Removed key variables', removed.map((item) =>
-    `${item.variable_text}\nType: ${item.variable_type}; category: ${item.driver_category}; confidence: ${item.confidence}; importance: ${item.importance}\nReason: ${item.justification}`
-  ).join('\n\n'));
+  showVariableReview('Removed key variables', removed.map(formatRemovedVariableReview).join('\n\n'));
 });
 document.getElementById('analysis-variable-review-close').addEventListener('click', () => analysisVariableReviewDialog.close());
 analysisEditVariablesBtn.addEventListener('click', () => {
@@ -8046,7 +8071,7 @@ analysisEditVariablesBtn.addEventListener('click', () => {
     justification: analysisDetailState?.saved_key_variable_edits?.based_on_version_id === analysisDetailState?.version?.id
       ? item.justification || '' : '',
   }));
-  editableRemovedVariables = getCurrentRemovedVariables().map((item) => ({ ...item }));
+  editableRemovedVariables = getDraftRemovedVariables().map((item) => ({ ...item }));
   isEditingVariables = true;
   renderVariablesTable();
 });

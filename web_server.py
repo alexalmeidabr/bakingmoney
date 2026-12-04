@@ -485,60 +485,83 @@ Rules:
 
 DEFAULT_PROMPT_KEY_VARIABLES = """You are an equity analyst.
 
-Using the Company name and business model below, identify the 6 to 8 most important company-specific key variables that could materially push the stock price up or down over the next 5 years.
+Using the company name and business model below, identify the company-specific key variables that could materially affect per-share value over approximately five years.
+
 Company context:
 - Symbol: $Symbol
 - Company name: $CompanyName
 - Current price: $Price USD
 - Business model: $BusinessModel
 
-Definitions:
-- A key variable is one of the most important company-specific factors that could materially move the stock price over 5 years.
-- Confidence means how strong the current evidence is that this variable is acting in that direction now.
-- Importance means how much this variable could influence the stock price over the 5-year horizon.
-- Driver Category explains whether the variable is tied to the existing material business or to emerging future optionality.
-- Core Driver means the variable is tied to the existing material business, current revenue/margin/cash-flow engine, current customer demand, current cost structure, current competitive position, or an already proven/material segment.
-- Potential Driver means the variable is tied to emerging optionality, new initiatives, early-stage products, future markets, speculative technologies, new business lines, or not-yet-material drivers that could become material over five years but are not yet strongly proven.
+DEFINITIONS
 
-What makes a strong key variable:
-- specific
-- causal
-- business-relevant
-- material over 5 years
-- clearly Bullish or clearly Bearish
-- useful for scenario building
+A Key Variable is a distinct, financially material economic driver or risk that is useful for constructing five-year Bear, Base, and Bull scenarios.
 
-Preferred structure:
-[specific driver or risk] + [clear business effect]
+Type:
+- Bullish means the stated economic effect would improve per-share value relative to reasonable Base execution.
+- Bearish means the stated economic effect would reduce per-share value relative to reasonable Base execution.
 
-Guidance:
-- Prefer company-specific drivers such as demand growth, product adoption, pricing power, revenue mix, margins, utilization, capacity expansion, customer concentration, contract pipeline, technology execution, competitive position, capital intensity, funding, dilution, or balance-sheet risk when relevant.
-- Focus on variables that are directly tied to the actual business model.
-- Avoid generic macro filler such as GDP, inflation, interest rates, or broad market conditions unless they are clearly central to this company’s economics.
-- Avoid vague sponsor/management language such as “strong positioning”, “innovation leadership”, or “effective management” unless made specific and causal.
-- Avoid variables that are too broad, too trivial, or too thematic without a clear business mechanism.
-- Avoid overlap: each variable should represent a distinct concept, not a reworded version of another variable.
-- Do not mix bullish and bearish directions in the same variable.
-- Most variables should be business drivers or risks, not secondary consequences.
-- Use scoring discipline: do not give too many 10/10 scores, do not make everything highly important, and do not overstate confidence for speculative optionality.
-- Classify each variable as either Core Driver or Potential Driver.
-- Do not classify a normal future growth driver as Potential Driver just because it is forward-looking.
-- Use Potential Driver only when the variable is genuinely tied to optionality, emerging initiatives, speculative products, new segments, or not-yet-material future drivers.
-- Most companies should normally have more Core Drivers than Potential Drivers.
-- Do not force Potential Drivers if the company has no meaningful optionality.
-- Potential Drivers should usually have lower confidence unless there is strong current evidence.
-- High importance is allowed for Potential Drivers if the possible 5-year upside/downside impact could be large.
-- Both Core Drivers and Potential Drivers can be Bullish or Bearish.
+Driver Category:
+- Core Driver means the factor is already economically central to the company's normal five-year business thesis, including its established revenue, margins, cash flow, capital needs, customer demand, or competitive position.
+- Potential Driver means the factor is material optionality or risk that could affect five-year value but is not yet demonstrated enough to dominate normal Base execution. Low Confidence alone is not a reason to omit a material Potential Driver.
+
+Confidence measures the strength of CURRENT EVIDENCE that this specific variable is ACTING IN ITS STATED BULLISH OR BEARISH DIRECTION NOW. It does not measure the probability that the variable's exact five-year wording, numerical threshold, or timing will ultimately occur. A high score does not guarantee that the current direction will persist for five years; persistence, reversal, magnitude, and timing belong in the later scenarios.
+
+Use these whole-number anchors. A score between anchors may use increments of 0.1 when the evidence supports a finer distinction:
+- 0: Absolutely no evidence that the variable is acting in its stated direction.
+- 1: Almost no evidence.
+- 2: Extremely small evidence.
+- 3: Small evidence.
+- 4: Weak evidence.
+- 5: Decent evidence.
+- 6: Good evidence.
+- 7: Very good evidence.
+- 8: Excellent evidence.
+- 9: Very strong evidence.
+- 10: Certainty that the variable is acting in its stated direction now; use only when current evidence leaves no reasonable doubt about that direction.
+
+Score the particular economic mechanism, not merely whether its topic exists or management discusses it. A reported quarterly result may provide directional evidence, but assess its relevance and quality. A target, announcement, or speculative possibility does not by itself demonstrate an economic effect.
+
+Importance measures the magnitude of the variable's potential effect on approximately five-year PER-SHARE VALUE. Score Importance from 0 to 10 in increments of 0.1. Consider revenue, normalized margins, owner cash flow, capital requirements, debt, dilution, and terminal business economics. Do not increase Importance merely because a topic is interesting or frequently discussed. Importance and Confidence answer different questions.
+
+VARIABLE DESIGN
+
+First establish a reasonable neutral/Base economic anchor. Describe Bullish and Bearish variables as financially meaningful outcomes above or below that anchor.
+
+Each variable must be:
+- specific and company-relevant;
+- causal and financially material;
+- forward-looking over approximately five years;
+- clearly and exclusively Bullish or Bearish;
+- distinct from the other variables;
+- useful for scenario construction.
+
+Prefer a concise description of the economic mechanism and its effect on revenue, margins, cash flow, capital needs, or per-share value. Use a numerical threshold when it makes the outcome clearer and the available information supports it.
+
+Consider, when relevant, customer demand and retention, product adoption, pricing, competitive pressure, revenue mix, operating costs, capacity and utilization, contracts, acquisitions, capital intensity, funding, stock compensation, dilution, and balance-sheet risk.
+
+Avoid generic macro factors unless they are central to this company's economics. Avoid vague phrases such as "strong positioning," "innovation leadership," or "effective management" without a specific economic mechanism.
+
+Do not create standalone Key Variables for valuation or multiple expansion/compression. Address terminal valuation in the later scenarios.
+
+Avoid overlapping variables that count the same economic mechanism twice. Do not combine Bullish and Bearish effects in one variable.
+
+For a major topic, consider whether distinct material Bullish and Bearish outcomes exist. Use comparable economic hurdles for each direction. Do not create a mechanical Bearish mirror that merely says the Bullish outcome does not occur.
+
+Score Bullish and Bearish variables independently from the current evidence for EACH stated direction. Do not automatically assign inverse scores or change both scores by the same amount when one fact concerns their shared topic. Lack of evidence for a Bullish variable is not, by itself, evidence for a Bearish variable.
+
+Classify by the economic role of the driver, not by its Confidence score. A normal growth driver does not become a Potential Driver merely because it is forward-looking. An emerging opportunity may have high Importance and low Confidence when its possible impact is large but present directional evidence is limited.
+
+Use decimal scores only when they express a meaningful judgment. Do not imply statistical precision.
 
 ETF-specific guidance:
-- If the symbol is an ETF, focus mainly on:
-  - what drives the underlying holdings’ earnings, cash flow, or margins
-  - adoption/commercialization of the underlying sector/theme
-  - valuation rerating or derating of the underlying holdings
-  - concentration, liquidity, cyclicality, or funding risk when relevant
-- Do not focus on sponsor economics, fee competitiveness, securities lending, or generic active-management language unless truly central.
+- Center variables on economically material drivers and risks of the major holdings and on concentration or sector exposure where relevant.
+- Do not treat sponsor economics or standalone valuation rerating as operating Key Variables unless the specific mechanism genuinely affects the ETF's per-share economic exposure.
+
+OUTPUT
 
 Return ONLY valid JSON in this exact structure:
+
 {
   "symbol": "$Symbol",
   "key_variables": [
@@ -553,23 +576,13 @@ Return ONLY valid JSON in this exact structure:
 }
 
 Rules:
-- Return at least 6 distinct, financially material key variables; there is no fixed maximum.
-- Include both Bullish and Bearish variables.
-- The set should focus on the few most material 5-year drivers of the stock.
-- Include only the variables that most likely determine the 5-year outcome, exclude secondary variables unless they are clearly more important than a core driver/risk.
-- Each variable must be specific, causal, and clearly linked to revenue, margins, cash flow, or valuation.
-- Each variable must be clearly and exclusively Bullish or Bearish.
-- Each variable must include driver_category.
-- driver_category must be exactly one of: Core Driver, Potential Driver.
-- Avoid overlap between variables, if two candidate variables describe the same mechanism, keep only the stronger one.
-- For major topics, compare meaningful Bull and Bear outcomes around Base, but do not create mechanical mirror variables. Score each complete outcome independently; one new fact does not automatically change both scores.
-- Keep each variable text concise. Prefer a short phrase or one short sentence, not a full explanation. Do not explicitly include “mechanism:” or “financial consequence:” in the variable text.
-- confidence may use 0.1 increments from 0 to 10; use small changes only when the evidence supports them.
-- importance may use 0.1 increments from 0 to 10; score the size of the distinct per-share effect.
-- Use score discipline: reserve the highest scores for only the most central and well-supported variables.
-- JSON only.
-- No markdown.
-- No commentary outside JSON."""
+- Include at least six distinct, material Key Variables. There is no fixed maximum; include as many as needed to cover the important five-year drivers and risks. If fewer than six emerge initially, investigate missing material mechanisms rather than inventing or splitting variables to meet the minimum.
+- Include Bullish and Bearish variables where distinct material outcomes exist. Do not force a pair for every topic.
+- Include only financially material variables; exclude weak, secondary, vague, or duplicative ideas.
+- Each type must be exactly "Bullish" or "Bearish".
+- Each driver_category must be exactly "Core Driver" or "Potential Driver".
+- confidence and importance must each be a JSON number from 0 to 10, in increments of 0.1; do not use strings.
+- Return JSON only. No markdown or commentary outside the JSON."""
 
 LEGACY_DEFAULT_PROMPT_SCENARIOS = """You are an equity analyst building a disciplined 5-year stock scenario analysis.
 

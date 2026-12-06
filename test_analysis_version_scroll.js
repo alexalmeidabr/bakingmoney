@@ -60,9 +60,8 @@ test('same-company detail opening avoids the second view reset', async () => {
   assert.equal(calls[0][1], 861);
 });
 
-test('version loading keeps summary and tab selection stable and restores the anchor', async () => {
+test('version loading keeps summary, tab selection, and exact viewport position stable', async () => {
   const summary = classList();
-  const anchor = { top: 500, getBoundingClientRect() { return { top: this.top }; } };
   const scrolls = [];
   let resolveFetch;
   const context = vm.createContext({
@@ -80,9 +79,8 @@ test('version loading keeps summary and tab selection stable and restores the an
     fetch: () => new Promise((resolve) => { resolveFetch = resolve; }),
     navigationRequestCurrent: () => true,
     hasExternalScenarioOverlay: () => false,
-    renderAnalysisDetail: () => { anchor.top = 532; },
-    document: { getElementById: () => anchor },
-    window: { scrollBy: (x, y) => scrolls.push([x, y]) },
+    renderAnalysisDetail() {},
+    window: { scrollX: 4, scrollY: 173, scrollTo: (x, y) => scrolls.push([x, y]) },
   });
   vm.runInContext(section('async function loadAnalysisDetail(symbol', 'function collectEditedVariables'), context);
   const pending = context.loadAnalysisDetail('RBRK', 861, { preserveAnalysisDetail: true });
@@ -91,8 +89,7 @@ test('version loading keeps summary and tab selection stable and restores the an
   await pending;
   assert.equal(context.activeAnalysisVariableCategory, 'Potential Driver');
   assert.equal(scrolls.length, 1);
-  assert.equal(scrolls[0][0], 0);
-  assert.equal(scrolls[0][1], 32);
+  assert.deepEqual(scrolls[0], [4, 173]);
 });
 
 test('failed version loads do not commit a different browser-history entry', async () => {

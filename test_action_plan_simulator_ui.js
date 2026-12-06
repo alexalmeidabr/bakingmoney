@@ -52,7 +52,8 @@ function simulatorHarness() {
   const context = vm.createContext({
     document: {getElementById: node}, Option: class { constructor(label,value) { Object.assign(this,{label,value}); } },
     window: {addEventListener(type, fn) { windowHandlers[type] = fn; }, confirm: () => false},
-    selectedPortfolioAccountId: 'A', actionPlanExecutionMode: 'with', actionPlanShowNonExecutableRecommendations: false,
+    selectedPortfolioAccountId: 'A', analysisActionTabActive: false,
+    actionPlanExecutionMode: 'with', actionPlanShowNonExecutableRecommendations: false,
     actionPlanRatingFilters: [], actionPlanActionFilters: [], actionPlanLinearSort: {},
     getAllRatingFilterKeys: () => [], getAllActionPlanActionFilterKeys: () => [],
     manualTriggerDetailEl: null,
@@ -125,6 +126,18 @@ test('trigger price refresh does not dirty the editor and beforeunload protects 
   h.windowHandlers.beforeunload(dirtyEvent);
   assert.equal(dirtyEvent.prevented, true);
   assert.equal(dirtyEvent.returnValue, '');
+});
+
+test('Company Details warns before unloading with unsaved manual trigger edits', () => {
+  const h = simulatorHarness();
+  h.run('simulatorActive = false; analysisActionTabActive = true');
+  h.context.currentTriggerValues = triggerValues();
+  h.run("setManualTriggerBaseline('NVDA', currentTriggerValues)");
+  h.context.currentTriggerValues = triggerValues({ buy_trigger_price: '81' });
+  const event = { prevented: false, returnValue: undefined, preventDefault() { this.prevented = true; } };
+  h.windowHandlers.beforeunload(event);
+  assert.equal(event.prevented, true);
+  assert.equal(event.returnValue, '');
 });
 
 test('switching simulations rejects or explicitly discards unsaved trigger edits', async () => {
@@ -365,6 +378,7 @@ test('account switching and opening another symbol are cancelled when trigger di
   let accountRenderCount = 0;
   Object.assign(h.context, {
     isUpdatingPortfolioAccountSelect: false,
+    analysisActionTabActive: false,
     portfolioAccountSelectEl: { value: 'B' },
     renderPortfolioAccountSelector() { accountRenderCount += 1; },
   });
@@ -519,6 +533,7 @@ test('opening full analysis and returning retains the simulator, stock detail, e
   await load;
   Object.assign(h.context, {
     views, menuItems, selectedActionPlanDetail:detail, analysisDetailOrigin:'analysis',
+    analysisActionTabActive:false, closeAnalysisActionTab:() => {},
     analysisBackBtn:h.el('test-back'), actionPlanOpenAnalysisBtn:h.el('test-open'),
     loadAnalysisDetail: async symbol => { assert.equal(symbol,'ABC'); },
   });

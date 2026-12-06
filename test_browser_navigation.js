@@ -629,6 +629,7 @@ test('Simulator dirty cash and trigger values survive rejected rapid Back naviga
   const canLeaveNavigation = vm.runInNewContext(
     `${functionSource('canLeaveNavigation')}; canLeaveNavigation`,
     {
+      confirmDiscardAnalysisTriggerEdits() { return true; },
       discardSimulationEdits() {
         if (!confirmDiscard) return false;
         dirty.cash = '20000';
@@ -663,6 +664,7 @@ test('Simulator dirty trigger value survives rejected Forward navigation', async
   const canLeaveNavigation = vm.runInNewContext(
     `${functionSource('canLeaveNavigation')}; canLeaveNavigation`,
     {
+      confirmDiscardAnalysisTriggerEdits() { return true; },
       discardSimulationEdits() {
         if (!confirmDiscard) return false;
         trigger = '80';
@@ -692,12 +694,21 @@ test('browser navigation controller delegates Simulator leave checks to the exis
   assert.match(initializeSource, /canLeave: canLeaveNavigation/);
   const guardCalls = [];
   const guard = vm.runInNewContext(`${functionSource('canLeaveNavigation')}; canLeaveNavigation`, {
+    confirmDiscardAnalysisTriggerEdits() { return true; },
     discardSimulationEdits() { guardCalls.push('discard'); return false; },
   });
   assert.equal(guard({ view: 'positions' }, { view: 'analysis' }), true);
   assert.equal(guard({ view: 'action-plan-simulator' }, { view: 'positions' }), false);
   assert.equal(guard({ view: 'action-plan-simulator', detail: { kind: 'action', symbol: 'NVDA' } }, { view: 'analysis' }), false);
   assert.deepEqual(guardCalls, ['discard', 'discard']);
+});
+
+test('browser navigation refuses to leave Company Details with unsaved trigger changes', () => {
+  const guard = vm.runInNewContext(`${functionSource('canLeaveNavigation')}; canLeaveNavigation`, {
+    confirmDiscardAnalysisTriggerEdits() { return false; },
+    discardSimulationEdits() { throw new Error('Must not reach the simulator guard'); },
+  });
+  assert.equal(guard({ view: 'analysis', detail: { kind: 'analysis', symbol: 'RDDT' } }), false);
 });
 
 test('an older Analysis detail response cannot overwrite a newer navigation generation', async () => {
@@ -707,6 +718,7 @@ test('an older Analysis detail response cannot overwrite a newer navigation gene
     navigationRenderGeneration: 1,
     analysisDetailStatus: fakeElement(), analysisSummary: fakeElement(),
     analysisListView: fakeElement(), analysisDetailView: fakeElement(),
+    closeAnalysisActionTab: () => true,
     analysisDetailOrigin: 'analysis', analysisDetailState: null,
     showAnalysisDetailFromPositionsOrigin() {}, showAnalysisDetailFromActionPlanOrigin() {},
     showAnalysisDetailFromEarningsReviewOrigin() {}, updateAnalysisBackButton() {},

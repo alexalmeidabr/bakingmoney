@@ -5481,12 +5481,11 @@ async function loadAnalysisDetail(symbol, versionId = null, options = {}) {
     analysisDetailState = payload.analysis;
     analysisDetailState.selected_release_index = 0;
     activeScenarioOverlayTab = hasExternalScenarioOverlay() ? 'final' : 'bakingmoney';
-    const keyVariablesTabs = options.preserveAnalysisDetail
-      ? document.getElementById('analysis-variable-tabs') : null;
-    const anchorTop = keyVariablesTabs?.getBoundingClientRect().top;
+    const scrollPosition = options.preserveAnalysisDetail
+      ? { left: window.scrollX, top: window.scrollY } : null;
     renderAnalysisDetail();
-    if (Number.isFinite(anchorTop)) {
-      window.scrollBy(0, keyVariablesTabs.getBoundingClientRect().top - anchorTop);
+    if (scrollPosition && Number.isFinite(scrollPosition.left) && Number.isFinite(scrollPosition.top)) {
+      window.scrollTo(scrollPosition.left, scrollPosition.top);
     }
     analysisDetailStatus.textContent = `Loaded ${symbol} detail.`;
     return true;

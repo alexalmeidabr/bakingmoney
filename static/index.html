@@ -113,6 +113,13 @@
 
             <p id="analysis-detail-status" class="status">Loading analysis detail…</p>
 
+            <div class="analysis-detail-tabs" role="tablist" aria-label="Company detail tabs">
+              <button id="analysis-detail-analysis-tab" type="button" role="tab" aria-selected="true" aria-controls="analysis-content-panel" class="active">Analysis</button>
+              <button id="analysis-detail-action-tab" type="button" role="tab" aria-selected="false" aria-controls="analysis-action-panel">Action Plan</button>
+            </div>
+
+            <div id="analysis-content-panel" role="tabpanel" aria-labelledby="analysis-detail-analysis-tab">
+
             <div id="analysis-version-bar" class="detail-card hidden">
               <div class="table-actions">
                 <button id="analysis-version-prev-btn">Previous Version</button>
@@ -263,6 +270,19 @@
               <div id="analysis-scenario-info-content" class="scenario-info-content">
                 <pre id="analysis-scenario-info-text" class="config-preview"></pre>
               </div>
+            </div>
+            </div>
+
+            <div id="analysis-action-panel" class="hidden" role="tabpanel" aria-labelledby="analysis-detail-action-tab">
+              <div class="view-header">
+                <p class="status">Action Plan figures and triggers use the selected portfolio account and current selected analysis version, including when viewing an older version in the Analysis tab.</p>
+                <div class="table-actions">
+                  <button id="analysis-action-without-triggers-btn" type="button">Without Triggers</button>
+                  <button id="analysis-action-with-triggers-btn" type="button">With Triggers</button>
+                  <button id="analysis-action-refresh-btn" type="button">Refresh Action Plan</button>
+                </div>
+              </div>
+              <div id="analysis-action-detail-host"></div>
             </div>
           </div>
         </section>

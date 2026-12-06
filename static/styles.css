@@ -612,6 +612,34 @@ th.sortable[data-sort-direction='desc']::after {
   border-color: #1d4ed8;
 }
 
+.analysis-detail-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0 18px;
+}
+
+.analysis-detail-tabs button {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.analysis-detail-tabs button.active {
+  background: #1d4ed8;
+  color: #fff;
+  border-color: #1d4ed8;
+}
+
+#analysis-action-panel > .view-header {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+#analysis-action-panel #action-plan-detail-view > .detail-header {
+  display: none;
+}
+
 #analysis-variables-empty {
   margin: 0 0 12px;
 }

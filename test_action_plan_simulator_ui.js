@@ -519,6 +519,7 @@ test('opening full analysis and returning retains the simulator, stock detail, e
   await load;
   Object.assign(h.context, {
     views, menuItems, selectedActionPlanDetail:detail, analysisDetailOrigin:'analysis',
+    analysisActionTabActive:false, closeAnalysisActionTab:() => {},
     analysisBackBtn:h.el('test-back'), actionPlanOpenAnalysisBtn:h.el('test-open'),
     loadAnalysisDetail: async symbol => { assert.equal(symbol,'ABC'); },
   });

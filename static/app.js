@@ -47,6 +47,7 @@ const actionPlanQuoteStatusEl = document.getElementById('action-plan-quote-statu
 const manualTriggerDetailEl = document.getElementById('manual-trigger-detail');
 const actionPlanListViewEl = document.getElementById('action-plan-list-view');
 const actionPlanDetailViewEl = document.getElementById('action-plan-detail-view');
+const actionPlanDetailOriginalParent = actionPlanDetailViewEl.parentElement;
 const actionPlanDetailBackBtn = document.getElementById('action-plan-detail-back-btn');
 const actionPlanOpenAnalysisBtn = document.getElementById('action-plan-open-analysis-btn');
 const actionPlanDetailTitleEl = document.getElementById('action-plan-detail-title');
@@ -76,6 +77,14 @@ const analysisDetailView = document.getElementById('analysis-detail-view');
 const analysisBackBtn = document.getElementById('analysis-back-btn');
 const analysisDetailTitle = document.getElementById('analysis-detail-title');
 const analysisDetailStatus = document.getElementById('analysis-detail-status');
+const analysisContentPanelEl = document.getElementById('analysis-content-panel');
+const analysisActionPanelEl = document.getElementById('analysis-action-panel');
+const analysisActionDetailHostEl = document.getElementById('analysis-action-detail-host');
+const analysisDetailAnalysisTabEl = document.getElementById('analysis-detail-analysis-tab');
+const analysisDetailActionTabEl = document.getElementById('analysis-detail-action-tab');
+const analysisActionRefreshBtn = document.getElementById('analysis-action-refresh-btn');
+const analysisActionWithTriggersBtn = document.getElementById('analysis-action-with-triggers-btn');
+const analysisActionWithoutTriggersBtn = document.getElementById('analysis-action-without-triggers-btn');
 const analysisSummary = document.getElementById('analysis-summary');
 const analysisScenariosBody = document.querySelector('#analysis-scenarios-table tbody');
 const analysisAddExternalScenarioBtn = document.getElementById('analysis-add-external-scenario-btn');
@@ -318,6 +327,8 @@ let actionPlanActionFilters = new Set();
 let selectedAnalysisSymbols = new Set();
 let analysisDetailState = null;
 let analysisDetailOrigin = 'analysis';
+let analysisActionTabActive = false;
+let analysisActionTabRequestId = 0;
 let isEditingVariables = false;
 let activeAnalysisVariableCategory = 'Core Driver';
 let editableAnalysisVariables = null;
@@ -1721,6 +1732,11 @@ function clearActionPlanDisplay(message, className = 'status error') {
   if (actionPlanRefreshTriggerPricesBtn) actionPlanRefreshTriggerPricesBtn.disabled = false;
   actionPlanStatusEl.textContent = message;
   actionPlanStatusEl.className = className;
+  if (analysisActionTabActive) {
+    actionPlanDetailViewEl.classList.remove('hidden');
+    actionPlanDetailStatusEl.textContent = message;
+    actionPlanDetailStatusEl.className = className;
+  }
 }
 
 function invalidateAnalysisOwnershipState() {
@@ -1873,6 +1889,11 @@ async function handlePortfolioAccountChange() {
   clearPositionsDisplay('', 'status');
   clearActionPlanDisplay('', 'status');
   await reloadPortfolioScopedViews();
+  if (accountChangeRequestId === portfolioAccountChangeRequestId && analysisActionTabActive
+      && !analysisDetailView.classList.contains('hidden')) {
+    actionPlanDetailViewEl.classList.add('hidden');
+    await openAnalysisActionTab();
+  }
   if (accountChangeRequestId === portfolioAccountChangeRequestId
       && accountId === selectedPortfolioAccountId
       && navigationController?.isCurrentContext(navigationContextBeforeAccountChange)
@@ -2372,6 +2393,55 @@ function showActionPlanDetailView() {
   actionPlanDetailViewEl.classList.remove('hidden');
 }
 
+function updateAnalysisDetailTabs() {
+  analysisContentPanelEl.classList.toggle('hidden', analysisActionTabActive);
+  analysisActionPanelEl.classList.toggle('hidden', !analysisActionTabActive);
+  analysisDetailAnalysisTabEl.classList.toggle('active', !analysisActionTabActive);
+  analysisDetailActionTabEl.classList.toggle('active', analysisActionTabActive);
+  analysisDetailAnalysisTabEl.setAttribute('aria-selected', String(!analysisActionTabActive));
+  analysisDetailActionTabEl.setAttribute('aria-selected', String(analysisActionTabActive));
+  analysisActionWithTriggersBtn.setAttribute('aria-pressed', String(actionPlanExecutionMode === 'with'));
+  analysisActionWithoutTriggersBtn.setAttribute('aria-pressed', String(actionPlanExecutionMode === 'without'));
+}
+
+function closeAnalysisActionTab() {
+  if (!analysisActionTabActive) return;
+  analysisActionTabRequestId += 1;
+  analysisActionTabActive = false;
+  actionPlanDetailOriginalParent.appendChild(actionPlanDetailViewEl);
+  showActionPlanList();
+  updateAnalysisDetailTabs();
+}
+
+async function openAnalysisActionTab() {
+  const symbol = analysisDetailState?.symbol;
+  if (!symbol) return;
+  if (analysisActionTabActive && !actionPlanDetailViewEl.classList.contains('hidden')) return;
+  if (simulatorActive && simulationTriggerDirty() && !discardSimulationEdits()) return;
+  showActionPlanList();
+  analysisActionTabActive = true;
+  const requestId = ++analysisActionTabRequestId;
+  const requestAccount = selectedPortfolioAccountId;
+  const navigationGeneration = navigationRenderGeneration;
+  analysisActionDetailHostEl.appendChild(actionPlanDetailViewEl);
+  updateAnalysisDetailTabs();
+  actionPlanDetailViewEl.classList.remove('hidden');
+  actionPlanDetailTitleEl.textContent = `Action Detail: ${symbol}`;
+  actionPlanDetailStatusEl.textContent = `Loading ${symbol} Action Plan…`;
+  actionPlanDetailContentEl.innerHTML = '';
+  const loaded = await loadActionPlan({ preserveDetail: true });
+  if (!analysisActionTabActive || requestId !== analysisActionTabRequestId
+      || requestAccount !== selectedPortfolioAccountId || navigationGeneration !== navigationRenderGeneration
+      || analysisDetailState?.symbol !== symbol) return;
+  if (!loaded) {
+    actionPlanDetailViewEl.classList.remove('hidden');
+    actionPlanDetailStatusEl.textContent = actionPlanStatusEl.textContent || 'Unable to load Action Plan.';
+    actionPlanDetailStatusEl.className = actionPlanStatusEl.className;
+    return;
+  }
+  await openActionPlanDetail(symbol, { navigationGeneration });
+}
+
 function getActionPlanAmountDetailLabel(item) {
   const label = item?.action_amount_label || '—';
   if (!item || item.action_amount_direction === 'none') return 'No action amount is needed for this recommendation.';
@@ -2612,6 +2682,7 @@ function updateActionPlanModeButtons() {
     actionPlanShowNonExecutableRecommendationsEl.checked = actionPlanShowNonExecutableRecommendations;
     actionPlanShowNonExecutableRecommendationsEl.disabled = actionPlanExecutionMode !== 'with';
   }
+  updateAnalysisDetailTabs();
 }
 
 function resetActionPlanExecutionMode() {
@@ -3741,7 +3812,11 @@ function syncSelectAllCheckbox() {
   analysisSelectAllEl.checked = selectable.every((symbol) => selectedAnalysisSymbols.has(symbol));
 }
 
-function showAnalysisList() { analysisListView.classList.remove('hidden'); analysisDetailView.classList.add('hidden'); }
+function showAnalysisList() {
+  closeAnalysisActionTab();
+  analysisListView.classList.remove('hidden');
+  analysisDetailView.classList.add('hidden');
+}
 function updateAnalysisBackButton() {
   if (analysisDetailOrigin === 'positions') {
     analysisBackBtn.textContent = '← Back to My Positions';
@@ -4212,6 +4287,7 @@ window.addEventListener('beforeunload', (event) => {
 function setView(targetView, options = {}) {
   const enteringSimulator = targetView === 'action-plan-simulator';
   if (simulatorActive && !options.skipDiscard && !options.skipLoad && !discardSimulationEdits()) return false;
+  if (analysisActionTabActive && targetView !== 'analysis') closeAnalysisActionTab();
   if (enteringSimulator !== simulatorActive) changePlanWorkspace(enteringSimulator);
   else if (enteringSimulator && !options.skipLoad && selectedSimulation) rememberPlanPreferences();
   if (enteringSimulator && !options.skipLoad) loadSimulations();
@@ -5353,6 +5429,7 @@ async function openAnalysisDetailFromPositions(symbol) {
 }
 
 async function loadAnalysisDetail(symbol, versionId = null, options = {}) {
+  if (!options.preserveAnalysisDetail) closeAnalysisActionTab();
   analysisDetailStatus.textContent = `Loading ${symbol} detail…`;
   analysisDetailStatus.className = 'status';
   if (!options.preserveAnalysisDetail) analysisSummary.classList.add('hidden');
@@ -8140,6 +8217,13 @@ analysisVariablesVersionPrevBtn.addEventListener('click', navigateToPreviousAnal
 analysisVersionNextBtn.addEventListener('click', navigateToNextAnalysisVersion);
 analysisVariablesVersionNextBtn.addEventListener('click', navigateToNextAnalysisVersion);
 analysisVersionSelect.addEventListener('change', () => navigateAnalysisVersion(analysisVersionSelect.value));
+analysisDetailAnalysisTabEl.addEventListener('click', () => {
+  if (!simulatorActive || discardSimulationEdits()) closeAnalysisActionTab();
+});
+analysisDetailActionTabEl.addEventListener('click', openAnalysisActionTab);
+analysisActionRefreshBtn.addEventListener('click', refreshActionPlanFromButton);
+analysisActionWithTriggersBtn.addEventListener('click', () => setActionPlanExecutionMode('with'));
+analysisActionWithoutTriggersBtn.addEventListener('click', () => setActionPlanExecutionMode('without'));
 
 promptSaveBtn.addEventListener('click', savePromptConfiguration);
 promptResetBtn.addEventListener('click', resetPromptConfiguration);

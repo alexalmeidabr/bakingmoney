@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import sys
@@ -21,9 +22,10 @@ APP_DIR = Path(__file__).resolve().parent
 PYTHON = APP_DIR / "venv" / "Scripts" / "python.exe"
 SERVER = APP_DIR / "web_server.py"
 TUNNEL_CLIENT = Path.home() / "Documents" / "tunnel-client" / "tunnel-client.exe"
-TUNNEL_CONFIG = (
-    Path.home() / "OneDrive" / "Documents" / "ChatGPT" / "BakingMoney" / "bakingmoney-tunnel.yaml"
-)
+TUNNEL_CONFIG = APP_DIR / "bakingmoney-tunnel.yaml"
+TUNNEL_IDENTITY = APP_DIR / ".mcp-tunnel.json"
+MCP_BRIDGE = APP_DIR / "bakingmoney_mcp_server.py"
+LEGACY_TUNNEL_CONFIG = Path.home() / "OneDrive" / "Documents" / "ChatGPT" / "BakingMoney" / "bakingmoney-tunnel.yaml"
 STARTUP_TIMEOUT = 30
 HTTP_TIMEOUT = 1.0
 MAX_HEALTH_BYTES = 64 * 1024
@@ -271,6 +273,32 @@ def control_plane_key() -> str:
     return key
 
 
+def generate_tunnel_config() -> None:
+    if TUNNEL_IDENTITY.is_file():
+        identity = json.loads(TUNNEL_IDENTITY.read_text(encoding="utf-8"))
+    elif LEGACY_TUNNEL_CONFIG.is_file():
+        legacy = LEGACY_TUNNEL_CONFIG.read_text(encoding="utf-8")
+        match = re.search(r"^\s*tunnel_id:\s*(tunnel_[A-Za-z0-9]+)\s*$", legacy, re.MULTILINE)
+        identity = {"tunnel_id": match.group(1)} if match else None
+    else:
+        raise ValueError("Tunnel identity is missing. Restore a backup that includes .env and MCP identity.")
+    tunnel_id = identity.get("tunnel_id") if isinstance(identity, dict) else None
+    if not isinstance(tunnel_id, str) or not re.fullmatch(r"tunnel_[A-Za-z0-9]+", tunnel_id):
+        raise ValueError("The restored tunnel identity is invalid.")
+    TUNNEL_IDENTITY.write_text(json.dumps({"tunnel_id": tunnel_id}) + "\n", encoding="utf-8")
+    def yaml_quote(value):
+        return "'" + value.replace("'", "''") + "'"
+    command = f'"{PYTHON.as_posix()}" "{MCP_BRIDGE.as_posix()}"'
+    config = (
+        "config_version: 1\ncontrol_plane:\n"
+        f"  tunnel_id: {tunnel_id}\n  api_key: env:CONTROL_PLANE_API_KEY\n"
+        "mcp:\n  commands:\n    - channel: main\n"
+        f"      command: {yaml_quote(command)}\n"
+        "health:\n  listen_addr: 127.0.0.1:8081\n"
+    )
+    TUNNEL_CONFIG.write_text(config, encoding="utf-8")
+
+
 def port_open(port: int) -> bool:
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=0.5):
@@ -324,11 +352,21 @@ def main() -> int:
     if len(sys.argv) == 3 and sys.argv[1] == "--child" and sys.argv[2] in {"server", "tunnel"}:
         return child(sys.argv[2])
 
-    missing = [p for p in (PYTHON, SERVER, TUNNEL_CLIENT, TUNNEL_CONFIG) if not p.is_file()]
+    missing = [p for p in (PYTHON, SERVER, MCP_BRIDGE) if not p.is_file()]
     if missing:
         print("Cannot start BakingMoney. Missing required files:", file=sys.stderr)
         for path in missing:
             print(f"  {path}", file=sys.stderr)
+        return 1
+
+    if not TUNNEL_CLIENT.is_file():
+        print(f"Tunnel client is missing: {TUNNEL_CLIENT}. Copy tunnel-client.exe from the old PC's Documents\\tunnel-client folder to this location.", file=sys.stderr)
+        return 1
+
+    try:
+        generate_tunnel_config()
+    except (OSError, ValueError, UnicodeError, json.JSONDecodeError) as exc:
+        print(f"Cannot configure MCP tunnel: {exc}", file=sys.stderr)
         return 1
 
     try:

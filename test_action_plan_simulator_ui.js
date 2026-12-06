@@ -540,18 +540,18 @@ test('opening full analysis and returning retains the simulator, stock detail, e
   views[1].classList.active = true;
   menuItems[1].classList.active = true;
   h.run("actionPlanExecutionMode = 'without'");
-  const functions = ['setView','showAnalysisDetailFromOriginMenu','showAnalysisDetailFromActionPlanOrigin','openAnalysisDetailForSymbol'];
+  const functions = ['setView','showAnalysisDetailFromOriginMenu','showAnalysisDetailFromActionPlanOrigin','openAnalysisDetailForSymbol','navigateAnalysisBackToOrigin'];
   for (const name of functions) h.run(app.match(new RegExp('(?:async )?function ' + name + '\\([^]*?\\n}'))[0]);
   h.context.navigateToScreen = (screen) => {
     if (!h.run('discardSimulationEdits()')) return false;
     if (screen.detail?.kind === 'analysis') return h.run(`openAnalysisDetailForSymbol(${JSON.stringify(screen.detail.symbol)}, {origin:'action_plan'})`);
-    return false;
+    return h.run(`setView(${JSON.stringify(screen.view)}, {skipLoad:true})`);
   };
-  h.context.navigateBack = (fallback) => h.run(`setView(${JSON.stringify(fallback.view)}, {skipLoad:true})`);
-  for (const source of ['actionPlanOpenAnalysisBtn','analysisBackBtn']) {
+  for (const source of ['actionPlanOpenAnalysisBtn']) {
     const start = app.indexOf(source + ".addEventListener('click'");
     h.run(app.slice(start, app.indexOf('\n});', start) + 4));
   }
+  h.run("analysisBackBtn.addEventListener('click', navigateAnalysisBackToOrigin)");
   h.context.currentTriggerValues = triggerValues();
   h.run("setManualTriggerBaseline('ABC', currentTriggerValues)");
   h.context.currentTriggerValues = triggerValues({ buy_trigger_price: '81' });

@@ -75,7 +75,7 @@ test('Other main navigation and Earnings Review company-detail return paths stil
   }
   assert.match(appJs, /if \(targetView === 'analysis'\) \{ showAnalysisList\(\); if \(!skipLoad\) loadAnalysis\(\); \}/);
   assert.match(appJs, /if \(targetView === 'action-plan' && !skipLoad\) loadActionPlan\(\);/);
-  assert.match(appJs, /if \(analysisDetailOrigin === 'earnings_review'\) \{\s*navigateBack\(\{ view: 'earnings-review' \}\);/);
+  assert.match(appJs, /if \(analysisDetailOrigin === 'earnings_review'\) return navigateToScreen\(\{ view: 'earnings-review' \}\);/);
   assert.match(appJs, /showAnalysisDetailFromOriginMenu\('earnings-review'\);/);
 });
 

@@ -4410,6 +4410,17 @@ function navigateAnalysisVersion(versionId) {
   return navigateToScreen(screen);
 }
 
+function navigateAnalysisBackToOrigin() {
+  if (analysisDetailOrigin === 'positions') return navigateToScreen({ view: 'positions' });
+  if (analysisDetailOrigin === 'action_plan') {
+    const screen = { view: simulatorActive ? 'action-plan-simulator' : 'action-plan' };
+    if (simulatorActive && selectedSimulation?.id != null) screen.simulationId = selectedSimulation.id;
+    return navigateToScreen(screen);
+  }
+  if (analysisDetailOrigin === 'earnings_review') return navigateToScreen({ view: 'earnings-review' });
+  return navigateToScreen({ view: 'analysis' });
+}
+
 function canLeaveNavigation(currentScreen) {
   if (!confirmDiscardAnalysisTriggerEdits()) return false;
   if (currentScreen?.view !== 'action-plan-simulator') return true;
@@ -8030,21 +8041,7 @@ analysisUpdateMomentumBtn.addEventListener('click', updateAnalysisMomentum);
 analysisRerunSelectedBtn.addEventListener('click', rerunSelectedSymbolsScenarios);
 analysisCheckEventsBtn.addEventListener('click', checkRecentEventsForSelected);
 analysisSymbolInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') addAnalysisSymbol(); });
-analysisBackBtn.addEventListener('click', () => {
-  if (analysisDetailOrigin === 'positions') {
-    navigateBack({ view: 'positions' });
-    return;
-  }
-  if (analysisDetailOrigin === 'action_plan') {
-    navigateBack({ view: simulatorActive ? 'action-plan-simulator' : 'action-plan' });
-    return;
-  }
-  if (analysisDetailOrigin === 'earnings_review') {
-    navigateBack({ view: 'earnings-review' });
-    return;
-  }
-  navigateBack({ view: 'analysis' });
-});
+analysisBackBtn.addEventListener('click', navigateAnalysisBackToOrigin);
 alertDetailBackBtn.addEventListener('click', () => navigateBack({ view: 'alerts' }));
 alertDetailReviewBtn.addEventListener('click', () => { if (currentAlertDetailId) updateAlertStatus(currentAlertDetailId, 'Reviewed', { stayOnDetail: true, advanceAfterUpdate: true }); });
 alertDetailDismissBtn.addEventListener('click', () => { if (currentAlertDetailId) updateAlertStatus(currentAlertDetailId, 'Dismissed', { stayOnDetail: true, advanceAfterUpdate: true }); });

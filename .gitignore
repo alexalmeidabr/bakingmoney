@@ -13,6 +13,8 @@ env/
 # Env / secrets
 .env
 .envrc
+.mcp-tunnel.json
+bakingmoney-tunnel.yaml
 
 # Database
 *.db

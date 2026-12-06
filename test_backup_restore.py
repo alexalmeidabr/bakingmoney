@@ -1,6 +1,8 @@
 import os
+import json
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import web_server
@@ -8,6 +10,17 @@ import action_plan_prices
 
 
 class BackupRestoreValidationTests(unittest.TestCase):
+    def test_legacy_tunnel_identity_is_portable_and_validated(self):
+        with tempfile.TemporaryDirectory() as directory:
+            legacy = Path(directory) / "old-tunnel.yaml"
+            legacy.write_text("control_plane:\n  tunnel_id: tunnel_abc123\nmcp:\n  commands: old-pc-path\n", encoding="utf-8")
+            with mock.patch.object(web_server, "MCP_TUNNEL_METADATA_PATH", Path(directory) / "missing.json"), mock.patch.object(web_server, "BASE_DIR", Path(directory)), mock.patch.object(web_server, "LEGACY_TUNNEL_CONFIG_PATH", legacy):
+                identity = web_server._backup_tunnel_identity()
+            self.assertEqual(identity, {"tunnel_id": "tunnel_abc123"})
+            self.assertEqual(web_server._validated_tunnel_identity(json.dumps(identity).encode()), identity)
+            with self.assertRaisesRegex(ValueError, "invalid"):
+                web_server._validated_tunnel_identity(b'{"tunnel_id":"bad; command"}')
+
     def test_validate_backup_db_file_accepts_initialized_database(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = os.path.join(tmpdir, "valid.db")

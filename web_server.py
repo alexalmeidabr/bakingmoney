@@ -65,6 +65,34 @@ BACKUP_EXPORT_FILENAME_PREFIX = "bakingmoney-backup"
 BACKUP_PACKAGE_DB_FILENAME = "bakingmoney.db"
 BACKUP_PACKAGE_ENV_FILENAME = ".env"
 BACKUP_PACKAGE_MANIFEST_FILENAME = "manifest.json"
+BACKUP_PACKAGE_TUNNEL_FILENAME = "mcp-tunnel.json"
+MCP_TUNNEL_METADATA_PATH = BASE_DIR / ".mcp-tunnel.json"
+LEGACY_TUNNEL_CONFIG_PATH = Path.home() / "OneDrive" / "Documents" / "ChatGPT" / "BakingMoney" / "bakingmoney-tunnel.yaml"
+MCP_TUNNEL_ID_PATTERN = re.compile(r"^tunnel_[A-Za-z0-9]+$")
+
+
+def _backup_tunnel_identity():
+    if MCP_TUNNEL_METADATA_PATH.is_file():
+        try:
+            return _validated_tunnel_identity(MCP_TUNNEL_METADATA_PATH.read_bytes())
+        except (ValueError, OSError):
+            pass
+    for config_path in (BASE_DIR / "bakingmoney-tunnel.yaml", LEGACY_TUNNEL_CONFIG_PATH):
+        if config_path.is_file():
+            for line in config_path.read_text(encoding="utf-8").splitlines():
+                match = re.fullmatch(r"\s*tunnel_id:\s*(tunnel_[A-Za-z0-9]+)\s*", line)
+                if match:
+                    return {"tunnel_id": match.group(1)}
+    return None
+
+
+def _validated_tunnel_identity(raw):
+    if len(raw) > 1024:
+        raise ValueError("Tunnel identity is too large")
+    data = json.loads(raw.decode("utf-8"))
+    if not isinstance(data, dict) or not MCP_TUNNEL_ID_PATTERN.fullmatch(str(data.get("tunnel_id", ""))):
+        raise ValueError("Tunnel identity is invalid")
+    return {"tunnel_id": data["tunnel_id"]}
 LEGACY_IB_ACCOUNT_ID = "__legacy__"
 MULTIPLE_IB_ACCOUNTS_REFRESH_ERROR = (
     "Multiple Interactive Brokers accounts were detected and this API endpoint is not account-selectable yet. "
@@ -16561,12 +16589,15 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
 
             include_env_in_package = bool(include_env and ENV_PATH.exists())
             manifest = _build_backup_manifest(include_env_in_package)
+            tunnel_identity = _backup_tunnel_identity() if include_env_in_package else None
 
             package_bytes = BytesIO()
             with zipfile.ZipFile(package_bytes, "w", compression=zipfile.ZIP_DEFLATED) as archive:
                 archive.write(temp_db_snapshot_path, BACKUP_PACKAGE_DB_FILENAME)
                 if include_env_in_package:
                     archive.write(ENV_PATH, BACKUP_PACKAGE_ENV_FILENAME)
+                if tunnel_identity:
+                    archive.writestr(BACKUP_PACKAGE_TUNNEL_FILENAME, json.dumps(tunnel_identity))
                 archive.writestr(BACKUP_PACKAGE_MANIFEST_FILENAME, json.dumps(manifest, indent=2))
 
             payload = package_bytes.getvalue()
@@ -16591,6 +16622,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
         safety_backup_db_path = None
         safety_backup_env_path = None
         restored_env = False
+        tunnel_identity = None
         try:
             try:
                 content_length = int(self.headers.get("Content-Length", "0"))
@@ -16638,6 +16670,8 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
                     with tempfile.NamedTemporaryFile(delete=False, suffix=".env", dir=str(BACKUP_DIR)) as env_handle:
                         env_handle.write(archive.read(BACKUP_PACKAGE_ENV_FILENAME))
                         temp_import_env_path = env_handle.name
+                if restore_env_requested and BACKUP_PACKAGE_TUNNEL_FILENAME in names:
+                    tunnel_identity = _validated_tunnel_identity(archive.read(BACKUP_PACKAGE_TUNNEL_FILENAME))
 
             _validate_backup_db_file(temp_import_db_path)
 
@@ -16673,6 +16707,9 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
                     conn.close()
                 except Exception:
                     pass
+
+            if restored_env and tunnel_identity:
+                MCP_TUNNEL_METADATA_PATH.write_text(json.dumps(tunnel_identity) + "\n", encoding="utf-8")
 
             return self._send_json(
                 {

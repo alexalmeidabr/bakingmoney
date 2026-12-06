@@ -5,10 +5,12 @@ from io import StringIO
 import json
 import os
 import socket
+import tempfile
 import threading
 import time
 import unittest
 from unittest import mock
+from pathlib import Path
 
 import start
 import web_server
@@ -294,6 +296,22 @@ class HealthContractTests(unittest.TestCase):
                 self.assertFalse(result.usable)
 
 
+class PortableTunnelConfigTests(unittest.TestCase):
+    def test_restored_identity_generates_command_for_current_checkout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "New PC BakingMoney"
+            root.mkdir()
+            identity = root / ".mcp-tunnel.json"
+            identity.write_text('{"tunnel_id":"tunnel_abc123"}', encoding="utf-8")
+            with mock.patch.object(start, "TUNNEL_IDENTITY", identity), mock.patch.object(start, "TUNNEL_CONFIG", root / "bakingmoney-tunnel.yaml"), mock.patch.object(start, "PYTHON", root / "venv" / "Scripts" / "python.exe"), mock.patch.object(start, "MCP_BRIDGE", root / "bakingmoney_mcp_server.py"):
+                start.generate_tunnel_config()
+                config = start.TUNNEL_CONFIG.read_text(encoding="utf-8")
+            self.assertIn("tunnel_id: tunnel_abc123", config)
+            self.assertIn('"' + (root / "venv" / "Scripts" / "python.exe").as_posix() + '"', config)
+            self.assertIn('"' + (root / "bakingmoney_mcp_server.py").as_posix() + '"', config)
+            self.assertNotIn("api_key: tunnel_", config)
+
+
 class StartupOrchestrationTests(unittest.TestCase):
     def run_launcher(self, *, ports, app_health=None, tunnel_health=None, waits=()):
         stdout = StringIO()
@@ -302,6 +320,7 @@ class StartupOrchestrationTests(unittest.TestCase):
             stack.enter_context(mock.patch.object(start.os, "name", "nt"))
             stack.enter_context(mock.patch.object(start.sys, "argv", ["start.py"]))
             stack.enter_context(mock.patch.object(start.Path, "is_file", return_value=True))
+            stack.enter_context(mock.patch.object(start, "generate_tunnel_config"))
             stack.enter_context(mock.patch.object(start, "control_plane_key", return_value="test-control-plane-key"))
             port_mock = stack.enter_context(mock.patch.object(start, "port_open", side_effect=ports))
             app_mock = stack.enter_context(
@@ -359,6 +378,7 @@ class StartupOrchestrationTests(unittest.TestCase):
             stack.enter_context(mock.patch.object(start.os, "name", "nt"))
             stack.enter_context(mock.patch.object(start.sys, "argv", ["start.py"]))
             stack.enter_context(mock.patch.object(start.Path, "is_file", return_value=True))
+            stack.enter_context(mock.patch.object(start, "generate_tunnel_config"))
             stack.enter_context(mock.patch.object(start, "control_plane_key", return_value="test-control-plane-key"))
             stack.enter_context(mock.patch.object(start, "port_open", side_effect=[False, False, True, False]))
             stack.enter_context(

@@ -45,6 +45,8 @@ function makeHarness() {
   detail.parentElement = originalParent;
   const opened = [];
   let listShows = 0;
+  let triggerDirty = false;
+  let allowDiscard = true;
   const context = {
     analysisActionTabActive: false,
     analysisActionTabRequestId: 0,
@@ -54,6 +56,9 @@ function makeHarness() {
     simulatorActive: false,
     simulationTriggerDirty: () => false,
     discardSimulationEdits: () => true,
+    manualTriggerDirty: () => triggerDirty,
+    restoreManualTriggerBaseline: () => { triggerDirty = false; },
+    window: { confirm: () => allowDiscard },
     analysisContentPanelEl: element(),
     analysisActionPanelEl: element(true),
     analysisDetailAnalysisTabEl: element(),
@@ -72,10 +77,12 @@ function makeHarness() {
     loadActionPlan: async () => plan,
     openActionPlanDetail: async (symbol, options) => opened.push({ symbol, options }),
   };
-  const functions = ['updateAnalysisDetailTabs', 'closeAnalysisActionTab', 'openAnalysisActionTab']
+  const functions = ['updateAnalysisDetailTabs', 'confirmDiscardAnalysisTriggerEdits', 'closeAnalysisActionTab', 'openAnalysisActionTab']
     .map(functionSource).join('\n');
   const api = vm.runInNewContext(`${functions}\n({ updateAnalysisDetailTabs, closeAnalysisActionTab, openAnalysisActionTab })`, context);
-  return { context, api, detail, originalParent, opened, resolvePlan, get listShows() { return listShows; } };
+  return { context, api, detail, originalParent, opened, resolvePlan,
+    setDirty(value) { triggerDirty = value; }, setDiscardAllowed(value) { allowDiscard = value; },
+    get triggerDirty() { return triggerDirty; }, get listShows() { return listShows; } };
 }
 
 test('Company Details action tab uses the existing Action Detail and restores it when closed', async () => {
@@ -106,6 +113,45 @@ test('A pending Action Plan request cannot open a detail after the tab closes', 
   await pending;
   assert.equal(h.opened.length, 0);
   assert.equal(h.detail.parentElement, h.originalParent);
+});
+
+test('Unsaved trigger values block tab exit until explicitly discarded', async () => {
+  const h = makeHarness();
+  const pending = h.api.openAnalysisActionTab();
+  h.resolvePlan(true);
+  await pending;
+  h.setDirty(true);
+  h.setDiscardAllowed(false);
+  assert.equal(h.api.closeAnalysisActionTab(), false);
+  assert.equal(h.context.analysisActionTabActive, true);
+  assert.equal(h.detail.parentElement, h.context.analysisActionDetailHostEl);
+  assert.equal(h.triggerDirty, true);
+
+  h.setDiscardAllowed(true);
+  assert.equal(h.api.closeAnalysisActionTab(), true);
+  assert.equal(h.triggerDirty, false);
+  assert.equal(h.detail.parentElement, h.originalParent);
+});
+
+test('Portfolio account change is cancelled when trigger edits are kept', async () => {
+  const h = makeHarness();
+  const pending = h.api.openAnalysisActionTab();
+  h.resolvePlan(true);
+  await pending;
+  h.setDirty(true);
+  h.setDiscardAllowed(false);
+  let selectorRenders = 0;
+  Object.assign(h.context, {
+    isUpdatingPortfolioAccountSelect: false,
+    portfolioAccountSelectEl: { value: 'ACCOUNT-2' },
+    renderPortfolioAccountSelector() { selectorRenders += 1; },
+  });
+  const change = vm.runInNewContext(`${functionSource('handlePortfolioAccountChange')}; handlePortfolioAccountChange`, h.context);
+  await change();
+  assert.equal(h.context.selectedPortfolioAccountId, 'ACCOUNT-1');
+  assert.equal(selectorRenders, 1);
+  assert.equal(h.triggerDirty, true);
+  assert.equal(h.detail.parentElement, h.context.analysisActionDetailHostEl);
 });
 
 test('A failed plan load stays in the tab and displays the actual error', async () => {

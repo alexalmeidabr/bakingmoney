@@ -1868,6 +1868,10 @@ async function handlePortfolioAccountChange() {
   if (isUpdatingPortfolioAccountSelect) return;
   const navigationController = typeof browserNavigationController === 'undefined' ? null : browserNavigationController;
   const navigationScreenBeforeAccountChange = navigationController?.currentScreen();
+  if (analysisActionTabActive && !confirmDiscardAnalysisTriggerEdits()) {
+    renderPortfolioAccountSelector();
+    return;
+  }
   if (simulatorActive && !discardSimulationEdits()) {
     renderPortfolioAccountSelector();
     return;
@@ -2404,13 +2408,23 @@ function updateAnalysisDetailTabs() {
   analysisActionWithoutTriggersBtn.setAttribute('aria-pressed', String(actionPlanExecutionMode === 'without'));
 }
 
+function confirmDiscardAnalysisTriggerEdits() {
+  if (!analysisActionTabActive || !manualTriggerDirty()) return true;
+  if (simulatorActive) return discardSimulationEdits();
+  if (!window.confirm('Discard your unsaved trigger changes?')) return false;
+  restoreManualTriggerBaseline();
+  return true;
+}
+
 function closeAnalysisActionTab() {
-  if (!analysisActionTabActive) return;
+  if (!analysisActionTabActive) return true;
+  if (!confirmDiscardAnalysisTriggerEdits()) return false;
   analysisActionTabRequestId += 1;
   analysisActionTabActive = false;
   actionPlanDetailOriginalParent.appendChild(actionPlanDetailViewEl);
   showActionPlanList();
   updateAnalysisDetailTabs();
+  return true;
 }
 
 async function openAnalysisActionTab() {
@@ -4278,7 +4292,7 @@ simulationEl('refresh').addEventListener('click', () => {
   if (discardSimulationEdits()) refreshActionPlanFromButton();
 });
 window.addEventListener('beforeunload', (event) => {
-  if (simulationCashDirty() || simulationTriggerDirty()) {
+  if (simulationCashDirty() || simulationTriggerDirty() || (analysisActionTabActive && manualTriggerDirty())) {
     event.preventDefault();
     event.returnValue = '';
   }
@@ -4287,7 +4301,7 @@ window.addEventListener('beforeunload', (event) => {
 function setView(targetView, options = {}) {
   const enteringSimulator = targetView === 'action-plan-simulator';
   if (simulatorActive && !options.skipDiscard && !options.skipLoad && !discardSimulationEdits()) return false;
-  if (analysisActionTabActive && targetView !== 'analysis') closeAnalysisActionTab();
+  if (analysisActionTabActive && closeAnalysisActionTab() === false) return false;
   if (enteringSimulator !== simulatorActive) changePlanWorkspace(enteringSimulator);
   else if (enteringSimulator && !options.skipLoad && selectedSimulation) rememberPlanPreferences();
   if (enteringSimulator && !options.skipLoad) loadSimulations();
@@ -4397,6 +4411,7 @@ function navigateAnalysisVersion(versionId) {
 }
 
 function canLeaveNavigation(currentScreen) {
+  if (!confirmDiscardAnalysisTriggerEdits()) return false;
   if (currentScreen?.view !== 'action-plan-simulator') return true;
   return discardSimulationEdits();
 }
@@ -5429,7 +5444,7 @@ async function openAnalysisDetailFromPositions(symbol) {
 }
 
 async function loadAnalysisDetail(symbol, versionId = null, options = {}) {
-  if (!options.preserveAnalysisDetail) closeAnalysisActionTab();
+  if (!options.preserveAnalysisDetail && closeAnalysisActionTab() === false) return false;
   analysisDetailStatus.textContent = `Loading ${symbol} detail…`;
   analysisDetailStatus.className = 'status';
   if (!options.preserveAnalysisDetail) analysisSummary.classList.add('hidden');
@@ -8217,9 +8232,7 @@ analysisVariablesVersionPrevBtn.addEventListener('click', navigateToPreviousAnal
 analysisVersionNextBtn.addEventListener('click', navigateToNextAnalysisVersion);
 analysisVariablesVersionNextBtn.addEventListener('click', navigateToNextAnalysisVersion);
 analysisVersionSelect.addEventListener('change', () => navigateAnalysisVersion(analysisVersionSelect.value));
-analysisDetailAnalysisTabEl.addEventListener('click', () => {
-  if (!simulatorActive || discardSimulationEdits()) closeAnalysisActionTab();
-});
+analysisDetailAnalysisTabEl.addEventListener('click', closeAnalysisActionTab);
 analysisDetailActionTabEl.addEventListener('click', openAnalysisActionTab);
 analysisActionRefreshBtn.addEventListener('click', refreshActionPlanFromButton);
 analysisActionWithTriggersBtn.addEventListener('click', () => setActionPlanExecutionMode('with'));

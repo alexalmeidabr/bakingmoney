@@ -619,6 +619,46 @@ test('secondary nested navigation stays in the centralized history controller', 
   assert.match(appSource, /analysisVersionPrevBtn[\s\S]*navigateAnalysisVersion\(prev\.id\)/);
 });
 
+test('Company Details back button targets its named list instead of traversing version history', async () => {
+  const h = harness();
+  await h.controller.initialize();
+  await h.controller.navigate({ view: 'analysis', detail: { kind: 'analysis', symbol: 'NOW', versionId: 23 } });
+  await h.controller.navigate({ view: 'analysis', detail: { kind: 'analysis', symbol: 'NOW', versionId: 24 } });
+  await h.controller.navigate({ view: 'analysis', detail: { kind: 'analysis', symbol: 'NOW', versionId: 25 } });
+  const context = vm.createContext({
+    analysisDetailOrigin: 'analysis', simulatorActive: false, selectedSimulation: null,
+    navigateToScreen: (screen) => h.controller.navigate(screen),
+  });
+  vm.runInContext(`${functionSource('navigateAnalysisBackToOrigin')}; this.goBack = navigateAnalysisBackToOrigin;`, context);
+  await context.goBack();
+  assert.deepEqual(h.controller.currentScreen(), { view: 'analysis' });
+  assert.deepEqual(h.rendered.at(-1), { view: 'analysis' });
+  assert.deepEqual(h.history.goCalls, []);
+});
+
+test('Company Details back destinations follow their labels and preserve Simulator identity', async () => {
+  const destinations = [];
+  const context = vm.createContext({
+    analysisDetailOrigin: 'positions', simulatorActive: false, selectedSimulation: null,
+    navigateToScreen(screen) { destinations.push(screen); return screen; },
+  });
+  vm.runInContext(`${functionSource('navigateAnalysisBackToOrigin')}; this.goBack = navigateAnalysisBackToOrigin;`, context);
+  context.goBack();
+  context.analysisDetailOrigin = 'action_plan';
+  context.goBack();
+  context.simulatorActive = true;
+  context.selectedSimulation = { id: 17 };
+  context.goBack();
+  context.analysisDetailOrigin = 'earnings_review';
+  context.goBack();
+  assert.deepEqual(JSON.parse(JSON.stringify(destinations)), [
+    { view: 'positions' },
+    { view: 'action-plan' },
+    { view: 'action-plan-simulator', simulationId: 17 },
+    { view: 'earnings-review' },
+  ]);
+});
+
 test('account changes synchronize a cleared Action Detail entry with its visible list', () => {
   assert.match(functionSource('handlePortfolioAccountChange'), /navigationController\?\.synchronize\(navigationListScreen\)/);
 });

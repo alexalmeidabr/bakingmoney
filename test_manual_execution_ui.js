@@ -64,6 +64,7 @@ test('Action Plan starts With Triggers and account resets restore that default',
     actionPlanShowNonExecutableRecommendationsEl: null,
     actionPlanWithoutTriggersBtn: { setAttribute: (_key, value) => { pressed.without = value; } },
     actionPlanWithTriggersBtn: { setAttribute: (_key, value) => { pressed.with = value; } },
+    updateAnalysisDetailTabs() {},
   };
   vm.runInNewContext(`${functionSource('updateActionPlanModeButtons')}\n${functionSource('resetActionPlanExecutionMode')}\nresetActionPlanExecutionMode()`, context);
   assert.equal(context.actionPlanExecutionMode, 'with');
@@ -283,6 +284,7 @@ test('mode switch re-renders the cached payload without a fetch', () => {
     actionPlanShowNonExecutableRecommendationsEl: null,
     actionPlanWithoutTriggersBtn: { setAttribute: (_key, value) => { pressed.without = value; } },
     actionPlanWithTriggersBtn: { setAttribute: (_key, value) => { pressed.with = value; } },
+    updateAnalysisDetailTabs() {},
     latestActionPlanDetailPayload: null,
     renderActionPlan: () => { renders += 1; },
     fetch: () => { throw new Error('toggle must not fetch'); },
@@ -588,6 +590,7 @@ test('an older account Action Plan response cannot replace the new account cache
     latestActionPlanPayload: { linear_action_plan: [{ symbol: 'NEW' }] },
     showActionPlanList: () => {}, isPortfolioAccountSelectionRequired: () => false,
     actionPlanStatusEl: { textContent: '', className: '' },
+    analysisActionTabActive: false,
     withSelectedPortfolioAccount: (url) => url,
     fetch: () => new Promise((resolve) => { finish = resolve; }),
     renderActionPlan: () => { renders += 1; },
@@ -884,6 +887,7 @@ test('clearing an account plan invalidates pending responses', () => {
     actionPlanDetailContentEl: { innerHTML: 'old' }, manualTriggerDetailEl: { innerHTML: 'dirty' },
     actionPlanQuoteStatusEl: { textContent: 'old' }, actionPlanRefreshTriggerPricesBtn: { disabled: true },
     actionPlanStatusEl: { textContent: '', className: '' },
+    analysisActionTabActive: false,
   };
   vm.runInNewContext(`${functionSource('clearActionPlanDisplay')}\nclearActionPlanDisplay('Select account')`, context);
   assert.equal(context.manualExecutionCalculationState, 'current');

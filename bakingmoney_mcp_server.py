@@ -16,7 +16,7 @@ S = r"[A-Za-z0-9._-]+"
 N = r"[0-9]+"
 ROUTES = {
     "GET": [r"/api/(?:positions|ib-accounts|analysis|action-plan|manual-execution-triggers|earnings-review|earnings-review/calendar|configuration/prompts|configuration/general|alerts|backup/export)", rf"/api/analysis/{S}", rf"/api/analysis/versions/{N}/external-scenarios", rf"/api/action-plan/{S}", r"/api/action-plan-simulations(?:/[A-Za-z0-9._/-]+)?", rf"/api/manual-execution-triggers/{S}", rf"/api/earnings-review/{S}(?:/{N}(?:/documents(?:/{N}/download)?)?)?", rf"/api/alerts/{N}"],
-    "POST": [r"/api/(?:action-plan-simulations(?:/[A-Za-z0-9._/-]+)?|manual-execution-quotes/refresh|analysis|analysis/rerun-scenarios|analysis/refresh-prices|analysis/momentum/update|analysis/import-from-positions|earnings-review/symbols|earnings-review/calendar|configuration/prompts/preview|configuration/prompts/reset|alerts/check-recent-events|backup/import)", rf"/api/analysis/versions/{N}/(?:external-scenarios|final-scenario/recalculate)", rf"/api/analysis/{S}/(?:key-variables(?:/import)?|business-model|business-summary|frontier-optionality|rerun-scenarios|agent-scenarios)", rf"/api/earnings-review/calendar/{N}", rf"/api/earnings-review/{S}(?:/{N}/(?:generate-watchpoints|analyse-watchpoints|documents))?"],
+    "POST": [r"/api/(?:action-plan-simulations(?:/[A-Za-z0-9._/-]+)?|manual-execution-quotes/refresh|analysis|analysis/rerun-scenarios|analysis/refresh-prices|analysis/momentum/update|analysis/import-from-positions|earnings-review/symbols|earnings-review/calendar|configuration/prompts/preview|configuration/prompts/reset|alerts/check-recent-events|backup/import)", rf"/api/analysis/versions/{N}/(?:external-scenarios|final-scenario/recalculate)", rf"/api/analysis/{S}/(?:key-variables(?:/import|/preflight)?|business-model|business-summary|frontier-optionality|rerun-scenarios|agent-scenarios)", rf"/api/earnings-review/calendar/{N}", rf"/api/earnings-review/{S}(?:/{N}/(?:generate-watchpoints|analyse-watchpoints|documents))?"],
     "PUT": [r"/api/action-plan-simulations(?:/[A-Za-z0-9._/-]+)?", rf"/api/manual-execution-triggers/{S}", r"/api/configuration/(?:prompts|general)", rf"/api/analysis/versions/{N}/external-scenarios/{N}", rf"/api/alerts/{N}/status", rf"/api/earnings-review/calendar/{N}"],
     "DELETE": [r"/api/action-plan-simulations(?:/[A-Za-z0-9._/-]+)?", rf"/api/manual-execution-triggers/{S}", rf"/api/analysis/versions/{N}/external-scenarios/{N}", rf"/api/analysis/{S}/versions/{N}", rf"/api/analysis/{S}", rf"/api/earnings-review/calendar/{N}", rf"/api/earnings-review/{S}/{N}(?:/documents/{N})?"],
 }
@@ -39,6 +39,7 @@ ENDPOINTS = [
     ("refresh_analysis_prices", "POST", "/api/analysis/refresh-prices"),
     ("update_analysis_momentum", "POST", "/api/analysis/momentum/update"),
     ("import_analysis_key_variables", "POST", "/api/analysis/{symbol}/key-variables/import"),
+    ("preflight_analysis_key_variables", "POST", "/api/analysis/{symbol}/key-variables/preflight"),
     ("save_analysis_key_variables", "POST", "/api/analysis/{symbol}/key-variables"),
     ("save_analysis_business_model", "POST", "/api/analysis/{symbol}/business-model"),
     ("save_analysis_business_summary", "POST", "/api/analysis/{symbol}/business-summary"),
@@ -123,7 +124,8 @@ def endpoint_tool(name: str, method: str, template: str) -> dict[str, Any]:
         "name": name,
         "description": f"{method} {template}. Calls BakingMoney's local API and returns its status and response.",
         "inputSchema": {"type": "object", "properties": properties, "required": params, "additionalProperties": False},
-        "annotations": {"readOnlyHint": method == "GET", "destructiveHint": method == "DELETE" or name in {"import_backup", "reset_prompt_configuration"}},
+        "annotations": {"readOnlyHint": method == "GET" or name == "preflight_analysis_key_variables",
+                        "destructiveHint": method == "DELETE" or name in {"import_backup", "reset_prompt_configuration"}},
     }
 
 

@@ -26,6 +26,7 @@ from urllib.request import Request, urlopen
 from dotenv import load_dotenv
 
 from momentum_service import calculate_momentum_snapshot
+from key_variable_review_preflight import review_key_variable_packet
 import action_plan_prices
 
 from analysis_service import (
@@ -15892,6 +15893,11 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
             return self.handle_analysis_refresh_prices()
         if path == "/api/analysis/momentum/update":
             return self.handle_analysis_momentum_update()
+        if path.startswith("/api/analysis/") and path.endswith("/key-variables/preflight"):
+            symbol = normalize_symbol(path[len("/api/analysis/") : -len("/key-variables/preflight")])
+            if not symbol:
+                return self._send_json({"error": "Invalid symbol"}, status=400)
+            return self.handle_key_variable_review_preflight(symbol)
         if path.startswith("/api/analysis/") and path.endswith("/agent-scenarios"):
             symbol = normalize_symbol(path[len("/api/analysis/") : -len("/agent-scenarios")])
             if not symbol:
@@ -17314,6 +17320,39 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
         except Exception as exc:
             logger.exception("Unable to import Work-agent scenarios for %s", symbol)
             self._send_json({"error": "Unable to import agent scenarios.", "details": str(exc)}, status=500)
+        finally:
+            conn.close()
+
+    def handle_key_variable_review_preflight(self, symbol):
+        """Check a proposed new-rubric score packet without changing live analysis."""
+        payload = self._read_json_body()
+        if not isinstance(payload, dict) or payload.get("symbol") != symbol:
+            return self._send_json({"error": "Payload symbol must match the route."}, status=400)
+        conn = get_db_connection()
+        try:
+            row = conn.execute(
+                """SELECT v.id FROM analysis_versions v
+                   JOIN analysis_roots r ON r.id = v.analysis_root_id
+                   WHERE r.symbol = ? ORDER BY v.version_number DESC LIMIT 1""",
+                (symbol,),
+            ).fetchone()
+            latest_id = row["id"] if row else None
+            if payload.get("base_version_id") != latest_id:
+                return self._send_json({
+                    "error": "Base version is no longer the latest saved analysis.",
+                    "latest_version_id": latest_id,
+                }, status=409)
+            saved_ids = [
+                entry["id"] for entry in conn.execute(
+                    "SELECT id FROM analysis_version_key_variables WHERE analysis_version_id = ?",
+                    (latest_id,),
+                )
+            ] if latest_id is not None else []
+            result = review_key_variable_packet(payload, saved_variable_ids=saved_ids)
+            return self._send_json({"ok": True, "symbol": symbol,
+                                    "base_version_id": latest_id, **result})
+        except ValueError as exc:
+            return self._send_json({"error": str(exc)}, status=400)
         finally:
             conn.close()
 

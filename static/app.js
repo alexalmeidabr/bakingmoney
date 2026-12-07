@@ -1988,6 +1988,14 @@ const formatPercent = (value) => (typeof value !== 'number' || Number.isNaN(valu
 const valueClass = (value) => (typeof value !== 'number' || Number.isNaN(value) || value === 0 ? '' : value > 0 ? 'pnl-positive' : 'pnl-negative');
 const formatConfidencePair = (bullish, bearish) => `${formatNumber(bullish, 2)} / ${formatNumber(bearish, 2)}`;
 const isFiniteNumber = (value) => typeof value === 'number' && Number.isFinite(value);
+const formatVersionedSupport = (item, category) => {
+  const support = item?.support_preview;
+  if (item?.score_methodology !== 'five_year_outcome_v2_2026_12_07' || !support) return null;
+  const bull = support.groups?.[`${category} Bullish`]?.support_points;
+  const bear = support.groups?.[`${category} Bearish`]?.support_points;
+  const net = support.net_support?.[category];
+  return isFiniteNumber(net) ? `${net >= 0 ? '+' : ''}${net.toFixed(2)} support (${formatNumber(bull, 2)} / ${formatNumber(bear, 2)})` : 'N/A support';
+};
 const formatConfidenceDiffDisplay = (diff, bullish, bearish) => {
   if (!isFiniteNumber(bullish) || !isFiniteNumber(bearish)) return 'N/A';
   const diffNumber = isFiniteNumber(diff) ? diff : bullish - bearish;
@@ -2009,13 +2017,13 @@ const getCoreConfidenceFields = (item) => {
       };
 };
 const formatCoreConfidenceDisplay = (item) => {
+  const support = formatVersionedSupport(item, 'Core Driver');
+  if (support !== null) return support;
   const fields = getCoreConfidenceFields(item);
   return formatConfidenceDiffDisplay(fields.diff, fields.bullish, fields.bearish);
 };
-const formatPotentialConfidenceDisplay = (item) => formatConfidenceDiffDisplay(
-  item?.potential_confidence_diff,
-  item?.potential_bullish_confidence,
-  item?.potential_bearish_confidence,
+const formatPotentialConfidenceDisplay = (item) => formatVersionedSupport(item, 'Potential Driver') ?? formatConfidenceDiffDisplay(
+  item?.potential_confidence_diff, item?.potential_bullish_confidence, item?.potential_bearish_confidence,
 );
 function parseDateValue(value) {
   if (!value) return null;
@@ -2970,8 +2978,8 @@ function renderActionPlanDetail(item) {
   const manualFiguresLabel = manualExecutionCalculationState === 'recalculating' ? 'Recalculating' : 'Outdated; refresh Action Plan';
   selectedActionPlanDetail = item;
   actionPlanDetailTitleEl.textContent = `Action Detail: ${item.symbol}`;
-  actionPlanDetailStatusEl.textContent = item.price_refresh_diagnostic || item.price_warning || item.linear_explanation || item.reason || '';
-  actionPlanDetailStatusEl.className = item.final_scenario_stale || item.price_refresh_required || item.price_warning ? 'status warning' : 'status';
+  actionPlanDetailStatusEl.textContent = [item.rating_calibration_note, item.price_refresh_diagnostic || item.price_warning || item.linear_explanation || item.reason].filter(Boolean).join(' ');
+  actionPlanDetailStatusEl.className = item.rating_calibration_note || item.final_scenario_stale || item.price_refresh_required || item.price_warning ? 'status warning' : 'status';
   const target = item.linear_target_breakdown || {};
   const score = item.linear_score_breakdown || {};
   const weights = score.weights_used || {};
@@ -3175,7 +3183,8 @@ async function loadActionPlan(options = {}) {
     manualExecutionCalculationState = 'current';
     renderActionPlan();
     if (options.preserveDetail && latestActionPlanDetailPayload) renderSelectedActionPlanDetail(latestActionPlanDetailPayload);
-    actionPlanStatusEl.textContent = `Loaded ${payload.linear_action_plan?.length || 0} Linear Allocation rows.`;
+    const pending = payload.summary?.pending_rating_calibration_symbols || [];
+    actionPlanStatusEl.textContent = `Loaded ${payload.linear_action_plan?.length || 0} Linear Allocation rows.${pending.length ? ` Rating and allocation for ${pending.join(', ')} use their last legacy analysis while the new rubric awaits calibration.` : ''}`;
     actionPlanStatusEl.className = 'status';
     return true;
   } catch (error) {
@@ -5030,7 +5039,7 @@ function renderAnalysisDetail() {
   const frontierOptionalitySection = renderFrontierOptionalitySection();
   const releaseSummaryCard = renderAnalysisReleaseSummaryCard();
   const isLatestVersion = item.id === analysisDetailState.versions[analysisDetailState.versions.length - 1]?.id;
-  analysisSummary.innerHTML = `<div class="summary-grid"><div class="summary-item"><div class="label">Symbol</div><div class="value">${item.symbol}</div></div><div class="summary-item"><div class="label">Company Name</div><div class="value">${item.company_name || 'N/A'}</div></div>${renderAnalysisPriceCard(item, isLatestVersion)}<div class="summary-item"><div class="label">Expected Price</div><div class="value">${formatCurrencyValue(item.expected_price, 'USD')}</div></div><div class="summary-item"><div class="label">Expected CAGR</div><div class="value ${valueClass(item.expected_cagr)}">${formatPercent(item.expected_cagr)}</div></div><div class="summary-item"><div class="label">Upside</div><div class="value ${valueClass(item.upside)}">${formatPercent(item.upside)}</div></div><div class="summary-item"><div class="label">Confidence</div><div class="value confidence-breakdown"><div>Core: ${formatCoreConfidenceDisplay(item)}</div><div>Potential: ${formatPotentialConfidenceDisplay(item)}</div></div></div>${releaseSummaryCard}<div class="summary-item"><div class="label">Rating</div><div class="value">${item.rating || 'Hold'}</div></div><div class="summary-item" title="Short-term technical momentum calculated from TWS historical price and volume data."><div class="label">Momentum</div><div class="value">${formatMomentumSummaryValue(item.momentum_score, item.momentum_label)}</div></div><div class="summary-item" title="Measures whether the stock appears technically extended based on price distance from trend, recent return, and volatility."><div class="label">Extension Risk</div><div class="value">${formatMomentumSummaryValue(item.extension_risk, item.extension_label)}</div></div></div>${businessModelSection}${businessSummarySection}${frontierOptionalitySection}<p><strong>Assumptions:</strong> ${safeAssumptions || 'N/A'}</p>`;
+  analysisSummary.innerHTML = `<div class="summary-grid"><div class="summary-item"><div class="label">Symbol</div><div class="value">${item.symbol}</div></div><div class="summary-item"><div class="label">Company Name</div><div class="value">${item.company_name || 'N/A'}</div></div>${renderAnalysisPriceCard(item, isLatestVersion)}<div class="summary-item"><div class="label">Expected Price</div><div class="value">${formatCurrencyValue(item.expected_price, 'USD')}</div></div><div class="summary-item"><div class="label">Expected CAGR</div><div class="value ${valueClass(item.expected_cagr)}">${formatPercent(item.expected_cagr)}</div></div><div class="summary-item"><div class="label">Upside</div><div class="value ${valueClass(item.upside)}">${formatPercent(item.upside)}</div></div><div class="summary-item"><div class="label">${item.score_methodology === 'five_year_outcome_v2_2026_12_07' ? 'Evidence support (v2)' : 'Confidence'}</div><div class="value confidence-breakdown"><div>Core: ${formatCoreConfidenceDisplay(item)}</div><div>Potential: ${formatPotentialConfidenceDisplay(item)}</div></div></div>${releaseSummaryCard}<div class="summary-item"><div class="label">Rating</div><div class="value">${item.rating || 'Hold'}</div></div><div class="summary-item" title="Short-term technical momentum calculated from TWS historical price and volume data."><div class="label">Momentum</div><div class="value">${formatMomentumSummaryValue(item.momentum_score, item.momentum_label)}</div></div><div class="summary-item" title="Measures whether the stock appears technically extended based on price distance from trend, recent return, and volatility."><div class="label">Extension Risk</div><div class="value">${formatMomentumSummaryValue(item.extension_risk, item.extension_label)}</div></div></div>${businessModelSection}${businessSummarySection}${frontierOptionalitySection}<p><strong>Assumptions:</strong> ${safeAssumptions || 'N/A'}</p>`;
   analysisSummary.classList.remove('hidden');
   wireAnalysisPriceCard();
 
@@ -5038,7 +5047,8 @@ function renderAnalysisDetail() {
 
   renderVariablesTable();
   renderVersionControls();
-  analysisRerunBtn.disabled = false;
+  analysisRerunBtn.disabled = item.score_methodology === 'five_year_outcome_v2_2026_12_07';
+  analysisRerunBtn.title = analysisRerunBtn.disabled ? 'Use the Work-agent submission workflow for v2 scenario changes.' : '';
 
   updateAnalysisScenarioInfoText();
 }

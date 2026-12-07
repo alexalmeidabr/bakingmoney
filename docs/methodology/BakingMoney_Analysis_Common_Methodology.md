@@ -3,7 +3,8 @@ Version: September 2026
 Reorganized: November 29, 2026 (sections preserved; see index for reading order)
 Confidence definition clarified: December 4, 2026
 Five-year outcome scoring preview: December 7, 2026
-Additive support calculation revision (read-only): December 7, 2026
+Additive support calculation and versioned migration: December 7, 2026
+Base reconciliation and preflight clarification: December 7, 2026
 
 Read the sections on purpose, principles and evidence for every company review. Sections 26–32 govern the final review, rating, allocation and presentation; independent scenario analysts can stop before section 26.
 
@@ -102,6 +103,8 @@ For a full company review, prepare or refresh a concise, company-specific Core E
 - Select the facts most capable of changing five-year per-share value: operating and segment economics, guidance, cash flow, capital requirements, debt, dilution, major contracts and customers, competitive or regulatory developments, and useful factual valuation context.
 - Keep the pack thesis-neutral. Include material adverse and favorable facts because they matter economically, not because they support an existing Bull or Bear view. The pack does not generate Key Variables, scenarios, probabilities, target prices, ratings, or recommendations.
 - Compress overlapping facts and exclude routine price moves, generic sentiment, duplicate reports, promotional claims without supporting facts, and immaterial quarterly detail. The pack is a common factual baseline, not an exhaustive research report or risk register.
+
+For a tagged new-rubric review, separately record the selected saved analysis version ID and a dated provisional five-year economic Base. Reconcile the Base's revenue, margin, normalized owner cash, capital needs, terminal debt or unrestricted cash, and diluted shares with the selected scenario assumptions. These are *model assumptions*, not observed facts in the Core Evidence Pack. If a saved variable cites a different Base value, resolve the inconsistency before scoring; do not assume either figure is right. Each variable's complete Bullish or Bearish outcome must change funded per-share economics relative to this common Base. Run the structured key-variable preflight and then perform the lead analyst's qualitative review before freezing the set. After independent scenarios are aggregated, reconcile their Base economics with this same anchor. Material changes require a targeted variable reassessment, preflight and scenario revision; document the final check in the Work-agent submission. A preflight response is not evidence that the supplied Base was transcribed correctly, and new-rubric support never enters legacy rating or allocation thresholds.
 
 Give every independent scenario analyst the same dated pack and the same finalized Key Variables. Analysts must interpret the evidence independently and may investigate material gaps. If additional research reveals a material fact that was missing or supersedes the pack, verify it and account for the changed factual baseline before comparing or consolidating scenario outputs. Absence from the pack is not evidence that a Key Variable is invalid.
 
@@ -269,10 +272,10 @@ Particularly inspect:
 - business-model transition risk.
 
 STEP 7 — SCORE
-For the proposed read-only pilot, give the evidence reviewer, independent challenger and financial-impact reviewer the same dated evidence and provisional Base. Hide saved scores, rating and allocation during first pass. The lead resolves material discrepancies and finalizes one variable set under the five-year outcome Confidence and conditional per-share Importance rubrics in the key-variable methodology. Existing live analyses retain the legacy scoring definition until migration.
+For an explicitly tagged v2 review, give the evidence reviewer, independent challenger and financial-impact reviewer the same dated evidence and provisional Base. Hide saved scores, rating and allocation during first pass. The lead resolves material discrepancies and finalizes one variable set under the five-year outcome Confidence and conditional per-share Importance rubrics in the key-variable methodology. Historical versions retain the legacy scoring definition.
 
 STEP 8 - CALCULATE
-Show exact Core Bull / Bear and Potential Bull / Bear arithmetic with both the scoring rubric and calculation version. The proposed additive preview sums `max(0, Confidence - 5) x Importance / 10` within each group; neutral outcomes contribute zero and never dilute existing support. It has no fixed maximum; scrutinize overlapping variables and the number of distinct material outcomes. Legacy live arithmetic remains unchanged; never compare or mix the two Nets.
+Show exact Core Bull / Bear and Potential Bull / Bear arithmetic with both the scoring rubric and calculation version. The tagged additive preview sums `max(0, Confidence - 5) x Importance / 10` within each group; neutral outcomes contribute zero and never dilute existing support. It has no fixed maximum; scrutinize overlapping variables and the number of distinct material outcomes. Legacy arithmetic remains unchanged; never compare or mix the two Nets.
 
 STEP 9 — REVIEW & CALIBRATE
 Perform the mandatory calibration checks.
@@ -293,7 +296,7 @@ STEP 14 — APPLY OVERLAY SAFEGUARD
 Do not confuse new external value with old blended BakingMoney value.
 
 STEP 15 — DETERMINE RATING
-Apply current BakingMoney rating settings only to legacy live scores. Do not infer a rating for preview scores; recalibration of rating and allocation thresholds is a later step.
+Apply current BakingMoney rating settings only to legacy versions. A saved v2 version shows **Pending calibration** while its support is observed across the full cohort. Until thresholds are recalibrated, the Action Plan explicitly bases decisions on each symbol's latest legacy version. Do not call that historical decision a rating derived from the new analysis.
 
 STEP 16 — KEEP RATING SEPARATE FROM ALLOCATION
 Do not infer the portfolio action solely from Buy/Hold/Sell.

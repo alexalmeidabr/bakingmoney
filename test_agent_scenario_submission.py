@@ -1,10 +1,14 @@
 import json
+import http.client
 import os
 import tempfile
+import threading
 import unittest
+from http.server import HTTPServer
 from unittest import mock
 
 import web_server
+from key_variable_scoring_preview import FIVE_YEAR_OUTCOME_V2
 
 
 def variables():
@@ -88,13 +92,140 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         return [{**item, "source_variable_ids": [source_id], "justification": ""}
                 for item, source_id in zip(variables(), source_ids)]
 
-    def reviewed_variables(self):
-        source_ids = [row[0] for row in self.conn.execute(
-            "SELECT id FROM analysis_version_key_variables WHERE analysis_version_id = ? ORDER BY id",
-            (self.version_id,),
-        )]
-        return [{**item, "source_variable_ids": [source_id], "justification": ""}
-                for item, source_id in zip(variables(), source_ids)]
+    def v2_payload(self):
+        reviewed = self.reviewed_variables()
+        packet_variables = []
+        for index, item in enumerate(reviewed):
+            item["score_methodology"] = FIVE_YEAR_OUTCOME_V2
+            item["justification"] = "Reassessed this full five-year outcome against the verified Base model."
+            if index == 0:
+                item["confidence"] = 6.3
+                item["importance"] = 8.5
+            packet_variables.append({
+                "source_variable_ids": item["source_variable_ids"],
+                "variable_text": item["variable"], "variable_type": item["type"],
+                "driver_category": item["driver_category"],
+                "confidence": item["confidence"], "importance": item["importance"],
+                "score_methodology": FIVE_YEAR_OUTCOME_V2,
+                "review": {
+                    "base_relative_valuation": "above" if item["type"] == "Bullish" else "below",
+                    "outcome_test": f"Material funded owner-value outcome {index} by year five.",
+                    "confidence_reasoning": "Evidence on both sides was reviewed for the exact five-year hurdle.",
+                    "neutral_basis": "balanced" if item["confidence"] == 5 else None,
+                    "value_bridge": "Operating economics change funded owner cash and fully diluted value per share.",
+                    "funding_and_dilution": "Funding and diluted shares have been checked against the common Base.",
+                    "base_comparisons": [],
+                    "qualitative_base_difference": "This economic outcome differs materially from the verified Base path.",
+                    "economic_effect_keys": [f"independent_effect_{index}"],
+                },
+            })
+        packet = {
+            "symbol": "TEST", "base_version_id": self.version_id,
+            "methodology_version": FIVE_YEAR_OUTCOME_V2,
+            "base_case": {"as_of": "2026-12-07", "metrics": {"owner_cash": {"value": 100, "unit": "USD million"}}},
+            "key_variables": packet_variables,
+        }
+        payload = self.payload()
+        payload.update({
+            "score_methodology": FIVE_YEAR_OUTCOME_V2, "key_variables": reviewed,
+            "key_variable_review_packet": packet,
+            "final_base_reconciliation": {"consistent": True,
+                "explanation": "The final Base owner cash, funding and diluted shares agree with the reviewed economic Base."},
+            "core_evidence_pack": evidence_pack(),
+        })
+        return payload
+
+    def test_versioned_rubric_dry_run_save_and_decision_isolation(self):
+        payload = self.v2_payload()
+        payload["dry_run"] = True
+        preview = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(preview["score_methodology"], FIVE_YEAR_OUTCOME_V2)
+        self.assertEqual(preview["probability_meta"]["probability_source_mode_used"], "ai")
+        self.assertIsNone(preview["probability_meta"]["backend_scenario_probabilities"])
+        self.assertEqual(preview["support_preview"]["groups"]["Core Driver Bullish"]["support_points"], 1.105)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
+        payload["dry_run"] = False
+        result = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        version = result["analysis"]["version"]
+        self.assertEqual(version["rating"], "Pending calibration")
+        self.assertIsNone(version["core_confidence_diff"])
+        self.assertEqual(version["key_variables"][0]["confidence"], 6.3)
+        self.assertEqual(version["key_variables"][0]["importance"], 8.5)
+        self.assertEqual(web_server.list_analysis_symbols(self.conn)[0]["rating"], "Pending calibration")
+        legacy_decision = web_server.list_analysis_symbols(self.conn, decision_only=True)[0]
+        self.assertEqual(legacy_decision["analysis_version_id"], self.version_id)
+        self.assertEqual(legacy_decision["score_methodology"], "legacy_directional_v1")
+        plan = web_server.build_action_plan(self.conn)
+        self.assertEqual(plan["summary"]["pending_rating_calibration_symbols"], ["TEST"])
+        self.assertEqual(plan["summary"]["decision_basis"], "latest_legacy_analysis_until_v2_calibration")
+        self.assertEqual(web_server.submit_agent_scenarios(self.conn, "TEST", payload)["version_id"], result["version_id"])
+
+    def test_versioned_rubric_requires_matching_preflight_and_reconciliation(self):
+        payload = self.v2_payload()
+        payload["key_variables"][0].pop("score_methodology")
+        with self.assertRaisesRegex(web_server.AnalysisValidationError, "score_methodology"):
+            web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        payload = self.v2_payload()
+        payload["key_variable_review_packet"]["key_variables"][0]["importance"] = 7
+        with self.assertRaisesRegex(web_server.AnalysisValidationError, "differs from the preflight"):
+            web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        payload = self.v2_payload()
+        del payload["final_base_reconciliation"]
+        with self.assertRaisesRegex(web_server.AnalysisValidationError, "final Base/scenario reconciliation"):
+            web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
+
+    def test_v2_scenario_only_inherits_rubric_and_blocks_legacy_rerun(self):
+        saved = web_server.submit_agent_scenarios(self.conn, "TEST", self.v2_payload())
+        version_id = saved["version_id"]
+        scenario_only = {
+            "mode": "new_version", "base_version_id": version_id,
+            "expected_latest_version_id": version_id, "scenario_runs": [run(2)],
+            "final_base_reconciliation": {"consistent": True,
+                "explanation": "The updated scenario Base retains the prior funded owner-cash and dilution anchors."},
+        }
+        second = web_server.submit_agent_scenarios(self.conn, "TEST", scenario_only)
+        self.assertEqual(second["score_methodology"], FIVE_YEAR_OUTCOME_V2)
+        self.assertEqual(second["probability_meta"]["probability_source_mode_used"], "ai")
+        self.assertEqual(second["analysis"]["version"]["rating"], "Pending calibration")
+        self.assertEqual(second["analysis"]["version"]["key_variables"][0]["score_methodology"], FIVE_YEAR_OUTCOME_V2)
+        with mock.patch.object(web_server, "generate_core_evidence_pack", side_effect=AssertionError("AI invoked")):
+            with self.assertRaisesRegex(web_server.AnalysisValidationError, "Work-agent submission"):
+                web_server.rerun_scenarios_from_existing_version(self.conn, "TEST", second["version_id"])
+
+    def test_v2_work_agent_http_dry_run_save_and_independent_get(self):
+        server = HTTPServer(("127.0.0.1", 0), web_server.BakingMoneyHandler)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join, 2)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def request(method, path, payload=None):
+            connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=10)
+            body = json.dumps(payload).encode("utf-8") if payload is not None else None
+            try:
+                connection.request(method, path, body=body,
+                                   headers={"Content-Type": "application/json"} if body else {})
+                response = connection.getresponse()
+                return response.status, json.loads(response.read().decode("utf-8"))
+            finally:
+                connection.close()
+
+        payload = self.v2_payload()
+        payload["dry_run"] = True
+        status, preview = request("POST", "/api/analysis/TEST/agent-scenarios", payload)
+        self.assertEqual(status, 200)
+        self.assertEqual(preview["probability_meta"]["probability_source_mode_used"], "ai")
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM analysis_versions").fetchone()[0], 1)
+        payload["dry_run"] = False
+        status, saved = request("POST", "/api/analysis/TEST/agent-scenarios", payload)
+        self.assertEqual(status, 201)
+        status, readback = request("GET", "/api/analysis/TEST")
+        self.assertEqual(status, 200)
+        self.assertEqual(readback["analysis"]["version"]["id"], saved["version_id"])
+        self.assertEqual(readback["analysis"]["version"]["key_variables"][0]["confidence"], 6.3)
+        self.assertEqual(readback["analysis"]["version"]["rating"], "Pending calibration")
 
     def test_full_analysis_dry_run_and_new_version(self):
         payload = self.payload()

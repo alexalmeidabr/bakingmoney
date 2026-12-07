@@ -27,6 +27,11 @@ from dotenv import load_dotenv
 
 from momentum_service import calculate_momentum_snapshot
 from key_variable_review_preflight import review_key_variable_packet
+from key_variable_scoring_preview import (
+    FIVE_YEAR_OUTCOME_V2,
+    SUPPORT_CALCULATION_V2,
+    calculate_key_variable_support_preview,
+)
 from key_variable_review_drafts import (
     ReviewDraftConflict,
     create_review_draft,
@@ -521,6 +526,14 @@ Rules:
 
 DEFAULT_PROMPT_KEY_VARIABLES = """You are an equity analyst.
 
+SCORING MODE AND MIGRATION SAFETY
+
+This template supports two explicitly different score definitions. When the request does not explicitly specify five_year_outcome_v2_2026_12_07, use the LEGACY current-direction rubric below (0-10). Ordinary in-app generation remains legacy until the new-rubric Work-agent submission workflow is used. Never reinterpret a saved legacy score as a v2 score.
+
+If the request explicitly specifies five_year_outcome_v2_2026_12_07, replace the legacy Confidence and Importance rules below with these v2 rules, and include "score_methodology": "five_year_outcome_v2_2026_12_07" on EACH key variable. For both Bullish and Bearish claims, Confidence judges evidence for or against the COMPLETE, exact five-year economic outcome, including its threshold, timing, duration and funded per-share effect. A high Bearish score supports the adverse claim; a low Bearish score is not evidence for the paired Bull. The scale is 1-10 in justified 0.1 increments: 1 strong against, 2 very good against, 3 good against, 4 some against, 5 neutral (state no usable evidence or balanced evidence), 6 weak supporting, 7 some supporting, 8 good supporting, 9 very good supporting, 10 strong supporting. It is neither an event probability nor a scenario probability. Importance is the CONDITIONAL absolute magnitude of five-year per-share value change versus a common economic Base if the exact outcome occurs: 1-3 small (generally exclude unless material in combination), 4-5 modest or noticeable, 6-7 material, 8-9 major, 10 thesis defining in either direction. It does not require a 10x return. Score funded owner cash, capital requirements, debt and fully diluted shares once. Verify that each Bull or Bear changes Base economics rather than restating them; remove duplicate mechanisms and mechanical pairs. Do not infer confidence from importance or set inverse scores for paired outcomes. Never emit a new-rubric 0. Record the Base anchor, evidence on both sides, impact bridge and score rationale in the separate review packet before a v2 save. This explicit v2 mode is for the versioned Work-agent workflow, with rating and allocation pending calibration.
+
+LEGACY RUBRIC FOR ORDINARY IN-APP GENERATION
+
 Using the company name and business model below, identify the company-specific key variables that could materially affect per-share value over approximately five years.
 
 Company context:
@@ -605,8 +618,8 @@ Return ONLY valid JSON in this exact structure:
       "variable": "text",
       "type": "Bullish",
       "driver_category": "Core Driver",
-      "confidence": 0,
-      "importance": 0
+      "confidence": 5,
+      "importance": 5
     }
   ]
 }
@@ -617,7 +630,7 @@ Rules:
 - Include only financially material variables; exclude weak, secondary, vague, or duplicative ideas.
 - Each type must be exactly "Bullish" or "Bearish".
 - Each driver_category must be exactly "Core Driver" or "Potential Driver".
-- confidence and importance must each be a JSON number from 0 to 10, in increments of 0.1; do not use strings.
+- confidence and importance must be JSON numbers in increments of 0.1, not strings: 0-10 in legacy mode, 1-10 in explicitly tagged v2 mode. Include score_methodology on each v2 variable.
 - Return JSON only. No markdown or commentary outside the JSON."""
 
 LEGACY_DEFAULT_PROMPT_SCENARIOS = """You are an equity analyst building a disciplined 5-year stock scenario analysis.
@@ -1328,6 +1341,10 @@ $CoreEvidencePack"""
 
 DEFAULT_PROMPT_SCENARIOS = """You are an equity analyst building a disciplined 5-year stock scenario analysis.
 
+SCORING MODE AND MIGRATION SAFETY
+
+If the supplied variables are explicitly tagged five_year_outcome_v2_2026_12_07, their Confidence is evidence for or against the exact five-year outcome (1-10, 5 neutral), and Importance is the conditional absolute per-share impact (1-10). Scores are not probabilities: derive Bear, Base and Bull probabilities independently from coherent operating paths, duration, correlation, funding and dilution. Do not mechanically give the greatest scenario weight to high Confidence or put a Potential Driver in Base just because its Confidence is high. Reconcile the final scenario Base with the provisional Base used to write and score variables; if the economic anchor changes materially, return the affected variables for reassessment before finalizing. Legacy variables without an explicit v2 tag retain the original current-direction scoring rules in this template. Never mix score definitions in one scenario set.
+
 TASK
 
 Build exactly three stock-price scenarios over a 5-year horizon:
@@ -1363,7 +1380,7 @@ KEY-VARIABLE DISCIPLINE
 
 The supplied key variables are the primary foundation of the analysis.
 
-- Give the greatest influence to variables with the highest importance and confidence.
+- Use Importance to understand conditional impact; weigh Confidence as evidence about the exact claim only in v2 mode. For legacy variables, interpret confidence as current directional evidence. Derive scenario probabilities from joint economic paths, not score arithmetic.
 - High-importance bullish and bearish variables must materially affect scenario prices, ranges, and probabilities, not merely the assumptions text.
 - Bear should reflect stronger materialization of the most important bearish variables.
 - Bull should reflect stronger materialization of the most important bullish variables.
@@ -1380,8 +1397,8 @@ Core Drivers:
 Potential Drivers:
 - Represent emerging optionality, new products, new initiatives, future markets, speculative technologies, new business lines, or not-yet-material drivers.
 - Should primarily affect Bull/Bear optionality and scenario range.
-- Low-confidence Potential Drivers should not materially influence Base.
-- A Potential Driver may materially influence Base only when confidence is high and current evidence indicates it is becoming economically material.
+- Include a Potential Driver in Base only when its funded economics are part of the central outcome, regardless of its score.
+- High Confidence alone is not a reason to move optionality into Base; reconcile the Base economics explicitly.
 - High-importance Potential Drivers may widen scenario ranges without necessarily increasing their probability.
 - If a Potential Driver becomes sufficiently credible and material to dominate Base, that is evidence that it may no longer be merely optionality.
 
@@ -4048,8 +4065,15 @@ def normalize_key_variables_for_payload(key_variables, *, include_review_provena
 
 def format_key_variables_for_prompt(key_variables):
     scenario_fields = ("variable_text", "variable_type", "driver_category", "confidence", "importance")
+    normalized = normalize_key_variables_for_payload(key_variables)
+    tagged = [item.get("score_methodology") for item in key_variables if isinstance(item, dict)]
+    if tagged and any(tag != tagged[0] for tag in tagged):
+        raise AnalysisValidationError("Cannot mix key-variable score methodologies in a scenario prompt")
+    if tagged and tagged[0] == FIVE_YEAR_OUTCOME_V2:
+        normalized = [{**item, "score_methodology": FIVE_YEAR_OUTCOME_V2} for item in normalized]
     return json.dumps(
-        [{field: item[field] for field in scenario_fields} for item in normalize_key_variables_for_payload(key_variables)],
+        [{field: item[field] for field in (*scenario_fields, "score_methodology") if field in item}
+         for item in normalized],
         separators=(",", ":"), ensure_ascii=False,
     )
 
@@ -4899,6 +4923,7 @@ def init_db():
               expected_cagr REAL,
               upside REAL,
               confidence_level REAL,
+              score_methodology TEXT NOT NULL DEFAULT 'legacy_directional_v1',
               assumptions_text TEXT,
               business_model_text TEXT,
               business_summary_text TEXT,
@@ -5418,6 +5443,7 @@ def init_db():
         ensure_column_exists(conn, "analysis_symbols", "business_summary_text", "TEXT")
         ensure_column_exists(conn, "analysis_symbols", "expected_cagr", "REAL")
         ensure_column_exists(conn, "analysis_versions", "expected_cagr", "REAL")
+        ensure_column_exists(conn, "analysis_versions", "score_methodology", "TEXT NOT NULL DEFAULT 'legacy_directional_v1'")
         ensure_column_exists(conn, "analysis_roots", "manual_price", "REAL")
         ensure_column_exists(conn, "analysis_roots", "manual_price_updated_at", "TEXT")
         ensure_column_exists(conn, "analysis_roots", "last_version_number", "INTEGER NOT NULL DEFAULT 0")
@@ -7333,7 +7359,22 @@ def _confidence_sql(variable_type, driver_category=None):
     """
 
 
-def list_analysis_symbols(conn):
+LEGACY_SCORE_METHODOLOGY = "legacy_directional_v1"
+PENDING_SCORE_RATING = "Pending calibration"
+
+
+def _score_methodology(version_row):
+    return version_row["score_methodology"] or LEGACY_SCORE_METHODOLOGY
+
+
+def _version_support_preview(key_variables):
+    return calculate_key_variable_support_preview(
+        [{**dict(item), "score_methodology": FIVE_YEAR_OUTCOME_V2} for item in key_variables],
+        methodology_version=FIVE_YEAR_OUTCOME_V2,
+    )
+
+
+def list_analysis_symbols(conn, *, decision_only=False):
     started_at = time.perf_counter() if PERF_LOG_ENABLED else None
     rating_settings = get_rating_settings(conn)
     latest_release_dates = get_latest_earnings_release_dates_by_symbol(conn)
@@ -7341,7 +7382,7 @@ def list_analysis_symbols(conn):
     rows = conn.execute(
         f"""
         SELECT r.symbol, r.manual_price, r.manual_price_updated_at, v.company_name, v.current_price, v.expected_price, v.expected_cagr, v.upside, v.confidence_level AS overall_confidence,
-               v.id AS analysis_version_id,
+                v.id AS analysis_version_id, v.score_methodology,
                v.version_number AS analysis_version,
                COALESCE(
                    (
@@ -7384,7 +7425,8 @@ def list_analysis_symbols(conn):
         LEFT JOIN analysis_frontier_optionality f ON f.symbol = r.symbol
         WHERE v.id = (
             SELECT id FROM analysis_versions latest
-            WHERE latest.analysis_root_id = r.id
+             WHERE latest.analysis_root_id = r.id
+               {"AND latest.score_methodology = 'legacy_directional_v1'" if decision_only else ""}
             ORDER BY version_number DESC
             LIMIT 1
         )
@@ -7394,6 +7436,12 @@ def list_analysis_symbols(conn):
     output = []
     for row in rows:
         item = dict(row)
+        if item["score_methodology"] == FIVE_YEAR_OUTCOME_V2:
+            variable_rows = [dict(v) for v in conn.execute(
+                "SELECT variable_type, driver_category, confidence, importance FROM analysis_version_key_variables WHERE analysis_version_id = ?",
+                (item["analysis_version_id"],),
+            )]
+            item["support_preview"] = _version_support_preview(variable_rows)
         if (item.get("scenario_pass_count") or 0) <= 0:
             item["scenario_pass_count"] = 1
         item["frontier_optionality_score"] = normalize_frontier_optionality_score(item.get("frontier_optionality_score"))
@@ -7415,13 +7463,18 @@ def list_analysis_symbols(conn):
         )
         item["effective_scenarios"] = effective_scenarios
         item["effective_scenario_source"] = effective_scenario_source
-        rating, confidence_diff = calculate_rating(
-            item.get("upside"),
-            item.get("bullish_confidence"),
-            item.get("bearish_confidence"),
-            rating_settings,
-            confidence_context=item,
-        )
+        if item["score_methodology"] == FIVE_YEAR_OUTCOME_V2:
+            rating, confidence_diff = PENDING_SCORE_RATING, None
+            for field in ("bullish_confidence", "bearish_confidence", "core_bullish_confidence",
+                          "core_bearish_confidence", "potential_bullish_confidence",
+                          "potential_bearish_confidence", "core_confidence_diff",
+                          "potential_confidence_diff", "overall_confidence"):
+                item[field] = None
+        else:
+            rating, confidence_diff = calculate_rating(
+                item.get("upside"), item.get("bullish_confidence"),
+                item.get("bearish_confidence"), rating_settings, confidence_context=item,
+            )
         item["confidence_diff"] = confidence_diff
         item["rating"] = rating
         item["latest_release_date"] = latest_release_dates.get(normalize_symbol(item.get("symbol")))
@@ -8339,7 +8392,18 @@ def _version_payload(conn, version_row):
 
     enriched_scenarios = enrich_scenarios_with_midpoints([dict(s) for s in scenarios], current_price=version_row["current_price"], default_cagr=None)
 
-    confidence_breakdown = calculate_confidence_breakdown([dict(v) for v in key_variables])
+    methodology = _score_methodology(version_row)
+    support_preview = None
+    if methodology == FIVE_YEAR_OUTCOME_V2:
+        support_preview = _version_support_preview(key_variables)
+        confidence_breakdown = {key: None for key in (
+            "bullish_confidence", "bearish_confidence", "core_bullish_confidence",
+            "core_bearish_confidence", "core_confidence_diff", "potential_bullish_confidence",
+            "potential_bearish_confidence", "potential_confidence_diff",
+        )}
+        confidence_breakdown["bullish_potential_driver_count"] = None
+    else:
+        confidence_breakdown = calculate_confidence_breakdown([dict(v) for v in key_variables])
     bullish_confidence = confidence_breakdown["bullish_confidence"]
     bearish_confidence = confidence_breakdown["bearish_confidence"]
 
@@ -8374,13 +8438,13 @@ def _version_payload(conn, version_row):
         version_row["upside"],
     )
     rating_settings = get_rating_settings(conn)
-    rating, confidence_diff = calculate_rating(
-        effective_metrics["upside"],
-        bullish_confidence,
-        bearish_confidence,
-        rating_settings,
-        confidence_context=confidence_breakdown,
-    )
+    if methodology == FIVE_YEAR_OUTCOME_V2:
+        rating, confidence_diff = PENDING_SCORE_RATING, None
+    else:
+        rating, confidence_diff = calculate_rating(
+            effective_metrics["upside"], bullish_confidence, bearish_confidence,
+            rating_settings, confidence_context=confidence_breakdown,
+        )
 
     probability_meta = raw_payload.get("probability_meta") if isinstance(raw_payload.get("probability_meta"), dict) else {}
 
@@ -8419,7 +8483,10 @@ def _version_payload(conn, version_row):
         "company_name": version_row["company_name"],
         "current_price": version_row["current_price"],
         **effective_metrics,
-        "overall_confidence": version_row["confidence_level"],
+        "overall_confidence": None if support_preview else version_row["confidence_level"],
+        "score_methodology": methodology,
+        "support_calculation_version": SUPPORT_CALCULATION_V2 if support_preview else None,
+        "support_preview": support_preview,
         "bullish_confidence": bullish_confidence,
         "bearish_confidence": bearish_confidence,
         "confidence_diff": confidence_diff,
@@ -8450,7 +8517,8 @@ def _version_payload(conn, version_row):
         "backend_probability_meta": probability_meta.get("backend_probability_meta"),
         "scenarios": enriched_scenarios,
         "key_variables": describe_key_variable_changes(conn, [
-            {**dict(v), "source_variable_ids": json.loads(v["source_variable_ids_json"])
+            {**dict(v), "score_methodology": methodology,
+             "source_variable_ids": json.loads(v["source_variable_ids_json"])
              if v["source_variable_ids_json"] else None,
              "reviewed_new_variable": v["reviewed_new_variable"] == 1}
             for v in key_variables
@@ -9086,7 +9154,26 @@ def _insert_analysis_version(
     base_version_id=None,
     removed_variables=None,
     require_variable_review=False,
+    score_methodology=LEGACY_SCORE_METHODOLOGY,
 ):
+    if score_methodology not in (LEGACY_SCORE_METHODOLOGY, FIVE_YEAR_OUTCOME_V2):
+        raise AnalysisValidationError("Unsupported key-variable score methodology")
+    latest_methodology = conn.execute(
+        "SELECT score_methodology FROM analysis_versions WHERE analysis_root_id = ? ORDER BY version_number DESC LIMIT 1",
+        (root_id,),
+    ).fetchone()
+    if (latest_methodology and latest_methodology["score_methodology"] == FIVE_YEAR_OUTCOME_V2
+            and score_methodology != FIVE_YEAR_OUTCOME_V2):
+        raise AnalysisValidationError("A v2 analysis cannot be followed by an untagged legacy version")
+    if base_version_id is not None:
+        base_methodology = conn.execute(
+            "SELECT score_methodology FROM analysis_versions WHERE id = ?", (base_version_id,),
+        ).fetchone()
+        if (base_methodology and base_methodology["score_methodology"] == FIVE_YEAR_OUTCOME_V2
+                and score_methodology != FIVE_YEAR_OUTCOME_V2):
+            raise AnalysisValidationError(
+                "New-rubric analysis versions require the versioned Work-agent submission workflow"
+            )
     removed_snapshots = validate_variable_change_review(
         conn, base_version_id, key_variables, removed_variables, require_review=require_variable_review
     )
@@ -9103,7 +9190,7 @@ def _insert_analysis_version(
     expected_price = calculate_expected_price(scenarios_with_cagr)
     expected_cagr = calculate_expected_cagr_from_price(expected_price, current_price)
     upside = calculate_upside(expected_price, current_price)
-    confidence = calculate_overall_confidence(key_variables)
+    confidence = None if score_methodology == FIVE_YEAR_OUTCOME_V2 else calculate_overall_confidence(key_variables)
 
     conn.execute(
         """
@@ -9112,8 +9199,8 @@ def _insert_analysis_version(
             expected_cagr, upside, confidence_level, assumptions_text, business_model_text, business_summary_text,
             raw_ai_response, core_evidence_pack_json, core_evidence_generated_at, core_evidence_model,
             core_evidence_reasoning_effort, core_evidence_telemetry_json, scenario_generation_wall_duration_ms,
-            source_trigger, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            source_trigger, created_at, score_methodology
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             root_id,
@@ -9137,6 +9224,7 @@ def _insert_analysis_version(
             scenario_generation_wall_duration_ms,
             source_trigger,
             now,
+            score_methodology,
         ),
     )
     version_id = conn.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
@@ -9646,6 +9734,14 @@ def submit_agent_scenarios(conn, symbol, payload):
     ).fetchone()
     if not base:
         raise ValueError("Base version not found for symbol")
+    base_methodology = _score_methodology(base)
+    score_methodology = payload.get("score_methodology", base_methodology)
+    if score_methodology not in (LEGACY_SCORE_METHODOLOGY, FIVE_YEAR_OUTCOME_V2):
+        raise AnalysisValidationError("Unsupported score_methodology")
+    if base_methodology == FIVE_YEAR_OUTCOME_V2 and score_methodology != FIVE_YEAR_OUTCOME_V2:
+        raise AnalysisValidationError("Cannot downgrade a v2 analysis to legacy scoring")
+    if mode == "add_to_existing" and score_methodology != base_methodology:
+        raise AnalysisValidationError("An existing version's score methodology cannot change")
 
     submission_hash = None
     if mode == "new_version" and payload.get("dry_run") is not True:
@@ -9685,9 +9781,44 @@ def submit_agent_scenarios(conn, symbol, payload):
         raise AnalysisValidationError("removed_variables require revised key_variables")
     if mode == "add_to_existing" and supplied_variables is not None:
         raise ValueError("Revised key variables require a new version")
+    if supplied_variables is None and score_methodology != base_methodology:
+        raise AnalysisValidationError("A rubric change requires a complete re-score of key variables")
     if supplied_variables is not None:
         if not isinstance(supplied_variables, list) or not supplied_variables:
             raise ValueError("key_variables must be a non-empty array")
+        for index, item in enumerate(supplied_variables):
+            if not isinstance(item, dict) or item.get("score_methodology", LEGACY_SCORE_METHODOLOGY) != score_methodology:
+                raise AnalysisValidationError(f"key_variables[{index}] has a mismatched score_methodology")
+        if score_methodology == FIVE_YEAR_OUTCOME_V2:
+            try:
+                _version_support_preview(supplied_variables)
+            except ValueError as exc:
+                raise AnalysisValidationError(str(exc)) from exc
+            packet = payload.get("key_variable_review_packet")
+            if not isinstance(packet, dict) or packet.get("base_version_id") != base_version_id:
+                raise AnalysisValidationError("A v2 save requires a preflight packet for this Base version")
+            if normalize_symbol(packet.get("symbol")) != symbol:
+                raise AnalysisValidationError("The preflight packet symbol must match this analysis")
+            saved_ids = [row["id"] for row in conn.execute(
+                "SELECT id FROM analysis_version_key_variables WHERE analysis_version_id = ?", (base_version_id,),
+            )]
+            try:
+                review = review_key_variable_packet(packet, saved_variable_ids=saved_ids)
+            except ValueError as exc:
+                raise AnalysisValidationError(str(exc)) from exc
+            if review["status"] != "ready_for_analyst_review":
+                raise AnalysisValidationError("Key-variable preflight has blocking issues")
+            for index, (submitted, reviewed) in enumerate(zip(supplied_variables, packet["key_variables"])):
+                if any((submitted.get(a, submitted.get(b)) != reviewed.get(b, reviewed.get(a)))
+                       for a, b in (("variable_text", "variable"), ("variable_type", "type"),
+                                    ("driver_category", "driver_category"), ("confidence", "confidence"),
+                                    ("importance", "importance"))) or (
+                        submitted.get("source_variable_ids", []) != reviewed.get(
+                            "source_variable_ids", [reviewed["source_variable_id"]]
+                            if reviewed.get("source_variable_id") is not None else [])):
+                    raise AnalysisValidationError(f"key_variables[{index}] differs from the preflight packet")
+            if len(packet["key_variables"]) != len(supplied_variables) or packet.get("removed_variables", []) != payload.get("removed_variables", []):
+                raise AnalysisValidationError("Submitted variables/removals must match the preflight packet")
         variables = _normalize_manual_key_variables(supplied_variables)
         if len(variables) < 6:
             raise AnalysisValidationError("A full analysis needs at least six material key variables")
@@ -9705,6 +9836,7 @@ def submit_agent_scenarios(conn, symbol, payload):
         ]
     if not variables:
         raise ValueError("Base version has no key variables")
+    support_preview = _version_support_preview(variables) if score_methodology == FIVE_YEAR_OUTCOME_V2 else None
 
     raw_runs = payload.get("scenario_runs")
     if not isinstance(raw_runs, list) or not 1 <= len(raw_runs) <= 20:
@@ -9748,20 +9880,34 @@ def submit_agent_scenarios(conn, symbol, payload):
             run["rejection_reason"] = "outlier"
         run["quality_score"] = score_scenario_run(run, medians=medians)
     aggregated = aggregate_scenario_runs(retained, symbol, current_price=current_price)
+    if mode == "new_version" and score_methodology == FIVE_YEAR_OUTCOME_V2:
+        reconciliation = payload.get("final_base_reconciliation")
+        if (not isinstance(reconciliation, dict) or reconciliation.get("consistent") is not True
+                or not isinstance(reconciliation.get("explanation"), str)
+                or len(reconciliation["explanation"].strip()) < 20):
+            raise AnalysisValidationError("Document final Base/scenario reconciliation before saving v2 scores")
 
     probability_settings = get_scenario_probability_settings(conn)
     ai_probs = scenario_probabilities_from_scenarios(aggregated["scenarios"])
-    backend_details = compute_backend_probability_details(
-        variables, probability_settings["backend_base_max_probability"],
-        probability_settings["backend_base_min_probability"],
-    )
-    probability_meta = choose_final_probabilities(ai_probs, backend_details["probabilities"], probability_settings)
-    probability_meta["backend_probability_meta"] = backend_details["meta"]
+    if score_methodology == FIVE_YEAR_OUTCOME_V2:
+        probability_meta = choose_final_probabilities(ai_probs, None, {"probability_source_mode": "ai"})
+        probability_meta["backend_probability_meta"] = {"status": "disabled_for_v2_rubric"}
+    else:
+        backend_details = compute_backend_probability_details(
+            variables, probability_settings["backend_base_max_probability"],
+            probability_settings["backend_base_min_probability"],
+        )
+        probability_meta = choose_final_probabilities(ai_probs, backend_details["probabilities"], probability_settings)
+        probability_meta["backend_probability_meta"] = backend_details["meta"]
     final_scenarios = apply_final_probabilities_to_scenarios(
         aggregated["scenarios"], probability_meta["final_scenario_probabilities"]
     )
     preview = {
         "mode": mode, "symbol": symbol, "base_version_id": base_version_id,
+        "score_methodology": score_methodology,
+        "support_calculation_version": SUPPORT_CALCULATION_V2 if support_preview else None,
+        "support_preview": support_preview,
+        "rating_status": "pending_calibration" if support_preview else "legacy_rating_rules",
         "key_variable_count": len(variables), "run_count": len(runs),
         "retained_run_count": len(retained),
         "outlier_pass_indices": [r["pass_index"] for r in runs if r["is_outlier"]],
@@ -9864,6 +10010,7 @@ def submit_agent_scenarios(conn, symbol, payload):
                 base_version_id=base_version_id,
                 removed_variables=removed_variables if supplied_variables is not None else None,
                 require_variable_review=supplied_variables is not None,
+                score_methodology=score_methodology,
             )
             conn.execute("""UPDATE analysis_versions
                             SET agent_submission_hash = ?, agent_submission_preview_json = ? WHERE id = ?""",
@@ -9945,6 +10092,8 @@ def rerun_scenarios_from_saved_edits(conn, symbol, base_version_id):
     ).fetchone()
     if not base_version:
         raise ValueError("Base version not found")
+    if _score_methodology(base_version) == FIVE_YEAR_OUTCOME_V2:
+        raise AnalysisValidationError("Use the Work-agent submission endpoint for v2 scenario changes")
     current_price = root["manual_price"] if is_valid_market_price(root["manual_price"]) else base_version["current_price"]
 
     key_variables = normalize_key_variables_for_payload(json.loads(draft["key_variables_json"]))
@@ -10088,6 +10237,8 @@ def rerun_scenarios_from_existing_version(
     ).fetchone()
     if not base_version:
         raise ValueError("Base version not found")
+    if _score_methodology(base_version) == FIVE_YEAR_OUTCOME_V2:
+        raise AnalysisValidationError("Use the Work-agent submission endpoint for v2 scenario changes")
     if destination not in ("new_version", "add_to_existing"):
         raise ValueError("destination must be new_version or add_to_existing")
     current_price = (
@@ -10305,6 +10456,8 @@ def merge_positions_with_latest_analysis(positions, analysis_items):
         analysis = analysis_by_symbol.get(symbol)
         row = dict(position)
         row["rating"] = analysis.get("rating") if analysis else None
+        row["score_methodology"] = analysis.get("score_methodology") if analysis else None
+        row["support_preview"] = analysis.get("support_preview") if analysis else None
         row["upside"] = analysis.get("upside") if analysis else None
         row["expected_price"] = analysis.get("expected_price") if analysis else None
         row["expected_cagr"] = analysis.get("expected_cagr") if analysis else None
@@ -13342,7 +13495,15 @@ def build_action_plan(conn, account_id=None, include_manual_execution=False,
     settings = get_action_plan_settings(conn)
     dynamic_mode = bool(settings.get("action_use_dynamic_bucket_sizing", True))
     weighted_count_enabled = bool(settings.get("action_use_weighted_eligible_count", True))
-    analysis_items = list_analysis_symbols(conn)
+    # Until new-rubric decision thresholds are calibrated, keep the last
+    # legacy decision for each symbol. Never feed v2 support into allocation.
+    analysis_items = list_analysis_symbols(conn, decision_only=True)
+    pending_rating_symbols = [row["symbol"] for row in conn.execute(
+        """SELECT r.symbol FROM analysis_roots r JOIN analysis_versions v ON v.analysis_root_id = r.id
+           WHERE v.id = (SELECT id FROM analysis_versions x WHERE x.analysis_root_id = r.id
+                         ORDER BY version_number DESC LIMIT 1)
+             AND v.score_methodology = ? ORDER BY r.symbol""", (FIVE_YEAR_OUTCOME_V2,),
+    )]
     resolved_account_id = resolve_portfolio_account(conn, account_id)
     if resolved_account_id and not is_portfolio_data_available(conn, resolved_account_id):
         raise PortfolioDataUnavailableError(PORTFOLIO_DATA_UNAVAILABLE_ERROR)
@@ -13853,6 +14014,8 @@ def build_action_plan(conn, account_id=None, include_manual_execution=False,
             "cash_equivalent_positions": cash_equivalent_positions,
             "bucket_summary": bucket_summary,
             "linear_summary": linear_payload["summary"],
+            "pending_rating_calibration_symbols": pending_rating_symbols,
+            "decision_basis": "latest_legacy_analysis_until_v2_calibration",
         },
     }
     if include_manual_execution:
@@ -13913,6 +14076,10 @@ def build_linear_action_plan_detail(payload, symbol, variables=None):
     ):
         row.pop(obsolete_key, None)
     row["detail_source"] = "linear_action_plan"
+    if normalized in payload.get("summary", {}).get("pending_rating_calibration_symbols", []):
+        row["rating_calibration_note"] = (
+            "Rating and allocation use the last legacy analysis while the newer v2 review awaits calibration."
+        )
     row["action_relevant_key_variables"] = sorted(
         variables or [],
         key=lambda item: (safe_number(item.get("importance")) or 0.0, safe_number(item.get("confidence")) or 0.0),
@@ -13926,6 +14093,13 @@ def get_action_plan_detail(conn, symbol, account_id=None):
     normalized = normalize_symbol(symbol)
     payload = build_action_plan(conn, account_id=account_id)
     detail = get_analysis_detail(conn, normalized)
+    if detail and detail.get("version", {}).get("score_methodology") == FIVE_YEAR_OUTCOME_V2:
+        legacy = conn.execute(
+            """SELECT v.id FROM analysis_versions v WHERE v.symbol = ?
+               AND v.score_methodology = ? ORDER BY v.version_number DESC LIMIT 1""",
+            (normalized, LEGACY_SCORE_METHODOLOGY),
+        ).fetchone()
+        detail = get_analysis_detail(conn, normalized, version_id=legacy["id"]) if legacy else None
     variables = []
     if detail and detail.get("version"):
         variables = detail["version"].get("key_variables") or []
@@ -13936,6 +14110,13 @@ def get_manual_action_plan_details(conn, symbol, account_id=None):
     normalized = normalize_symbol(symbol)
     payload = build_action_plan(conn, account_id=account_id, include_manual_execution=True)
     detail = get_analysis_detail(conn, normalized)
+    if detail and detail.get("version", {}).get("score_methodology") == FIVE_YEAR_OUTCOME_V2:
+        legacy = conn.execute(
+            """SELECT v.id FROM analysis_versions v WHERE v.symbol = ?
+               AND v.score_methodology = ? ORDER BY v.version_number DESC LIMIT 1""",
+            (normalized, LEGACY_SCORE_METHODOLOGY),
+        ).fetchone()
+        detail = get_analysis_detail(conn, normalized, version_id=legacy["id"]) if legacy else None
     variables = detail["version"].get("key_variables") or [] if detail and detail.get("version") else []
     manual_payload = {
         "linear_action_plan": payload["manual_execution"]["linear_action_plan"],
@@ -14145,6 +14326,7 @@ def get_latest_analysis_context(conn, symbol):
         """
         SELECT r.id AS analysis_root_id,
                v.id AS analysis_version_id,
+               v.score_methodology,
                v.symbol,
                v.company_name,
                v.current_price,
@@ -14176,6 +14358,7 @@ def get_latest_analysis_context(conn, symbol):
         "current_price": row["current_price"],
         "business_model": row["business_model_text"] or "",
         "business_summary": row["business_summary_text"] or "",
+        "score_methodology": _score_methodology(row),
         "key_variables": [
             {
                 "variable": item["variable_text"],
@@ -14183,6 +14366,7 @@ def get_latest_analysis_context(conn, symbol):
                 "driver_category": normalized_driver_category(item["driver_category"]),
                 "confidence": item["confidence"],
                 "importance": item["importance"],
+                "score_methodology": _score_methodology(row),
             }
             for item in key_variables
         ],

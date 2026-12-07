@@ -3,6 +3,7 @@ Version: September 2026
 Reorganized: November 29, 2026 (sections preserved; see index for reading order)
 Confidence definition clarified: December 4, 2026
 Five-year outcome scoring proposal (preview only): December 7, 2026
+Additive support calculation revision (read-only): December 7, 2026
 
 Read the [shared methodology](https://chatgpt.com/library?file_id=libfile_9e215657823c8191ad85b6cae05ac59e&account_id=personal) first. This stage produces a finalized, evidence-grounded variable set for the scenario analysts. Section 24 defines the key-variable exchange format.
 
@@ -277,11 +278,15 @@ Bull and Bear importance should be broadly comparable where the economic outcome
 
 ## 10. WEIGHTED CONFIDENCE CALCULATION
 
-### Proposed read-only support preview (`five_year_outcome_v2_2026_12_07`)
+### Proposed read-only support preview (rubric `five_year_outcome_v2_2026_12_07`; calculation `additive_support_v2_2026_12_07`)
 
-For every variable, `support = max(0, Confidence - 5)`. Within each of Core Bull, Core Bear, Potential Bull and Potential Bear calculate `SUM(support × Importance) / SUM(Importance)`. The denominator **includes all variables in the group**, including those with Confidence 5 or below. Core Net support = Core Bull support - Core Bear support; Potential Net support = Potential Bull support - Potential Bear support. A missing group or one without positive total weight is N/A, as is its Net. Preserve and show raw Confidence and Importance alongside this preview. This support measure ranges 0-5 for a populated group; it is not the old 0-10 weighted Confidence, nor an event probability. Example: with equal Importance, a Bull at 5 and a Bear at 8 have Bull support 0, Bear support 3 and Net support -3. If both are 5, Net is 0; if both are below 5, neither provides positive support.
+For every variable, `support = max(0, Confidence - 5)` and `support contribution = support x Importance / 10`. Within each Core Bull, Core Bear, Potential Bull and Potential Bear group, **sum** the contributions. Core Net support = Core Bull points - Core Bear points; Potential Net support = Potential Bull points - Potential Bear points. The `10` is a **fixed Importance scale**, not the total importance or variable count. A missing group is N/A, as is a Net with a missing side; a populated group with no positively supported variables has zero support. Preserve raw Confidence and Importance alongside these support points.
 
-Explicitly tag every preview with the rubric version. The preview calculator requires the top-level `methodology_version` and a matching `score_methodology` on each newly scored variable; it rejects untagged historical records. Do not send its result to live scenario probabilities, ratings or allocation. Do not compare its numeric Net with legacy Net thresholds. Score all preview variables afresh under the new rubric; old saved numbers may be shown as labeled historical context only.
+A neutral or contrary variable contributes zero and cannot dilute its group. Adding a supported Bear can only increase Bear support, even if it is less strongly supported than an existing Bear. Example: a Bull at Confidence 5 / Importance 10 contributes 0; a Bear at 8 / 10 contributes 3, giving Net -3. Another Bear at 5 / 6 leaves Net -3; a Bear at 6 / 1 contributes 0.1 and makes Net -3.1. Importance matters even for a single supported variable.
+
+This is an **additive, unbounded evidence-support measure**, not a 0-5 weighted average, calibrated event probability or scenario probability. More independent material outcomes can raise its magnitude; overlapping outcomes can falsely inflate it. Consolidate duplicated mechanisms, show the number and Importance of variables in each group, and inspect cross-company differences in variable coverage. The first NVDA read-only pilot used `SUM(support x Importance) / SUM(Importance)` and remains a historical snapshot. Its numbers must not be relabeled or directly compared with additive support points.
+
+Explicitly tag every preview with both the scoring rubric and support-calculation versions. The calculator requires top-level `methodology_version` and a matching `score_methodology` on each newly scored variable; it rejects untagged historical records. Do not send additive support points to live scenario probabilities, ratings or allocation. Do not compare their numeric Net with legacy Net thresholds. Score all preview variables afresh under the new rubric; old saved numbers may be shown as labeled historical context only.
 
 ### Legacy weighted confidence (existing live versions)
 

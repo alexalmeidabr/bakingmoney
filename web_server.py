@@ -27,6 +27,13 @@ from dotenv import load_dotenv
 
 from momentum_service import calculate_momentum_snapshot
 from key_variable_review_preflight import review_key_variable_packet
+from key_variable_review_drafts import (
+    ReviewDraftConflict,
+    create_review_draft,
+    get_review_draft,
+    list_review_drafts,
+    revise_review_draft,
+)
 import action_plan_prices
 
 from analysis_service import (
@@ -5039,6 +5046,28 @@ def init_db():
               FOREIGN KEY (based_on_version_id) REFERENCES analysis_versions(id) ON DELETE CASCADE
             )
             """
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS analysis_key_variable_review_drafts (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              analysis_root_id INTEGER NOT NULL,
+              symbol TEXT NOT NULL,
+              base_version_id INTEGER NOT NULL,
+              methodology_version TEXT NOT NULL,
+              support_calculation_version TEXT NOT NULL,
+              revision INTEGER NOT NULL,
+              packet_json TEXT NOT NULL,
+              preflight_json TEXT NOT NULL,
+              preflight_status TEXT NOT NULL,
+              issue_count INTEGER NOT NULL,
+              created_at TEXT NOT NULL,
+              FOREIGN KEY (analysis_root_id) REFERENCES analysis_roots(id) ON DELETE CASCADE,
+              FOREIGN KEY (base_version_id) REFERENCES analysis_versions(id) ON DELETE CASCADE,
+              UNIQUE (analysis_root_id, base_version_id, methodology_version, revision)
+            )"""
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_kv_review_drafts_root ON analysis_key_variable_review_drafts(analysis_root_id, id DESC)"
         )
         conn.execute(
             """
@@ -15797,6 +15826,14 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
             self._perf_endpoint_started = time.perf_counter() if PERF_LOG_ENABLED else None
             self._perf_endpoint_path = path
             return self.handle_analysis_get()
+        draft_match = re.fullmatch(r"/api/analysis/([A-Za-z0-9._-]+)/key-variables/review-drafts(?:/([0-9]+))?", path)
+        if draft_match:
+            symbol = normalize_symbol(draft_match.group(1))
+            if not symbol:
+                return self._send_json({"error": "Invalid symbol"}, status=400)
+            return self.handle_key_variable_review_drafts_get(
+                symbol, int(draft_match.group(2)) if draft_match.group(2) else None
+            )
         if path == "/api/earnings-review":
             return self.handle_earnings_review_get()
         if path == "/api/earnings-review/calendar":
@@ -15893,6 +15930,12 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
             return self.handle_analysis_refresh_prices()
         if path == "/api/analysis/momentum/update":
             return self.handle_analysis_momentum_update()
+        draft_match = re.fullmatch(r"/api/analysis/([A-Za-z0-9._-]+)/key-variables/review-drafts", path)
+        if draft_match:
+            symbol = normalize_symbol(draft_match.group(1))
+            if not symbol:
+                return self._send_json({"error": "Invalid symbol"}, status=400)
+            return self.handle_key_variable_review_draft_write(symbol)
         if path.startswith("/api/analysis/") and path.endswith("/key-variables/preflight"):
             symbol = normalize_symbol(path[len("/api/analysis/") : -len("/key-variables/preflight")])
             if not symbol:
@@ -15993,6 +16036,12 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
     def do_PUT(self):
         parsed_url = urlparse(self.path)
         path = parsed_url.path
+        draft_match = re.fullmatch(r"/api/analysis/([A-Za-z0-9._-]+)/key-variables/review-drafts/([0-9]+)", path)
+        if draft_match:
+            symbol = normalize_symbol(draft_match.group(1))
+            if not symbol or int(draft_match.group(2)) < 1:
+                return self._send_json({"error": "Invalid review draft path"}, status=400)
+            return self.handle_key_variable_review_draft_write(symbol, int(draft_match.group(2)))
         if path == "/api/action-plan-simulations" or path.startswith("/api/action-plan-simulations/"):
             query = parse_qs(parsed_url.query)
             return self.handle_simulation_request("PUT", path, query, (query.get("account_id") or [None])[0])
@@ -17351,6 +17400,41 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
             result = review_key_variable_packet(payload, saved_variable_ids=saved_ids)
             return self._send_json({"ok": True, "symbol": symbol,
                                     "base_version_id": latest_id, **result})
+        except ValueError as exc:
+            return self._send_json({"error": str(exc)}, status=400)
+        finally:
+            conn.close()
+
+    def handle_key_variable_review_drafts_get(self, symbol, draft_id=None):
+        conn = get_db_connection()
+        try:
+            if draft_id is None:
+                return self._send_json({"symbol": symbol, "drafts": list_review_drafts(conn, symbol)})
+            result = get_review_draft(conn, symbol, draft_id)
+            return self._send_json({"draft": result} if result else {"error": "Review draft not found"},
+                                   status=200 if result else 404)
+        finally:
+            conn.close()
+
+    def handle_key_variable_review_draft_write(self, symbol, draft_id=None):
+        payload = self._read_json_body()
+        if not isinstance(payload, dict):
+            return self._send_json({"error": "Review packet must be an object."}, status=400)
+        expected_revision = payload.get("expected_revision")
+        packet = {key: value for key, value in payload.items() if key != "expected_revision"}
+        if draft_id is None and expected_revision is not None:
+            return self._send_json({"error": "expected_revision belongs to a draft update."}, status=400)
+        conn = get_db_connection()
+        try:
+            if draft_id is None:
+                result = create_review_draft(conn, symbol, packet, utc_now_iso())
+            else:
+                result = revise_review_draft(
+                    conn, symbol, draft_id, packet, expected_revision, utc_now_iso()
+                )
+            return self._send_json({"draft": result}, status=201)
+        except ReviewDraftConflict as exc:
+            return self._send_json({"error": str(exc)}, status=409)
         except ValueError as exc:
             return self._send_json({"error": str(exc)}, status=400)
         finally:

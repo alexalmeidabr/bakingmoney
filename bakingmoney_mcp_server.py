@@ -15,9 +15,9 @@ SERVER_INFO = {"name": "bakingmoney", "version": "2.0.0"}
 S = r"[A-Za-z0-9._-]+"
 N = r"[0-9]+"
 ROUTES = {
-    "GET": [r"/api/(?:positions|ib-accounts|analysis|action-plan|manual-execution-triggers|earnings-review|earnings-review/calendar|configuration/prompts|configuration/general|alerts|backup/export)", rf"/api/analysis/{S}", rf"/api/analysis/versions/{N}/external-scenarios", rf"/api/action-plan/{S}", r"/api/action-plan-simulations(?:/[A-Za-z0-9._/-]+)?", rf"/api/manual-execution-triggers/{S}", rf"/api/earnings-review/{S}(?:/{N}(?:/documents(?:/{N}/download)?)?)?", rf"/api/alerts/{N}"],
-    "POST": [r"/api/(?:action-plan-simulations(?:/[A-Za-z0-9._/-]+)?|manual-execution-quotes/refresh|analysis|analysis/rerun-scenarios|analysis/refresh-prices|analysis/momentum/update|analysis/import-from-positions|earnings-review/symbols|earnings-review/calendar|configuration/prompts/preview|configuration/prompts/reset|alerts/check-recent-events|backup/import)", rf"/api/analysis/versions/{N}/(?:external-scenarios|final-scenario/recalculate)", rf"/api/analysis/{S}/(?:key-variables(?:/import|/preflight)?|business-model|business-summary|frontier-optionality|rerun-scenarios|agent-scenarios)", rf"/api/earnings-review/calendar/{N}", rf"/api/earnings-review/{S}(?:/{N}/(?:generate-watchpoints|analyse-watchpoints|documents))?"],
-    "PUT": [r"/api/action-plan-simulations(?:/[A-Za-z0-9._/-]+)?", rf"/api/manual-execution-triggers/{S}", r"/api/configuration/(?:prompts|general)", rf"/api/analysis/versions/{N}/external-scenarios/{N}", rf"/api/alerts/{N}/status", rf"/api/earnings-review/calendar/{N}"],
+    "GET": [r"/api/(?:positions|ib-accounts|analysis|action-plan|manual-execution-triggers|earnings-review|earnings-review/calendar|configuration/prompts|configuration/general|alerts|backup/export)", rf"/api/analysis/{S}", rf"/api/analysis/{S}/key-variables/review-drafts(?:/{N})?", rf"/api/analysis/versions/{N}/external-scenarios", rf"/api/action-plan/{S}", r"/api/action-plan-simulations(?:/[A-Za-z0-9._/-]+)?", rf"/api/manual-execution-triggers/{S}", rf"/api/earnings-review/{S}(?:/{N}(?:/documents(?:/{N}/download)?)?)?", rf"/api/alerts/{N}"],
+    "POST": [r"/api/(?:action-plan-simulations(?:/[A-Za-z0-9._/-]+)?|manual-execution-quotes/refresh|analysis|analysis/rerun-scenarios|analysis/refresh-prices|analysis/momentum/update|analysis/import-from-positions|earnings-review/symbols|earnings-review/calendar|configuration/prompts/preview|configuration/prompts/reset|alerts/check-recent-events|backup/import)", rf"/api/analysis/versions/{N}/(?:external-scenarios|final-scenario/recalculate)", rf"/api/analysis/{S}/(?:key-variables(?:/import|/preflight|/review-drafts)?|business-model|business-summary|frontier-optionality|rerun-scenarios|agent-scenarios)", rf"/api/earnings-review/calendar/{N}", rf"/api/earnings-review/{S}(?:/{N}/(?:generate-watchpoints|analyse-watchpoints|documents))?"],
+    "PUT": [r"/api/action-plan-simulations(?:/[A-Za-z0-9._/-]+)?", rf"/api/manual-execution-triggers/{S}", r"/api/configuration/(?:prompts|general)", rf"/api/analysis/{S}/key-variables/review-drafts/{N}", rf"/api/analysis/versions/{N}/external-scenarios/{N}", rf"/api/alerts/{N}/status", rf"/api/earnings-review/calendar/{N}"],
     "DELETE": [r"/api/action-plan-simulations(?:/[A-Za-z0-9._/-]+)?", rf"/api/manual-execution-triggers/{S}", rf"/api/analysis/versions/{N}/external-scenarios/{N}", rf"/api/analysis/{S}/versions/{N}", rf"/api/analysis/{S}", rf"/api/earnings-review/calendar/{N}", rf"/api/earnings-review/{S}/{N}(?:/documents/{N})?"],
 }
 ROUTES = {method: [re.compile(pattern) for pattern in patterns] for method, patterns in ROUTES.items()}
@@ -40,6 +40,10 @@ ENDPOINTS = [
     ("update_analysis_momentum", "POST", "/api/analysis/momentum/update"),
     ("import_analysis_key_variables", "POST", "/api/analysis/{symbol}/key-variables/import"),
     ("preflight_analysis_key_variables", "POST", "/api/analysis/{symbol}/key-variables/preflight"),
+    ("list_key_variable_review_drafts", "GET", "/api/analysis/{symbol}/key-variables/review-drafts"),
+    ("get_key_variable_review_draft", "GET", "/api/analysis/{symbol}/key-variables/review-drafts/{draft_id}"),
+    ("create_key_variable_review_draft", "POST", "/api/analysis/{symbol}/key-variables/review-drafts"),
+    ("revise_key_variable_review_draft", "PUT", "/api/analysis/{symbol}/key-variables/review-drafts/{draft_id}"),
     ("save_analysis_key_variables", "POST", "/api/analysis/{symbol}/key-variables"),
     ("save_analysis_business_model", "POST", "/api/analysis/{symbol}/business-model"),
     ("save_analysis_business_summary", "POST", "/api/analysis/{symbol}/business-summary"),
@@ -106,7 +110,7 @@ ENDPOINTS = [
 ]
 ENDPOINT_BY_NAME = {name: (method, template) for name, method, template in ENDPOINTS}
 PATH_PARAMETER = re.compile(r"\{([a-z_]+)\}")
-NUMERIC_PARAMETERS = {"version_id", "scenario_id", "simulation_id", "entry_id", "review_id", "document_id", "alert_id"}
+NUMERIC_PARAMETERS = {"version_id", "scenario_id", "simulation_id", "entry_id", "review_id", "draft_id", "document_id", "alert_id"}
 
 
 def endpoint_tool(name: str, method: str, template: str) -> dict[str, Any]:

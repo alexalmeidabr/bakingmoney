@@ -1,4 +1,4 @@
-# BAKINGMONEY - KEY VARIABLE METHODOLOGY
+# BAKINGMONEY — KEY VARIABLE METHODOLOGY
 Version: September 2026
 Reorganized: November 29, 2026 (sections preserved; see index for reading order)
 Confidence definition clarified: December 4, 2026
@@ -273,10 +273,10 @@ Importance measures the magnitude of the exact variable's potential effect on ap
 Approximate interpretation:
 
 10 = central to the thesis.
-8-9 = major.
-6-7 = meaningful secondary factor.
-4-5 = modest.
-0-3 = generally too immaterial to deserve a Key Variable unless unusually useful.
+8–9 = major.
+6–7 = meaningful secondary factor.
+4–5 = modest.
+0–3 = generally too immaterial to deserve a Key Variable unless unusually useful.
 
 Importance should reflect:
 - revenue impact;
@@ -315,7 +315,7 @@ Potential Bear Confidence
 Formula:
 
 Weighted Confidence =
-SUM(confidence x importance)
+SUM(confidence × importance)
 /
 SUM(importance)
 
@@ -340,10 +340,10 @@ Core Net is one of the most important outputs in BakingMoney.
 Approximate interpretation:
 
 < 0       = evidence balance adverse.
-0-0.5     = modest positive Core advantage.
-0.5-1.0   = meaningful positive advantage.
-1.0-1.5   = strong positive advantage.
-1.5-2.0   = exceptional; should be uncommon.
+0–0.5     = modest positive Core advantage.
+0.5–1.0   = meaningful positive advantage.
+1.0–1.5   = strong positive advantage.
+1.5–2.0   = exceptional; should be uncommon.
 > 2.0     = analytically possible, but should trigger very careful review.
 
 Do NOT attempt to force a company into a target Core Net range.

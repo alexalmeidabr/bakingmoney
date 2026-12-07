@@ -1,7 +1,10 @@
 import json
+import http.client
 import os
 import tempfile
+import threading
 import unittest
+from http.server import HTTPServer
 from unittest import mock
 
 import web_server
@@ -189,6 +192,40 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         with mock.patch.object(web_server, "generate_core_evidence_pack", side_effect=AssertionError("AI invoked")):
             with self.assertRaisesRegex(web_server.AnalysisValidationError, "Work-agent submission"):
                 web_server.rerun_scenarios_from_existing_version(self.conn, "TEST", second["version_id"])
+
+    def test_v2_work_agent_http_dry_run_save_and_independent_get(self):
+        server = HTTPServer(("127.0.0.1", 0), web_server.BakingMoneyHandler)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join, 2)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def request(method, path, payload=None):
+            connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=10)
+            body = json.dumps(payload).encode("utf-8") if payload is not None else None
+            try:
+                connection.request(method, path, body=body,
+                                   headers={"Content-Type": "application/json"} if body else {})
+                response = connection.getresponse()
+                return response.status, json.loads(response.read().decode("utf-8"))
+            finally:
+                connection.close()
+
+        payload = self.v2_payload()
+        payload["dry_run"] = True
+        status, preview = request("POST", "/api/analysis/TEST/agent-scenarios", payload)
+        self.assertEqual(status, 200)
+        self.assertEqual(preview["probability_meta"]["probability_source_mode_used"], "ai")
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM analysis_versions").fetchone()[0], 1)
+        payload["dry_run"] = False
+        status, saved = request("POST", "/api/analysis/TEST/agent-scenarios", payload)
+        self.assertEqual(status, 201)
+        status, readback = request("GET", "/api/analysis/TEST")
+        self.assertEqual(status, 200)
+        self.assertEqual(readback["analysis"]["version"]["id"], saved["version_id"])
+        self.assertEqual(readback["analysis"]["version"]["key_variables"][0]["confidence"], 6.3)
+        self.assertEqual(readback["analysis"]["version"]["rating"], "Pending calibration")
 
     def test_full_analysis_dry_run_and_new_version(self):
         payload = self.payload()

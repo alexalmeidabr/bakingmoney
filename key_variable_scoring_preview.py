@@ -55,8 +55,15 @@ def calculate_key_variable_support_preview(
         weight, support_sum, raw_sum, count = totals[(category, kind)]
         totals[(category, kind)] = [weight + importance, support_sum + support * importance,
                                      raw_sum + confidence * importance, count + 1]
+        source_ids = item.get("source_variable_ids")
+        if source_ids is None:
+            source_id = item.get("source_variable_id", item.get("id"))
+            source_ids = [source_id] if source_id is not None else []
+        elif not isinstance(source_ids, list):
+            raise ValueError(f"key_variables[{index}].source_variable_ids must be a list")
         raw_variables.append({
-            "source_variable_id": item.get("source_variable_id", item.get("id")),
+            "source_variable_id": source_ids[0] if len(source_ids) == 1 else None,
+            "source_variable_ids": source_ids.copy(),
             "variable_type": kind,
             "driver_category": category,
             "confidence": float(confidence),

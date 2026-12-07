@@ -8,6 +8,7 @@ from http.server import HTTPServer
 from unittest import mock
 
 import web_server
+from agentic_review_provenance import blind_reviewer_input, canonical_hash
 from key_variable_scoring_preview import FIVE_YEAR_OUTCOME_V2
 
 
@@ -133,6 +134,59 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
                 "explanation": "The final Base owner cash, funding and diluted shares agree with the reviewed economic Base."},
             "core_evidence_pack": evidence_pack(),
         })
+        saved_rows = self.conn.execute(
+            """SELECT id, variable_text, variable_type, driver_category
+               FROM analysis_version_key_variables
+               WHERE analysis_version_id = ? ORDER BY id""",
+            (self.version_id,),
+        ).fetchall()
+        input_hash = canonical_hash(blind_reviewer_input(
+            "TEST", self.version_id, payload["core_evidence_pack"],
+            packet["base_case"], saved_rows,
+        ))
+        pack_hash = canonical_hash(payload["core_evidence_pack"])
+        set_hash = canonical_hash({
+            "key_variables": reviewed, "removed_variables": [],
+        })
+        source_ids = [row["id"] for row in saved_rows]
+        reviewers = []
+        for role in ("evidence", "challenger", "financial_impact"):
+            records = []
+            for source_id in source_ids:
+                record = {"source_variable_id": source_id,
+                          "reasoning": "The exact funded outcome was independently reviewed."}
+                if role == "financial_impact":
+                    record.update(proposed_importance=8,
+                                  value_bridge="Conditional owner cash changes per diluted share.")
+                else:
+                    record.update(proposed_confidence=5, evidence_for=[],
+                                  evidence_against=[])
+                records.append(record)
+            reviewers.append({
+                "role": role, "run_id": f"{role}-independent-1",
+                "input_hash": input_hash, "blind_first_pass": True,
+                "records": records,
+            })
+        payload["review_provenance"] = {
+            "input_hash": input_hash, "pack_hash": pack_hash,
+            "final_set_hash": set_hash, "reviewers": reviewers,
+            "lead": {
+                "unresolved_issue_count": 0, "final_set_hash": set_hash,
+                "base_reconciliation": "The economic Base is reconciled to the saved version.",
+                "source_review_notes": "The lead checked source dates, URLs and material claims.",
+                "decisions": [
+                    {"source_variable_id": source_id,
+                     "reasoning": "The lead independently resolved this exact five-year claim."}
+                    for source_id in source_ids
+                ],
+            },
+            "scenario_agents": [
+                {"run_id": f"scenario-{index}", "pack_hash": pack_hash,
+                 "final_set_hash": set_hash,
+                 "raw_response": json.dumps(item, ensure_ascii=False)}
+                for index, item in enumerate(payload["scenario_runs"], start=1)
+            ],
+        }
         return payload
 
     def test_versioned_rubric_dry_run_save_and_decision_isolation(self):
@@ -151,6 +205,8 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         self.assertIsNone(version["core_confidence_diff"])
         self.assertEqual(version["key_variables"][0]["confidence"], 6.3)
         self.assertEqual(version["key_variables"][0]["importance"], 8.5)
+        self.assertEqual(version["review_provenance_status"], "structurally_validated")
+        self.assertEqual(version["review_provenance_receipt"]["scenario_run_count"], 5)
         self.assertEqual(web_server.list_analysis_symbols(self.conn)[0]["rating"], "Pending calibration")
         legacy_decision = web_server.list_analysis_symbols(self.conn, decision_only=True)[0]
         self.assertEqual(legacy_decision["analysis_version_id"], self.version_id)
@@ -172,6 +228,29 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         payload = self.v2_payload()
         del payload["final_base_reconciliation"]
         with self.assertRaisesRegex(web_server.AnalysisValidationError, "final Base/scenario reconciliation"):
+            web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
+
+    def test_v2_full_review_rejects_missing_or_changed_agentic_provenance(self):
+        payload = self.v2_payload()
+        del payload["review_provenance"]
+        with self.assertRaisesRegex(web_server.AnalysisValidationError, "review_provenance"):
+            web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        payload = self.v2_payload()
+        payload["review_provenance"]["reviewers"][1]["records"].pop()
+        with self.assertRaisesRegex(web_server.AnalysisValidationError, "every saved predecessor"):
+            web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        payload = self.v2_payload()
+        payload["review_provenance"]["lead"]["unresolved_issue_count"] = 1
+        with self.assertRaisesRegex(web_server.AnalysisValidationError, "Lead must resolve"):
+            web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        payload = self.v2_payload()
+        payload["review_provenance"]["scenario_agents"][0]["raw_response"] = json.dumps(run(99))
+        with self.assertRaisesRegex(web_server.AnalysisValidationError, "output was changed"):
+            web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        payload = self.v2_payload()
+        payload["review_provenance"]["scenario_agents"][1]["pack_hash"] = "wrong"
+        with self.assertRaisesRegex(web_server.AnalysisValidationError, "different pack"):
             web_server.submit_agent_scenarios(self.conn, "TEST", payload)
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
 

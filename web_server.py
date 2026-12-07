@@ -27,6 +27,10 @@ from dotenv import load_dotenv
 
 from momentum_service import calculate_momentum_snapshot
 from key_variable_review_preflight import review_key_variable_packet
+from agentic_review_provenance import (
+    AgenticProvenanceError,
+    validate_full_review_provenance,
+)
 from key_variable_scoring_preview import (
     FIVE_YEAR_OUTCOME_V2,
     SUPPORT_CALCULATION_V2,
@@ -9089,6 +9093,19 @@ def get_analysis_detail(conn, symbol, version_id=None):
 
     momentum_snapshot = get_momentum_snapshot_for_symbol(conn, root["symbol"])
     version_payload = _version_payload(conn, selected)
+    if version_payload.get("score_methodology") == FIVE_YEAR_OUTCOME_V2:
+        try:
+            raw_review = json.loads(selected["raw_ai_response"] or "{}")
+        except (TypeError, ValueError):
+            raw_review = {}
+        if not isinstance(raw_review, dict):
+            raw_review = {}
+        version_payload["review_provenance"] = raw_review.get("review_provenance")
+        version_payload["review_provenance_receipt"] = raw_review.get("review_provenance_receipt")
+        version_payload["review_provenance_status"] = (
+            "structurally_validated" if raw_review.get("review_provenance_receipt")
+            else "unverified"
+        )
     version_payload.update({
         "momentum_score": momentum_snapshot.get("momentum_score") if momentum_snapshot else None,
         "momentum_label": momentum_snapshot.get("momentum_label") if momentum_snapshot else None,
@@ -9923,6 +9940,21 @@ def submit_agent_scenarios(conn, symbol, payload):
         raise ValueError("core_evidence_pack is required when submitting revised key variables")
     if evidence is not None:
         evidence = validate_core_evidence_pack(evidence, symbol)
+    provenance_receipt = None
+    if supplied_variables is not None and score_methodology == FIVE_YEAR_OUTCOME_V2:
+        saved_rows = conn.execute(
+            """SELECT id, variable_text, variable_type, driver_category
+               FROM analysis_version_key_variables
+               WHERE analysis_version_id = ? ORDER BY id""",
+            (base_version_id,),
+        ).fetchall()
+        try:
+            provenance_receipt = validate_full_review_provenance(
+                payload, symbol, base_version_id, saved_rows,
+            )
+        except AgenticProvenanceError as exc:
+            raise AnalysisValidationError(str(exc)) from exc
+        preview["review_provenance_receipt"] = provenance_receipt
     evidence_generated_at = payload.get("core_evidence_generated_at")
     if "core_evidence_generated_at" in payload:
         if mode != "new_version" or evidence is None:
@@ -10003,7 +10035,9 @@ def submit_agent_scenarios(conn, symbol, payload):
                 business_model, business_summary, aggregated["assumptions"],
                 final_scenarios, variables,
                 json.dumps({"source": "work_agents", "base_version_id": base_version_id,
-                            "probability_meta": probability_meta, "runs": raw_runs}, ensure_ascii=False),
+                            "probability_meta": probability_meta, "runs": raw_runs,
+                            "review_provenance": payload.get("review_provenance"),
+                            "review_provenance_receipt": provenance_receipt}, ensure_ascii=False),
                 "work_agents_full_analysis" if supplied_variables is not None else "work_agents_scenarios",
                 scenario_passes=runs, core_evidence_pack=evidence,
                 core_evidence_generated_at=evidence_generated_at,

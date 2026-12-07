@@ -178,12 +178,17 @@ class KeyVariablePreflightTests(unittest.TestCase):
                     "SELECT id FROM analysis_version_key_variables WHERE analysis_version_id = ?",
                     (new_id,),
                 ).fetchone()[0]
+                source_id = body["key_variables"][0].pop("source_variable_id")
+                body["key_variables"][0]["source_variable_ids"] = [source_id]
                 for item in body["key_variables"][1:]:
                     item["source_variable_id"] = None
                 handler._read_json_body = lambda: body
                 web_server.BakingMoneyHandler.handle_key_variable_review_preflight(handler, "TEST")
                 self.assertEqual(sent[1][0], 200)
                 self.assertEqual(sent[1][1]["status"], "ready_for_analyst_review")
+                first_preview = sent[1][1]["support_preview"]["variables"][0]
+                self.assertEqual(first_preview["source_variable_id"], source_id)
+                self.assertEqual(first_preview["source_variable_ids"], [source_id])
                 self.assertEqual(conn.execute("SELECT count(*) FROM analysis_versions").fetchone()[0], before)
             finally:
                 conn.close()

@@ -72,6 +72,24 @@ class KeyVariableScoringPreviewTests(unittest.TestCase):
         self.assertAlmostEqual(result["net_support"]["Potential Driver"], 1.105)
         self.assertEqual(result["methodology_version"], FIVE_YEAR_OUTCOME_V2)
 
+    def test_preview_preserves_single_merged_and_new_variable_lineage(self):
+        single = {**variable("Bullish", "Core Driver", 6, 9),
+                  "source_variable_ids": [12505]}
+        merged = {**variable("Bearish", "Core Driver", 7, 8),
+                  "source_variable_ids": [12547, 12548]}
+        new = {**variable("Bullish", "Potential Driver", 5, 7),
+               "source_variable_ids": []}
+        legacy = {**variable("Bearish", "Potential Driver", 5, 7),
+                  "source_variable_id": 12400}
+        before = self.preview([single, merged, new, legacy])
+        self.assertEqual(
+            [(row["source_variable_id"], row["source_variable_ids"])
+             for row in before["variables"]],
+            [(12505, [12505]), (None, [12547, 12548]),
+             (None, []), (12400, [12400])],
+        )
+        self.assertAlmostEqual(before["net_support"]["Core Driver"], -0.7)
+
     def test_rejects_untagged_legacy_and_invalid_new_scores(self):
         for bad in [
             {**variable("Bullish", "Core Driver", 5, 8), "score_methodology": "legacy"},

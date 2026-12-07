@@ -17,6 +17,15 @@ Historical analysis versions are labeled `legacy_directional_v1` without changin
 
 The v2 submission also requires `key_variable_review_packet`: the exact complete packet sent to `/api/analysis/{symbol}/key-variables/preflight`, with `base_version_id` equal to the submitted Base, every predecessor accounted for, and no blocking issues. Its ordered claims, types, categories, scores, lineage and removals must match the submission. For a new version, `final_base_reconciliation` must contain `{"consistent": true, "explanation": "..."}` explaining why the finalized scenario Base still matches the economic Base used to score claims; a material discrepancy requires revised claims, preflight and scenario runs before that attestation. These checks validate structured assertions and cannot independently establish that the analyst's economic Base is correct.
 
+Full v2 Work-agent reviews also require a `review_provenance` trail in the
+dry run and save: three score-blind reviewer artifacts, one lead adjudication
+record, exact common evidence/final-set hashes, and raw output for each
+independent scenario run. See [the provenance contract](agentic-review-provenance.md).
+The API structurally validates the trail and returns a compact receipt; it
+cannot prove independent reasoning or the economic truth of the submissions.
+Earlier v2 versions without the trail read back as `unverified`. Legacy and
+scenario-only requests are not changed by this full-review requirement.
+
 The response includes `score_methodology`, `support_calculation_version` and `support_preview` (`additive_support_v2_2026_12_07`). The support is an unbounded evidence index, not a probability or the legacy weighted confidence average. The rating is `Pending calibration`; legacy confidence averages and differences are null for a v2 analysis. Analysis and Positions show the new version's valuation and support. Until thresholds are calibrated, Action Plan decisions use each symbol's latest **legacy** version and return `summary.pending_rating_calibration_symbols` and `summary.decision_basis` to disclose that fallback. A newly introduced symbol without a legacy version has no Action Plan decision during this period. In-app Re-run Scenarios on a v2 version is blocked; use this versioned Work-agent route.
 
 Set `dry_run: true` to validate and calculate the submitted scenario set without writing. In `add_to_existing` mode, the preview's `scenario_set_expected_price` is for the *new set only*; the final weighted overlay price is returned after a committed submission. A current-price override is permitted for a new version; adding to an existing version uses its stored price. A revised key-variable set requires `new_version`.

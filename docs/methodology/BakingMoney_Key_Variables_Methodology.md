@@ -1,9 +1,10 @@
-# BAKINGMONEY — KEY VARIABLE METHODOLOGY
+# BAKINGMONEY - KEY VARIABLE METHODOLOGY
 Version: September 2026
 Reorganized: November 29, 2026 (sections preserved; see index for reading order)
 Confidence definition clarified: December 4, 2026
 Five-year outcome scoring proposal (preview only): December 7, 2026
-Additive support calculation revision (read-only): December 7, 2026
+Additive support calculation and versioned migration: December 7, 2026
+Base-relative preflight clarification: December 7, 2026
 
 Read the [shared methodology](https://chatgpt.com/library?file_id=libfile_9e215657823c8191ad85b6cae05ac59e&account_id=personal) first. This stage produces a finalized, evidence-grounded variable set for the scenario analysts. Section 24 defines the key-variable exchange format.
 
@@ -120,6 +121,14 @@ Do not mechanically create mirror variables when the Bear is simply "the Bull do
 
 Bull and Bear should represent genuinely distinct financially material economic outcomes.
 
+### BASE-RELATIVE OUTCOME CHECK (NEW RUBRIC)
+
+Before assigning a five-year outcome Confidence, record the saved Base version ID and a dated common economic Base: material revenue, normalized owner cash, funding, net debt/cash and diluted shares as relevant. Transcribe numerical Base assumptions from the selected version; if two saved sources conflict or a number is ambiguous, resolve the discrepancy before scoring. Do not silently use a variable's stated Base if it contradicts the selected model.
+
+For each Bullish or Bearish claim, identify (a) the complete observable five-year hurdle, including timing, duration and funded per-share effect; and (b) how that outcome differs economically from Base. If the saved Base already meets the claim, rewrite the claim to an incremental outcome or treat it as a Base assumption rather than awarding Bull/Bear support. A forecast, ordinary execution or current growth already in Base is not incremental evidence merely because it is favorable in isolation. A qualitative claim may be used when numerical precision is unwarranted, but the reviewer must spell out the distinct owner economics and an observable way to revisit it.
+
+Do not automatically classify evidence against a Bullish claim as support for a Bearish claim, or vice versa. Score separately the exact complete outcome on each side. A paired opposite direction may share an economic topic but must have its own hurdle and financial bridge.
+
 ## 6. AVOID OVERLAPPING VARIABLES
 
 Do not count the same economic mechanism multiple times.
@@ -145,6 +154,8 @@ may partially represent one monetization mechanism.
 Consolidate variables when their financial effect is substantially the same.
 
 Keep them separate when different mechanisms can occur independently.
+
+Before scoring, list each variable's incremental economic effects (for example, accepted shipments, paid upgrades, replacement cash, funded dilution). If two claims reach the same owner-cash or share-count change, consolidate them or show distinct, non-overlapping contributions. A variable that merely summarizes the output of other variables (such as total owner cash after all listed drivers) belongs in the valuation bridge rather than as another independently supported variable. Opposite outcomes about one mechanism may remain distinct when mutually exclusive, but the reviewer must explain how they avoid duplicate valuation effects.
 
 ## 7. VALUATION IS NOT A KEY VARIABLE
 
@@ -174,9 +185,9 @@ Terminal valuation should reflect scenario-specific business quality.
 
 ## 8. CONFIDENCE SCORING
 
-### Proposed five-year outcome rubric (version `five_year_outcome_v2_2026_12_07`)
+### Five-year outcome rubric (version `five_year_outcome_v2_2026_12_07`)
 
-Use this rubric for the read-only pilot and explicitly tagged new-methodology reviews. The application still calculates its live rating, scenarios and allocation using legacy scores. Do not enter new-rubric scores into a legacy analysis version, or interpret any historical 0-10 score as if it were scored under this rubric.
+Use this rubric for read-only pilots and explicitly tagged full Work-agent reviews after the migration is deployed. Store the rubric version with each saved analysis and require the structured preflight and final Base reconciliation before a live new-rubric save. The new-rubric rating remains Pending calibration and its support cannot enter legacy probability or allocation formulas. Do not enter new-rubric scores into a legacy analysis version, or reinterpret any historical 0-10 score under this rubric.
 
 Confidence is evidence for or against the **complete, precisely worded economic outcome occurring within approximately five years**, including its threshold, timing and duration. Apply exactly the same evidence scale to Bullish and Bearish variables: a high Bearish Confidence supports the adverse outcome; a low Bearish Confidence means evidence against that outcome, not evidence for the paired Bullish outcome. Evidence favoring Base can weigh against both. Current direction matters only to the extent it supports the stated future outcome. A score is an analytical evidence judgment, not a calibrated event probability or scenario probability.
 
@@ -196,6 +207,8 @@ New rubric scores are 1-10, optionally in increments of 0.1 when the evidence wa
 | 10 | Strong evidence supporting. |
 
 Do not award high Confidence just because the economic topic exists or the event is possible. Test the claim against Base and look for contrary evidence. When revising wording or a threshold, score the new exact outcome afresh. Do not infer a paired Bear's score as `10 - Bull`, nor move both mechanically after a single update. Record the evidence and the rationale for each separately.
+
+For a 5, explicitly label `no_usable_evidence` or `balanced` and identify the evidence gap or the material competing evidence. A 5 is not a 50% probability and does not by itself justify deleting a material, distinct and monitorable variable. Before finalizing a disputed 5 versus 6 (or 4 versus 5), revisit the full five-year hurdle and evidence on both sides. Resolve by dated evidence and explicit judgment, not voting or averaging.
 
 ### Legacy directional rubric (existing live versions)
 
@@ -235,7 +248,7 @@ Apply the same evidence standard to Bulls and Bears, including Potential Drivers
 
 ## 9. IMPORTANCE SCORING
 
-### Proposed conditional impact rubric (version `five_year_outcome_v2_2026_12_07`)
+### Conditional impact rubric (version `five_year_outcome_v2_2026_12_07`)
 
 Importance measures **how much five-year per-share company value would change relative to a common economic Base if this exact outcome occurred**, holding other unrelated assumptions fixed. It is the magnitude of impact, regardless of direction: a 30% downside Bear and a 30% upside Bull have comparable Importance. Assess the bridge through revenue, margins, owner cash flow, capital requirements, balance sheet, dilution and any independently justified terminal economics. Do not equate revenue growth directly with per-share value, and do not multiply Importance by Confidence while assigning it.
 
@@ -249,6 +262,8 @@ Importance measures **how much five-year per-share company value would change re
 
 No universal percentage bands are implied; state a plausible per-share sensitivity range when the assumptions allow, otherwise explain the economic bridge qualitatively. Use 1-10 in increments of 0.1 when justified. Zero has no new-rubric meaning: investigate materiality or rescore an old 0, rather than mixing it into the pilot. Review dependent variables for overlapping economic effects. Classify a driver as Core/Potential by its role in the Base thesis, not by its Confidence or Importance score.
 
+State what is additional to Base and how it reaches **funded owner cash and per-share value**. Distinguish recurring profit/cash from one-time working-capital shifts or customer advances. Include the funding of capacity and repurchases, debt/cash effects and the fully diluted share count once. A share-count claim that can be satisfied by a trivial reduction needs a material hurdle before assigning substantial Importance. Do not give an aggregate owner-cash output a separate Importance if component variables already cover it.
+
 ### Legacy magnitude rubric (existing live versions)
 
 Importance is a number from 0 to 10 in increments of 0.1. Use decimal scores only when the difference in per-share impact is meaningful. Importance changes both the weighted confidence calculation and the evidence weights used by the backend scenario probability model.
@@ -258,10 +273,10 @@ Importance measures the magnitude of the exact variable's potential effect on ap
 Approximate interpretation:
 
 10 = central to the thesis.
-8–9 = major.
-6–7 = meaningful secondary factor.
-4–5 = modest.
-0–3 = generally too immaterial to deserve a Key Variable unless unusually useful.
+8-9 = major.
+6-7 = meaningful secondary factor.
+4-5 = modest.
+0-3 = generally too immaterial to deserve a Key Variable unless unusually useful.
 
 Importance should reflect:
 - revenue impact;
@@ -278,7 +293,7 @@ Bull and Bear importance should be broadly comparable where the economic outcome
 
 ## 10. WEIGHTED CONFIDENCE CALCULATION
 
-### Proposed read-only support preview (rubric `five_year_outcome_v2_2026_12_07`; calculation `additive_support_v2_2026_12_07`)
+### Versioned support preview (rubric `five_year_outcome_v2_2026_12_07`; calculation `additive_support_v2_2026_12_07`)
 
 For every variable, `support = max(0, Confidence - 5)` and `support contribution = support x Importance / 10`. Within each Core Bull, Core Bear, Potential Bull and Potential Bear group, **sum** the contributions. Core Net support = Core Bull points - Core Bear points; Potential Net support = Potential Bull points - Potential Bear points. The `10` is a **fixed Importance scale**, not the total importance or variable count. A missing group is N/A, as is a Net with a missing side; a populated group with no positively supported variables has zero support. Preserve raw Confidence and Importance alongside these support points.
 
@@ -286,7 +301,7 @@ A neutral or contrary variable contributes zero and cannot dilute its group. Add
 
 This is an **additive, unbounded evidence-support measure**, not a 0-5 weighted average, calibrated event probability or scenario probability. More independent material outcomes can raise its magnitude; overlapping outcomes can falsely inflate it. Consolidate duplicated mechanisms, show the number and Importance of variables in each group, and inspect cross-company differences in variable coverage. The first NVDA read-only pilot used `SUM(support x Importance) / SUM(Importance)` and remains a historical snapshot. Its numbers must not be relabeled or directly compared with additive support points.
 
-Explicitly tag every preview with both the scoring rubric and support-calculation versions. The calculator requires top-level `methodology_version` and a matching `score_methodology` on each newly scored variable; it rejects untagged historical records. Do not send additive support points to live scenario probabilities, ratings or allocation. Do not compare their numeric Net with legacy Net thresholds. Score all preview variables afresh under the new rubric; old saved numbers may be shown as labeled historical context only.
+Explicitly tag every preview and new saved version with both the scoring rubric and support-calculation versions. The calculator requires top-level `methodology_version` and a matching `score_methodology` on each newly scored variable; it rejects untagged historical records. The Work-agent save requires a matching preflight packet and final Base reconciliation. Do not send additive support points to scenario probabilities, legacy ratings or allocation. Do not compare their numeric Net with legacy Net thresholds. Score all variables afresh under the new rubric; old saved numbers may be shown as labeled historical context only.
 
 ### Legacy weighted confidence (existing live versions)
 
@@ -300,7 +315,7 @@ Potential Bear Confidence
 Formula:
 
 Weighted Confidence =
-SUM(confidence × importance)
+SUM(confidence x importance)
 /
 SUM(importance)
 
@@ -318,17 +333,17 @@ If a group contains no variables, return N/A / null rather than inventing a scor
 
 ## 11. INTERPRETING CORE NET CONFIDENCE
 
-The numeric ranges below describe the **legacy** weighted-confidence Net only. The proposed support Net has no agreed rating or allocation interpretation yet; calibrate those thresholds after the read-only pilot.
+The numeric ranges below describe the **legacy** weighted-confidence Net only. The new support Net has no agreed rating or allocation interpretation yet; calibrate those thresholds after the full-company re-evaluation cohort.
 
 Core Net is one of the most important outputs in BakingMoney.
 
 Approximate interpretation:
 
 < 0       = evidence balance adverse.
-0–0.5     = modest positive Core advantage.
-0.5–1.0   = meaningful positive advantage.
-1.0–1.5   = strong positive advantage.
-1.5–2.0   = exceptional; should be uncommon.
+0-0.5     = modest positive Core advantage.
+0.5-1.0   = meaningful positive advantage.
+1.0-1.5   = strong positive advantage.
+1.5-2.0   = exceptional; should be uncommon.
 > 2.0     = analytically possible, but should trigger very careful review.
 
 Do NOT attempt to force a company into a target Core Net range.
@@ -430,7 +445,7 @@ Do not describe a lower score caused by methodological correction as evidence th
 
 On the first new-rubric review, rescore the entire variable set from the current evidence. Report old and new scores with their different rubric labels, and mark changes caused by the changed definition separately from new business evidence. The old scores are not starting estimates for the new rubric.
 
-## PROPOSED MULTI-REVIEWER KEY-VARIABLE WORKFLOW (READ-ONLY PILOT)
+## VERSIONED MULTI-REVIEWER KEY-VARIABLE WORKFLOW
 
 The lead analyst creates a dated Core Evidence Pack and one provisional five-year economic Base. Give three independent reviewers the same pack, provisional Base, full saved variable list with IDs and exact text, and the new rubrics above. Hide prior numerical scores, rating and allocation until first-pass reviews are returned. Each reviewer covers every existing variable within the role's scope and may flag missing material outcomes or removals; they do not each produce a competing final set.
 
@@ -439,9 +454,13 @@ The lead analyst creates a dated Core Evidence Pack and one provisional five-yea
 3. **Financial-impact reviewer:** Conditional on each outcome occurring, estimate a five-year per-share value change versus the shared Base, ideally with a range and operating-to-value bridge. Propose Importance 1-10 for upside and downside using the same absolute scale. Flag dependent effects and drivers below materiality; do not use the likelihood of occurrence to set Importance.
 4. **Lead analyst:** Check citations and update the shared evidence pack for any material verified missing fact. Return affected claims to reviewers for a narrow reassessment. Review disagreements that cross the neutral boundary, differ by roughly two Confidence points, or affect classification/materiality; permit one targeted follow-up. Resolve by evidence and explicit judgment, never by voting or mechanical averaging. Rewrite, consolidate, add or remove variables as needed and then score the final exact wording once. Complete the independent calibration check and record one finalized variable set for scenario analysts.
 
+**Mandatory preflight before scores are finalized:** Reconcile the shared Base against the selected version and run `POST /api/analysis/{symbol}/key-variables/preflight`. The packet declares `base_version_id`, dated named Base metrics, exact variable claims, score rubric, observable outcome test, comparable Base values and thresholds where numeric, qualitative Base difference when needed, independent economic effect keys, Confidence rationale and neutral basis for 5, conditional operating-to-per-share bridge, and funding/dilution treatment. Resolve every blocking issue before treating the scored set as ready for analyst review. The check flags mismatched cited Base values, a Base that already satisfies every listed threshold, absent outcome or Base distinction, overlapping declared effects without an explanation, and missing valuation reasoning. It cannot prove that a supplied Base metric is correct or infer whether unlike prose hides an overlap. The lead must verify those facts and semantics manually. The same packet must match the variables and removals in a v2 Work-agent save. Preflight never authorizes legacy rating/allocation use.
+
+Send the **complete** proposed set, with at least six distinct material variables. For an existing saved version, account for every predecessor ID by retaining/revising it, documenting a merge or split, or listing a removal with a specific reason. The preflight checks this complete disposition and rejects stale Base version IDs. It does not decide whether a neutral but material Potential Driver should be removed.
+
 Each reviewer returns a structured record per saved ID: `source_variable_id`, exact original `variable`, `type`, `driver_category`, `rubric_version`, proposed score(s) relevant to the role, dated `evidence_for` and `evidence_against`, `five_year_reasoning`, `base_relative_impact` where relevant, `classification_or_wording_issue`, `overlap_or_missing_driver`, `uncertainty`, and `change_cause` (new evidence, methodology rescore, wording, or mixed). Empty evidence lists must be explained; do not manufacture citations. The lead's final record also includes `prior -> new` for wording, type, category, Confidence and Importance, and a separate reason for each changed field. Preserve saved ID lineage, including removals and merges, in the existing key-variable JSON format below.
 
-After the lead finalizes variables, the five scenario analysts receive the same dated pack and frozen set. They independently build scenarios and do not revise the variable scores. This process is a proposed pilot; no new-rubric values are saved to the live analysis by these instructions alone.
+After the lead finalizes variables, the five scenario analysts receive the same dated pack and frozen set. They independently build scenarios and do not revise the variable scores. The lead then compares the resulting Base revenue, owner cash, funding and diluted shares with the provisional Base used for scoring. A material mismatch requires an explicit update of affected wording/scores and another preflight and scenario pass; never silently stretch Base to fit the scores. Record the final check in `final_base_reconciliation` with `consistent: true` and a specific explanation before a v2 Work-agent save. New-rubric versions retain a Pending calibration rating while the Action Plan uses the most recent legacy version for decisions until thresholds are calibrated.
 
 
 ## 24. KEY VARIABLE JSON FORMAT
@@ -488,10 +507,10 @@ driver_category:
 - "Potential Driver"
 
 confidence:
-legacy live submission: number 0-10 in 0.1 increments. New-rubric preview: 1-10 in 0.1 increments, with explicit `five_year_outcome_v2_2026_12_07` label; do not submit preview scores as a live version before migration.
+Legacy version: number 0-10 in 0.1 increments. Explicit new-rubric version after deployment: 1-10 in 0.1 increments, tagged `five_year_outcome_v2_2026_12_07` on each variable and the Work-agent submission. A new-rubric review needs its matching preflight packet and final Base reconciliation.
 
 importance:
-legacy live submission: number 0-10 in 0.1 increments. New-rubric preview: 1-10 in 0.1 increments.
+Legacy version: number 0-10 in 0.1 increments. Explicit new-rubric version after deployment: 1-10 in 0.1 increments, scored for conditional per-share impact in either direction.
 
 On a full re-evaluation, inspect every variable in the selected base version. Use its saved
 `id` in `source_variable_ids` for a retained or modified variable. An unchanged variable

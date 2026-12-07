@@ -228,7 +228,7 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         saved = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
         self.assertEqual(saved["analysis"]["version"]["key_variables"][0]["confidence"], 5.3)
         self.assertEqual(saved["analysis"]["version"]["key_variables"][0]["importance"], 8.5)
-        self.assertIn("5  5.3", saved["analysis"]["version"]["key_variables"][0]["change_summary"])
+        self.assertIn("5 → 5.3", saved["analysis"]["version"]["key_variables"][0]["change_summary"])
 
         revised[0]["confidence"] = 5.35
         with self.assertRaisesRegex(web_server.AnalysisValidationError, "0.1 increments"):
@@ -304,7 +304,7 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
     def test_mojibake_in_nested_run_is_rejected_even_in_dry_run(self):
         payload = self.payload()
         payload["dry_run"] = True
-        payload["scenario_runs"][0]["assumptions"] += " Q3 sales �,�10bn."
+        payload["scenario_runs"][0]["assumptions"] += " Q3 sales â‚¬10bn."
         with self.assertRaisesRegex(web_server.AnalysisValidationError, "encoding.*scenario_runs\\[0\\].assumptions"):
             web_server.submit_agent_scenarios(self.conn, "TEST", payload)
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
@@ -321,9 +321,9 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
                 with self.assertRaisesRegex(web_server.AnalysisValidationError, "encoding.*business_summary"):
                     web_server.submit_agent_scenarios(self.conn, "TEST", payload)
         corrected = self.payload()
-        corrected["business_summary"] = "Revenue ?10bn"
+        corrected["business_summary"] = "Revenue €10bn"
         saved = web_server.submit_agent_scenarios(self.conn, "TEST", corrected)
-        self.assertEqual(saved["analysis"]["version"]["business_summary"], "Revenue ?10bn")
+        self.assertEqual(saved["analysis"]["version"]["business_summary"], "Revenue €10bn")
 
     def test_price_change_during_work_submission_rejects_stale_calculation(self):
         other = web_server.get_db_connection()
@@ -345,7 +345,7 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
 
     def test_valid_unicode_narrative_survives_save_and_readback(self):
         payload = self.payload()
-        payload["business_summary"] = "Revenue ?10bn - 2029-30 outlook."
+        payload["business_summary"] = "Revenue €10bn — 2029–30 outlook."
         saved = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
         self.assertEqual(saved["analysis"]["version"]["business_summary"], payload["business_summary"])
         self.assertEqual(web_server.get_analysis_detail(self.conn, "TEST")["version"]["business_summary"], payload["business_summary"])
@@ -476,7 +476,7 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
                              for item in version["key_variables"]), 2)
         self.assertTrue(any("Split" in item["change_summary"] for item in version["key_variables"]))
         self.assertIn("Removed:", version["removed_variables"][0]["change_summary"])
-        self.assertIn("Type: Bearish  N/A", version["removed_variables"][0]["change_summary"])
+        self.assertIn("Type: Bearish → N/A", version["removed_variables"][0]["change_summary"])
 
     def test_added_variable_review_precedes_reason_with_full_scoring_fields(self):
         revised = self.reviewed_variables()
@@ -496,12 +496,12 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         version = result["analysis"]["version"]
         summary = version["key_variables"][-1]["change_summary"]
         self.assertIn('Added: "New material driver"', summary)
-        self.assertIn("Type: N/A  Bullish", summary)
-        self.assertIn("Category: N/A  Core Driver", summary)
-        self.assertIn("Confidence: N/A  5", summary)
-        self.assertIn("Importance: N/A  8", summary)
+        self.assertIn("Type: N/A → Bullish", summary)
+        self.assertIn("Category: N/A → Core Driver", summary)
+        self.assertIn("Confidence: N/A → 5", summary)
+        self.assertIn("Importance: N/A → 8", summary)
         self.assertEqual(version["key_variables"][-1]["justification"], added["justification"])
-        self.assertIn("Confidence: 5  N/A", version["removed_variables"][0]["change_summary"])
+        self.assertIn("Confidence: 5 → N/A", version["removed_variables"][0]["change_summary"])
 
     def test_change_summary_precedes_separate_justification_in_version_and_draft(self):
         revised = self.reviewed_variables()
@@ -511,7 +511,7 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         revised[0]["justification"] = "New filings alter the downside likelihood."
         draft = web_server.save_key_variable_edits(self.conn, "TEST", self.version_id, revised)
         edited = draft["saved_key_variable_edits"]["key_variables"][0]
-        self.assertIn("Type: Bullish  Bearish", edited["change_summary"])
+        self.assertIn("Type: Bullish → Bearish", edited["change_summary"])
         self.assertIn("Confidence:", edited["change_summary"])
         self.assertIn("Importance:", edited["change_summary"])
         self.assertEqual(edited["justification"], revised[0]["justification"])

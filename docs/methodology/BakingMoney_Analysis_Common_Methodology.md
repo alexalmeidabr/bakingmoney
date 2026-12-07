@@ -1,4 +1,4 @@
-# BAKINGMONEY - SHARED ANALYSIS METHODOLOGY
+# BAKINGMONEY — SHARED ANALYSIS METHODOLOGY
 Version: September 2026
 Reorganized: November 29, 2026 (sections preserved; see index for reading order)
 Confidence definition clarified: December 4, 2026
@@ -6,7 +6,7 @@ Five-year outcome scoring preview: December 7, 2026
 Additive support calculation and versioned migration: December 7, 2026
 Base reconciliation and preflight clarification: December 7, 2026
 
-Read the sections on purpose, principles and evidence for every company review. Sections 26-32 govern the final review, rating, allocation and presentation; independent scenario analysts can stop before section 26.
+Read the sections on purpose, principles and evidence for every company review. Sections 26–32 govern the final review, rating, allocation and presentation; independent scenario analysts can stop before section 26.
 
 ## PURPOSE
 BakingMoney evaluates stocks primarily over an approximately five-year investment horizon.
@@ -234,13 +234,13 @@ Future Score Breakdown should transparently show:
 
 For every full BakingMoney review:
 
-STEP 1 - UPDATE EVIDENCE
+STEP 1 — UPDATE EVIDENCE
 Review latest earnings, guidance, filings and material developments. Prepare or refresh the dated Core Evidence Pack as the shared factual baseline.
 
-STEP 2 - DEFINE THE ECONOMIC BASE
+STEP 2 — DEFINE THE ECONOMIC BASE
 Determine what normal five-year execution means before writing Bull/Bear variables.
 
-STEP 3 - REVIEW EXISTING KEY VARIABLES
+STEP 3 — REVIEW EXISTING KEY VARIABLES
 Check each variable for:
 - specificity;
 - materiality;
@@ -249,17 +249,17 @@ Check each variable for:
 - correct Core/Potential classification;
 - correct Bull/Bear classification.
 
-STEP 4 - IDENTIFY STRONGEST VARIABLES
+STEP 4 — IDENTIFY STRONGEST VARIABLES
 Highlight the variables most capable of changing approximately five-year per-share value.
 
-STEP 5 - REMOVE WEAK / DUPLICATED VARIABLES
+STEP 5 — REMOVE WEAK / DUPLICATED VARIABLES
 Remove:
 - valuation variables;
 - vague narratives;
 - immaterial issues;
 - overlapping mechanisms.
 
-STEP 6 - IDENTIFY MISSING VARIABLES
+STEP 6 — IDENTIFY MISSING VARIABLES
 Particularly inspect:
 - dilution;
 - debt;
@@ -271,34 +271,34 @@ Particularly inspect:
 - regulation;
 - business-model transition risk.
 
-STEP 7 - SCORE
+STEP 7 — SCORE
 For an explicitly tagged v2 review, give the evidence reviewer, independent challenger and financial-impact reviewer the same dated evidence and provisional Base. Hide saved scores, rating and allocation during first pass. The lead resolves material discrepancies and finalizes one variable set under the five-year outcome Confidence and conditional per-share Importance rubrics in the key-variable methodology. Historical versions retain the legacy scoring definition.
 
 STEP 8 - CALCULATE
 Show exact Core Bull / Bear and Potential Bull / Bear arithmetic with both the scoring rubric and calculation version. The tagged additive preview sums `max(0, Confidence - 5) x Importance / 10` within each group; neutral outcomes contribute zero and never dilute existing support. It has no fixed maximum; scrutinize overlapping variables and the number of distinct material outcomes. Legacy arithmetic remains unchanged; never compare or mix the two Nets.
 
-STEP 9 - REVIEW & CALIBRATE
+STEP 9 — REVIEW & CALIBRATE
 Perform the mandatory calibration checks.
 
-STEP 10 - FINALIZE KEY VARIABLE JSON
+STEP 10 — FINALIZE KEY VARIABLE JSON
 Only after calibration, with at least six distinct Key Variables.
 
-STEP 11 - BUILD FIVE-YEAR SCENARIOS
+STEP 11 — BUILD FIVE-YEAR SCENARIOS
 Construct Bear / Base / Bull from operating assumptions, giving each independent scenario analyst the same finalized Key Variables and Core Evidence Pack.
 
-STEP 12 - VALUE EACH SCENARIO
+STEP 12 — VALUE EACH SCENARIO
 Bridge business outcomes to per-share value.
 
-STEP 13 - CALCULATE EXTERNAL EXPECTED VALUE
+STEP 13 — CALCULATE EXTERNAL EXPECTED VALUE
 Use scenario probabilities.
 
-STEP 14 - APPLY OVERLAY SAFEGUARD
+STEP 14 — APPLY OVERLAY SAFEGUARD
 Do not confuse new external value with old blended BakingMoney value.
 
-STEP 15 - DETERMINE RATING
+STEP 15 — DETERMINE RATING
 Apply current BakingMoney rating settings only to legacy versions. A saved v2 version shows **Pending calibration** while its support is observed across the full cohort. Until thresholds are recalibrated, the Action Plan explicitly bases decisions on each symbol's latest legacy version. Do not call that historical decision a rating derived from the new analysis.
 
-STEP 16 - KEEP RATING SEPARATE FROM ALLOCATION
+STEP 16 — KEEP RATING SEPARATE FROM ALLOCATION
 Do not infer the portfolio action solely from Buy/Hold/Sell.
 
 ## 31. REQUIRED PRESENTATION OF A FULL REVIEW
@@ -346,5 +346,5 @@ If the last answer is the latter, do NOT change the score.
 The purpose of BakingMoney is not to produce a desired portfolio.
 
 The purpose is to create a consistent analytical framework in which:
-EVIDENCE  KEY VARIABLES  CONFIDENCE  SCENARIOS  VALUATION  RATING  ALLOCATION.
+EVIDENCE → KEY VARIABLES → CONFIDENCE → SCENARIOS → VALUATION → RATING → ALLOCATION.
 

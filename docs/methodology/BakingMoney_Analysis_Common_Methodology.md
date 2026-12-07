@@ -1,6 +1,8 @@
 # BAKINGMONEY — SHARED ANALYSIS METHODOLOGY
 Version: September 2026
 Reorganized: November 29, 2026 (sections preserved; see index for reading order)
+Confidence definition clarified: December 4, 2026
+Five-year outcome scoring preview: December 7, 2026
 
 Read the sections on purpose, principles and evidence for every company review. Sections 26–32 govern the final review, rating, allocation and presentation; independent scenario analysts can stop before section 26.
 
@@ -10,7 +12,7 @@ BakingMoney evaluates stocks primarily over an approximately five-year investmen
 The objective is not to predict the next quarter or next year's share price. The objective is to determine:
 
 1. What economic variables will drive per-share value over approximately five years?
-2. How strong is the evidence for the Bullish and Bearish outcomes?
+2. Under the explicitly identified rubric, what evidence supports or opposes each complete Bullish or Bearish five-year outcome?
 3. What does a realistic Bear / Base / Bull business trajectory imply for per-share value?
 4. Is the expected return sufficient for the risk?
 5. How much portfolio capital should the company receive relative to competing opportunities?
@@ -88,6 +90,8 @@ A strong quarter does NOT automatically mean:
 
 Frequently, strong execution moves what was previously a Bull outcome toward Base.
 
+Score Key Variable Confidence under the explicitly identified rubric in the key-variable methodology. Legacy live scores describe current directional evidence; the proposed preview weighs evidence for and against the exact five-year outcome. In both cases, scenario probabilities independently assess plausible five-year paths and their financial effects. Do not treat either Confidence score as a calibrated probability.
+
 ### CORE EVIDENCE PACK: SHARED FACTUAL BASELINE
 
 For a full company review, prepare or refresh a concise, company-specific Core Evidence Pack before building scenarios. An existing pack may be reused only after checking its research date and material facts against newer disclosures. The pack is a dated research artifact; it is separate from this persistent methodology.
@@ -120,6 +124,8 @@ A company can be:
 Do not manipulate confidence scores to force a preferred rating.
 
 ## 27. CURRENT BAKINGMONEY RATING SETTINGS
+
+The thresholds below govern the legacy live score meaning. They have not been calibrated for the proposed preview and must not be applied to its support values.
 
 Current settings:
 
@@ -262,10 +268,10 @@ Particularly inspect:
 - business-model transition risk.
 
 STEP 7 — SCORE
-Assign confidence and importance to every variable.
+For the proposed read-only pilot, give the evidence reviewer, independent challenger and financial-impact reviewer the same dated evidence and provisional Base. Hide saved scores, rating and allocation during first pass. The lead resolves material discrepancies and finalizes one variable set under the five-year outcome Confidence and conditional per-share Importance rubrics in the key-variable methodology. Existing live analyses retain the legacy scoring definition until migration.
 
 STEP 8 — CALCULATE
-Show exact Core Bull / Bear and Potential Bull / Bear arithmetic.
+Show exact Core Bull / Bear and Potential Bull / Bear arithmetic with the scoring version. Preview support uses `max(0, Confidence - 5)` weighted by all Importance within each group. Legacy live arithmetic remains unchanged; never compare or mix the two Nets.
 
 STEP 9 — REVIEW & CALIBRATE
 Perform the mandatory calibration checks.
@@ -286,7 +292,7 @@ STEP 14 — APPLY OVERLAY SAFEGUARD
 Do not confuse new external value with old blended BakingMoney value.
 
 STEP 15 — DETERMINE RATING
-Apply current BakingMoney rating settings.
+Apply current BakingMoney rating settings only to legacy live scores. Do not infer a rating for preview scores; recalibration of rating and allocation thresholds is a later step.
 
 STEP 16 — KEEP RATING SEPARATE FROM ALLOCATION
 Do not infer the portfolio action solely from Buy/Hold/Sell.
@@ -318,8 +324,8 @@ Before finalizing any company, ask:
 
 - Does Base depend mainly on Core rather than Potential?
 - Are the Bears normal economic risks rather than disasters?
-- Are Bulls being judged as complete five-year outcomes?
-- Are confidence scores symmetric?
+- Do Bull variables describe material outcomes above Base, with Confidence assessed against the exact five-year wording under the identified rubric?
+- Were Bull and Bear Confidence scores assessed independently against the same versioned evidence standard?
 - Are any variables duplicated?
 - Is valuation counted only once?
 - Is owner FCF more relevant than headline EBITDA/OCF?

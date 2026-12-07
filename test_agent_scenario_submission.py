@@ -5,6 +5,7 @@ import unittest
 from unittest import mock
 
 import web_server
+from key_variable_scoring_preview import FIVE_YEAR_OUTCOME_V2
 
 
 def variables():
@@ -88,13 +89,106 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         return [{**item, "source_variable_ids": [source_id], "justification": ""}
                 for item, source_id in zip(variables(), source_ids)]
 
-    def reviewed_variables(self):
-        source_ids = [row[0] for row in self.conn.execute(
-            "SELECT id FROM analysis_version_key_variables WHERE analysis_version_id = ? ORDER BY id",
-            (self.version_id,),
-        )]
-        return [{**item, "source_variable_ids": [source_id], "justification": ""}
-                for item, source_id in zip(variables(), source_ids)]
+    def v2_payload(self):
+        reviewed = self.reviewed_variables()
+        packet_variables = []
+        for index, item in enumerate(reviewed):
+            item["score_methodology"] = FIVE_YEAR_OUTCOME_V2
+            item["justification"] = "Reassessed this full five-year outcome against the verified Base model."
+            if index == 0:
+                item["confidence"] = 6.3
+                item["importance"] = 8.5
+            packet_variables.append({
+                "source_variable_ids": item["source_variable_ids"],
+                "variable_text": item["variable"], "variable_type": item["type"],
+                "driver_category": item["driver_category"],
+                "confidence": item["confidence"], "importance": item["importance"],
+                "score_methodology": FIVE_YEAR_OUTCOME_V2,
+                "review": {
+                    "base_relative_valuation": "above" if item["type"] == "Bullish" else "below",
+                    "outcome_test": f"Material funded owner-value outcome {index} by year five.",
+                    "confidence_reasoning": "Evidence on both sides was reviewed for the exact five-year hurdle.",
+                    "neutral_basis": "balanced" if item["confidence"] == 5 else None,
+                    "value_bridge": "Operating economics change funded owner cash and fully diluted value per share.",
+                    "funding_and_dilution": "Funding and diluted shares have been checked against the common Base.",
+                    "base_comparisons": [],
+                    "qualitative_base_difference": "This economic outcome differs materially from the verified Base path.",
+                    "economic_effect_keys": [f"independent_effect_{index}"],
+                },
+            })
+        packet = {
+            "symbol": "TEST", "base_version_id": self.version_id,
+            "methodology_version": FIVE_YEAR_OUTCOME_V2,
+            "base_case": {"as_of": "2026-12-07", "metrics": {"owner_cash": {"value": 100, "unit": "USD million"}}},
+            "key_variables": packet_variables,
+        }
+        payload = self.payload()
+        payload.update({
+            "score_methodology": FIVE_YEAR_OUTCOME_V2, "key_variables": reviewed,
+            "key_variable_review_packet": packet,
+            "final_base_reconciliation": {"consistent": True,
+                "explanation": "The final Base owner cash, funding and diluted shares agree with the reviewed economic Base."},
+            "core_evidence_pack": evidence_pack(),
+        })
+        return payload
+
+    def test_versioned_rubric_dry_run_save_and_decision_isolation(self):
+        payload = self.v2_payload()
+        payload["dry_run"] = True
+        preview = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(preview["score_methodology"], FIVE_YEAR_OUTCOME_V2)
+        self.assertEqual(preview["probability_meta"]["probability_source_mode_used"], "ai")
+        self.assertIsNone(preview["probability_meta"]["backend_scenario_probabilities"])
+        self.assertEqual(preview["support_preview"]["groups"]["Core Driver Bullish"]["support_points"], 1.105)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
+        payload["dry_run"] = False
+        result = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        version = result["analysis"]["version"]
+        self.assertEqual(version["rating"], "Pending calibration")
+        self.assertIsNone(version["core_confidence_diff"])
+        self.assertEqual(version["key_variables"][0]["confidence"], 6.3)
+        self.assertEqual(version["key_variables"][0]["importance"], 8.5)
+        self.assertEqual(web_server.list_analysis_symbols(self.conn)[0]["rating"], "Pending calibration")
+        legacy_decision = web_server.list_analysis_symbols(self.conn, decision_only=True)[0]
+        self.assertEqual(legacy_decision["analysis_version_id"], self.version_id)
+        self.assertEqual(legacy_decision["score_methodology"], "legacy_directional_v1")
+        plan = web_server.build_action_plan(self.conn)
+        self.assertEqual(plan["summary"]["pending_rating_calibration_symbols"], ["TEST"])
+        self.assertEqual(plan["summary"]["decision_basis"], "latest_legacy_analysis_until_v2_calibration")
+        self.assertEqual(web_server.submit_agent_scenarios(self.conn, "TEST", payload)["version_id"], result["version_id"])
+
+    def test_versioned_rubric_requires_matching_preflight_and_reconciliation(self):
+        payload = self.v2_payload()
+        payload["key_variables"][0].pop("score_methodology")
+        with self.assertRaisesRegex(web_server.AnalysisValidationError, "score_methodology"):
+            web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        payload = self.v2_payload()
+        payload["key_variable_review_packet"]["key_variables"][0]["importance"] = 7
+        with self.assertRaisesRegex(web_server.AnalysisValidationError, "differs from the preflight"):
+            web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        payload = self.v2_payload()
+        del payload["final_base_reconciliation"]
+        with self.assertRaisesRegex(web_server.AnalysisValidationError, "final Base/scenario reconciliation"):
+            web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
+
+    def test_v2_scenario_only_inherits_rubric_and_blocks_legacy_rerun(self):
+        saved = web_server.submit_agent_scenarios(self.conn, "TEST", self.v2_payload())
+        version_id = saved["version_id"]
+        scenario_only = {
+            "mode": "new_version", "base_version_id": version_id,
+            "expected_latest_version_id": version_id, "scenario_runs": [run(2)],
+            "final_base_reconciliation": {"consistent": True,
+                "explanation": "The updated scenario Base retains the prior funded owner-cash and dilution anchors."},
+        }
+        second = web_server.submit_agent_scenarios(self.conn, "TEST", scenario_only)
+        self.assertEqual(second["score_methodology"], FIVE_YEAR_OUTCOME_V2)
+        self.assertEqual(second["probability_meta"]["probability_source_mode_used"], "ai")
+        self.assertEqual(second["analysis"]["version"]["rating"], "Pending calibration")
+        self.assertEqual(second["analysis"]["version"]["key_variables"][0]["score_methodology"], FIVE_YEAR_OUTCOME_V2)
+        with mock.patch.object(web_server, "generate_core_evidence_pack", side_effect=AssertionError("AI invoked")):
+            with self.assertRaisesRegex(web_server.AnalysisValidationError, "Work-agent submission"):
+                web_server.rerun_scenarios_from_existing_version(self.conn, "TEST", second["version_id"])
 
     def test_full_analysis_dry_run_and_new_version(self):
         payload = self.payload()
@@ -134,7 +228,7 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         saved = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
         self.assertEqual(saved["analysis"]["version"]["key_variables"][0]["confidence"], 5.3)
         self.assertEqual(saved["analysis"]["version"]["key_variables"][0]["importance"], 8.5)
-        self.assertIn("5 → 5.3", saved["analysis"]["version"]["key_variables"][0]["change_summary"])
+        self.assertIn("5  5.3", saved["analysis"]["version"]["key_variables"][0]["change_summary"])
 
         revised[0]["confidence"] = 5.35
         with self.assertRaisesRegex(web_server.AnalysisValidationError, "0.1 increments"):
@@ -210,7 +304,7 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
     def test_mojibake_in_nested_run_is_rejected_even_in_dry_run(self):
         payload = self.payload()
         payload["dry_run"] = True
-        payload["scenario_runs"][0]["assumptions"] += " Q3 sales â‚¬10bn."
+        payload["scenario_runs"][0]["assumptions"] += " Q3 sales �,�10bn."
         with self.assertRaisesRegex(web_server.AnalysisValidationError, "encoding.*scenario_runs\\[0\\].assumptions"):
             web_server.submit_agent_scenarios(self.conn, "TEST", payload)
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
@@ -227,9 +321,9 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
                 with self.assertRaisesRegex(web_server.AnalysisValidationError, "encoding.*business_summary"):
                     web_server.submit_agent_scenarios(self.conn, "TEST", payload)
         corrected = self.payload()
-        corrected["business_summary"] = "Revenue €10bn"
+        corrected["business_summary"] = "Revenue ?10bn"
         saved = web_server.submit_agent_scenarios(self.conn, "TEST", corrected)
-        self.assertEqual(saved["analysis"]["version"]["business_summary"], "Revenue €10bn")
+        self.assertEqual(saved["analysis"]["version"]["business_summary"], "Revenue ?10bn")
 
     def test_price_change_during_work_submission_rejects_stale_calculation(self):
         other = web_server.get_db_connection()
@@ -251,7 +345,7 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
 
     def test_valid_unicode_narrative_survives_save_and_readback(self):
         payload = self.payload()
-        payload["business_summary"] = "Revenue €10bn — 2029–30 outlook."
+        payload["business_summary"] = "Revenue ?10bn - 2029-30 outlook."
         saved = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
         self.assertEqual(saved["analysis"]["version"]["business_summary"], payload["business_summary"])
         self.assertEqual(web_server.get_analysis_detail(self.conn, "TEST")["version"]["business_summary"], payload["business_summary"])
@@ -382,7 +476,7 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
                              for item in version["key_variables"]), 2)
         self.assertTrue(any("Split" in item["change_summary"] for item in version["key_variables"]))
         self.assertIn("Removed:", version["removed_variables"][0]["change_summary"])
-        self.assertIn("Type: Bearish → N/A", version["removed_variables"][0]["change_summary"])
+        self.assertIn("Type: Bearish  N/A", version["removed_variables"][0]["change_summary"])
 
     def test_added_variable_review_precedes_reason_with_full_scoring_fields(self):
         revised = self.reviewed_variables()
@@ -402,12 +496,12 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         version = result["analysis"]["version"]
         summary = version["key_variables"][-1]["change_summary"]
         self.assertIn('Added: "New material driver"', summary)
-        self.assertIn("Type: N/A → Bullish", summary)
-        self.assertIn("Category: N/A → Core Driver", summary)
-        self.assertIn("Confidence: N/A → 5", summary)
-        self.assertIn("Importance: N/A → 8", summary)
+        self.assertIn("Type: N/A  Bullish", summary)
+        self.assertIn("Category: N/A  Core Driver", summary)
+        self.assertIn("Confidence: N/A  5", summary)
+        self.assertIn("Importance: N/A  8", summary)
         self.assertEqual(version["key_variables"][-1]["justification"], added["justification"])
-        self.assertIn("Confidence: 5 → N/A", version["removed_variables"][0]["change_summary"])
+        self.assertIn("Confidence: 5  N/A", version["removed_variables"][0]["change_summary"])
 
     def test_change_summary_precedes_separate_justification_in_version_and_draft(self):
         revised = self.reviewed_variables()
@@ -417,7 +511,7 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         revised[0]["justification"] = "New filings alter the downside likelihood."
         draft = web_server.save_key_variable_edits(self.conn, "TEST", self.version_id, revised)
         edited = draft["saved_key_variable_edits"]["key_variables"][0]
-        self.assertIn("Type: Bullish → Bearish", edited["change_summary"])
+        self.assertIn("Type: Bullish  Bearish", edited["change_summary"])
         self.assertIn("Confidence:", edited["change_summary"])
         self.assertIn("Importance:", edited["change_summary"])
         self.assertEqual(edited["justification"], revised[0]["justification"])

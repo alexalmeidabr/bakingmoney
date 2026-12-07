@@ -9,6 +9,7 @@ from typing import Any, Dict, List
 
 
 FIVE_YEAR_OUTCOME_V2 = "five_year_outcome_v2_2026_12_07"
+SUPPORT_CALCULATION_V2 = "additive_support_v2_2026_12_07"
 CATEGORIES = ("Core Driver", "Potential Driver")
 TYPES = ("Bullish", "Bearish")
 
@@ -28,7 +29,7 @@ def _new_rubric_score(value: Any, field: str) -> Decimal:
 def calculate_key_variable_support_preview(
     key_variables: List[Dict[str, Any]], *, methodology_version: str
 ) -> Dict[str, Any]:
-    """Return raw scores and group support; no downstream investment decisions.
+    """Return raw scores and additive group support; no downstream decisions.
 
     All records must be freshly tagged with the requested rubric. A missing or
     mismatched version is an error rather than an implicit conversion of old data.
@@ -71,18 +72,22 @@ def calculate_key_variable_support_preview(
                 "count": count,
                 "importance_total": float(weight),
                 "weighted_support_numerator": float(support_sum),
-                "weighted_support": float(support_sum / weight) if weight else None,
+                # A fixed importance scale avoids diluting an existing Bear
+                # when a neutral or weakly supported Bear is added. It leaves
+                # the measure unbounded; downstream thresholds need calibration.
+                "support_points": float(support_sum / 10) if weight else None,
                 "raw_weighted_confidence": float(raw_sum / weight) if weight else None,
             }
 
     nets = {}
     for category in CATEGORIES:
-        bull = groups[f"{category} Bullish"]["weighted_support"]
-        bear = groups[f"{category} Bearish"]["weighted_support"]
+        bull = groups[f"{category} Bullish"]["support_points"]
+        bear = groups[f"{category} Bearish"]["support_points"]
         nets[category] = bull - bear if bull is not None and bear is not None else None
 
     return {
         "methodology_version": methodology_version,
+        "support_calculation_version": SUPPORT_CALCULATION_V2,
         "status": "read_only_preview",
         "variables": raw_variables,
         "groups": groups,

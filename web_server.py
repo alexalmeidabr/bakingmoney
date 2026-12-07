@@ -679,9 +679,9 @@ Base-case discipline:
 - The Base case should usually be closer to the outcome supported by key variables, current guidance, current margins, current growth trajectory, and currently visible backlog/contracts.
 
 Fresh-information rule:
-Before building scenarios, review the latest company earnings release and guidance, and consider only recent news or analyst commentary that materially changes the company's key variables, current expectations, or scenario probabilities. Prioritize primary sources and factual updates over sentiment or low-signal market commentary.
+Before building scenarios, review the latest company earnings release and guidance, and consider only recent news or analyst commentary that materially changes the company’s key variables, current expectations, or scenario probabilities. Prioritize primary sources and factual updates over sentiment or low-signal market commentary.
 
-When reviewing company earnings releases, management commentary, and shareholder letters, be cautious because companies often present results in an optimistic way. Prioritize hard financial data, segment performance, margins, cash flow, and guidance over promotional language. Give greater weight to forward guidance, outlook changes, and the quality of revenue/profit drivers than to management's qualitative enthusiasm. If the release tone is positive but the guidance, margin profile, growth trajectory, or key operating metrics are only moderate or deteriorating, reflect that caution in the scenario assumptions, price ranges, and probabilities.
+When reviewing company earnings releases, management commentary, and shareholder letters, be cautious because companies often present results in an optimistic way. Prioritize hard financial data, segment performance, margins, cash flow, and guidance over promotional language. Give greater weight to forward guidance, outlook changes, and the quality of revenue/profit drivers than to management’s qualitative enthusiasm. If the release tone is positive but the guidance, margin profile, growth trajectory, or key operating metrics are only moderate or deteriorating, reflect that caution in the scenario assumptions, price ranges, and probabilities.
 
 The key variables are the primary foundation for the scenario analysis. Build the Bear, Base, and Bull scenarios mainly from the highest-importance and highest-confidence key variables, and ensure that the scenario assumptions, price ranges, and probabilities are directly driven by how those variables could evolve over the next 5 years.
 
@@ -708,7 +708,7 @@ Valuation discipline:
 
 Valuation framework:
 - When possible, mentally anchor scenarios to plausible 5-year revenue, earnings, EBITDA, free-cash-flow, or book-value outcomes and a reasonable terminal valuation multiple.
-- Do not output price ranges that imply unrealistic revenue growth, margin expansion, or valuation multiples relative to the company's maturity, industry, cyclicality, leverage, and risk.
+- Do not output price ranges that imply unrealistic revenue growth, margin expansion, or valuation multiples relative to the company’s maturity, industry, cyclicality, leverage, and risk.
 - If the current stock price already reflects optimistic growth or margin assumptions, reflect that in lower expected upside, lower Bull probability, or a narrower Bull range.
 - If the company is highly speculative, loss-making, capital-intensive, or dependent on external financing, require stronger evidence before assigning high Bull probability.
 
@@ -1694,7 +1694,7 @@ Rules:
 
 DEFAULT_PROMPT_EARNINGS_WATCHPOINTS = """You are helping maintain an investment thesis after future earnings releases.
 
-Your task is to generate "Earnings Watchpoints" from the current thesis for $Symbol ($CompanyName).
+Your task is to generate “Earnings Watchpoints” from the current thesis for $Symbol ($CompanyName).
 
 Business context:
 $BusinessModel
@@ -1705,7 +1705,7 @@ $KeyVariables
 Instructions:
 - For each key variable, generate only the most relevant and high-signal earnings watchpoints.
 - The number of watchpoints must vary naturally depending on the variable.
-- Some variables may justify only 1-2 meaningful watchpoints. Others may justify more.
+- Some variables may justify only 1–2 meaningful watchpoints. Others may justify more.
 - Do NOT aim for consistency in count across variables.
 - Do NOT add extra watchpoints for balance or completeness.
 
@@ -1752,7 +1752,7 @@ Avoid weak watchpoints:
 - Avoid watchpoints that depend on information companies rarely disclose explicitly (for example: detailed internal splits, exact pipeline composition, precise unit economics, or very specific internal cost allocations).
 - Avoid watchpoints that are too broad to evaluate cleanly.
 - Avoid watchpoints that are too narrow to be realistically discussed in most earnings cycles.
-- Avoid generic items such as "watch revenue" unless clearly tied to the key variable.
+- Avoid generic items such as “watch revenue” unless clearly tied to the key variable.
 - Avoid repeating the same idea with different wording.
 - Avoid watchpoints that merely restate the key variable without identifying a concrete earnings signal.
 - Avoid watchpoints that require both an exact metric and a separate explicit management statement if either one alone would already provide a meaningful earnings signal.
@@ -1851,10 +1851,10 @@ Core interpretation rules:
 - A watchpoint is considered addressed if the documents provide the underlying metric, fact, trend, table, chart, KPI, management statement, or standard disclosed inputs needed to evaluate it, even if the wording does not exactly match the watchpoint and even if the metric must be directly calculated or inferred from clearly disclosed data.
 - Treat tables, charts, KPI summaries, operating metrics, financial summaries, and management commentary as valid sources for evaluating a watchpoint.
 - Do not require the company to use the same labels or terminology as the watchpoint.
-- If the documents contain enough information to evaluate at least one meaningful part of a watchpoint, do not classify it as "Not addressed" unless the uncovered portion is so material that no meaningful conclusion can be drawn.
-- If a watchpoint asks for multiple elements and one important element is clearly disclosed while other elements are missing, prefer "Partially confirmed" over "Not addressed."
-- If the documents provide enough information to evaluate the main economic signal of the watchpoint, do not use "Not addressed" just because one secondary sub-element is missing.
-- Use "Not addressed" only when the main economic signal itself cannot be evaluated from the uploaded documents.
+- If the documents contain enough information to evaluate at least one meaningful part of a watchpoint, do not classify it as “Not addressed” unless the uncovered portion is so material that no meaningful conclusion can be drawn.
+- If a watchpoint asks for multiple elements and one important element is clearly disclosed while other elements are missing, prefer “Partially confirmed” over “Not addressed.”
+- If the documents provide enough information to evaluate the main economic signal of the watchpoint, do not use “Not addressed” just because one secondary sub-element is missing.
+- Use “Not addressed” only when the main economic signal itself cannot be evaluated from the uploaded documents.
 
 Status definitions:
 - Confirmed:
@@ -1869,14 +1869,14 @@ Status definitions:
   The uploaded documents contain related information, but the signal is too ambiguous, mixed, or inconclusive to classify confidently.
 
 Important decision rules:
-- Prefer "Partially confirmed" over "Not addressed" when some meaningful part of the watchpoint is addressed.
-- If a watchpoint contains multiple sub-points, do not classify it as "Not addressed" just because not every sub-point is covered.
-- If one or more important parts are addressed but other parts are missing, use "Partially confirmed."
-- Use "Not addressed" only when the documents truly do not provide enough meaningful information to assess the watchpoint.
-- Use "Unclear" only when the documents provide related information but the conclusion is genuinely ambiguous or mixed.
-- Do not use "Unclear" because document text is unreadable or missing.
+- Prefer “Partially confirmed” over “Not addressed” when some meaningful part of the watchpoint is addressed.
+- If a watchpoint contains multiple sub-points, do not classify it as “Not addressed” just because not every sub-point is covered.
+- If one or more important parts are addressed but other parts are missing, use “Partially confirmed.”
+- Use “Not addressed” only when the documents truly do not provide enough meaningful information to assess the watchpoint.
+- Use “Unclear” only when the documents provide related information but the conclusion is genuinely ambiguous or mixed.
+- Do not use “Unclear” because document text is unreadable or missing.
 - If documents are unreadable, the system should fail before analysis.
-- Be careful not to confuse "not explicitly labeled" with "not disclosed." If the necessary business information is present in standard earnings materials, the watchpoint is addressed.
+- Be careful not to confuse “not explicitly labeled” with “not disclosed.” If the necessary business information is present in standard earnings materials, the watchpoint is addressed.
 
 Result text requirements:
 - Keep result_text concise, practical, and useful for later key-variable re-evaluation.
@@ -1891,20 +1891,20 @@ Result text requirements:
 - When a watchpoint is evaluated using disclosed inputs rather than an explicitly labeled company metric, say so clearly in result_text.
 
 Examples of good result_text:
-- "The company disclosed the relevant operating metric and it improved versus the prior period, which supports this watchpoint."
-- "Management discussed part of this issue and provided directional commentary, but the documents did not include the full quantitative breakout, so the watchpoint is only partially confirmed."
-- "The disclosed trend moved in the opposite direction from what this watchpoint expected, so the watchpoint is contradicted."
-- "The documents did not provide enough meaningful disclosure on this topic to evaluate the watchpoint."
-- "The documents discussed the topic, but the signals were mixed and not conclusive enough to classify more confidently."
-- "The company disclosed the underlying revenue and volume inputs, which allow the relevant trend to be calculated even though the metric was not explicitly labeled."
-- "The documents addressed the main operating signal relevant to this watchpoint, but did not provide all requested sub-details, so the watchpoint is only partially confirmed."
+- “The company disclosed the relevant operating metric and it improved versus the prior period, which supports this watchpoint.”
+- “Management discussed part of this issue and provided directional commentary, but the documents did not include the full quantitative breakout, so the watchpoint is only partially confirmed.”
+- “The disclosed trend moved in the opposite direction from what this watchpoint expected, so the watchpoint is contradicted.”
+- “The documents did not provide enough meaningful disclosure on this topic to evaluate the watchpoint.”
+- “The documents discussed the topic, but the signals were mixed and not conclusive enough to classify more confidently.”
+- “The company disclosed the underlying revenue and volume inputs, which allow the relevant trend to be calculated even though the metric was not explicitly labeled.”
+- “The documents addressed the main operating signal relevant to this watchpoint, but did not provide all requested sub-details, so the watchpoint is only partially confirmed.”
 
 Examples of bad result_text:
-- "The documents discuss this topic."
-- "This watchpoint was addressed."
-- "Metrics were provided."
-- "Relevant commentary was included."
-- "The materials mention this area."
+- “The documents discuss this topic.”
+- “This watchpoint was addressed.”
+- “Metrics were provided.”
+- “Relevant commentary was included.”
+- “The materials mention this area.”
 
 Scope rules:
 - Do not re-evaluate the key variables yet.
@@ -1937,10 +1937,10 @@ Rules:
 - Do not omit any watchpoint_id.
 - Do not add extra watchpoint_ids.
 - Do not invent data not present in the uploaded documents.
-- Do not default to "Not addressed" just because the company did not disclose the exact metric wording requested.
+- Do not default to “Not addressed” just because the company did not disclose the exact metric wording requested.
 - When the documents provide the underlying fact, trend, table, chart, KPI, or management disclosure needed to assess the watchpoint, treat the watchpoint as addressed.
 - When a watchpoint is classified as Confirmed, Partially confirmed, or Contradicted, make the result_text specific enough to help a later re-evaluation of the related key variable.
-- Do not classify a watchpoint as "Not addressed" when the uploaded documents provide standard disclosed inputs that clearly allow the main trend or conclusion to be calculated or reasonably inferred."""
+- Do not classify a watchpoint as “Not addressed” when the uploaded documents provide standard disclosed inputs that clearly allow the main trend or conclusion to be calculated or reasonably inferred."""
 
 
 ALLOWED_ALERT_TYPES = {
@@ -7036,7 +7036,7 @@ def validate_scenario_output(payload, symbol, current_price=None):
 
     # A percentage-scale set uses percentages for every entry, including
     # exactly 1 (one percent, not a unit fraction). Match the accepted
-    # 90-110% total before normalizing to avoid a different rounding rule.
+    # 90–110% total before normalizing to avoid a different rounding rule.
     try:
         raw_probability_sum = sum(float(item["probability"]) for item in scenarios)
     except (TypeError, ValueError, KeyError):
@@ -8283,7 +8283,7 @@ def describe_key_variable_presence_change(variable, *, removed=False):
     for field, label in fields:
         value = variable.get(field)
         value_text = f"{value:g}" if isinstance(value, (int, float)) else str(value)
-        changes.append(f"{label}: {value_text}  N/A" if removed else f"{label}: N/A  {value_text}")
+        changes.append(f"{label}: {value_text} → N/A" if removed else f"{label}: N/A → {value_text}")
     return f'{action}: "{variable["variable_text"]}"\n' + "; ".join(changes)
 
 
@@ -8338,7 +8338,7 @@ def describe_key_variable_changes(conn, variables):
             if not prior:
                 parts.append(f'Prior variable {source_id} unavailable')
                 continue
-            changes = [f'{label}: {display_change_value(field, prior[field])}  {display_change_value(field, variable[field])}'
+            changes = [f'{label}: {display_change_value(field, prior[field])} → {display_change_value(field, variable[field])}'
                        for field, label in labels
                        if prior[field] != variable[field]]
             if changes:
@@ -9633,8 +9633,8 @@ def _reject_corrupted_analysis_text(value, path="payload"):
             _reject_corrupted_analysis_text(item, f"{path}[{index}]")
     elif isinstance(value, str) and (
         "\ufffd" in value
-        or any(marker in value for marker in ("�,�", "�?"", "�?"", "�?T", "�?~", "�?o", "�??", "A�"))
-        or re.search(r"A[\u0080-\u00bf]", value)
+        or any(marker in value for marker in ("â‚¬", "â€“", "â€”", "â€™", "â€˜", "â€œ", "â€�", "Â "))
+        or re.search(r"Ã[\u0080-\u00bf]", value)
     ):
         raise AnalysisValidationError(f"Possible text encoding corruption in {path}; resend UTF-8 JSON")
 
@@ -11097,7 +11097,7 @@ def _distance_to_trigger(current_price, trigger_price):
 def _format_action_amount_label(direction, amount):
     numeric_amount = safe_number(amount)
     if numeric_amount is None or numeric_amount <= 0:
-        return "-"
+        return "—"
     rounded = f"${numeric_amount:,.2f}"
     if direction == "add":
         return f"Add about {rounded}"
@@ -11105,7 +11105,7 @@ def _format_action_amount_label(direction, amount):
         return f"Trim about {rounded}"
     if direction == "sell":
         return f"Sell about {rounded}"
-    return "-"
+    return "—"
 
 
 WHOLE_SHARE_FLOOR_TOLERANCE = Decimal("1e-9")
@@ -11170,7 +11170,7 @@ def _mark_whole_share_action_non_executable(row, action, funding_status, diagnos
     row["suggested_share_count"] = 0
     row["action_amount"] = 0.0
     row["executable_action_amount"] = 0.0
-    row["action_amount_label"] = "-"
+    row["action_amount_label"] = "—"
     row["funding_status"] = funding_status
     row["whole_share_diagnostic_reason"] = diagnostic_reason
 
@@ -12305,7 +12305,7 @@ def _apply_linear_caps_and_redistribute(rows, target_total, settings):
         row["linear_target_mid_before_caps"] = 0.0
         row["linear_target_mid"] = 0.0
         row["linear_cap_applied"] = 0.0
-        row["linear_cap_reason"] = "-"
+        row["linear_cap_reason"] = "—"
         row.update(_linear_progressive_bearish_cap_details(row, 0.0, settings))
         allocation_score_input = max(0.0, (safe_number(row.get("linear_allocation_score")) or 0.0) - min_score_threshold)
         row["linear_allocation_score_input"] = allocation_score_input
@@ -12362,7 +12362,7 @@ def _apply_linear_caps_and_redistribute(rows, target_total, settings):
         if not newly_capped:
             for row, target in provisional:
                 row["linear_target_mid"] = target
-                row["linear_cap_reason"] = "-"
+                row["linear_cap_reason"] = "—"
             break
         remaining_target = max(0.0, target_total - capped_allocated)
         uncapped = [row for row in uncapped if row not in newly_capped]
@@ -12884,7 +12884,7 @@ def _linear_detail_diagnostics(row):
             "target_before_caps": row.get("linear_target_mid_before_caps"),
             "cap_applied": cap_amount > 1e-9,
             "cap_amount": cap_amount,
-            "cap_reason": row.get("linear_cap_reason") if cap_amount > 1e-9 else "-",
+            "cap_reason": row.get("linear_cap_reason") if cap_amount > 1e-9 else "—",
             "target_after_cap_low": row.get("pre_reserve_target_low"),
             "target_after_cap_mid": row.get("pre_reserve_target_mid"),
             "target_after_cap_high": row.get("pre_reserve_target_high"),
@@ -13109,7 +13109,7 @@ def block_stale_price_execution(rows):
             "suggested_share_count": 0,
             "executable_action_amount": 0.0,
             "action_amount": 0.0,
-            "action_amount_label": "-",
+            "action_amount_label": "—",
             "funding_status": "Price refresh required",
             "price_refresh_required": True,
             "price_refresh_diagnostic": diagnostic,
@@ -13327,7 +13327,7 @@ def compute_linear_action_plan(candidates, total_portfolio_value, cash_like_avai
             extension_guardrail_diagnostic = "Extension Risk unavailable; guardrail not applied."
         if action in {"Watch / Rating Guardrail", "Watch / Extended"}:
             amount_fields["action_amount"] = 0.0
-            amount_fields["action_amount_label"] = "-"
+            amount_fields["action_amount_label"] = "—"
             amount_fields["action_amount_direction"] = "none"
         reason = "Linear Allocation compares current weight with the final target band. Add is suggested below Target Low, Hold inside the band, and Trim above Target High. Target Bands already reflect valuation, confidence, caps, Dynamic Reserve, and other Linear Allocation inputs."
         rating_guardrail_reason = None
@@ -13751,7 +13751,7 @@ def build_action_plan(conn, account_id=None, include_manual_execution=False,
         cap, cap_reason_text = _action_plan_cap_details(rating, safe_number(item.get("core_confidence_diff")) or 0.0, settings)
         target_mid = min(target_before_caps, cap)
         cap_applied = max(0.0, target_before_caps - target_mid)
-        cap_reason = cap_reason_text if cap_applied > 1e-9 else "-"
+        cap_reason = cap_reason_text if cap_applied > 1e-9 else "—"
         target_low, target_high = _target_band(target_mid, rating, settings)
         row = {
             "symbol": item["symbol"],

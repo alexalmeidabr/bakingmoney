@@ -3,6 +3,7 @@ Version: September 2026
 Reorganized: November 29, 2026 (sections preserved; see index for reading order)
 Confidence definition clarified: December 4, 2026
 Five-year outcome scoring preview: December 7, 2026
+Additive support calculation revision (read-only): December 7, 2026
 
 Read the sections on purpose, principles and evidence for every company review. Sections 26–32 govern the final review, rating, allocation and presentation; independent scenario analysts can stop before section 26.
 
@@ -270,8 +271,8 @@ Particularly inspect:
 STEP 7 — SCORE
 For the proposed read-only pilot, give the evidence reviewer, independent challenger and financial-impact reviewer the same dated evidence and provisional Base. Hide saved scores, rating and allocation during first pass. The lead resolves material discrepancies and finalizes one variable set under the five-year outcome Confidence and conditional per-share Importance rubrics in the key-variable methodology. Existing live analyses retain the legacy scoring definition until migration.
 
-STEP 8 — CALCULATE
-Show exact Core Bull / Bear and Potential Bull / Bear arithmetic with the scoring version. Preview support uses `max(0, Confidence - 5)` weighted by all Importance within each group. Legacy live arithmetic remains unchanged; never compare or mix the two Nets.
+STEP 8 - CALCULATE
+Show exact Core Bull / Bear and Potential Bull / Bear arithmetic with both the scoring rubric and calculation version. The proposed additive preview sums `max(0, Confidence - 5) x Importance / 10` within each group; neutral outcomes contribute zero and never dilute existing support. It has no fixed maximum; scrutinize overlapping variables and the number of distinct material outcomes. Legacy live arithmetic remains unchanged; never compare or mix the two Nets.
 
 STEP 9 — REVIEW & CALIBRATE
 Perform the mandatory calibration checks.

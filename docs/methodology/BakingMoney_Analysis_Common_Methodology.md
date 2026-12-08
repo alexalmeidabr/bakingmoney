@@ -96,6 +96,8 @@ Score Key Variable Confidence under the explicitly identified rubric in the key-
 
 ### CORE EVIDENCE PACK: SHARED FACTUAL BASELINE
 
+For a full v2 Work review, follow `BakingMoney_Core_Evidence_Pack_Methodology.md`. Independently assemble the draft and audit the sources for omissions, then verify the reconciled claims against the original disclosures. The lead resolves findings and freezes one factual pack after read-only evidence preflight. Use the preflight pack and its audit record through key-variable and scenario review. Build the provisional economic Base after evidence preflight.
+
 For a full company review, prepare or refresh a concise, company-specific Core Evidence Pack before building scenarios. An existing pack may be reused only after checking its research date and material facts against newer disclosures. The pack is a dated research artifact; it is separate from this persistent methodology.
 
 - Record the research as-of date, latest reporting period and release date, and the sources for material claims. Prefer primary disclosures and include source title, publication date, type, and URL when available. Never invent missing values or source details.

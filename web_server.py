@@ -31,6 +31,7 @@ from agentic_review_provenance import (
     AgenticProvenanceError,
     validate_full_review_provenance,
 )
+from evidence_provenance import validate_evidence_provenance
 from key_variable_scoring_preview import (
     FIVE_YEAR_OUTCOME_V2,
     SUPPORT_CALCULATION_V2,
@@ -9102,6 +9103,12 @@ def get_analysis_detail(conn, symbol, version_id=None):
             raw_review = {}
         version_payload["review_provenance"] = raw_review.get("review_provenance")
         version_payload["review_provenance_receipt"] = raw_review.get("review_provenance_receipt")
+        version_payload["evidence_provenance"] = raw_review.get("evidence_provenance")
+        version_payload["evidence_provenance_receipt"] = raw_review.get("evidence_provenance_receipt")
+        version_payload["evidence_provenance_status"] = (
+            "structurally_validated" if raw_review.get("evidence_provenance_receipt")
+            else "unverified"
+        )
         version_payload["review_provenance_status"] = (
             "structurally_validated" if raw_review.get("review_provenance_receipt")
             else "unverified"
@@ -9794,6 +9801,9 @@ def submit_agent_scenarios(conn, symbol, payload):
             return result
 
     supplied_variables = payload.get("key_variables")
+    evidence = payload.get("core_evidence_pack")
+    evidence_proof = payload.get("evidence_provenance")
+    evidence_receipt = None
     if supplied_variables is None and payload.get("removed_variables"):
         raise AnalysisValidationError("removed_variables require revised key_variables")
     if mode == "add_to_existing" and supplied_variables is not None:
@@ -9807,6 +9817,13 @@ def submit_agent_scenarios(conn, symbol, payload):
             if not isinstance(item, dict) or item.get("score_methodology", LEGACY_SCORE_METHODOLOGY) != score_methodology:
                 raise AnalysisValidationError(f"key_variables[{index}] has a mismatched score_methodology")
         if score_methodology == FIVE_YEAR_OUTCOME_V2:
+            evidence = validate_core_evidence_pack(evidence, symbol)
+            if evidence != payload["core_evidence_pack"]:
+                raise AnalysisValidationError("Full v2 reviews must use the normalized Core Evidence Pack from preflight")
+            try:
+                evidence_receipt = validate_evidence_provenance(evidence, evidence_proof)
+            except ValueError as exc:
+                raise AnalysisValidationError(str(exc)) from exc
             try:
                 _version_support_preview(supplied_variables)
             except ValueError as exc:
@@ -9935,10 +9952,9 @@ def submit_agent_scenarios(conn, symbol, payload):
             calculate_expected_price(final_scenarios), current_price
         ),
     }
-    evidence = payload.get("core_evidence_pack")
     if supplied_variables is not None and evidence is None:
         raise ValueError("core_evidence_pack is required when submitting revised key variables")
-    if evidence is not None:
+    if evidence is not None and evidence_receipt is None:
         evidence = validate_core_evidence_pack(evidence, symbol)
     provenance_receipt = None
     if supplied_variables is not None and score_methodology == FIVE_YEAR_OUTCOME_V2:
@@ -9955,6 +9971,7 @@ def submit_agent_scenarios(conn, symbol, payload):
         except AgenticProvenanceError as exc:
             raise AnalysisValidationError(str(exc)) from exc
         preview["review_provenance_receipt"] = provenance_receipt
+        preview["evidence_provenance_receipt"] = evidence_receipt
     evidence_generated_at = payload.get("core_evidence_generated_at")
     if "core_evidence_generated_at" in payload:
         if mode != "new_version" or evidence is None:
@@ -10036,6 +10053,8 @@ def submit_agent_scenarios(conn, symbol, payload):
                 final_scenarios, variables,
                 json.dumps({"source": "work_agents", "base_version_id": base_version_id,
                             "probability_meta": probability_meta, "runs": raw_runs,
+                            "evidence_provenance": evidence_proof if evidence_receipt else None,
+                            "evidence_provenance_receipt": evidence_receipt,
                             "review_provenance": payload.get("review_provenance"),
                             "review_provenance_receipt": provenance_receipt}, ensure_ascii=False),
                 "work_agents_full_analysis" if supplied_variables is not None else "work_agents_scenarios",
@@ -16154,6 +16173,11 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
             if not symbol:
                 return self._send_json({"error": "Invalid symbol"}, status=400)
             return self.handle_key_variable_review_draft_write(symbol)
+        if path.startswith("/api/analysis/") and path.endswith("/core-evidence/preflight"):
+            symbol = normalize_symbol(path[len("/api/analysis/") : -len("/core-evidence/preflight")])
+            if not symbol:
+                return self._send_json({"error": "Invalid symbol"}, status=400)
+            return self.handle_core_evidence_preflight(symbol)
         if path.startswith("/api/analysis/") and path.endswith("/key-variables/preflight"):
             symbol = normalize_symbol(path[len("/api/analysis/") : -len("/key-variables/preflight")])
             if not symbol:
@@ -17589,6 +17613,20 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
             self._send_json({"error": "Unable to import agent scenarios.", "details": str(exc)}, status=500)
         finally:
             conn.close()
+
+    def handle_core_evidence_preflight(self, symbol):
+        """Validate the final evidence trail without writing an analysis."""
+        payload = self._read_json_body()
+        if not isinstance(payload, dict):
+            return self._send_json({"error": "Payload must be an object."}, status=400)
+        try:
+            _reject_corrupted_analysis_text(payload)
+            pack = validate_core_evidence_pack(payload.get("core_evidence_pack"), symbol)
+            receipt = validate_evidence_provenance(pack, payload.get("evidence_provenance"))
+        except ValueError as exc:
+            return self._send_json({"error": str(exc)}, status=400)
+        return self._send_json({"ok": True, "symbol": symbol, "core_evidence_pack": pack,
+                                "evidence_provenance_receipt": receipt})
 
     def handle_key_variable_review_preflight(self, symbol):
         """Check a proposed new-rubric score packet without changing live analysis."""

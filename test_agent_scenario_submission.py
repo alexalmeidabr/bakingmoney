@@ -1,4 +1,5 @@
 import json
+from copy import deepcopy
 import http.client
 import os
 import tempfile
@@ -8,7 +9,11 @@ from http.server import HTTPServer
 from unittest import mock
 
 import web_server
+import bakingmoney_mcp_server
 from agentic_review_provenance import blind_reviewer_input, canonical_hash
+from evidence_provenance import (
+    COVERAGE_TOPICS, evidence_research_input, evidence_verifier_input, pack_claims,
+)
 from key_variable_scoring_preview import FIVE_YEAR_OUTCOME_V2
 
 
@@ -50,6 +55,59 @@ def evidence_pack(symbol="TEST"):
             "source_type": "Company release", "url": "https://example.com/release",
         }],
     }
+
+
+def refresh_evidence_verifier_input(pack, proof):
+    assembler, auditor, verifier = proof["agents"]
+    research = evidence_research_input(pack, proof["source_manifest"])
+    verifier["input_hash"] = canonical_hash(evidence_verifier_input(
+        research, pack, proof["claims"], assembler["output"], auditor["output"],
+        proof["source_manifest"],
+    ))
+
+
+def evidence_proof(pack):
+    manifest = [{
+        "source_id": "q3-release", "document_id": "issuer-q3-2026",
+        "url": pack["sources"][0]["url"], "source_type": "Company release",
+        "published_on": "2026-11-25", "checked_on": pack["as_of"],
+        "primary": True, "status": "accessible",
+    }]
+    claims = [
+        {"path": path, "text": text, "kind": "reported_fact",
+         "period": "Q3 2026", "units": "not applicable",
+         "anchors": [{"source_id": "q3-release", "location": "Financial review",
+                      "source_detail": text}]}
+        for path, text in pack_claims(pack).items()
+    ]
+    research_hash = canonical_hash(evidence_research_input(pack, manifest))
+    pack_hash = canonical_hash(pack)
+    proof = {
+        "pack_hash": pack_hash, "source_manifest": manifest,
+        "research_source_ids": ["q3-release"], "claims": claims,
+        "agents": [
+            {"role": "assembler", "run_id": "evidence-1", "input_hash": research_hash,
+             "independent_first_pass": True,
+             "output": {"draft_pack": deepcopy(pack), "draft_claims": deepcopy(claims), "findings": []}},
+            {"role": "omission_auditor", "run_id": "evidence-2", "input_hash": research_hash,
+             "independent_first_pass": True, "output": {
+                 "coverage": [{"topic": topic, "status": "reviewed", "detail": "Reviewed source section.",
+                               "source_ids": ["q3-release"]} for topic in COVERAGE_TOPICS],
+                 "findings": [{"id": "warrants", "detail": "Reconcile warrants with the share count."}],
+             }},
+            {"role": "claim_verifier", "run_id": "evidence-3", "output": {
+                "checks": [{"path": claim["path"], "status": "supported",
+                            "detail": "Matched disclosure context."} for claim in claims],
+                "findings": [],
+            }},
+        ],
+        "lead": {"pack_hash": pack_hash, "unresolved_material_count": 0, "gaps": [],
+                 "resolutions": [{"finding_ref": "omission_auditor/warrants",
+                                  "disposition": "dismissed_with_evidence",
+                                  "detail": "The note confirms zero outstanding warrants."}]},
+    }
+    refresh_evidence_verifier_input(pack, proof)
+    return proof
 
 
 class AgentScenarioSubmissionTests(unittest.TestCase):
@@ -134,6 +192,7 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
                 "explanation": "The final Base owner cash, funding and diluted shares agree with the reviewed economic Base."},
             "core_evidence_pack": evidence_pack(),
         })
+        payload["evidence_provenance"] = evidence_proof(payload["core_evidence_pack"])
         saved_rows = self.conn.execute(
             """SELECT id, variable_text, variable_type, driver_category
                FROM analysis_version_key_variables
@@ -194,6 +253,8 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         payload["dry_run"] = True
         preview = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
         self.assertEqual(preview["score_methodology"], FIVE_YEAR_OUTCOME_V2)
+        self.assertEqual(preview["evidence_provenance_receipt"]["pack_hash"],
+                         preview["review_provenance_receipt"]["pack_hash"])
         self.assertEqual(preview["probability_meta"]["probability_source_mode_used"], "ai")
         self.assertIsNone(preview["probability_meta"]["backend_scenario_probabilities"])
         self.assertEqual(preview["support_preview"]["groups"]["Core Driver Bullish"]["support_points"], 1.105)
@@ -206,6 +267,9 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         self.assertEqual(version["key_variables"][0]["confidence"], 6.3)
         self.assertEqual(version["key_variables"][0]["importance"], 8.5)
         self.assertEqual(version["review_provenance_status"], "structurally_validated")
+        self.assertEqual(version["evidence_provenance_status"], "structurally_validated")
+        self.assertEqual(version["evidence_provenance"], payload["evidence_provenance"])
+        self.assertEqual(version["evidence_provenance_receipt"], preview["evidence_provenance_receipt"])
         self.assertEqual(version["review_provenance_receipt"]["scenario_run_count"], 5)
         self.assertEqual(web_server.list_analysis_symbols(self.conn)[0]["rating"], "Pending calibration")
         legacy_decision = web_server.list_analysis_symbols(self.conn, decision_only=True)[0]
@@ -230,6 +294,51 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         with self.assertRaisesRegex(web_server.AnalysisValidationError, "final Base/scenario reconciliation"):
             web_server.submit_agent_scenarios(self.conn, "TEST", payload)
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
+
+    def test_full_v2_blocks_unsupported_claims_unresolved_omissions_and_pack_changes(self):
+        for change, expected in (
+            ("missing", "requires evidence_provenance"),
+            ("wrong_attribution", "unsupported or unresolved"),
+            ("omitted_warrants", "resolve every agent finding"),
+            ("changed_pack", "pack hash differs"),
+        ):
+            with self.subTest(change=change):
+                payload = self.v2_payload()
+                pack = payload["core_evidence_pack"]
+                proof = payload["evidence_provenance"]
+                if change == "missing":
+                    del payload["evidence_provenance"]
+                elif change == "wrong_attribution":
+                    proof["agents"][2]["output"]["checks"][0]["status"] = "contradicted"
+                elif change == "omitted_warrants":
+                    proof["lead"]["resolutions"] = []
+                else:
+                    pack["reporting_context"]["material_facts"].append("Goodwill changed.")
+                for dry_run in (True, False):
+                    payload["dry_run"] = dry_run
+                    with self.assertRaisesRegex(web_server.AnalysisValidationError, expected):
+                        web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+                self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
+
+    def test_evidence_preflight_route_returns_bound_receipt_without_database(self):
+        path = "/api/analysis/TEST/core-evidence/preflight"
+        self.assertTrue(any(pattern.fullmatch(path) for pattern in bakingmoney_mcp_server.ROUTES["POST"]))
+        handler = object.__new__(web_server.BakingMoneyHandler)
+        payload = self.v2_payload()
+        handler.path = path
+        handler._read_json_body = lambda: payload
+        handler._send_json = lambda result, status=200: (status, result)
+        with mock.patch.object(web_server, "get_db_connection", side_effect=AssertionError("Database opened")):
+            status, result = handler.do_POST()
+            self.assertEqual(status, 200)
+            self.assertEqual(result["core_evidence_pack"], payload["core_evidence_pack"])
+            self.assertEqual(result["evidence_provenance_receipt"]["pack_hash"],
+                             payload["review_provenance"]["pack_hash"])
+            proof = payload["evidence_provenance"]
+            proof["claims"][0]["anchors"][0]["location"] = "An unverified replacement locator"
+            status, result = handler.do_POST()
+            self.assertEqual(status, 400)
+            self.assertIn("claim_verifier input hash", result["error"])
 
     def test_v2_full_review_rejects_missing_or_changed_agentic_provenance(self):
         payload = self.v2_payload()

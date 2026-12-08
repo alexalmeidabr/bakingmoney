@@ -16,9 +16,30 @@ class AgenticProvenanceError(ValueError):
 
 
 def canonical_hash(value):
+    """Hash JSON data independent of integral float formatting in transit."""
+    serialized = json.dumps(_normalize_numbers(value), sort_keys=True, ensure_ascii=False,
+                            separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def _normalize_numbers(value):
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, dict):
+        return {key: _normalize_numbers(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_normalize_numbers(item) for item in value]
+    return value
+
+
+def _legacy_hash(value):
     serialized = json.dumps(value, sort_keys=True, ensure_ascii=False,
                             separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def _matching_hash(provided, value):
+    return provided == canonical_hash(value) or provided == _legacy_hash(value)
 
 
 def blind_reviewer_input(symbol, base_version_id, evidence_pack, base_case, saved_rows):
@@ -73,12 +94,17 @@ def validate_full_review_provenance(payload, symbol, base_version_id, saved_rows
         "key_variables": payload["key_variables"],
         "removed_variables": payload.get("removed_variables", []),
     })
-    _require(proof.get("input_hash") == input_hash,
+    _require(_matching_hash(proof.get("input_hash"), blind_input),
              "Reviewer input hash differs from the score-blind saved Base and evidence")
-    _require(proof.get("pack_hash") == pack_hash,
+    _require(_matching_hash(proof.get("pack_hash"), pack),
              "Reviewer evidence-pack hash differs from the submitted pack")
-    _require(proof.get("final_set_hash") == final_set_hash,
+    final_set = {"key_variables": payload["key_variables"],
+                 "removed_variables": payload.get("removed_variables", [])}
+    _require(_matching_hash(proof.get("final_set_hash"), final_set),
              "Lead final-set hash differs from the submitted variables")
+    input_hash = proof["input_hash"]
+    pack_hash = proof["pack_hash"]
+    final_set_hash = proof["final_set_hash"]
     expected = {row["id"] for row in saved_rows}
     reviewers = proof.get("reviewers")
     _require(isinstance(reviewers, list) and len(reviewers) == 3,
@@ -154,3 +180,4 @@ def validate_full_review_provenance(payload, symbol, base_version_id, saved_rows
         "status": "structurally_validated",
         "note": "Analyst independence and economic truth require lead review.",
     }
+

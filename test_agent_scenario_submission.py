@@ -1,3 +1,4 @@
+import hashlib
 import json
 from copy import deepcopy
 import http.client
@@ -247,6 +248,57 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
             ],
         }
         return payload
+
+    def test_v2_input_hash_survives_integral_float_transport(self):
+        payload = self.v2_payload()
+        base = payload["key_variable_review_packet"]["base_case"]
+        base["metrics"]["owner_cash"]["value"] = 290.0
+        saved_rows = self.conn.execute(
+            """SELECT id, variable_text, variable_type, driver_category
+               FROM analysis_version_key_variables
+               WHERE analysis_version_id = ? ORDER BY id""",
+            (self.version_id,),
+        ).fetchall()
+        blind = blind_reviewer_input("TEST", self.version_id,
+                                     payload["core_evidence_pack"], base, saved_rows)
+        stable_hash = canonical_hash(blind)
+        payload["review_provenance"]["input_hash"] = stable_hash
+        for reviewer in payload["review_provenance"]["reviewers"]:
+            reviewer["input_hash"] = stable_hash
+        transported = json.loads(json.dumps(payload).replace('"value": 290.0', '"value": 290'))
+        transported["dry_run"] = True
+        preview = web_server.submit_agent_scenarios(self.conn, "TEST", transported)
+        self.assertEqual(preview["review_provenance_receipt"]["input_hash"], stable_hash)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM analysis_versions").fetchone()[0], 1)
+        transported["dry_run"] = False
+        saved = web_server.submit_agent_scenarios(self.conn, "TEST", transported)
+        self.assertEqual(saved["analysis"]["version"]["review_provenance_status"],
+                         "structurally_validated")
+
+    def test_v2_legacy_hash_still_accepts_unchanged_float_payload(self):
+        payload = self.v2_payload()
+        base = payload["key_variable_review_packet"]["base_case"]
+        base["metrics"]["owner_cash"]["value"] = 290.0
+        saved_rows = self.conn.execute(
+            """SELECT id, variable_text, variable_type, driver_category
+               FROM analysis_version_key_variables
+               WHERE analysis_version_id = ? ORDER BY id""",
+            (self.version_id,),
+        ).fetchall()
+        blind = blind_reviewer_input("TEST", self.version_id,
+                                     payload["core_evidence_pack"], base, saved_rows)
+        legacy_hash = hashlib.sha256(json.dumps(
+            blind, sort_keys=True, ensure_ascii=False,
+            separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")).hexdigest()
+        self.assertNotEqual(legacy_hash, canonical_hash(blind))
+        payload["review_provenance"]["input_hash"] = legacy_hash
+        for reviewer in payload["review_provenance"]["reviewers"]:
+            reviewer["input_hash"] = legacy_hash
+        payload["dry_run"] = True
+        receipt = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
+        self.assertEqual(receipt["review_provenance_receipt"]["input_hash"], legacy_hash)
+
 
     def test_versioned_rubric_dry_run_save_and_decision_isolation(self):
         payload = self.v2_payload()

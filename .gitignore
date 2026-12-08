@@ -64,3 +64,7 @@ cover/
 .DS_Store
 .vscode/
 .worktrees/
+*.operations.db
+*.operations.db-journal
+*.operations.db-wal
+*.operations.db-shm

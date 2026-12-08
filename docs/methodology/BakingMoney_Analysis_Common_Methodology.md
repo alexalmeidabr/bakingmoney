@@ -9,6 +9,8 @@ Base reconciliation and preflight clarification: December 7, 2026
 Read the sections on purpose, principles and evidence for every company review. Sections 26–32 govern the final review, rating, allocation and presentation; independent scenario analysts can stop before section 26.
 
 ## PURPOSE
+For full Work reviews, also follow `BakingMoney_Work_Review_Operations.md`: pin a durable run, record actual stage/agent progress and artifact hashes, detect stale work, and resume only verified checkpoints. These execution rules preserve the analytical gates below. The status journal cannot launch or cancel external ChatGPT tools.
+
 BakingMoney evaluates stocks primarily over an approximately five-year investment horizon.
 
 The objective is not to predict the next quarter or next year's share price. The objective is to determine:

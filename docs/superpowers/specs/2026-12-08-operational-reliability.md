@@ -1,0 +1,13 @@
+# Full review operational reliability
+
+Implement the approved stall-investigation recommendations without changing analytical scoring, required independent roles, scenario aggregation, rating or allocation.
+
+Provide durable Work-run stage records with pinned symbol/base and input hashes, attempts, progress distinct from heartbeat, role identity, output digests and explicit errors. Enforce dependencies, optimistic revisions and bounded retries. A stale worker becomes visibly blocked, not silently cancelled or automatically replaced. Resume accepted file artifacts only after hash verification; invalidate affected downstream stages after input changes. The tracking API cannot launch/cancel external ChatGPT tools.
+
+Provide a file-based CLI that atomically writes/checks artifacts and invokes short commands; no full analysis JSON embedded in shell arguments. Include a supervisor command that polls journal status and exits on blocked/failed work without restarting analytical agents. Document 60-second user-facing updates, 180-second warnings, 300-second blocked detection, maximum two attempts per stage and one active company per Work controller. Thresholds are configurable. Actual tool cancellation must be supported by the host; stale status does not prove cancellation.
+
+Keep the existing single-threaded HTTP server. Offload selected long in-app AI JSON handlers to one bounded background worker with durable jobs, progress, errors, polling and restart reconciliation. Return HTTP202; update browser calls to await job completion. Never route Work agent-scenarios submissions through the app's AI generator. Preserve SQLite transactions and exact-replay guards. Do not auto-retry a mutating job after restart or a lost response. Limit queued jobs and report capacity errors.
+
+Expose run/job status through MCP and a company detail progress panel. Preserve existing response bodies when async jobs finish. Preserve full Work import responses by default, with an optional compact receipt. Documentation must clearly identify which operational project source to update. No model calls, company saves or server restarts in development tests.
+
+Acceptance: stuck worker detected despite heartbeat; accepted artifacts survive restart; changed artifact rejected; failed role alone retried; downstream input change invalidates dependent work; stale revisions rejected; lost submission response reconciles without duplicates; slow in-app generation leaves health/status responsive; failed jobs return original error; interrupted jobs never run twice automatically; path traversal and symlink escape rejected.

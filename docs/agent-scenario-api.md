@@ -1,6 +1,14 @@
 # Work-agent scenario submission
 
-`POST /api/analysis/{symbol}/agent-scenarios` imports independently prepared scenario runs. It does not call OpenAI or change the existing BakingMoney rerun routes. The symbol must already have an analysis; `base_version_id` is required and must belong to that symbol.
+## Operational tracking and response size
+
+Follow [Work review operations](methodology/BakingMoney_Work_Review_Operations.md) to create a pinned `/api/review-runs` journal, report stage/agent progress and resume verified artifacts. These records do not replace the evidence/provenance checks or authorize a save. `/api/jobs` tracks separate in-app AI actions; it does not generate Work-agent reviews.
+
+An optional `?compact_receipt=1` omits the large `analysis` object from a successful import response; all calculation receipts and the saved `version_id` remain. The default response is unchanged. Independently read back `/api/analysis/{symbol}?version_id={saved_id}` after saving. Keep the exact validated request for recovery if a response is lost; identical imports already have replay protection.
+
+In-app analysis creation, scenario reruns, recent-event checks and earnings watchpoint AI actions now return HTTP 202 with a job ID and status URL. Poll `/api/jobs/{id}` for its `result.status_code` and `result.data`. Supply a stable `request_id` in the JSON body (or `X-Request-ID` header) when reconciling an uncertain request. A server restart marks unfinished jobs interrupted; no mutation is repeated automatically. A blocked job may still finish, so inspect status and saved data before retrying.
+
+`POST /api/analysis/{symbol}/agent-scenarios` imports independently prepared scenario runs. It does not call OpenAI or use BakingMoney's in-app AI worker. The symbol must already have an analysis; `base_version_id` is required and must belong to that symbol.
 
 ## Destinations
 

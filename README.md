@@ -58,6 +58,8 @@ pytest -q
 - `POST /api/configuration/prompts/reset` -> resets stored template back to built-in default.
 
 ### Database
+Work-agent reviews use the [operational progress and recovery protocol](docs/work-review-operations.md). In-app AI actions return HTTP 202 with a durable job ID; poll `/api/jobs/{id}` for the original result. Work-agent scenario imports retain their existing validation/save path.
+
 
 `bakingmoney.db` is created automatically with:
 

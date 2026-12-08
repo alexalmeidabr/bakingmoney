@@ -5489,6 +5489,7 @@ async function loadAnalysisDetail(symbol, versionId = null, options = {}) {
     if (!navigationRequestCurrent(options)) return false;
     if (!response.ok) throw new Error(extractErrorMessage(payload, 'Unable to load details'));
     analysisDetailState = payload.analysis;
+    if (typeof window !== 'undefined') window.ReviewProgress?.showCompany(symbol);
     analysisDetailState.selected_release_index = 0;
     activeScenarioOverlayTab = hasExternalScenarioOverlay() ? 'final' : 'bakingmoney';
     const scrollPosition = options.preserveAnalysisDetail
@@ -5795,6 +5796,9 @@ function chooseRerunDestination() {
 async function rerunScenarios() {
   const symbol = analysisDetailState.symbol;
   const versionId = analysisDetailState.version.id;
+  const originatingState = analysisDetailState;
+  const originatingGeneration = navigationRenderGeneration;
+  const stillCurrent = () => originatingState === analysisDetailState && originatingGeneration === navigationRenderGeneration;
   try {
     const selection = chooseRerunDestination();
     if (!selection) return;
@@ -5804,6 +5808,7 @@ async function rerunScenarios() {
       body: JSON.stringify({ version_id: versionId, ...selection }),
     });
     const payload = await response.json();
+    if (!stillCurrent()) return;
     if (!response.ok) throw new Error(extractErrorMessage(payload, 'Unable to re-run scenarios'));
     analysisDetailState = payload.analysis;
     isEditingVariables = false;
@@ -5814,6 +5819,7 @@ async function rerunScenarios() {
       ? 'Scenarios re-run and new version created.'
       : 'Scenarios added to this version and final overlay recalculated.';
   } catch (error) {
+    if (!stillCurrent()) return;
     analysisDetailStatus.textContent = `Error: ${error.message}`;
     analysisDetailStatus.className = 'status error';
   }
@@ -6439,6 +6445,9 @@ async function rerunAlertDetailScenarios() {
   if (!alertDetailAnalysisState?.version) return;
   const symbol = alertDetailAnalysisState.symbol;
   const versionId = alertDetailAnalysisState.version.id;
+  const originatingState = alertDetailAnalysisState;
+  const originatingGeneration = navigationRenderGeneration;
+  const stillCurrent = () => originatingState === alertDetailAnalysisState && originatingGeneration === navigationRenderGeneration;
   try {
     const selection = chooseRerunDestination();
     if (!selection) return;
@@ -6450,6 +6459,7 @@ async function rerunAlertDetailScenarios() {
       body: JSON.stringify({ version_id: versionId, ...selection }),
     });
     const payload = await response.json();
+    if (!stillCurrent()) return;
     if (!response.ok) throw new Error(extractErrorMessage(payload, 'Unable to re-run scenarios'));
     alertDetailAnalysisState = payload.analysis;
     alertDetailIsEditingVariables = false;
@@ -6459,6 +6469,7 @@ async function rerunAlertDetailScenarios() {
       : 'Scenarios added to this version and final overlay recalculated.';
     loadAnalysis();
   } catch (error) {
+    if (!stillCurrent()) return;
     alertDetailKeyvarsStatusEl.textContent = `Error: ${error.message}`;
     alertDetailKeyvarsStatusEl.className = 'status error';
   }

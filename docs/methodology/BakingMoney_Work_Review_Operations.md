@@ -1,0 +1,77 @@
+# BakingMoney Work review operations
+
+Operational protocol, 8 December 2026. Apply alongside the analytical methodology. This protocol changes execution and recovery, not scoring, evidence standards, required independent roles, scenario probabilities, rating or allocation rules.
+
+## Begin and checkpoint a full review
+
+Use the BakingMoney MCP connection to read the selected analysis and latest version. Pin the symbol, selected/latest base version ID, research cutoff and methodology hashes. Start one company per batch controller. Create a durable run with `POST /api/review-runs`, supplying a unique `run_id` (letters, digits, underscores or hyphens), `symbol`, `base_version_id`, `input_hashes` (named SHA256 digests) and `save_required` (true for an authorized save; false for a read-only pilot). Use the same ID to reconcile an uncertain create, rather than starting another review. The app rejects another active run for the same company and rejects a stale Base at creation. Closing a run does not terminate external agents.
+
+Before delegating substantial work, verify the artifact folder is writable and a tiny script executes. Give each real agent its role, exact common inputs, input hashes and an output file contract. Write JSON or scripts through a file-editing tool, then invoke short commands. Never put a full evidence pack, reviewer JSON or a valuation bridge into a Windows command argument. Do not switch to a new unverified runtime merely to write a file.
+
+Keep originals. Completed artifacts need JSON syntax, role/ID coverage and input-hash checks, plus the stage's substantive analytical checks. Compute SHA256 and byte size from the actual file. Use atomic writes (`tools/review_run.py` provides `atomic_json`) so partial output cannot be mistaken for a checkpoint. Paths in the run journal must be relative to the run directory, use forward slashes, and cannot escape through `..`, absolute paths or symlinks.
+
+## Required stage journal
+
+| Stage | Required predecessors |
+|---|---|
+| `evidence_assembler`, `omission_auditor` | None; independent first passes |
+| `evidence_verifier` | Both evidence first passes |
+| `evidence_preflight` | Verifier |
+| `variable_evidence`, `variable_challenger`, `variable_impact` | Evidence preflight; independent role reviews |
+| `lead` | All three variable reviewers; one finalized set |
+| `variables_preflight` | Lead |
+| `scenario_a` through `scenario_e` | Variables preflight; five real independent agents |
+| `scenario_validation` | All five scenario agents; financial identities, final Base reconciliation and API dry run |
+| `save` | Scenario validation; authorized save only |
+| `readback` | Save; independently read the resulting version |
+
+A read-only run completes after scenario validation; a saving run completes after readback. Completing a journal stage is an execution record, not proof of analytical truth. The existing evidence, key-variable and submission validators still apply. A key-variable-only pilot should not pretend to be a completed full review; retain its partial journal or explicitly close it with an explanation.
+
+For each event, first read `GET /api/review-runs/{run_id}` and use its `revision` as `expected_revision`. Send events to `POST /api/review-runs/{run_id}/events`. Use a unique `event_id` and retain the exact event body when retrying an uncertain event; exact replay does not apply it twice. Do not reuse an event ID for different content.
+
+Start example, in a JSON file or structured MCP body:
+
+```json
+{"expected_revision":0,"event_id":"assembler-start-1","stage":"evidence_assembler","action":"start","agent_id":"actual-agent-id","input_hash":"<64 lowercase hex characters>"}
+```
+
+The literal hash placeholder must be replaced with the real digest. A start returns a unique `lease_id` in the stage state. Include that token on every heartbeat, progress, completion, failure or block event; an obsolete worker cannot publish to a replacement's stage even if it refreshes the run revision. Record progress with `action: progress` and a new substantive `message`, such as a source checked or a completed financial identity. `heartbeat` records liveness only. A successful `complete` event includes `artifacts: [{"path":"assembler.json","sha256":"<actual digest>","bytes":1234}]`. Save completion also needs `saved_version_id` and the API receipt's `submission_hash`. A readback completion needs that same `saved_version_id`; the app checks its submission hash, company and pinned Base lineage against the recorded receipt. All mutation events use optimistic revisions; refresh after a 409 instead of overwriting siblings' updates.
+
+## Monitor and recover
+
+The lead should give the user a meaningful update about every 60 seconds while work is active. Ask workers for milestones when a stage runs for several minutes. Do not wait silently for every sibling to finish. Default monitoring thresholds are a warning after 180 seconds without substantive progress and blocked after 300 seconds, even if heartbeats continue. Thresholds can be set at run creation, based on measured stage needs; do not treat genuine ongoing research as failed merely because the whole stage takes several minutes.
+
+Status is computed independently from persisted progress timestamps. A local supervisor can poll it even while a separate worker is stuck. It does not launch/cancel tools or guarantee a chat message can be delivered while ChatGPT itself is blocked. Use supported host cancellation before claiming a worker stopped. If a blocking tool cannot be cancelled, report the limitation and preserve the other artifacts. Never silently create a replacement for a possibly still running mutating worker.
+
+Record `fail` or `block` with the specific error. Retry only the failed role, with a precise changed recovery action and a maximum of two attempts per stage. Retrying blocked work requires `worker_stopped: true` after the host actually confirms termination. Transient source reads can use bounded backoff; deterministic errors (206, malformed JSON, HTTP400, hash mismatch) must be corrected rather than repeated unchanged. Preserve independent first passes and use only the targeted analytical follow-up allowed by the methodology.
+
+Before resuming, verify every accepted artifact digest against its file. Missing/changed output is not a valid checkpoint. If a stage input changes, stop affected workers, record `invalidate` at the earliest affected stage with the reason and `new_input_hash`, and rebuild it and its descendants. The replacement must start with that pinned hash. Independent unaffected siblings remain accepted; prior events remain in the journal. Changing global methodology/research pins requires `invalidate` with `stage: all` and genuinely changed `input_hashes`; a narrow stage cannot replace global pins while preserving incompatible evidence. Unchanged-input invalidation preserves the attempt budget. A journal is not permission to reuse stale evidence after a new filing or changed cutoff.
+
+## Local helper
+
+Use short commands. The helper uses a local checkpoint database with `--db`, or the app journal through loopback HTTP with `--api`. Do not maintain two independent journals for the same run. In ChatGPT Work, prefer direct MCP journal calls when local HTTP is restricted; the artifact helpers can still verify local files. No helper calls a model or starts an independent agent.
+
+```powershell
+python tools/review_run.py create --api http://127.0.0.1:8080 --file run.json
+python tools/review_run.py event --api http://127.0.0.1:8080 --run RUN_ID --root .\review-output --file event.json
+python tools/review_run.py resume --api http://127.0.0.1:8080 --run RUN_ID --root .\review-output
+python tools/review_run.py supervise --api http://127.0.0.1:8080 --run RUN_ID --timeout 600
+```
+
+The supervisor prints status at most ten seconds apart and exits with code 2 on blocked/failed work or its own deadline. It does not repeat analytical work or send messages to the user. Run it in a separate host process if it must observe a blocked tool. The coordinator remains responsible for user-facing updates and factual recovery decisions.
+
+## Commit and reconcile
+
+Preserve the exact validated full payload. Submit `dry_run: true` through the Work-agent endpoint, inspect it, then submit the identical analysis changing only `dry_run` when saving is authorized. `compact_receipt=1` is an optional query parameter that omits the large returned `analysis`; it does not change the submitted analysis or idempotency hash. Read the saved version separately through MCP and check the expected company, variable fields, evidence/provenance, actual retained runs, probabilities and expected price before recording readback completion.
+
+If a save response is lost, reconcile the selected/latest version and persisted payload before retrying. The existing importer recognizes an identical saved payload; preserve the exact numeric/JSON representations because its submission replay hash remains representation-sensitive. Never re-run all agents or create a different save merely because a response was not visible. A stale-version 409 needs reconciliation; it is not a transient error to bypass.
+
+## Separate in-app AI jobs
+
+The app's own analysis creation, scenario reruns, recent-event checks and earnings watchpoint AI actions return HTTP202 with a job ID and `status_url`. Poll `GET /api/jobs/{id}`. One bounded worker executes those jobs; ordinary health/status requests remain on the HTTP loop. The browser automatically waits for the original final response. Repeated requests with the same `X-Request-ID` (or JSON `request_id` for MCP callers) reconcile the same job. Use a new key only for genuinely new work.
+
+On server restart, unfinished jobs are marked interrupted and are never automatically repeated. A worker with no progress for five minutes is shown as blocked, not killed. It may still finish. Inspect any saved result before manually starting another job. Polling timeout or loss of a browser tab does not cancel a job. Each individual status read is bounded as well as the overall poll. The browser reconnects outstanding jobs on reload and offers Check status and Clear after reconciliation controls for terminal work; clearing does not start a new job. `GET /api/jobs?request_id=...` resolves a request whose acceptance response was lost. Existing Work-agent submissions remain synchronous validation/import operations; do not replace a Work review with the in-app AI job system.
+
+While an in-app AI job is queued/running, ordinary business edits/saves/restores are rejected with 409 so existing long-running calculations cannot delete a newer draft or race a backup restore. Journal/status reads and updates use a separate operations database and remain available. The worker uses its own IB client connection rather than sharing an event-loop-bound connection with the HTTP thread. Monitoring failures cannot enter the business analysis error path; a worker that loses durable bookkeeping stops accepting new work and requires reconciliation.
+
+Company detail shows journal progress only for reviews whose coordinator reports it. An empty panel means no recorded run, not evidence that a hidden review is healthy or finished. Completed reviews remain visible as completed records. The application is a status store and in-app worker, not a remote supervisor for ChatGPT agents.

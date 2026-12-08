@@ -1,0 +1,87 @@
+"""HTTP adapter for durable journals and detached in-app JSON jobs."""
+import re
+import uuid
+import sqlite3
+from background_jobs import JobCapacity, JobConflict
+from review_runs import RunConflict
+
+def ai_operation(path):
+    fixed = {'/api/analysis': ('handle_analysis_post', ()), '/api/analysis/rerun-scenarios': ('handle_analysis_rerun_scenarios_batch', ()), '/api/alerts/check-recent-events': ('handle_alerts_check_recent_events', ())}
+    if path in fixed:
+        return fixed[path]
+    m = re.fullmatch('/api/analysis/([A-Za-z0-9._-]+)/rerun-scenarios', path)
+    if m:
+        return ('handle_analysis_rerun_scenarios', (m[1].upper(),))
+    m = re.fullmatch('/api/earnings-review/([A-Za-z0-9._-]+)/(\\d+)/(generate-watchpoints|analyse-watchpoints)', path)
+    if m:
+        return ('handle_earnings_review_generate_watchpoints' if m[3] == 'generate-watchpoints' else 'handle_earnings_review_analyse_watchpoints', (m[1].upper(), int(m[2])))
+    return None
+
+def dispatch(handler, method, path, query, store_factory, jobs_factory, validate_base, validate_readback):
+    """Return True only when this adapter handled a request."""
+    is_run = path == '/api/review-runs' or path.startswith('/api/review-runs/')
+    is_job = path == '/api/jobs' or path.startswith('/api/jobs/')
+    operation = ai_operation(path) if method == 'POST' else None
+    if not (is_run or is_job or operation):
+        return False
+    try:
+        if operation:
+            payload = handler._read_json_body()
+            if payload is None and operation[0] in ('handle_earnings_review_generate_watchpoints', 'handle_earnings_review_analyse_watchpoints'):
+                payload = {}
+            if not isinstance(payload, dict):
+                raise ValueError('JSON object required')
+            name, args = operation
+            detached = object.__new__(type(handler))
+            detached.path = handler.path
+            detached.headers = dict(handler.headers)
+            detached._read_json_body = lambda: payload
+            captured = {}
+            detached._send_json = lambda data, status=200: captured.update(status_code=status, data=data)
+
+            def execute():
+                getattr(detached, name)(*args)
+                return captured
+            key = handler.headers.get('X-Request-ID') or payload.get('request_id') or str(uuid.uuid4())
+            job = jobs_factory().submit(key, path, payload, execute)
+            handler._send_json({'ok': True, 'job': job, 'status_url': '/api/jobs/' + job['id']}, 202)
+        elif is_job:
+            if method != 'GET':
+                raise ValueError('Job status is read-only; interrupted jobs require explicit reconciliation')
+            jobs = jobs_factory()
+            if path == '/api/jobs' and query.get('request_id'):
+                handler._send_json({'job': jobs.get_by_request(query['request_id'][0])})
+            else:
+                handler._send_json({'jobs': jobs.list()} if path == '/api/jobs' else {'job': jobs.get(path[len('/api/jobs/'):])})
+        else:
+            store = store_factory()
+            match = re.fullmatch('/api/review-runs/([A-Za-z0-9_-]+)(/events)?', path)
+            if path == '/api/review-runs':
+                if method == 'GET':
+                    handler._send_json({'runs': store.list((query.get('symbol') or [None])[0])})
+                else:
+                    body = handler._read_json_body()
+                    if not isinstance(body, dict):
+                        raise ValueError('JSON object required')
+                    validate_base(body.get('symbol'), body.get('base_version_id'))
+                    handler._send_json({'run': store.create(**body)}, 201)
+            elif match and method == 'GET' and (not match[2]):
+                handler._send_json({'run': store.get(match[1])})
+            elif match and method == 'POST' and match[2]:
+                body = handler._read_json_body()
+                if isinstance(body, dict) and body.get('action') == 'complete' and (body.get('stage') == 'readback'):
+                    validate_readback(store.get(match[1]), body.get('saved_version_id'))
+                handler._send_json({'run': store.update(match[1], body)})
+            else:
+                raise KeyError('Unknown review route')
+    except (RunConflict, JobConflict) as e:
+        handler._send_json({'error': str(e)}, 409)
+    except JobCapacity as e:
+        handler._send_json({'error': str(e)}, 429)
+    except KeyError as e:
+        handler._send_json({'error': str(e)}, 404)
+    except (ValueError, TypeError) as e:
+        handler._send_json({'error': str(e)}, 400)
+    except sqlite3.OperationalError:
+        handler._send_json({'error': 'Operational status is temporarily unavailable; no work was replayed'}, 503)
+    return True

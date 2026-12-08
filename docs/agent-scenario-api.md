@@ -13,6 +13,16 @@
 
 ## Versioned five-year outcome scoring
 
+Before defining the provisional economic Base for a full v2 Work review, run
+`POST /api/analysis/{symbol}/core-evidence/preflight` with the Core Evidence
+Pack and its `evidence_provenance` record. Follow the three agent prompts and
+the request contract in [Core Evidence Pack methodology](methodology/BakingMoney_Core_Evidence_Pack_Methodology.md).
+Send the returned normalized pack and the same evidence record with the full
+scenario dry run and save. The server revalidates both and requires the same
+pack hash in the variable and scenario review trail. Version readback exposes
+`evidence_provenance`, `evidence_provenance_receipt` and
+`evidence_provenance_status`.
+
 Historical analysis versions are labeled `legacy_directional_v1` without changing their scores or decision calculations. A full v2 Work-agent review declares `"score_methodology": "five_year_outcome_v2_2026_12_07"` at submission level and on **each** variable. Confidence and conditional Importance must be 1-10 in 0.1 increments. This is a complete rescore of every retained variable, with the usual predecessor IDs, specific justifications and any removals. A scenario-only successor inherits its Base version's rubric; an existing external overlay cannot change it. Downgrades to legacy are rejected.
 
 The v2 submission also requires `key_variable_review_packet`: the exact complete packet sent to `/api/analysis/{symbol}/key-variables/preflight`, with `base_version_id` equal to the submitted Base, every predecessor accounted for, and no blocking issues. Its ordered claims, types, categories, scores, lineage and removals must match the submission. For a new version, `final_base_reconciliation` must contain `{"consistent": true, "explanation": "..."}` explaining why the finalized scenario Base still matches the economic Base used to score claims; a material discrepancy requires revised claims, preflight and scenario runs before that attestation. These checks validate structured assertions and cannot independently establish that the analyst's economic Base is correct.

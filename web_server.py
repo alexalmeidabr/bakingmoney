@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import statistics
 import tempfile
+import threading
 import time
 import uuid
 import zipfile
@@ -45,6 +46,9 @@ from key_variable_review_drafts import (
     revise_review_draft,
 )
 import action_plan_prices
+from background_jobs import JobManager, report_progress, in_background_job
+from review_runs import ReviewRunStore
+from operational_api import dispatch as dispatch_operational_request
 
 from analysis_service import (
     AnalysisValidationError,
@@ -65,6 +69,74 @@ PORT = 8080
 BASE_DIR = Path(__file__).parent
 STATIC_DIR = BASE_DIR / "static"
 DB_PATH = BASE_DIR / "bakingmoney.db"
+_job_managers = {}
+_job_manager_lock = threading.Lock()
+_worker_ib = threading.local()
+
+
+def operational_db_path():
+    path = Path(DB_PATH)
+    return path.with_name(path.stem + '.operations.db')
+
+
+def get_job_manager():
+    key = str(DB_PATH)
+    with _job_manager_lock:
+        if key not in _job_managers:
+            _job_managers[key] = JobManager(operational_db_path(), loop_factory=asyncio.new_event_loop,
+                                           on_close=close_worker_ib)
+        return _job_managers[key]
+
+
+def validate_review_base(symbol, base_version_id):
+    conn = get_db_connection()
+    try:
+        row = conn.execute("""SELECT v.id FROM analysis_versions v
+            JOIN analysis_roots r ON r.id=v.analysis_root_id
+            WHERE r.symbol=? ORDER BY v.version_number DESC LIMIT 1""", (normalize_symbol(symbol),)).fetchone()
+        if not row or row['id'] != base_version_id:
+            from review_runs import RunConflict
+            raise RunConflict('Pinned review Base is no longer the latest saved version')
+    finally:
+        conn.close()
+
+
+def validate_review_readback(run, saved_version_id):
+    save = run['stages']['save']
+    if save.get('status') != 'completed' or save.get('saved_version_id') != saved_version_id:
+        raise ValueError('Readback must match the recorded save receipt')
+    conn = get_db_connection()
+    try:
+        row = conn.execute("""SELECT v.id, v.agent_submission_hash, v.agent_submission_preview_json FROM analysis_versions v
+            JOIN analysis_roots r ON r.id=v.analysis_root_id
+            WHERE r.symbol=? AND v.id=?""", (run['symbol'], saved_version_id)).fetchone()
+        preview = json.loads(row['agent_submission_preview_json'] or '{}') if row else {}
+        if (not row or row['id'] == run['base_version_id']
+                or row['agent_submission_hash'] != save.get('submission_hash')
+                or preview.get('base_version_id') != run['base_version_id']):
+            raise ValueError('Readback must match the submission hash, company and pinned Base')
+    finally:
+        conn.close()
+
+
+def business_mutation_blocked(handler, path):
+    # With one HTTP loop this admission check cannot race another HTTP enqueue.
+    # Defer business edits/restores until the AI worker finishes its transaction.
+    if path.endswith(('/core-evidence/preflight', '/key-variables/preflight')):
+        return False
+    if get_job_manager().has_pending():
+        handler._send_json({'error': 'An in-app AI job is active. Wait and reconcile its result before editing, saving or restoring data.'}, 409)
+        return True
+    return False
+
+
+def close_worker_ib():
+    ib = getattr(_worker_ib, 'connection', None)
+    if ib:
+        try:
+            ib.disconnect()
+        finally:
+            _worker_ib.connection = None
 _session_received_quotes = {}
 _session_manual_verified_quotes = {}
 _session_manual_explicit_quotes = {}
@@ -2046,6 +2118,19 @@ def get_ib_connection():
     global _ib
     ensure_event_loop()
     from ib_insync import IB
+
+    if in_background_job():
+        ib = getattr(_worker_ib, 'connection', None)
+        if ib and ib.isConnected():
+            return ib
+        worker_client_id = int(os.getenv('IB_AI_CLIENT_ID', str(IB_CLIENT_ID + 1000)))
+        if worker_client_id == IB_CLIENT_ID:
+            raise ValueError('IB_AI_CLIENT_ID must differ from IB_CLIENT_ID')
+        ib = IB()
+        ib.connect(IB_HOST, IB_PORT, clientId=worker_client_id, timeout=5)
+        ib.reqMarketDataType(3)
+        _worker_ib.connection = ib
+        return ib
 
     if _ib and _ib.isConnected():
         return _ib
@@ -6212,6 +6297,7 @@ def request_ai_step_with_telemetry(step_name, prompt_text, json_schema, attempt=
     supports_temperature = model_supports_temperature(request_model)
     started_at = time.monotonic()
 
+    report_progress(f"Starting AI step {step_name}, attempt {attempt}")
     logger.info(
         "Starting AI step=%s model=%s temp=%s reasoning=%s",
         step_name,
@@ -6271,6 +6357,7 @@ def request_ai_step_with_telemetry(step_name, prompt_text, json_schema, attempt=
                 reasoning_effort=request_reasoning_effort,
             )
             log_openai_step_completion(step_name, telemetry)
+            report_progress(f"Completed AI step {step_name}")
             return payload, telemetry
         except HTTPError as exc:
             response_text = ""
@@ -9938,6 +10025,7 @@ def submit_agent_scenarios(conn, symbol, payload):
     )
     preview = {
         "mode": mode, "symbol": symbol, "base_version_id": base_version_id,
+        "submission_hash": _agent_submission_hash(payload),
         "score_methodology": score_methodology,
         "support_calculation_version": SUPPORT_CALCULATION_V2 if support_preview else None,
         "support_preview": support_preview,
@@ -16043,6 +16131,9 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
         parsed_url = urlparse(self.path)
         path = parsed_url.path
         query = parse_qs(parsed_url.query or "")
+        if dispatch_operational_request(self, 'GET', path, query,
+                lambda: ReviewRunStore(operational_db_path()), get_job_manager, validate_review_base, validate_review_readback):
+            return
         account_id = _normalize_ib_account_id((query.get("account_id") or [None])[0])
 
         if path == "/api/health":
@@ -16153,6 +16244,11 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
+        if dispatch_operational_request(self, 'POST', path, parse_qs(urlparse(self.path).query),
+                lambda: ReviewRunStore(operational_db_path()), get_job_manager, validate_review_base, validate_review_readback):
+            return
+        if business_mutation_blocked(self, path):
+            return
         if path == "/api/action-plan-simulations" or path.startswith("/api/action-plan-simulations/"):
             query = parse_qs(urlparse(self.path).query)
             return self.handle_simulation_request("POST", path, query, (query.get("account_id") or [None])[0])
@@ -16278,6 +16374,8 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
     def do_PUT(self):
         parsed_url = urlparse(self.path)
         path = parsed_url.path
+        if business_mutation_blocked(self, path):
+            return
         draft_match = re.fullmatch(r"/api/analysis/([A-Za-z0-9._-]+)/key-variables/review-drafts/([0-9]+)", path)
         if draft_match:
             symbol = normalize_symbol(draft_match.group(1))
@@ -16314,6 +16412,8 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
     def do_DELETE(self):
         parsed_url = urlparse(self.path)
         path = parsed_url.path
+        if business_mutation_blocked(self, path):
+            return
         if path == "/api/action-plan-simulations" or path.startswith("/api/action-plan-simulations/"):
             query = parse_qs(parsed_url.query)
             return self.handle_simulation_request("DELETE", path, query, (query.get("account_id") or [None])[0])
@@ -17603,6 +17703,8 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
         conn = get_db_connection()
         try:
             result = submit_agent_scenarios(conn, symbol, payload)
+            if parse_qs(urlparse(getattr(self, 'path', '')).query).get('compact_receipt') == ['1']:
+                result = {key: value for key, value in result.items() if key != 'analysis'}
             self._send_json({"ok": True, **result}, status=200 if result["dry_run"] or result.get("already_saved") else 201)
         except AnalysisConflictError as exc:
             self._send_json({"error": str(exc)}, status=409)

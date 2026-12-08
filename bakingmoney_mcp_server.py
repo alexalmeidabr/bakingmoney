@@ -20,12 +20,20 @@ ROUTES = {
     "PUT": [r"/api/action-plan-simulations(?:/[A-Za-z0-9._/-]+)?", rf"/api/manual-execution-triggers/{S}", r"/api/configuration/(?:prompts|general)", rf"/api/analysis/{S}/key-variables/review-drafts/{N}", rf"/api/analysis/versions/{N}/external-scenarios/{N}", rf"/api/alerts/{N}/status", rf"/api/earnings-review/calendar/{N}"],
     "DELETE": [r"/api/action-plan-simulations(?:/[A-Za-z0-9._/-]+)?", rf"/api/manual-execution-triggers/{S}", rf"/api/analysis/versions/{N}/external-scenarios/{N}", rf"/api/analysis/{S}/versions/{N}", rf"/api/analysis/{S}", rf"/api/earnings-review/calendar/{N}", rf"/api/earnings-review/{S}/{N}(?:/documents/{N})?"],
 }
+ROUTES['GET'] += [r'/api/review-runs(?:/[A-Za-z0-9_-]+)?', r'/api/jobs(?:/[A-Za-z0-9_-]+)?']
+ROUTES['POST'] += [r'/api/review-runs(?:/[A-Za-z0-9_-]+/events)?']
 ROUTES = {method: [re.compile(pattern) for pattern in patterns] for method, patterns in ROUTES.items()}
-QUERY_KEYS = {"account_id", "refresh", "ownership", "execution_modes", "version_id", "include_env", "restore_env"}
+QUERY_KEYS = {"account_id", "refresh", "ownership", "execution_modes", "version_id", "include_env", "restore_env", "symbol", "compact_receipt", "request_id"}
 
 # One exact API operation per named MCP tool. Paths are checked by call_api's
 # allowlist as well, so an argument cannot turn a named tool into another route.
 ENDPOINTS = [
+    ("list_work_review_runs", "GET", "/api/review-runs"),
+    ("get_work_review_run", "GET", "/api/review-runs/{run_id}"),
+    ("create_work_review_run", "POST", "/api/review-runs"),
+    ("record_work_review_event", "POST", "/api/review-runs/{run_id}/events"),
+    ("list_background_jobs", "GET", "/api/jobs"),
+    ("get_background_job", "GET", "/api/jobs/{job_id}"),
     # Portfolio, analysis, and action plan
     ("get_positions", "GET", "/api/positions"),
     ("get_ib_accounts", "GET", "/api/ib-accounts"),
@@ -161,7 +169,10 @@ TOOLS = [
             "/api/action-plan[/{symbol}], /api/action-plan-simulations[/...], "
             "/api/manual-execution-triggers[/{symbol}], /api/earnings-review[/calendar|/{symbol}/...], "
             "/api/configuration/prompts, /api/configuration/general, /api/alerts[/{id}], "
-            "/api/backup/export. POST, PUT and DELETE support the corresponding analysis, "
+            "/api/backup/export, /api/review-runs[/{id}], /api/jobs[/{id}]. "
+            "POST /api/review-runs creates a checkpoint and /api/review-runs/{id}/events records progress. "
+            "In-app AI POST operations return HTTP 202 with a job ID; poll /api/jobs/{id}. "
+            "POST, PUT and DELETE support the corresponding analysis, "
             "simulation, trigger, earnings review, configuration, alert and backup routes "
             "implemented by BakingMoney; see the app's web_server.py for exact paths and bodies. "
             "Supply an exact /api path and method; query is a separate object. POST and PUT may "

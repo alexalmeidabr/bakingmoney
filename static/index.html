@@ -7,6 +7,7 @@
     <link rel="stylesheet" href="/static/styles.css" />
   </head>
   <body>
+    <p id="review-job-status" class="status" role="status" hidden></p>
     <div class="layout">
       <aside class="sidebar">
         <h1>BakingMoney</h1>
@@ -112,6 +113,7 @@
             </div>
 
             <p id="analysis-detail-status" class="status">Loading analysis detail…</p>
+            <p id="work-review-progress" class="status" role="status" hidden></p>
 
             <div class="analysis-detail-tabs" role="tablist" aria-label="Company detail tabs">
               <button id="analysis-detail-analysis-tab" type="button" role="tab" aria-selected="true" aria-controls="analysis-content-panel" class="active">Analysis</button>
@@ -1166,6 +1168,7 @@
     <script src="/static/action_plan_sorting.js"></script>
     <script src="/static/portfolio_account_selector.js"></script>
     <script src="/static/navigation_history.js"></script>
+    <script src="/static/review_progress.js"></script>
     <script src="/static/app.js"></script>
   </body>
 </html>

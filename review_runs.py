@@ -1,0 +1,232 @@
+"""Durable progress for external Work agents; never launches or cancels them."""
+import hashlib
+import json
+import re
+import sqlite3
+import time
+import uuid
+from contextlib import contextmanager
+from pathlib import PurePosixPath
+STAGES = {'evidence_assembler': [], 'omission_auditor': [], 'evidence_verifier': ['evidence_assembler', 'omission_auditor'], 'evidence_preflight': ['evidence_verifier'], **{k: ['evidence_preflight'] for k in ('variable_evidence', 'variable_challenger', 'variable_impact')}, 'lead': ['variable_evidence', 'variable_challenger', 'variable_impact'], 'variables_preflight': ['lead'], **{'scenario_' + k: ['variables_preflight'] for k in 'abcde'}, 'scenario_validation': ['scenario_' + k for k in 'abcde'], 'save': ['scenario_validation'], 'readback': ['save']}
+TERMINAL = {'completed', 'cancelled'}
+
+class RunConflict(ValueError):
+    pass
+
+def valid_hash(value):
+    return isinstance(value, str) and re.fullmatch('[0-9a-f]{64}', value) is not None
+
+def relative_artifact(value):
+    if not isinstance(value, str) or not value or '\\' in value or (':' in value):
+        raise ValueError('Artifact path must be relative and use forward slashes')
+    p = PurePosixPath(value)
+    if p.is_absolute() or '..' in p.parts or value == '.':
+        raise ValueError('Artifact escapes the run directory')
+    return value
+
+class ReviewRunStore:
+
+    def __init__(self, db_path, clock=time.time):
+        self.db_path = str(db_path)
+        self.clock = clock
+        with self.connect() as c:
+            c.executescript('\n   CREATE TABLE IF NOT EXISTS work_review_runs(id TEXT PRIMARY KEY,symbol TEXT NOT NULL,\n     terminal INTEGER NOT NULL,updated REAL NOT NULL,data TEXT NOT NULL);\n   CREATE UNIQUE INDEX IF NOT EXISTS work_review_one_active_symbol\n     ON work_review_runs(symbol) WHERE terminal=0;\n   CREATE TABLE IF NOT EXISTS work_review_events(run_id TEXT,event_id TEXT,digest TEXT,\n     revision INTEGER,data TEXT,PRIMARY KEY(run_id,event_id));\n   ')
+
+    @contextmanager
+    def connect(self):
+        c = sqlite3.connect(self.db_path, timeout=2)
+        try:
+            with c:
+                yield c
+        finally:
+            c.close()
+
+    def create(self, symbol, base_version_id, input_hashes, run_id=None, save_required=True, warning_seconds=180, blocked_seconds=300):
+        if not isinstance(symbol, str) or not re.fullmatch('[A-Za-z0-9._-]{1,30}', symbol):
+            raise ValueError('Invalid symbol')
+        if type(base_version_id) is not int or base_version_id <= 0:
+            raise ValueError('Pinned base_version_id required')
+        if not isinstance(input_hashes, dict) or not input_hashes or (not all((valid_hash(v) for v in input_hashes.values()))):
+            raise ValueError('Pinned input_hashes required')
+        if type(save_required) is not bool or not (type(warning_seconds) is int and type(blocked_seconds) is int and (10 <= warning_seconds < blocked_seconds <= 86400)):
+            raise ValueError('Invalid progress thresholds or save intent')
+        run_id = run_id or str(uuid.uuid4())
+        if not isinstance(run_id, str) or not re.fullmatch('[A-Za-z0-9_-]{1,100}', run_id):
+            raise ValueError('Invalid run ID')
+        now = self.clock()
+        r = {'id': run_id, 'symbol': symbol.upper(), 'base_version_id': base_version_id, 'input_hashes': input_hashes, 'save_required': save_required, 'revision': 0, 'created_at': now, 'updated_at': now, 'status': 'running', 'warning_seconds': warning_seconds, 'blocked_seconds': blocked_seconds, 'stages': {k: {'status': 'pending', 'attempt': 0} for k in STAGES}}
+        with self.connect() as c:
+            old = c.execute('SELECT data FROM work_review_runs WHERE id=?', (run_id,)).fetchone()
+            if old:
+                data = json.loads(old[0])
+                if any((data[k] != r[k] for k in ('symbol', 'base_version_id', 'input_hashes', 'save_required', 'warning_seconds', 'blocked_seconds'))):
+                    raise RunConflict('Run ID already belongs to a different request')
+                return self.get(run_id)
+            try:
+                c.execute('INSERT INTO work_review_runs VALUES(?,?,?,?,?)', (run_id, r['symbol'], 0, now, json.dumps(r)))
+            except sqlite3.IntegrityError as e:
+                raise RunConflict('A review for this company is active; resume or close it') from e
+        return self.get(run_id)
+
+    def _snapshot(self, r):
+        r = json.loads(json.dumps(r))
+        now = self.clock()
+        r['elapsed_seconds'] = max(0, now - r['created_at'])
+        for s in r['stages'].values():
+            if s['status'] == 'running':
+                age = max(0, now - s['progress_at'])
+                s['no_progress_seconds'] = age
+                s['health'] = 'blocked' if age >= r['blocked_seconds'] else 'warning' if age >= r['warning_seconds'] else 'ok'
+            else:
+                s['health'] = s['status']
+        if r['status'] not in TERMINAL:
+            states = [s['health'] for s in r['stages'].values()]
+            r['status'] = 'failed' if 'failed' in states else 'blocked' if 'blocked' in states else 'running'
+        return r
+
+    def get(self, run_id):
+        with self.connect() as c:
+            row = c.execute('SELECT data FROM work_review_runs WHERE id=?', (run_id,)).fetchone()
+            if not row:
+                raise KeyError('Review run not found')
+            r = self._snapshot(json.loads(row[0]))
+            r['events'] = [json.loads(x[0]) for x in c.execute('SELECT data FROM work_review_events WHERE run_id=? ORDER BY revision DESC LIMIT 100', (run_id,))][::-1]
+        return r
+
+    def list(self, symbol=None):
+        with self.connect() as c:
+            rows = c.execute('SELECT data FROM work_review_runs ' + ('WHERE symbol=? ' if symbol else '') + 'ORDER BY updated DESC LIMIT 30', (symbol.upper(),) if symbol else ()).fetchall()
+        return [self._snapshot(json.loads(x[0])) for x in rows]
+
+    def update(self, run_id, event):
+        if not isinstance(event, dict):
+            raise ValueError('Event must be an object')
+        event_id = event.get('event_id') or str(uuid.uuid4())
+        if not isinstance(event_id, str) or len(event_id) > 100:
+            raise ValueError('Invalid event ID')
+        fingerprint = hashlib.sha256(json.dumps(event, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
+        with self.connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            row = c.execute('SELECT data FROM work_review_runs WHERE id=?', (run_id,)).fetchone()
+            if not row:
+                raise KeyError('Review run not found')
+            replay = c.execute('SELECT digest FROM work_review_events WHERE run_id=? AND event_id=?', (run_id, event_id)).fetchone()
+            if replay:
+                if replay[0] != fingerprint:
+                    raise RunConflict('Event ID reused with different content')
+                return self.get(run_id)
+            r = json.loads(row[0])
+            now = self.clock()
+            if type(event.get('expected_revision')) is not int or event['expected_revision'] != r['revision']:
+                raise RunConflict('Revision changed; refresh before updating')
+            if r['status'] in TERMINAL:
+                raise RunConflict('Review is closed')
+            self._transition(r, event, now)
+            r['revision'] += 1
+            r['updated_at'] = now
+            record = {**event, 'event_id': event_id, 'at': now, 'revision': r['revision']}
+            c.execute('INSERT INTO work_review_events VALUES(?,?,?,?,?)', (run_id, event_id, fingerprint, r['revision'], json.dumps(record)))
+            c.execute('UPDATE work_review_runs SET data=?,updated=?,terminal=? WHERE id=?', (json.dumps(r), now, int(r['status'] in TERMINAL), run_id))
+        return self.get(run_id)
+
+    def _transition(self, r, e, now):
+        action = e.get('action')
+        stage = e.get('stage')
+        message = e.get('message', '')
+        if not isinstance(message, str) or len(message) > 2000:
+            raise ValueError('Invalid progress message')
+        if action == 'cancel':
+            if not e.get('reason'):
+                raise ValueError('Closing needs a reason; this does not cancel external workers')
+            r['status'] = 'cancelled'
+            return
+        if action == 'invalidate' and stage == 'all':
+            hashes = e.get('input_hashes')
+            if not e.get('reason') or not isinstance(hashes, dict) or not hashes or not all(valid_hash(v) for v in hashes.values()) or hashes == r['input_hashes']:
+                raise ValueError('Global invalidation needs genuinely changed input hashes and a reason')
+            if any(s['status'] == 'running' for s in r['stages'].values()) and e.get('worker_stopped') is not True:
+                raise RunConflict('Stop all affected workers before changing global inputs')
+            r['input_hashes'] = hashes
+            r['stages'] = {k: {'status': 'pending', 'attempt': 0} for k in STAGES}
+            return
+        if stage not in STAGES:
+            raise ValueError('Unknown stage')
+        s = r['stages'][stage]
+        if action == 'start':
+            if s['status'] != 'pending':
+                raise RunConflict('Stage is not pending')
+            if any((r['stages'][d]['status'] != 'completed' for d in STAGES[stage])):
+                raise RunConflict('Complete predecessor stages first')
+            if not valid_hash(e.get('input_hash')) or not isinstance(e.get('agent_id'), str) or (not e['agent_id'].strip()):
+                raise ValueError('Real agent_id and input_hash required')
+            if s.get('required_input_hash') and s['required_input_hash'] != e['input_hash']:
+                raise RunConflict('Start must use the newly pinned stage input')
+            if s['attempt'] >= 2:
+                raise RunConflict('Two-attempt budget exhausted')
+            s.update(status='running', attempt=s['attempt'] + 1, lease_id=str(uuid.uuid4()), agent_id=e['agent_id'], input_hash=e['input_hash'], started_at=now, progress_at=now, heartbeat_at=now, message=message)
+        elif action in ('heartbeat', 'progress', 'complete', 'fail', 'block'):
+            if s['status'] != 'running':
+                raise RunConflict('Stage is not running')
+            if not e.get('lease_id') or e['lease_id'] != s.get('lease_id'):
+                raise RunConflict('Worker lease is missing or obsolete; never publish a superseded output')
+            if 'attempt' in e and e['attempt'] != s['attempt']:
+                raise RunConflict('Obsolete worker attempt')
+            s['heartbeat_at'] = now
+            if action == 'progress':
+                if not message.strip() or message == s.get('message'):
+                    raise ValueError('Progress requires a new substantive milestone')
+                s.update(progress_at=now, message=message)
+            elif action in ('fail', 'block'):
+                if not message.strip():
+                    raise ValueError('Failure/block needs a reason')
+                s.update(status='failed' if action == 'fail' else 'blocked', message=message, finished_at=now)
+            elif action == 'complete':
+                if stage == 'save' and (type(e.get('saved_version_id')) is not int or not valid_hash(e.get('submission_hash'))):
+                    raise ValueError('Save completion requires its version ID and exact submission hash')
+                artifacts = e.get('artifacts')
+                if not isinstance(artifacts, list) or not artifacts:
+                    raise ValueError('Accepted output artifacts required')
+                for a in artifacts:
+                    if not isinstance(a, dict) or not valid_hash(a.get('sha256')) or type(a.get('bytes')) is not int or (a['bytes'] < 0):
+                        raise ValueError('Artifact digest/size required')
+                    relative_artifact(a.get('path'))
+                s.update(status='completed', artifacts=artifacts, finished_at=now, progress_at=now, message=message)
+                if 'saved_version_id' in e:
+                    s['saved_version_id'] = e['saved_version_id']
+                if 'submission_hash' in e:
+                    s['submission_hash'] = e['submission_hash']
+        elif action == 'retry':
+            health = self._snapshot(r)['stages'][stage]['health']
+            if s['status'] != 'failed' and health != 'blocked':
+                raise RunConflict('Only failed/blocked work can be retried')
+            if health == 'blocked' and e.get('worker_stopped') is not True:
+                raise RunConflict('Confirm old worker stopped before retry')
+            if s['attempt'] >= 2:
+                raise RunConflict('Two-attempt budget exhausted')
+            if not e.get('reason'):
+                raise ValueError('Retry reason required')
+            r['stages'][stage] = {'status': 'pending', 'attempt': s['attempt']}
+        elif action == 'invalidate':
+            if not e.get('reason'):
+                raise ValueError('Invalidation reason required')
+            if 'input_hashes' in e and e['input_hashes'] != r['input_hashes']:
+                raise RunConflict('Global input changes require stage all; narrow invalidation cannot mix generations')
+            changed = e.get('new_input_hash')
+            if changed is not None and (not valid_hash(changed) or changed == s.get('input_hash')):
+                raise ValueError('new_input_hash must identify genuinely changed stage input')
+            affected = {stage}
+            while True:
+                updated = affected | {k for k, deps in STAGES.items() if any((d in affected for d in deps))}
+                if updated == affected:
+                    break
+                affected = updated
+            if any((r['stages'][k]['status'] == 'running' for k in affected)) and e.get('worker_stopped') is not True:
+                raise RunConflict('Stop affected workers before invalidating')
+            for k in affected:
+                r['stages'][k] = {'status': 'pending', 'attempt': 0 if changed else r['stages'][k]['attempt']}
+            if changed:r['stages'][stage]['required_input_hash'] = changed
+        else:
+            raise ValueError('Unknown action')
+        final = 'readback' if r['save_required'] else 'scenario_validation'
+        if r['stages'][final]['status'] == 'completed':
+            r['status'] = 'completed'

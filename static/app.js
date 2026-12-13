@@ -3884,7 +3884,7 @@ async function restoreBackupFile() {
     return;
   }
 
-  const confirmed = window.confirm('Restore this backup and replace your current local database? This cannot be undone.');
+  const confirmed = window.confirm('Restore this backup? New backups replace analyses, review history and evaluation files. A recovery copy will be retained.');
   if (!confirmed) return;
 
   backupStatusEl.textContent = 'Restoring backup…';
@@ -3899,6 +3899,10 @@ async function restoreBackupFile() {
     });
     const payload = await response.json();
     if (!response.ok) throw new Error(extractErrorMessage(payload, 'Restore failed.'));
+    if (payload.warnings?.length) {
+      backupStatusEl.textContent = `Backup restored. ${payload.warnings.join(' ')} Reload the page when ready.`;
+      return;
+    }
     backupStatusEl.textContent = 'Backup restored successfully. Reloading app…';
     backupStatusEl.className = 'status';
     setTimeout(() => window.location.reload(), 900);
@@ -5025,6 +5029,7 @@ function wireAnalysisPriceCard() {
 function renderAnalysisDetail() {
   const item = analysisDetailState.version;
   analysisDetailTitle.textContent = `Analysis: ${analysisDetailState.symbol}`;
+  window.EvaluationArchive?.showCompany(analysisDetailState.symbol, item.id);
   const effectiveBusinessModel = getEffectiveBusinessModel();
   const effectiveBusinessSummary = getEffectiveBusinessSummary();
   const safeBusinessModel = escapeHtml(effectiveBusinessModel);

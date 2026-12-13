@@ -41,7 +41,7 @@ SQLite connections use row dictionaries and enable foreign keys. Startup creates
 
 The app can create/delete an analysis, import symbols from holdings, edit business text/key variables, rerun scenarios into a **new version**, manage external scenarios, and recalculate a final overlay. Editing an external set marks the overlay stale; until recalculation, effective metrics use the internal version. Earnings review saves a fiscal-period thesis snapshot, documents and AI assessment of watchpoints. Event alerts save cutoff, evidence, affected variables and status. These AI classifications are generated/validated/stored, not deterministic numerical earnings forecasts.
 
-The backup export uses a SQLite snapshot and manifest; the environment file is optional. Backup import changes local database state and optionally restores .env when explicitly requested. Actual private holdings, database rows and credentials are outside this document.
+The v2 backup export uses SQLite snapshots for the business and operations databases, a checksummed manifest, and the managed `Evaluations/` archive; the environment file is optional. Backup import changes local database state and optionally restores .env when explicitly requested. Actual private holdings, database rows and credentials are outside this document.
 
 ## 3. Analysis, scenarios and rating
 

@@ -17,7 +17,7 @@ def ai_operation(path):
         return ('handle_earnings_review_generate_watchpoints' if m[3] == 'generate-watchpoints' else 'handle_earnings_review_analyse_watchpoints', (m[1].upper(), int(m[2])))
     return None
 
-def dispatch(handler, method, path, query, store_factory, jobs_factory, validate_base, validate_readback):
+def dispatch(handler, method, path, query, store_factory, jobs_factory, validate_base, validate_readback, validate_artifacts=None):
     """Return True only when this adapter handled a request."""
     is_run = path == '/api/review-runs' or path.startswith('/api/review-runs/')
     is_job = path == '/api/jobs' or path.startswith('/api/jobs/')
@@ -71,6 +71,8 @@ def dispatch(handler, method, path, query, store_factory, jobs_factory, validate
                 body = handler._read_json_body()
                 if isinstance(body, dict) and body.get('action') == 'complete' and (body.get('stage') == 'readback'):
                     validate_readback(store.get(match[1]), body.get('saved_version_id'))
+                if validate_artifacts and isinstance(body, dict) and body.get('action') == 'complete':
+                    validate_artifacts(store.get(match[1]), body)
                 handler._send_json({'run': store.update(match[1], body)})
             else:
                 raise KeyError('Unknown review route')

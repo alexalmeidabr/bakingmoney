@@ -79,7 +79,9 @@ class ReviewRunStore:
                 s['health'] = 'blocked' if age >= r['blocked_seconds'] else 'warning' if age >= r['warning_seconds'] else 'ok'
             else:
                 s['health'] = s['status']
-        if r['status'] not in TERMINAL:
+        if r.get('restore_reconciliation_required'):
+            r['status'] = 'blocked'
+        elif r['status'] not in TERMINAL:
             states = [s['health'] for s in r['stages'].values()]
             r['status'] = 'failed' if 'failed' in states else 'blocked' if 'blocked' in states else 'running'
         return r
@@ -135,6 +137,13 @@ class ReviewRunStore:
         message = e.get('message', '')
         if not isinstance(message, str) or len(message) > 2000:
             raise ValueError('Invalid progress message')
+        if action == 'reconcile_restore':
+            if not r.get('restore_reconciliation_required') or not e.get('reason') or e.get('worker_stopped') is not True:
+                raise ValueError('Restore reconciliation needs verified artifacts, stopped workers and a reason')
+            r['restore_reconciliation_required'] = False
+            return
+        if r.get('restore_reconciliation_required') and action != 'cancel':
+            raise RunConflict('Reconcile restored run and artifacts before continuing')
         if action == 'cancel':
             if not e.get('reason'):
                 raise ValueError('Closing needs a reason; this does not cancel external workers')

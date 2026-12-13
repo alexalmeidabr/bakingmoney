@@ -6,3 +6,5 @@
 4. Stop the app and run `venv\Scripts\python.exe start.py` from the new checkout. The launcher creates `bakingmoney-tunnel.yaml` beside `start.py` with paths for that PC and starts the app and tunnel. The tunnel ID comes from the ZIP; the control-plane key comes from restored `.env`.
 
 If the backup predates this change and lacks `mcp-tunnel.json`, export again from the old PC after updating. If `start.py` reports that the tunnel client is missing, place `tunnel-client.exe` at the path it prints and retry. If your new Windows username or Documents location differs, place the executable under that user's `Documents\tunnel-client` folder.
+
+Backups exported with the managed evaluation archive feature also include `bakingmoney.operations.db` and `Evaluations/`. Older packages omit these; restore displays a warning. Import saved ChatGPT reports/checkpoints using [evaluation-archive.md](evaluation-archive.md) before relying on app backups to protect them. Restored unfinished reviews require explicit reconciliation; no work resumes automatically.

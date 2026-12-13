@@ -22,12 +22,20 @@ ROUTES = {
 }
 ROUTES['GET'] += [r'/api/review-runs(?:/[A-Za-z0-9_-]+)?', r'/api/jobs(?:/[A-Za-z0-9_-]+)?']
 ROUTES['POST'] += [r'/api/review-runs(?:/[A-Za-z0-9_-]+/events)?']
+ROUTES['GET'] += [rf'/api/evaluations/{S}(?:/{S}(?:/files/{S})?)?']
+ROUTES['POST'] += [rf'/api/evaluations/{S}/{S}(?:/files|/accept)?']
 ROUTES = {method: [re.compile(pattern) for pattern in patterns] for method, patterns in ROUTES.items()}
-QUERY_KEYS = {"account_id", "refresh", "ownership", "execution_modes", "version_id", "include_env", "restore_env", "symbol", "compact_receipt", "request_id"}
+QUERY_KEYS = {"account_id", "refresh", "ownership", "execution_modes", "version_id", "include_env", "restore_env", "symbol", "compact_receipt", "request_id", "offset", "limit", "download"}
 
 # One exact API operation per named MCP tool. Paths are checked by call_api's
 # allowlist as well, so an argument cannot turn a named tool into another route.
 ENDPOINTS = [
+    ("list_evaluations", "GET", "/api/evaluations/{symbol}"),
+    ("get_evaluation", "GET", "/api/evaluations/{symbol}/{run_id}"),
+    ("create_evaluation", "POST", "/api/evaluations/{symbol}/{run_id}"),
+    ("upload_evaluation_file", "POST", "/api/evaluations/{symbol}/{run_id}/files"),
+    ("read_evaluation_file", "GET", "/api/evaluations/{symbol}/{run_id}/files/{filename}"),
+    ("accept_evaluation", "POST", "/api/evaluations/{symbol}/{run_id}/accept"),
     ("list_work_review_runs", "GET", "/api/review-runs"),
     ("get_work_review_run", "GET", "/api/review-runs/{run_id}"),
     ("create_work_review_run", "POST", "/api/review-runs"),

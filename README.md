@@ -67,3 +67,7 @@ Work-agent reviews use the [operational progress and recovery protocol](docs/wor
 - `analysis_scenarios(id INTEGER PK, analysis_symbol_id FK, scenario_name, price/cagr ranges, probability, timestamps)`
 - `analysis_key_variables(id INTEGER PK, analysis_symbol_id FK, variable_text, variable_type, confidence, importance, timestamps)`
 - `app_settings(key TEXT PK, value TEXT, updated_at TEXT)`
+
+## Evaluation archive
+
+Company detail includes **Evaluation files**. [Archive, historical import and MCP instructions](docs/evaluation-archive.md) explain accepted document references and resumable uploads. New backups include the review operations database and evaluation files; legacy restores explicitly disclose missing history.

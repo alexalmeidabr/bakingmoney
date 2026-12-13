@@ -68,3 +68,6 @@ cover/
 *.operations.db-journal
 *.operations.db-wal
 *.operations.db-shm
+
+# Managed evaluation archive (private runtime data)
+Evaluations/

@@ -75,3 +75,31 @@ On server restart, unfinished jobs are marked interrupted and are never automati
 While an in-app AI job is queued/running, ordinary business edits/saves/restores are rejected with 409 so existing long-running calculations cannot delete a newer draft or race a backup restore. Journal/status reads and updates use a separate operations database and remain available. The worker uses its own IB client connection rather than sharing an event-loop-bound connection with the HTTP thread. Monitoring failures cannot enter the business analysis error path; a worker that loses durable bookkeeping stops accepting new work and requires reconciliation.
 
 Company detail shows journal progress only for reviews whose coordinator reports it. An empty panel means no recorded run, not evidence that a hidden review is healthy or finished. Completed reviews remain visible as completed records. The application is a status store and in-app worker, not a remote supervisor for ChatGPT agents.
+
+## Required managed evaluation archive
+
+For new reviews, follow `docs/evaluation-archive.md` in the repository. Create
+`POST /api/evaluations/{symbol}/{run_id}` with the same run ID, starting version,
+original cutoff and methodology hashes before substantial work. Persist every finished
+Markdown file and reusable artifact through `/files`, computing SHA256 and byte size from
+actual bytes. Verify completed upload receipts before recording stage completion. For
+archive-enabled runs the journal rejects completion if registered file hashes/sizes do
+not match. Use portable flat filenames shared with the journal; keep corrected outputs
+under new names. The local sync helper uploads an explicit mapping; use structured MCP
+uploads if local HTTP is unavailable. Save ChatGPT checkpoints as an additional recovery copy.
+
+After the valuation save and independent readback, upload the version-named full report,
+Core Evidence Pack, finalized key-variable review, scenario results and audit artifacts.
+For `new_version`, call `/accept` with the actual saved version ID, submission hash and
+four component references. This foundation accepts base-version submissions only; for
+`add_to_existing`, retain the files without publishing an accepted baseline. External
+overlays are explicitly outside base-document coverage. Reused components require an accepted source and explicit continued-validity
+explanation. Never accept blocked/partial work or select a baseline by timestamps. If
+archiving fails after save, finish the archive without resaving the valuation. Reports
+must distinguish analysis-save success from archive completion. A read-only pilot retains
+its files but does not publish an accepted saved-version baseline.
+
+Pre-existing reviews can continue under their original journal contract. Restored unfinished
+runs have `restore_reconciliation_required`; verify the version, original pins, artifacts
+and host-confirmed stopped workers, then record `reconcile_restore` with a reason and
+`worker_stopped: true` before retrying stages. Closing is still allowed and does not cancel agents.

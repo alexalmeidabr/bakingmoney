@@ -49,6 +49,9 @@ import action_plan_prices
 from background_jobs import JobManager, report_progress, in_background_job
 from review_runs import ReviewRunStore
 from operational_api import dispatch as dispatch_operational_request
+from evaluation_api import dispatch as dispatch_evaluation_request
+from evaluation_archive import EvaluationArchive
+import evaluation_backup
 
 from analysis_service import (
     AnalysisValidationError,
@@ -62,6 +65,7 @@ from analysis_service import (
     _safe_tenth_0_10,
 )
 
+evaluation_backup.recover_pending(Path(__file__).parent / "backups")
 load_dotenv()
 
 HOST = "127.0.0.1"
@@ -119,6 +123,72 @@ def validate_review_readback(run, saved_version_id):
         conn.close()
 
 
+def evaluation_archive():
+    return EvaluationArchive(Path(DB_PATH).parent / 'Evaluations')
+
+
+def evaluation_latest_version(symbol):
+    conn = get_db_connection()
+    try:
+        row = conn.execute("""SELECT v.id FROM analysis_versions v
+            JOIN analysis_roots r ON r.id=v.analysis_root_id
+            WHERE r.symbol=? ORDER BY v.version_number DESC LIMIT 1""", (symbol,)).fetchone()
+        return row['id'] if row else None
+    finally:
+        conn.close()
+
+
+def evaluation_version_context(symbol):
+    conn = get_db_connection()
+    try:
+        rows = conn.execute("""SELECT v.id,v.agent_submission_hash,v.agent_submission_preview_json
+            FROM analysis_versions v JOIN analysis_roots r ON r.id=v.analysis_root_id
+            WHERE r.symbol=? ORDER BY v.version_number DESC""", (symbol,)).fetchall()
+        overlays = conn.execute("""SELECT DISTINCT e.analysis_version_id FROM analysis_external_scenarios e
+            JOIN analysis_versions v ON v.id=e.analysis_version_id JOIN analysis_roots r ON r.id=v.analysis_root_id
+            WHERE r.symbol=? AND e.external_weight>0""", (symbol,)).fetchall()
+        return {'latest_saved_version_id': rows[0]['id'] if rows else None,
+                'versions': {str(r['id']): {'submission_hash': r['agent_submission_hash'],
+                    'base_version_id': json.loads(r['agent_submission_preview_json'] or '{}').get('base_version_id')} for r in rows},
+                'external_overlay_version_ids': [r[0] for r in overlays]}
+    finally:
+        conn.close()
+
+
+def verify_archive_version(manifest, version_id, submission_hash, require_latest=True):
+    conn = get_db_connection()
+    try:
+        row = conn.execute("""SELECT v.id,v.agent_submission_hash,v.agent_submission_preview_json
+            FROM analysis_versions v JOIN analysis_roots r ON r.id=v.analysis_root_id
+            WHERE r.symbol=? AND v.id=?""", (manifest['symbol'], version_id)).fetchone()
+        if not row:
+            raise ValueError('Archive version does not exist for this company')
+        if manifest.get('historical') and submission_hash is None:
+            return  # Historical import is unaccepted until independently reconciled.
+        preview = json.loads(row['agent_submission_preview_json'] or '{}')
+        if version_id == manifest.get('base_version_id'):
+            raise ValueError('Accepted archives cover new_version base submissions only; external overlays can retain files but cannot publish an accepted set')
+        if (not submission_hash or row['agent_submission_hash'] != submission_hash
+                or preview.get('base_version_id') != manifest['base_version_id']):
+            raise ValueError('Archive must match saved submission hash and starting version')
+        if require_latest and version_id != evaluation_latest_version(manifest['symbol']):
+            raise ValueError('Reconcile the latest saved version before accepting archive')
+    finally:
+        conn.close()
+
+
+def validate_archived_artifacts(run, event):
+    archive = evaluation_archive()
+    try:
+        archive.get(run['symbol'], run['id'])
+    except KeyError:
+        return  # Pre-archive runs remain recoverable under their original protocol.
+    for item in event.get('artifacts', []):
+        _, receipt = archive.read(run['symbol'], run['id'], item['path'])
+        if receipt['sha256'] != item['sha256'] or receipt['bytes'] != item['bytes']:
+            raise ValueError('Upload and verify stage artifacts before journal completion')
+
+
 def business_mutation_blocked(handler, path):
     # With one HTTP loop this admission check cannot race another HTTP enqueue.
     # Defer business edits/restores until the AI worker finishes its transaction.
@@ -150,7 +220,7 @@ def log_performance(operation, started_at, **counts):
 ENV_PATH = BASE_DIR / ".env"
 BACKUP_DIR = BASE_DIR / "backups"
 UPLOADS_DIR = BASE_DIR / "uploads"
-BACKUP_IMPORT_MAX_BYTES = 100 * 1024 * 1024
+BACKUP_IMPORT_MAX_BYTES = evaluation_backup.MAX_PACKAGE_BYTES
 BACKUP_EXPORT_FILENAME_PREFIX = "bakingmoney-backup"
 BACKUP_PACKAGE_DB_FILENAME = "bakingmoney.db"
 BACKUP_PACKAGE_ENV_FILENAME = ".env"
@@ -16132,7 +16202,11 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
         path = parsed_url.path
         query = parse_qs(parsed_url.query or "")
         if dispatch_operational_request(self, 'GET', path, query,
-                lambda: ReviewRunStore(operational_db_path()), get_job_manager, validate_review_base, validate_review_readback):
+                lambda: ReviewRunStore(operational_db_path()), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts):
+            return
+        if dispatch_evaluation_request(self, 'GET', path, query, evaluation_archive(),
+                validate_review_base, verify_archive_version, evaluation_version_context,
+                lambda m, v, h: verify_archive_version(m, v, h, require_latest=False)):
             return
         account_id = _normalize_ib_account_id((query.get("account_id") or [None])[0])
 
@@ -16245,9 +16319,13 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
     def do_POST(self):
         path = urlparse(self.path).path
         if dispatch_operational_request(self, 'POST', path, parse_qs(urlparse(self.path).query),
-                lambda: ReviewRunStore(operational_db_path()), get_job_manager, validate_review_base, validate_review_readback):
+                lambda: ReviewRunStore(operational_db_path()), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts):
             return
         if business_mutation_blocked(self, path):
+            return
+        if dispatch_evaluation_request(self, 'POST', path, parse_qs(urlparse(self.path).query),
+                evaluation_archive(), validate_review_base, verify_archive_version, evaluation_version_context,
+                lambda m, v, h: verify_archive_version(m, v, h, require_latest=False)):
             return
         if path == "/api/action-plan-simulations" or path.startswith("/api/action-plan-simulations/"):
             query = parse_qs(urlparse(self.path).query)
@@ -16977,158 +17055,55 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
                 conn.close()
 
     def handle_backup_export(self, include_env=True):
-        temp_db_snapshot_path = None
+        if business_mutation_blocked(self, '/api/backup/export'):
+            return
         try:
-            BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(delete=False, suffix=".db", dir=str(BACKUP_DIR)) as temp_handle:
-                temp_db_snapshot_path = temp_handle.name
-            _create_db_backup_snapshot(str(DB_PATH), temp_db_snapshot_path)
-
-            include_env_in_package = bool(include_env and ENV_PATH.exists())
-            manifest = _build_backup_manifest(include_env_in_package)
-            tunnel_identity = _backup_tunnel_identity() if include_env_in_package else None
-
-            package_bytes = BytesIO()
-            with zipfile.ZipFile(package_bytes, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-                archive.write(temp_db_snapshot_path, BACKUP_PACKAGE_DB_FILENAME)
-                if include_env_in_package:
-                    archive.write(ENV_PATH, BACKUP_PACKAGE_ENV_FILENAME)
-                if tunnel_identity:
-                    archive.writestr(BACKUP_PACKAGE_TUNNEL_FILENAME, json.dumps(tunnel_identity))
-                archive.writestr(BACKUP_PACKAGE_MANIFEST_FILENAME, json.dumps(manifest, indent=2))
-
-            payload = package_bytes.getvalue()
-            filename = f"{BACKUP_EXPORT_FILENAME_PREFIX}-{datetime.now().strftime('%Y-%m-%d-%H%M')}.zip"
+            package = BytesIO()
+            include_env = bool(include_env and ENV_PATH.exists())
+            evaluation_backup.build_package(package, DB_PATH, operational_db_path(), evaluation_archive().root,
+                _build_backup_manifest(include_env), ENV_PATH if include_env else None,
+                _backup_tunnel_identity() if include_env else None)
+            payload = package.getvalue()
+            if len(payload) > BACKUP_IMPORT_MAX_BYTES:
+                return self._send_json({'error': 'Backup exceeds the supported 512 MiB package limit'}, 413)
             self.send_response(200)
-            self.send_header("Content-Type", "application/zip")
-            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
-            self.send_header("Content-Length", str(len(payload)))
+            self.send_header('Content-Type', 'application/zip')
+            self.send_header('Content-Disposition', f'attachment; filename="bakingmoney-backup-{datetime.now():%Y-%m-%d-%H%M}.zip"')
+            self.send_header('Content-Length', str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)
         except Exception as exc:
-            logger.exception("Backup export failed")
-            self._send_json({"error": f"Unable to export backup: {exc}"}, status=500)
-        finally:
-            if temp_db_snapshot_path and os.path.exists(temp_db_snapshot_path):
-                os.remove(temp_db_snapshot_path)
+            logger.exception('Backup export failed')
+            self._send_json({'error': f'Unable to export backup: {exc}'}, 500)
 
     def handle_backup_import(self):
-        temp_upload_zip_path = None
-        temp_import_db_path = None
-        temp_import_env_path = None
-        safety_backup_db_path = None
-        safety_backup_env_path = None
-        restored_env = False
-        tunnel_identity = None
         try:
-            try:
-                content_length = int(self.headers.get("Content-Length", "0"))
-            except ValueError:
-                return self._send_json({"error": "Invalid upload content length"}, status=400)
-
-            if content_length <= 0:
-                return self._send_json({"error": "No backup file uploaded"}, status=400)
-            if content_length > BACKUP_IMPORT_MAX_BYTES:
-                return self._send_json({"error": "Backup file too large"}, status=413)
-
-            body = self.rfile.read(content_length)
-            if len(body) != content_length:
-                return self._send_json({"error": "Backup upload was incomplete"}, status=400)
-
-            content_type = str(self.headers.get("Content-Type", "")).lower()
-            if "application/zip" not in content_type and "application/octet-stream" not in content_type:
-                return self._send_json({"error": "Backup upload must be a .zip package"}, status=400)
-
-            parsed_url = urlparse(self.path)
-            query = parse_qs(parsed_url.query or "")
-            restore_env_requested = str(query.get("restore_env", ["0"])[0]).strip().lower() in {"1", "true", "yes", "on"}
-
-            BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(delete=False, suffix=".zip", dir=str(BACKUP_DIR)) as temp_handle:
-                temp_handle.write(body)
-                temp_upload_zip_path = temp_handle.name
-
-            with zipfile.ZipFile(temp_upload_zip_path, "r") as archive:
-                names = set(archive.namelist())
-                if BACKUP_PACKAGE_DB_FILENAME not in names:
-                    return self._send_json({"error": "Backup package is missing bakingmoney.db"}, status=400)
-
-                with tempfile.NamedTemporaryFile(delete=False, suffix=".db", dir=str(BACKUP_DIR)) as db_handle:
-                    db_handle.write(archive.read(BACKUP_PACKAGE_DB_FILENAME))
-                    temp_import_db_path = db_handle.name
-
-                if BACKUP_PACKAGE_MANIFEST_FILENAME in names:
-                    try:
-                        json.loads(archive.read(BACKUP_PACKAGE_MANIFEST_FILENAME).decode("utf-8"))
-                    except Exception as exc:
-                        return self._send_json({"error": f"Backup package manifest is invalid: {exc}"}, status=400)
-
-                if restore_env_requested and BACKUP_PACKAGE_ENV_FILENAME in names:
-                    with tempfile.NamedTemporaryFile(delete=False, suffix=".env", dir=str(BACKUP_DIR)) as env_handle:
-                        env_handle.write(archive.read(BACKUP_PACKAGE_ENV_FILENAME))
-                        temp_import_env_path = env_handle.name
-                if restore_env_requested and BACKUP_PACKAGE_TUNNEL_FILENAME in names:
-                    tunnel_identity = _validated_tunnel_identity(archive.read(BACKUP_PACKAGE_TUNNEL_FILENAME))
-
-            _validate_backup_db_file(temp_import_db_path)
-
-            timestamp = datetime.now().strftime("%Y-%m-%d-%H%M%S")
-            safety_backup_db_path = str(BACKUP_DIR / f"pre-restore-db-{timestamp}.db")
-            _create_db_backup_snapshot(str(DB_PATH), safety_backup_db_path)
-            if ENV_PATH.exists():
-                safety_backup_env_path = str(BACKUP_DIR / f"pre-restore-env-{timestamp}.env")
-                shutil.copy2(ENV_PATH, safety_backup_env_path)
-
-            os.replace(temp_import_db_path, DB_PATH)
-            temp_import_db_path = None
-            if restore_env_requested and temp_import_env_path:
-                os.replace(temp_import_env_path, ENV_PATH)
-                temp_import_env_path = None
-                restored_env = True
-
-            conn = None
-            try:
-                conn = get_db_connection()
-                conn.execute("SELECT 1").fetchone()
-                conn.close()
-                conn = None
-                init_db()
-            except Exception as exc:
-                if safety_backup_db_path and os.path.exists(safety_backup_db_path):
-                    shutil.copy2(safety_backup_db_path, DB_PATH)
-                if safety_backup_env_path and os.path.exists(safety_backup_env_path):
-                    shutil.copy2(safety_backup_env_path, ENV_PATH)
-                raise RuntimeError(f"Restore verification failed and original DB was recovered: {exc}") from exc
-            finally:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-
-            if restored_env and tunnel_identity:
-                MCP_TUNNEL_METADATA_PATH.write_text(json.dumps(tunnel_identity) + "\n", encoding="utf-8")
-
-            return self._send_json(
-                {
-                    "success": True,
-                    "message": "Backup restored successfully",
-                    "restored_env": restored_env,
-                }
-            )
-        except ValueError as exc:
-            return self._send_json({"error": str(exc)}, status=400)
-        except zipfile.BadZipFile:
-            return self._send_json({"error": "Uploaded file is not a valid backup .zip package"}, status=400)
+            length = int(self.headers.get('Content-Length', '0'))
+            if length <= 0 or length > BACKUP_IMPORT_MAX_BYTES:
+                return self._send_json({'error': 'Backup must be between 1 byte and 512 MiB'}, 413)
+            if self.headers.get('Content-Type', '').split(';')[0].lower() not in ('application/zip', 'application/octet-stream'):
+                return self._send_json({'error': 'Backup upload must be a .zip package'}, 400)
+            # The normal POST dispatcher also guards restore. Keep this handler safe when called directly.
+            if get_job_manager().has_pending():
+                return self._send_json({'error': 'Wait for active AI jobs before restoring'}, 409)
+            body = self.rfile.read(length)
+            if len(body) != length:
+                raise ValueError('Backup upload was incomplete')
+            restore_env = parse_qs(urlparse(self.path).query).get('restore_env', ['0'])[0].lower() in {'1', 'true', 'yes', 'on'}
+            # Shut down the idle manager before replacing its durable store; rebuild lazily afterwards.
+            with _job_manager_lock:
+                manager = _job_managers.pop(str(DB_PATH), None)
+                if manager:
+                    manager.close()
+            result = evaluation_backup.restore_package(BytesIO(body), DB_PATH, operational_db_path(),
+                evaluation_archive().root, BACKUP_DIR, ENV_PATH, MCP_TUNNEL_METADATA_PATH,
+                restore_env, _validate_backup_db_file, init_db, _validated_tunnel_identity)
+            self._send_json(result)
+        except (ValueError, KeyError, zipfile.BadZipFile) as exc:
+            self._send_json({'error': str(exc)}, 400)
         except Exception as exc:
-            logger.exception("Backup import failed")
-            return self._send_json({"error": f"Unable to restore backup: {exc}"}, status=500)
-        finally:
-            if temp_upload_zip_path and os.path.exists(temp_upload_zip_path):
-                os.remove(temp_upload_zip_path)
-            if temp_import_db_path and os.path.exists(temp_import_db_path):
-                os.remove(temp_import_db_path)
-            if temp_import_env_path and os.path.exists(temp_import_env_path):
-                os.remove(temp_import_env_path)
+            logger.exception('Backup restore failed')
+            self._send_json({'error': f'Unable to restore backup: {exc}'}, 500)
 
     def handle_analysis_get(self):
         conn = get_db_connection()
@@ -18472,6 +18447,7 @@ if __name__ == "__main__":
     if not STATIC_DIR.exists():
         raise FileNotFoundError("Missing static directory. Expected: ./static")
 
+    evaluation_backup.recover_pending(BACKUP_DIR)
     init_db()
     server = HTTPServer((HOST, PORT), BakingMoneyHandler)
     print(f"Server running at http://{HOST}:{PORT}")

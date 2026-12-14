@@ -6,7 +6,7 @@ import os
 import re
 import tempfile
 import threading
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 LOCK = threading.RLock()
@@ -81,21 +81,31 @@ class EvaluationArchive:
             raise ArchiveConflict('Run IDs must be unique ignoring case')
         if not isinstance(base_version_id, int) or isinstance(base_version_id, bool) or base_version_id < 1:
             raise ValueError('Positive starting version ID required')
-        cutoff = datetime.fromisoformat(research_cutoff.replace('Z', '+00:00'))
-        if cutoff.tzinfo is None:
-            raise ValueError('Research cutoff must include timezone')
+        if not isinstance(research_cutoff, str):
+            raise ValueError('Research cutoff must be an ISO 8601 string')
+        date_only = re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', research_cutoff) is not None
+        if date_only:
+            if historical is not True:
+                raise ValueError('Research cutoff must include timezone')
+            date.fromisoformat(research_cutoff)
+        else:
+            cutoff = datetime.fromisoformat(research_cutoff.replace('Z', '+00:00'))
+            if cutoff.tzinfo is None:
+                raise ValueError('Research cutoff must include timezone')
         hashes = methodology_hashes or {}
         if not isinstance(hashes, dict) or any(not re.fullmatch('[0-9a-f]{64}', str(v)) for v in hashes.values()):
             raise ValueError('Methodology hashes must be SHA256 digests')
         pins = dict(symbol=symbol, run_id=run_id, base_version_id=base_version_id,
                     research_cutoff=research_cutoff, methodology_hashes=hashes, historical=bool(historical))
+        if date_only:
+            pins['research_cutoff_precision'] = 'date'
         with LOCK:
             try:
                 old = self.get(symbol, run_id)
             except KeyError:
                 old = None
             if old:
-                if any(old[k] != v for k, v in pins.items()):
+                if any(old.get(k) != v for k, v in pins.items()):
                     raise ArchiveConflict('Evaluation ID already has different pins')
                 return old
             manifest = dict(schema_version=1, **pins, created_at=now(), status='historical' if historical else 'in_progress', files={})

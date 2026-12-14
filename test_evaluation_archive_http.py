@@ -56,6 +56,45 @@ class ArchiveHTTPTests(unittest.TestCase):
         except HTTPError as e:
             return e.code,json.load(e)
 
+    def test_date_only_historical_import_stays_historical_through_backup_restore(self):
+        # The test server, databases, archive and backup directories are disposable.
+        c = web.get_db_connection()
+        try:
+            c.execute("INSERT INTO analysis_versions(id,analysis_root_id,version_number,symbol,expected_price,created_at) VALUES(2,1,2,'NVDA',120,'test')")
+            c.commit()
+        finally:
+            c.close()
+        route = '/api/evaluations/NVDA/date-only-history'
+        self.assertEqual(self.request('/api/evaluations/NVDA/live', dict(base_version_id=2, research_cutoff='2026-12-08'))[0], 400)
+        request = dict(base_version_id=1, research_cutoff='2026-12-08', historical=True)
+        code, result = self.request(route, request)
+        self.assertEqual(code, 201)
+        manifest = result['evaluation']
+        self.assertEqual((manifest['status'], manifest['research_cutoff'], manifest['research_cutoff_precision']),
+                         ('historical', '2026-12-08', 'date'))
+        data = b'Preserved historical report bytes.'
+        status, receipt = self.request(route + '/files', dict(path='report.md', sha256=digest(data),
+            total_bytes=len(data), offset=0, content_base64=base64.b64encode(data).decode(), role='report'))
+        self.assertEqual(status, 200)
+        self.assertTrue(receipt['complete'])
+        self.assertIsNone(self.request('/api/evaluations/NVDA')[1]['current_accepted'])
+        status, package = self.request('/api/backup/export?include_env=0', raw=True)
+        self.assertEqual(status, 200)
+        with zipfile.ZipFile(BytesIO(package)) as z:
+            backed_up = json.loads(z.read('Evaluations/NVDA/date-only-history/manifest.json'))
+            self.assertEqual(backed_up['research_cutoff'], '2026-12-08')
+            self.assertEqual(backed_up['research_cutoff_precision'], 'date')
+        req = Request(self.url + '/api/backup/import', data=package, headers={'Content-Type':'application/zip'})
+        with urlopen(req, timeout=5) as response:
+            self.assertTrue(json.load(response)['restored_evaluations'])
+        self.assertEqual(self.request(route + '/files/report.md?download=1', raw=True), (200, data))
+        status, index = self.request('/api/evaluations/NVDA')
+        self.assertEqual(status, 200)
+        self.assertEqual(index['latest_saved_version_id'], 2)
+        self.assertIsNone(index['current_accepted'])
+        self.assertNotIn('saved_version_id', index['evaluations'][0])
+        self.assertEqual(index['evaluations'][0]['research_cutoff_precision'], 'date')
+
     def test_archive_version_binding_and_backup_restore_over_http(self):
         self.assertEqual(self.request('/api/evaluations/NVDA/run1',dict(base_version_id=1,research_cutoff='2026-12-13T10:00:00Z'))[0],201)
         refs={}

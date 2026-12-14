@@ -41,6 +41,12 @@ Create body:
 ```
 The starting version must be latest at creation. `historical: true` allows copying files linked
 to an existing older company version; it does not accept or recalculate that analysis.
+If the original historical record gives only a calendar date, send it unchanged as ISO
+`YYYY-MM-DD` (for example, `"research_cutoff":"2026-12-08"`). The archive records
+`research_cutoff_precision: "date"` and displays **date only**; it never invents a time or
+timezone. Use the original timezone-qualified timestamp when one was recorded. New evaluations
+still require a timezone-qualified timestamp. A date alone does not establish a run or version
+mapping: verify the original ticker, run ID and starting/saved versions before importing.
 
 Upload body:
 ```json

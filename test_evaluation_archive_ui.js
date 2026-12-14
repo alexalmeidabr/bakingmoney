@@ -40,3 +40,16 @@ test('shows selected version references and encodes download URLs', async () => 
   assert.equal(links.length,2);
   assert.equal(links[0].href,'/api/evaluations/NVDA/run1/files/report.md?download=1');
 });
+test('shows a historical cutoff as the original date without inventing a time', async () => {
+  const host = element('details');
+  const ctx = {document:{getElementById:()=>host,createElement:element},fetch:async()=>({ok:true,json:async()=>({
+    accepted_versions:{},
+    evaluations:[{run_id:'SHOP_20261214_full_926',status:'historical',historical:true,
+      research_cutoff:'2026-12-14',research_cutoff_precision:'date',files:{}}]
+  })})};
+  vm.runInNewContext(source,ctx);
+  await ctx.EvaluationArchive.showCompany('SHOP',1003);
+  assert.match(flatten(host),/No verified accepted document set/);
+  assert.ok(flatten(host).includes('Research cutoff: 2026-12-14 (date only)'));
+  assert.doesNotMatch(flatten(host),/2026-12-14T00:00/);
+});

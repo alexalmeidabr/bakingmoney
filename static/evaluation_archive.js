@@ -38,6 +38,11 @@
         const heading = document.createElement('summary');
         heading.textContent = `${evaluation.run_id} · ${evaluation.binding_status === 'unverified' ? 'historical binding unverified' : evaluation.status}${evaluation.saved_version_id ? ` · version ID ${evaluation.saved_version_id}` : ''}`;
         section.appendChild(heading);
+        if (evaluation.historical && evaluation.research_cutoff_precision === 'date') {
+          const cutoff = document.createElement('p');
+          cutoff.textContent = `Research cutoff: ${evaluation.research_cutoff} (date only)`;
+          section.appendChild(cutoff);
+        }
         const list = document.createElement('ul');
         for (const file of Object.values(evaluation.files)) {
           const li = document.createElement('li');

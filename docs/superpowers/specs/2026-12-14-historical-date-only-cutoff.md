@@ -1,0 +1,5 @@
+# Historical date-only cutoff
+
+Previously completed Work reviews sometimes record only a calendar date. Let the historical archive keep the exact recorded date rather than inventing midnight or a timezone. Allow a valid ISO calendar date (YYYY-MM-DD) only with explicit boolean historical=true. Preserve the unchanged string and record research_cutoff_precision=date. Show date-only precision in Evaluation files. Existing timezone-qualified timestamps retain their representation and behavior, and new/live evaluations still require a timezone-qualified timestamp.
+
+Do not infer a date from filenames, save time, or folder metadata. An existing run ID must still replay only identical pins; historical runs must use an existing matching starting analysis, and remain excluded from accepted current-version coverage. Missing source files or ambiguous mappings remain out of scope. The change does not save, replace, recalculate, migrate, or deploy any valuations. Validate the SHOP path only on a disposable copy using existing artifact bytes.

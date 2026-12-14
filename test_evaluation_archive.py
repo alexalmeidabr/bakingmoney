@@ -32,6 +32,32 @@ class ArchiveTests(unittest.TestCase):
             refs[role] = dict(run_id=run, path=r['path'], sha256=r['sha256'])
         return refs
 
+    def test_historical_cutoff_date_is_preserved_without_inventing_a_time(self):
+        manifest = self.store.create('SHOP', 'SHOP_20261214_full_926', 926, '2026-12-14', historical=True)
+        self.assertEqual(manifest['research_cutoff'], '2026-12-14')
+        self.assertEqual(manifest['research_cutoff_precision'], 'date')
+        self.assertEqual(manifest['status'], 'historical')
+        self.assertNotIn('saved_version_id', manifest)
+        self.assertEqual(self.store.get('SHOP', 'SHOP_20261214_full_926'), manifest)
+        self.assertEqual(self.store.create('SHOP', 'SHOP_20261214_full_926', 926, '2026-12-14', historical=True), manifest)
+        with self.assertRaises(ArchiveConflict):
+            self.store.create('SHOP', 'SHOP_20261214_full_926', 926, '2026-12-14T00:00:00Z', historical=True)
+
+    def test_date_only_does_not_relax_live_or_accept_invalid_calendar_dates(self):
+        for cutoff, historical in [
+            ('2026-12-14', False), ('2026-12-14', 'true'), ('2026-02-29', True),
+            ('20261214', True), ('2026-12-14T00:00:00', True),
+        ]:
+            with self.subTest(cutoff=cutoff, historical=historical), self.assertRaises(ValueError):
+                self.store.create('SHOP', 'bad-date', 926, cutoff, historical=historical)
+        timestamp = '2026-12-14T17:00:12.123456+01:00'
+        m = self.store.create('SHOP', 'live-timestamp', 926, timestamp)
+        self.assertEqual(m['research_cutoff'], timestamp)
+        self.assertNotIn('research_cutoff_precision', m)
+        h = self.store.create('SHOP', 'historical-timestamp', 926, timestamp, historical=True)
+        self.assertEqual(h['research_cutoff'], timestamp)
+        self.assertNotIn('research_cutoff_precision', h)
+
     def test_create_and_chunks_are_replay_safe(self):
         self.assertEqual(self.create('run1'), self.store.get('NVDA', 'run1'))
         raw = 'Forecast € — 2031'.encode()

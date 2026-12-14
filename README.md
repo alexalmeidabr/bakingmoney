@@ -70,4 +70,8 @@ Work-agent reviews use the [operational progress and recovery protocol](docs/wor
 
 ## Evaluation archive
 
+The backend supports simultaneous UI and ChatGPT Work/MCP requests. See
+[HTTP concurrency and conflict handling](docs/http-concurrency.md) for request
+admission, TWS ownership, safe saves and exclusive backup maintenance.
+
 Company detail includes **Evaluation files**. [Archive, historical import and MCP instructions](docs/evaluation-archive.md) explain accepted document references and resumable uploads. New backups include the review operations database and evaluation files; legacy restores explicitly disclose missing history.

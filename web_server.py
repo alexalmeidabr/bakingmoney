@@ -1,4 +1,6 @@
 import asyncio
+from contextlib import nullcontext
+from functools import wraps
 import hashlib
 import json
 import logging
@@ -17,7 +19,7 @@ from copy import deepcopy
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_FLOOR
 from html import unescape
 from datetime import date, datetime, timedelta, timezone
-from http.server import HTTPServer, SimpleHTTPRequestHandler
+from http.server import HTTPServer, ThreadingHTTPServer, SimpleHTTPRequestHandler
 from io import BytesIO
 from pathlib import Path
 from urllib.error import HTTPError
@@ -46,9 +48,11 @@ from key_variable_review_drafts import (
     revise_review_draft,
 )
 import action_plan_prices
-from background_jobs import JobManager, report_progress, in_background_job
+from background_jobs import JobManager, JobConflict, report_progress
+from request_concurrency import ActivityGate, MaintenanceBusy
+from tws_worker import TwsWorker
 from review_runs import ReviewRunStore
-from operational_api import dispatch as dispatch_operational_request
+from operational_api import dispatch as dispatch_operational_request, ai_operation
 from evaluation_api import dispatch as dispatch_evaluation_request
 from evaluation_archive import EvaluationArchive
 import evaluation_backup
@@ -75,7 +79,101 @@ STATIC_DIR = BASE_DIR / "static"
 DB_PATH = BASE_DIR / "bakingmoney.db"
 _job_managers = {}
 _job_manager_lock = threading.Lock()
-_worker_ib = threading.local()
+_activity_gate = ActivityGate()
+_tws_worker = None
+_tws_worker_lock = threading.Lock()
+
+
+def get_tws_worker():
+    global _tws_worker
+    with _tws_worker_lock:
+        if _tws_worker is None:
+            _tws_worker = TwsWorker(close_tws_connection)
+        return _tws_worker
+
+
+def close_tws_connection():
+    global _ib
+    if _ib is not None:
+        try:
+            _ib.disconnect()
+        finally:
+            _ib = None
+
+
+def on_tws_worker(function):
+    @wraps(function)
+    def run(*args, **kwargs):
+        return get_tws_worker().call(lambda: function(*args, **kwargs))
+    return run
+
+
+def request_resources(handler, method, path):
+    # Journals and archives have their own revisions/transactions. Preflights
+    # only validate data. Work dry runs never acquire a business write lease.
+    if (path.startswith(('/api/review-runs', '/api/jobs', '/api/evaluations'))
+            or path.endswith(('/preflight', '/scoring-preview'))
+            or path == '/api/configuration/prompts/preview'):
+        return ()
+    if method == 'GET':
+        query = parse_qs(urlparse(handler.path).query)
+        refreshing = str(query.get('refresh', ['0'])[0]).lower() in {'1', 'true', 'yes', 'on'}
+        return ('portfolio-refresh',) if path == '/api/positions' and refreshing else ()
+    if method == 'HEAD' or ai_operation(path):
+        return ()
+    if path.endswith('/agent-scenarios'):
+        payload = handler._read_json_body()
+        handler._read_json_body = lambda: payload
+        if isinstance(payload, dict) and payload.get('dry_run') is True:
+            return ()
+    if path in ('/api/analysis/refresh-prices', '/api/analysis/momentum/update'):
+        return ()  # Network I/O precedes short, independent database updates.
+    match = re.match(r'/api/analysis/versions/(\d+)', path)
+    if match:
+        conn = get_db_connection()
+        try:
+            row = conn.execute('''SELECT r.symbol FROM analysis_versions v
+                JOIN analysis_roots r ON r.id=v.analysis_root_id WHERE v.id=?''', (int(match[1]),)).fetchone()
+            return ('analysis:' + row['symbol'],) if row else ('analysis:*',)
+        finally:
+            conn.close()
+    match = re.match(r'/api/(analysis|earnings-review)/([A-Za-z0-9._-]+)', path)
+    if match:
+        if match[1] == 'analysis' and match[2] == 'import-from-positions':
+            return ('analysis:*', 'configuration')
+        if match[1] == 'earnings-review' and match[2] in ('calendar', 'symbols'):
+            return ('earnings-calendar',)
+        return (('analysis:' if match[1] == 'analysis' else 'earnings:') + match[2].upper(),)
+    if path.startswith('/api/configuration/'):
+        return ('configuration',)
+    if path.startswith('/api/alerts'):
+        return ('alerts',)
+    if path == '/api/manual-execution-quotes/refresh':
+        return ('portfolio-quotes',)
+    if path.startswith('/api/manual-execution-triggers/'):
+        return ('trigger:' + path.rsplit('/', 1)[-1].upper(),)
+    if path.startswith('/api/action-plan-simulations'):
+        parts = path.split('/')
+        return ('simulation:' + parts[3],) if len(parts) > 3 else ('simulations',)
+    return ('endpoint:' + path,)
+
+
+def concurrent_request(function):
+    @wraps(function)
+    def run(handler, *args, **kwargs):
+        path = urlparse(handler.path).path
+        exclusive = path in ('/api/backup/import', '/api/backup/export')
+        try:
+            with _activity_gate.enter(exclusive=exclusive):
+                if exclusive and get_job_manager().has_pending():
+                    raise JobConflict('Wait for pending AI jobs before backup maintenance')
+                resources = request_resources(handler, function.__name__[3:], path)
+                scope = get_job_manager().mutation(resources) if resources else nullcontext()
+                with scope:
+                    return function(handler, *args, **kwargs)
+        except (JobConflict, MaintenanceBusy) as exc:
+            return handler._send_json({'error': str(exc)}, status=409)
+    return run
 
 
 def operational_db_path():
@@ -87,8 +185,7 @@ def get_job_manager():
     key = str(DB_PATH)
     with _job_manager_lock:
         if key not in _job_managers:
-            _job_managers[key] = JobManager(operational_db_path(), loop_factory=asyncio.new_event_loop,
-                                           on_close=close_worker_ib)
+            _job_managers[key] = JobManager(operational_db_path())
         return _job_managers[key]
 
 
@@ -189,24 +286,6 @@ def validate_archived_artifacts(run, event):
             raise ValueError('Upload and verify stage artifacts before journal completion')
 
 
-def business_mutation_blocked(handler, path):
-    # With one HTTP loop this admission check cannot race another HTTP enqueue.
-    # Defer business edits/restores until the AI worker finishes its transaction.
-    if path.endswith(('/core-evidence/preflight', '/key-variables/preflight')):
-        return False
-    if get_job_manager().has_pending():
-        handler._send_json({'error': 'An in-app AI job is active. Wait and reconcile its result before editing, saving or restoring data.'}, 409)
-        return True
-    return False
-
-
-def close_worker_ib():
-    ib = getattr(_worker_ib, 'connection', None)
-    if ib:
-        try:
-            ib.disconnect()
-        finally:
-            _worker_ib.connection = None
 _session_received_quotes = {}
 _session_manual_verified_quotes = {}
 _session_manual_explicit_quotes = {}
@@ -2186,21 +2265,10 @@ def ensure_event_loop():
 
 def get_ib_connection():
     global _ib
+    if not get_tws_worker().is_owner():
+        raise RuntimeError('TWS connections may only be accessed by the dedicated TWS worker')
     ensure_event_loop()
     from ib_insync import IB
-
-    if in_background_job():
-        ib = getattr(_worker_ib, 'connection', None)
-        if ib and ib.isConnected():
-            return ib
-        worker_client_id = int(os.getenv('IB_AI_CLIENT_ID', str(IB_CLIENT_ID + 1000)))
-        if worker_client_id == IB_CLIENT_ID:
-            raise ValueError('IB_AI_CLIENT_ID must differ from IB_CLIENT_ID')
-        ib = IB()
-        ib.connect(IB_HOST, IB_PORT, clientId=worker_client_id, timeout=5)
-        ib.reqMarketDataType(3)
-        _worker_ib.connection = ib
-        return ib
 
     if _ib and _ib.isConnected():
         return _ib
@@ -5765,6 +5833,7 @@ MOMENTUM_DEFAULT_BENCHMARK = "QQQ"
 MOMENTUM_DEFAULT_DURATION = "1 Y"
 
 
+@on_tws_worker
 def fetch_historical_daily_bars(symbol, duration=MOMENTUM_DEFAULT_DURATION):
     """Fetch daily historical TRADES bars from TWS/IBKR for deterministic momentum."""
     normalized_symbol = normalize_symbol(symbol)
@@ -5871,6 +5940,7 @@ def summarize_momentum_snapshot(symbol, snapshot, updated_at):
     }
 
 
+@on_tws_worker
 def fetch_ib_prices(symbols, return_details=False, require_fresh_symbols=None):
     prices = {symbol: None for symbol in symbols}
     warnings = {symbol: None for symbol in symbols}
@@ -6036,6 +6106,7 @@ def fetch_ib_prices(symbols, return_details=False, require_fresh_symbols=None):
     return prices, {symbol: (detail.get("reason") if isinstance(detail, dict) else detail) for symbol, detail in warnings.items()}
 
 
+@on_tws_worker
 def fetch_latest_historical_close(symbol):
     normalized_symbol = normalize_symbol(symbol)
     if not normalized_symbol:
@@ -6068,6 +6139,7 @@ def fetch_latest_historical_close(symbol):
         return None, {"reason": "Historical close fallback failed", "message": str(exc)}
 
 
+@on_tws_worker
 def resolve_company_profile_from_tws(symbol):
     """Resolve deterministic company identity from IBKR contract details."""
     ensure_event_loop()
@@ -8053,6 +8125,37 @@ def refresh_latest_analysis_market_prices(conn):
         raise
 
 
+def apply_refreshed_analysis_price(conn, row, latest_price, has_manual_price, now):
+    # Fetches have finished. Reserve only this company for the short DB phase.
+    try:
+        with get_job_manager().mutation(('analysis:' + row['symbol'],)):
+            try:
+                matched = conn.execute(
+                    '''UPDATE analysis_roots SET updated_at = updated_at
+                       WHERE id = ? AND manual_price IS ? AND manual_price_updated_at IS ?
+                         AND ? IS (SELECT current_price FROM analysis_versions WHERE id = ?)
+                         AND ? = (SELECT id FROM analysis_versions WHERE analysis_root_id = analysis_roots.id
+                                  ORDER BY version_number DESC LIMIT 1)''',
+                    (row['root_id'], row['manual_price'], row['manual_price_updated_at'],
+                     row['current_price'], row['version_id'], row['version_id']),
+                ).rowcount
+                if matched:
+                    if has_manual_price:
+                        conn.execute('''UPDATE analysis_roots SET manual_price = NULL,
+                            manual_price_updated_at = NULL WHERE id = ?''', (row['root_id'],))
+                    conn.execute('UPDATE analysis_versions SET current_price = ? WHERE id = ?',
+                                 (latest_price, row['version_id']))
+                    recalculate_version_dynamic_price_metrics(conn, row['version_id'], latest_price)
+                    conn.execute('UPDATE analysis_roots SET updated_at = ? WHERE id = ?', (now, row['root_id']))
+                conn.commit()
+                return bool(matched)
+            except Exception:
+                conn.rollback()
+                raise
+    except JobConflict:
+        return False
+
+
 def _refresh_latest_analysis_market_prices(conn):
     rows = conn.execute(
         """
@@ -8178,29 +8281,13 @@ def _refresh_latest_analysis_market_prices(conn):
             continue
         # The IB request may take time. Do not overwrite a manual edit or a new
         # analysis version saved while the quote request was in flight.
-        matched = conn.execute(
-            """UPDATE analysis_roots SET updated_at = updated_at
-               WHERE id = ? AND manual_price IS ? AND manual_price_updated_at IS ?
-                 AND ? = (SELECT id FROM analysis_versions WHERE analysis_root_id = analysis_roots.id
-                          ORDER BY version_number DESC LIMIT 1)""",
-            (row["root_id"], row["manual_price"], row["manual_price_updated_at"], row["version_id"]),
-        ).rowcount
+        matched = apply_refreshed_analysis_price(conn, row, latest_price, has_manual_price, now)
         if not matched:
             skipped += 1
-            skipped_symbols.append(make_price_skip_detail(symbol, {"reason": "Analysis price changed during refresh"}))
+            skipped_symbols.append(make_price_skip_detail(symbol, {"reason": "Analysis changed or is being edited during refresh"}))
             continue
         if has_manual_price:
-            conn.execute(
-                """UPDATE analysis_roots SET manual_price = NULL, manual_price_updated_at = NULL,
-                   updated_at = ? WHERE id = ?""", (now, row["root_id"])
-            )
             manual_replaced_symbols.append(symbol)
-        conn.execute(
-            "UPDATE analysis_versions SET current_price = ? WHERE id = ?",
-            (latest_price, row["version_id"]),
-        )
-        recalculate_version_dynamic_price_metrics(conn, row["version_id"], latest_price)
-        conn.execute("UPDATE analysis_roots SET updated_at = ? WHERE id = ?", (now, row["root_id"]))
         source = price_sources.get(symbol) or "unknown"
         direct_warning = diagnostics.get(symbol)
         warning = None
@@ -10645,6 +10732,7 @@ def rerun_scenarios_from_existing_version(
 
 
 
+@on_tws_worker
 def get_positions_with_prices():
     ensure_event_loop()
     ib = get_ib_connection()
@@ -16053,6 +16141,9 @@ def run_recent_event_check(conn, symbols):
             summary["errors"].append({"symbol": symbol, "error": str(exc)})
             logger.exception("Recent-event check failed for %s", symbol)
             record_recent_event_check(conn, symbol, cutoff_used, alerts_created_count=0, events_found_count=0)
+        finally:
+            # Release SQLite's writer before the next company's model calls.
+            conn.commit()
     conn.commit()
     return summary
 
@@ -16113,6 +16204,10 @@ def get_alert_by_id(conn, alert_id):
 
 
 class BakingMoneyHandler(SimpleHTTPRequestHandler):
+    @concurrent_request
+    def do_HEAD(self):
+        return super().do_HEAD()
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(BASE_DIR), **kwargs)
 
@@ -16197,6 +16292,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
+    @concurrent_request
     def do_GET(self):
         parsed_url = urlparse(self.path)
         path = parsed_url.path
@@ -16316,12 +16412,11 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
 
         return super().do_GET()
 
+    @concurrent_request
     def do_POST(self):
         path = urlparse(self.path).path
         if dispatch_operational_request(self, 'POST', path, parse_qs(urlparse(self.path).query),
                 lambda: ReviewRunStore(operational_db_path()), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts):
-            return
-        if business_mutation_blocked(self, path):
             return
         if dispatch_evaluation_request(self, 'POST', path, parse_qs(urlparse(self.path).query),
                 evaluation_archive(), validate_review_base, verify_archive_version, evaluation_version_context,
@@ -16449,11 +16544,10 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
 
         self.send_error(404, "Not Found")
 
+    @concurrent_request
     def do_PUT(self):
         parsed_url = urlparse(self.path)
         path = parsed_url.path
-        if business_mutation_blocked(self, path):
-            return
         draft_match = re.fullmatch(r"/api/analysis/([A-Za-z0-9._-]+)/key-variables/review-drafts/([0-9]+)", path)
         if draft_match:
             symbol = normalize_symbol(draft_match.group(1))
@@ -16487,11 +16581,10 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
 
         self.send_error(404, "Not Found")
 
+    @concurrent_request
     def do_DELETE(self):
         parsed_url = urlparse(self.path)
         path = parsed_url.path
-        if business_mutation_blocked(self, path):
-            return
         if path == "/api/action-plan-simulations" or path.startswith("/api/action-plan-simulations/"):
             query = parse_qs(parsed_url.query)
             return self.handle_simulation_request("DELETE", path, query, (query.get("account_id") or [None])[0])
@@ -16646,6 +16739,9 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
             conn.close()
 
     def handle_positions_api(self, refresh=False, account_id=None, ownership_only=False):
+        if refresh and not get_tws_worker().is_owner():
+            return get_tws_worker().call(lambda: BakingMoneyHandler.handle_positions_api(self,
+                refresh=refresh, account_id=account_id, ownership_only=ownership_only))
         if not refresh:
             conn = get_db_connection()
             try:
@@ -17055,8 +17151,6 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
                 conn.close()
 
     def handle_backup_export(self, include_env=True):
-        if business_mutation_blocked(self, '/api/backup/export'):
-            return
         try:
             package = BytesIO()
             include_env = bool(include_env and ENV_PATH.exists())
@@ -18063,6 +18157,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
     def handle_manual_execution_trigger_delete(self, symbol, account_id=None):
         return self._handle_manual_execution_request("delete", symbol, account_id)
 
+    @on_tws_worker
     def handle_manual_execution_quotes_refresh(self, account_id=None):
         body = self._read_json_body()
         if not isinstance(body, dict) or set(body) != {"symbols"} or not isinstance(body["symbols"], list):
@@ -18441,6 +18536,10 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
             conn.close()
 
 
+def create_http_server(address=None):
+    return ThreadingHTTPServer(address or (HOST, PORT), BakingMoneyHandler)
+
+
 if __name__ == "__main__":
     configure_bakingmoney_logging(force=True)
 
@@ -18449,6 +18548,13 @@ if __name__ == "__main__":
 
     evaluation_backup.recover_pending(BACKUP_DIR)
     init_db()
-    server = HTTPServer((HOST, PORT), BakingMoneyHandler)
+    server = create_http_server()
     print(f"Server running at http://{HOST}:{PORT}")
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+        for manager in list(_job_managers.values()):
+            manager.close()
+        if _tws_worker is not None:
+            _tws_worker.close()

@@ -1,3 +1,4 @@
+from contextlib import closing
 import base64
 from io import BytesIO
 import json
@@ -23,7 +24,7 @@ class BackupTests(unittest.TestCase):
         self.source.mkdir()
         self.dest.mkdir()
         self.db = self.source / 'bakingmoney.db'
-        with sqlite3.connect(self.db) as c:
+        with closing(sqlite3.connect(self.db)) as c, c:
             c.executescript('''CREATE TABLE analysis_roots(id INTEGER, symbol TEXT);
                 CREATE TABLE analysis_versions(id INTEGER,analysis_root_id INTEGER,agent_submission_hash TEXT,agent_submission_preview_json TEXT);
                 INSERT INTO analysis_roots VALUES(1,'NVDA');''')
@@ -32,7 +33,7 @@ class BackupTests(unittest.TestCase):
         self.runs = ReviewRunStore(self.ops)
         self.runs.create('NVDA',1,{'methodology':'a'*64},run_id='run1')
         self.runs.update('run1',dict(expected_revision=0,event_id='start',stage='evidence_assembler',action='start',agent_id='real',input_hash='c'*64))
-        with sqlite3.connect(self.ops) as c:
+        with closing(sqlite3.connect(self.ops)) as c, c:
             c.execute('CREATE TABLE operational_jobs(id TEXT,state TEXT,message TEXT)')
             c.execute("INSERT INTO operational_jobs VALUES('j','running','working')")
         self.archive = EvaluationArchive(self.source / 'Evaluations')
@@ -76,7 +77,7 @@ class BackupTests(unittest.TestCase):
         with self.assertRaises(RunConflict):
             runs.update('run1',dict(expected_revision=1,action='heartbeat',stage='evidence_assembler',lease_id=run['stages']['evidence_assembler']['lease_id']))
         runs.update('run1',dict(expected_revision=1,action='reconcile_restore',reason='Files and saved versions verified; host confirms stopped workers',worker_stopped=True))
-        with sqlite3.connect(self.dest/'bakingmoney.operations.db') as c:
+        with closing(sqlite3.connect(self.dest/'bakingmoney.operations.db')) as c, c:
             self.assertEqual(c.execute('SELECT state FROM operational_jobs').fetchone()[0],'interrupted')
 
     def test_checksum_corruption_fails_before_changing_existing_files(self):
@@ -96,7 +97,7 @@ class BackupTests(unittest.TestCase):
         (self.dest/'.mcp-tunnel.json').write_text('local-identity')
         archive = self.dest/'Evaluations/NVDA/run1/report.md'
         archive.write_text('local-document')
-        with sqlite3.connect(self.dest/'bakingmoney.db') as c:
+        with closing(sqlite3.connect(self.dest/'bakingmoney.db')) as c, c:
             c.execute("UPDATE analysis_roots SET symbol='LOCAL'")
         def fail():
             raise RuntimeError('injected init failure')
@@ -105,7 +106,7 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(archive.read_text(),'local-document')
         self.assertEqual((self.dest/'.env').read_text(),'local-env')
         self.assertEqual((self.dest/'.mcp-tunnel.json').read_text(),'local-identity')
-        with sqlite3.connect(self.dest/'bakingmoney.db') as c:
+        with closing(sqlite3.connect(self.dest/'bakingmoney.db')) as c, c:
             self.assertEqual(c.execute('SELECT symbol FROM analysis_roots').fetchone()[0],'LOCAL')
         self.assertFalse((self.dest/'backups/restore-pending.json').exists())
 
@@ -133,7 +134,7 @@ class BackupTests(unittest.TestCase):
         self.assertFalse((self.root/'escape').exists())
 
     def test_backup_rejects_mismatched_analysis_and_modified_accepted_artifact(self):
-        with sqlite3.connect(self.db) as c:
+        with closing(sqlite3.connect(self.db)) as c, c:
             c.execute("UPDATE analysis_versions SET agent_submission_hash='wrong'")
         with self.assertRaisesRegex(ValueError,'lineage'):
             self.package()
@@ -143,7 +144,7 @@ class BackupTests(unittest.TestCase):
 
     def test_legacy_journal_failure_does_not_replace_main_database(self):
         self.restore(self.package())
-        with sqlite3.connect(self.dest/'bakingmoney.db') as c:
+        with closing(sqlite3.connect(self.dest/'bakingmoney.db')) as c, c:
             c.execute("UPDATE analysis_roots SET symbol='LOCAL'")
         (self.dest/'bakingmoney.operations.db').write_bytes(b'corrupt local journal')
         old = BytesIO()
@@ -152,7 +153,7 @@ class BackupTests(unittest.TestCase):
         old.seek(0)
         with self.assertRaises((ValueError, sqlite3.DatabaseError)):
             self.restore(old)
-        with sqlite3.connect(self.dest/'bakingmoney.db') as c:
+        with closing(sqlite3.connect(self.dest/'bakingmoney.db')) as c, c:
             self.assertEqual(c.execute('SELECT symbol FROM analysis_roots').fetchone()[0],'LOCAL')
 
     def test_partial_uploads_are_excluded(self):

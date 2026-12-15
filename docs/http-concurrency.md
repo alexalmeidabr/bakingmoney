@@ -20,6 +20,10 @@ pending work on that company, stale saved-version/price checks, a changed review
 revision, an existing active review, or exclusive backup maintenance. Reconcile
 the existing result before retrying a mutation. Exact Work-submission and AI
 request-key replay protections are preserved. No request is automatically replayed.
+Momentum updates reserve their requested symbols for the full fetch and commit;
+a request without an explicit symbol list reserves all momentum snapshots. A
+concurrent update to the same snapshot receives 409, while other symbols may
+continue. This prevents an older calculation from replacing a newer result.
 
 Backup export/import requires an idle AI worker and no other active HTTP request,
 including reads of archive files. While maintenance runs, new requests receive
@@ -36,6 +40,8 @@ market-data mode changes and event subscriptions cannot interfere. The queue hol
 at most 16 waiting operations. Nested TWS helpers execute directly on the owner
 thread. Results and exceptions are returned to the original caller; in-flight work
 is never timed out and silently resubmitted. `IB_AI_CLIENT_ID` is no longer used.
+When the queue is full or the worker has stopped, refresh routes return a
+structured HTTP 503; rejected operations never enter the queue.
 
 Existing refresh response shapes remain synchronous: a caller waits for its own
 refresh, while unrelated HTTP requests run concurrently. A second TWS operation

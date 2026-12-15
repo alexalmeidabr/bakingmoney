@@ -176,6 +176,74 @@ class ConcurrentHTTPTests(unittest.TestCase):
         self.assertFalse(web.apply_refreshed_analysis_price(conn, row, 99, False, 'test'))
         self.assertEqual(conn.execute('SELECT current_price FROM analysis_versions').fetchone()[0], 33)
 
+    def test_overlapping_momentum_refresh_rejects_same_symbol_before_tws(self):
+        entered, release = threading.Event(), threading.Event()
+        calls = []
+        def bars(symbol, duration):
+            calls.append((symbol, duration))
+            if symbol == 'TEST':
+                entered.set()
+                if not release.wait(5):
+                    raise TimeoutError('Test gate expired')
+            return []
+        # Isolate HTTP resource admission from the separate, serialized TWS queue.
+        with mock.patch.object(web, 'fetch_historical_daily_bars', bars), \
+             mock.patch.object(web, 'calculate_momentum_snapshot', return_value={
+                 'metrics': {}, 'components': {}}):
+            first = self.pool.submit(self.request, 'POST', '/api/analysis/momentum/update',
+                                     {'symbols': ['TEST'], 'duration': '1 Y'})
+            try:
+                self.assertTrue(entered.wait(2))
+                status, result = self.request('POST', '/api/analysis/momentum/update',
+                                              {'symbols': ['TEST'], 'duration': '2 Y'})
+                self.assertEqual(status, 409, result)
+                self.assertEqual(len([s for s, _ in calls if s == 'TEST']), 1)
+                # Another company's snapshot is admitted while TEST is busy.
+                status, result = self.request('POST', '/api/analysis/momentum/update',
+                                              {'symbols': ['OTHER'], 'duration': '2 Y'})
+                self.assertEqual(status, 200, result)
+            finally:
+                release.set()
+                self.assertEqual(first.result(2)[0], 200)
+
+    def test_tws_capacity_returns_http_503_for_positions_and_manual_quotes(self):
+        entered, release = threading.Event(), threading.Event()
+        worker = TwsWorker(lambda: None, capacity=1)
+        def blocked():
+            entered.set()
+            release.wait(5)
+        first = self.pool.submit(worker.call, blocked)
+        second = None
+        try:
+            self.assertTrue(entered.wait(2))
+            second = self.pool.submit(worker.call, lambda: None)
+            deadline = time.monotonic() + 2
+            while worker.queue.qsize() != 1 and time.monotonic() < deadline:
+                time.sleep(.005)
+            self.assertEqual(worker.queue.qsize(), 1)
+            with mock.patch.object(web, 'get_tws_worker', return_value=worker):
+                for method, path, body in (
+                    ('GET', '/api/positions?refresh=1', None),
+                    ('POST', '/api/manual-execution-quotes/refresh', {'symbols': ['TEST']}),
+                ):
+                    status, result = self.request(method, path, body)
+                    self.assertEqual(status, 503, result)
+                    self.assertIn('queue is full', result['error'])
+            release.set()
+            first.result(2)
+            second.result(2)
+            with mock.patch.object(web, 'get_tws_worker', return_value=worker):
+                worker.close()
+                status, result = self.request('GET', '/api/positions?refresh=1')
+                self.assertEqual(status, 503, result)
+                self.assertIn('stopped', result['error'])
+        finally:
+            release.set()
+            first.result(2)
+            if second:
+                second.result(2)
+            worker.close()
+
 
 class WorkerOwnershipTests(unittest.TestCase):
     def test_tws_queue_is_bounded_and_never_replays_a_rejected_operation(self):

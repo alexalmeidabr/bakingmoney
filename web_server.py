@@ -50,7 +50,7 @@ from key_variable_review_drafts import (
 import action_plan_prices
 from background_jobs import JobManager, JobConflict, report_progress
 from request_concurrency import ActivityGate, MaintenanceBusy
-from tws_worker import TwsWorker
+from tws_worker import TwsWorker, TwsCapacity
 from review_runs import ReviewRunStore
 from operational_api import dispatch as dispatch_operational_request, ai_operation
 from evaluation_api import dispatch as dispatch_evaluation_request
@@ -126,7 +126,17 @@ def request_resources(handler, method, path):
         handler._read_json_body = lambda: payload
         if isinstance(payload, dict) and payload.get('dry_run') is True:
             return ()
-    if path in ('/api/analysis/refresh-prices', '/api/analysis/momentum/update'):
+    if path == '/api/analysis/momentum/update':
+        # Reserve the affected snapshots before fetching bars. A second request
+        # must not commit an older calculation after a newer one has finished.
+        payload = handler._read_json_body()
+        handler._read_json_body = lambda: payload
+        requested = payload.get('symbols') if isinstance(payload, dict) else None
+        if not isinstance(requested, list) or not requested:
+            return ('momentum:*',)
+        symbols = {normalize_symbol(item) for item in requested}
+        return tuple('momentum:' + symbol for symbol in sorted(symbols) if symbol) or ('momentum:*',)
+    if path == '/api/analysis/refresh-prices':
         return ()  # Network I/O precedes short, independent database updates.
     match = re.match(r'/api/analysis/versions/(\d+)', path)
     if match:
@@ -173,6 +183,8 @@ def concurrent_request(function):
                     return function(handler, *args, **kwargs)
         except (JobConflict, MaintenanceBusy) as exc:
             return handler._send_json({'error': str(exc)}, status=409)
+        except TwsCapacity as exc:
+            return handler._send_json({'error': str(exc)}, status=503)
     return run
 
 

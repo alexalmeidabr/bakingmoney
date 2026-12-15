@@ -17,6 +17,22 @@ def ai_operation(path):
         return ('handle_earnings_review_generate_watchpoints' if m[3] == 'generate-watchpoints' else 'handle_earnings_review_analyse_watchpoints', (m[1].upper(), int(m[2])))
     return None
 
+
+def ai_resources(path, payload):
+    match = re.match(r'/api/(analysis|earnings-review)/([A-Za-z0-9._-]+)/', path)
+    if match:
+        symbols = [match[2]]
+    else:
+        symbols = payload.get('symbols') or [payload.get('symbol')]
+    resources = ['configuration']
+    for symbol in symbols:
+        normalized = str(symbol or '').strip().upper()
+        resources.append('analysis:' + normalized if normalized else 'analysis:*')
+        resources.append('earnings:' + normalized if normalized else 'earnings:*')
+    if path == '/api/alerts/check-recent-events':
+        resources.append('alerts')
+    return tuple(resources)
+
 def dispatch(handler, method, path, query, store_factory, jobs_factory, validate_base, validate_readback, validate_artifacts=None):
     """Return True only when this adapter handled a request."""
     is_run = path == '/api/review-runs' or path.startswith('/api/review-runs/')
@@ -43,7 +59,7 @@ def dispatch(handler, method, path, query, store_factory, jobs_factory, validate
                 getattr(detached, name)(*args)
                 return captured
             key = handler.headers.get('X-Request-ID') or payload.get('request_id') or str(uuid.uuid4())
-            job = jobs_factory().submit(key, path, payload, execute)
+            job = jobs_factory().submit(key, path, payload, execute, resources=ai_resources(path, payload))
             handler._send_json({'ok': True, 'job': job, 'status_url': '/api/jobs/' + job['id']}, 202)
         elif is_job:
             if method != 'GET':

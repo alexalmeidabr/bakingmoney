@@ -101,15 +101,15 @@ class WorkerReviewFixes(unittest.TestCase):
             finally:
                 manager.close()
 
-    def test_worker_never_reuses_http_threads_ib_connection(self):
+    def test_ai_and_http_use_the_same_dedicated_tws_owner(self):
         import sys, types
+        from tws_worker import TwsWorker
         instances = []
 
         class FakeIB:
-
             def __init__(self):
                 self.owner = threading.get_ident()
-                self.connected = True
+                self.connected = False
                 self.client = None
                 instances.append(self)
 
@@ -119,27 +119,35 @@ class WorkerReviewFixes(unittest.TestCase):
                 return self.connected
 
             def connect(self, *args, clientId, **kw):
+                self.isConnected()
                 self.client = clientId
+                self.connected = True
 
             def reqMarketDataType(self, *args):
-                pass
+                self.isConnected()
 
             def disconnect(self):
+                self.isConnected()
                 self.connected = False
-        with tempfile.TemporaryDirectory() as td, mock.patch.dict(sys.modules, {'ib_insync': types.SimpleNamespace(IB=FakeIB)}), mock.patch.object(web_server, 'ensure_event_loop'), mock.patch.dict('os.environ', {'IB_AI_CLIENT_ID': '1007'}):
-            main = FakeIB()
-            manager = JobManager(Path(td) / 'ops.db', on_close=web_server.close_worker_ib)
+
+        with tempfile.TemporaryDirectory() as td, mock.patch.dict(sys.modules, {'ib_insync': types.SimpleNamespace(IB=FakeIB)}), mock.patch.object(web_server, '_ib', None):
+            worker = TwsWorker(web_server.close_tws_connection)
+            manager = JobManager(Path(td) / 'ops.db')
             try:
-                with mock.patch.object(web_server, '_ib', main):
-                    job = manager.submit('ib', 'analysis', {}, lambda: {'status_code': 200, 'data': {'client': web_server.get_ib_connection().client}})
+                with mock.patch.object(web_server, '_tws_worker', worker):
+                    connection = worker.call(web_server.get_ib_connection)
+                    job = manager.submit('ib', 'analysis', {}, lambda: {'status_code': 200, 'data': {'client': worker.call(lambda: web_server.get_ib_connection().client)}})
                     deadline = time.monotonic() + 2
                     while manager.get(job['id'])['status'] in ('queued', 'running') and time.monotonic() < deadline:
                         time.sleep(0.01)
-                    self.assertEqual(manager.get(job['id'])['result']['data']['client'], 1007)
-                    self.assertIs(web_server.get_ib_connection(), main)
-                    self.assertEqual(len(instances), 2)
+                    self.assertEqual(manager.get(job['id'])['result']['data']['client'], web_server.IB_CLIENT_ID)
+                    self.assertIs(worker.call(web_server.get_ib_connection), connection)
+                    self.assertEqual(len(instances), 1)
+                    with self.assertRaises(RuntimeError):
+                        web_server.get_ib_connection()
             finally:
                 manager.close()
+                worker.close()
 
     def test_progress_failure_never_aborts_business_callback(self):
         from background_jobs import _progress

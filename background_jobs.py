@@ -10,6 +10,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from request_concurrency import overlaps
 _progress = ContextVar('operational_progress', default=None)
 
 def report_progress(message):
@@ -39,6 +40,8 @@ class JobManager:
         self.capacity = capacity
         self.tasks = queue.Queue()
         self.lock = threading.Lock()
+        self.pending_resources = {}
+        self.active_mutations = {}
         self.closed = False
         self.loop_factory = loop_factory
         self.on_close = on_close
@@ -96,7 +99,23 @@ class JobManager:
         with self.connect() as c:
             return bool(c.execute("SELECT 1 FROM operational_jobs WHERE state IN ('queued','running') LIMIT 1").fetchone())
 
-    def submit(self, key, operation, payload, callback):
+    @contextmanager
+    def mutation(self, resources):
+        token = object()
+        with self.lock:
+            if self.failure:
+                raise JobConflict('AI worker state is uncertain; reconcile its result before editing')
+            if any(overlaps(resources, held) for held in
+                   [*self.pending_resources.values(), *self.active_mutations.values()]):
+                raise JobConflict('Another operation is editing the same resource; reconcile it before saving')
+            self.active_mutations[token] = resources
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.active_mutations.pop(token, None)
+
+    def submit(self, key, operation, payload, callback, resources=('*',)):
         if not isinstance(key, str) or not key or len(key) > 120:
             raise ValueError('A request key of at most 120 characters is required')
         fingerprint = hashlib.sha256(json.dumps([operation, payload], sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
@@ -110,12 +129,15 @@ class JobManager:
                     if old['digest'] != fingerprint:
                         raise JobConflict('Request key already belongs to different work')
                     return self._snapshot(old)
+                if any(overlaps(resources, held) for held in self.active_mutations.values()):
+                    raise JobConflict('Another request is editing this resource')
                 count = c.execute("SELECT COUNT(*) FROM operational_jobs WHERE state IN ('queued','running')").fetchone()[0]
                 if count >= self.capacity:
                     raise JobCapacity('AI queue is full; wait for current work to finish')
                 id = str(uuid.uuid4())
                 now = self.clock()
                 c.execute('INSERT INTO operational_jobs VALUES(?,?,?,?,?,?,?,?,?,NULL)', (id, key, fingerprint, operation, 'queued', now, now, now, 'Queued'))
+            self.pending_resources[id] = resources
             self.tasks.put((id, callback))
         return self.get(id)
 
@@ -166,6 +188,8 @@ class JobManager:
                     if loop:loop.close()
                     return
             finally:
+                with self.lock:
+                    self.pending_resources.pop(id, None)
                 self.tasks.task_done()
 
     def close(self):

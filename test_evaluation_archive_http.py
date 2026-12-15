@@ -1,3 +1,4 @@
+from contextlib import closing
 """Real loopback HTTP roundtrip against disposable application databases only."""
 import base64
 from io import BytesIO
@@ -164,9 +165,9 @@ class ArchiveHTTPTests(unittest.TestCase):
         self.assertEqual(index['external_overlay_version_ids'],[2])
         # Copy a second computer's business DB using the same numeric version IDs.
         legacy=self.root/'legacy.db'
-        with sqlite3.connect(web.DB_PATH) as src,sqlite3.connect(legacy) as dst:
+        with closing(sqlite3.connect(web.DB_PATH)) as src, closing(sqlite3.connect(legacy)) as dst:
             src.backup(dst)
-        with sqlite3.connect(legacy) as c:
+        with closing(sqlite3.connect(legacy)) as c, c:
             c.execute("UPDATE analysis_versions SET agent_submission_hash=? WHERE id=2",('c'*64,))
         package=BytesIO()
         with zipfile.ZipFile(package,'w') as z:

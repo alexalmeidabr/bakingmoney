@@ -1,5 +1,6 @@
 """Portable v2 backups: stage, verify, then install with durable rollback."""
 import hashlib
+from contextlib import closing
 import json
 import os
 import shutil
@@ -19,7 +20,7 @@ MARKER = 'restore-pending.json'
 
 
 def snapshot(source, destination):
-    with sqlite3.connect(source) as src, sqlite3.connect(destination) as dst:
+    with closing(sqlite3.connect(source)) as src, closing(sqlite3.connect(destination)) as dst:
         src.backup(dst)
 
 
@@ -32,14 +33,14 @@ def checksum(path):
 
 
 def check_sqlite(path):
-    with sqlite3.connect(path) as c:
+    with closing(sqlite3.connect(path)) as c:
         if c.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
             raise ValueError('Database integrity check failed')
 
 
 def reconcile_operations(path):
     check_sqlite(path)
-    with sqlite3.connect(path) as c:
+    with closing(sqlite3.connect(path)) as c, c:
         tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         allowed = {'work_review_runs', 'work_review_events', 'operational_jobs'}
         if not tables or not tables <= allowed:
@@ -64,7 +65,7 @@ def verify_archive_versions(db, root):
     warnings = []
     if not Path(root).exists():
         return warnings
-    with sqlite3.connect(db) as c:
+    with closing(sqlite3.connect(db)) as c:
         for folder in Path(root).iterdir():
             for m in archive.index(folder.name)['evaluations']:
                 if m['status'] != 'accepted':
@@ -82,7 +83,7 @@ def verify_archive_versions(db, root):
 
 
 def build_package(destination, db, ops, evaluations, manifest, env=None, tunnel=None):
-    """Called on the serialized HTTP loop with the AI worker idle."""
+    """Called under exclusive HTTP maintenance admission with the AI worker idle."""
     with LOCK, tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp)
         EvaluationArchive(evaluations).verify_all()

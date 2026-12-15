@@ -5,6 +5,7 @@ import re
 import sqlite3
 import time
 import uuid
+from database_monitoring import connect as monitored_connect
 from contextlib import contextmanager
 from pathlib import PurePosixPath
 STAGES = {'evidence_assembler': [], 'omission_auditor': [], 'evidence_verifier': ['evidence_assembler', 'omission_auditor'], 'evidence_preflight': ['evidence_verifier'], **{k: ['evidence_preflight'] for k in ('variable_evidence', 'variable_challenger', 'variable_impact')}, 'lead': ['variable_evidence', 'variable_challenger', 'variable_impact'], 'variables_preflight': ['lead'], **{'scenario_' + k: ['variables_preflight'] for k in 'abcde'}, 'scenario_validation': ['scenario_' + k for k in 'abcde'], 'save': ['scenario_validation'], 'readback': ['save']}
@@ -34,7 +35,7 @@ class ReviewRunStore:
 
     @contextmanager
     def connect(self):
-        c = sqlite3.connect(self.db_path, timeout=2)
+        c = monitored_connect(self.db_path, timeout=2, label='operations')
         try:
             with c:
                 yield c

@@ -10,6 +10,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from database_monitoring import connect as monitored_connect
 from request_concurrency import overlaps
 _progress = ContextVar('operational_progress', default=None)
 
@@ -54,7 +55,7 @@ class JobManager:
 
     @contextmanager
     def connect(self):
-        c = sqlite3.connect(self.db_path, timeout=2)
+        c = monitored_connect(self.db_path, timeout=2, label='operations')
         c.row_factory = sqlite3.Row
         try:
             with c:

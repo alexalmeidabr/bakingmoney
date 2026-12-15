@@ -56,6 +56,7 @@ from operational_api import dispatch as dispatch_operational_request, ai_operati
 from evaluation_api import dispatch as dispatch_evaluation_request
 from evaluation_archive import EvaluationArchive
 import evaluation_backup
+import database_monitoring as db_monitoring
 
 from analysis_service import (
     AnalysisValidationError,
@@ -173,6 +174,11 @@ def concurrent_request(function):
     def run(handler, *args, **kwargs):
         path = urlparse(handler.path).path
         exclusive = path in ('/api/backup/import', '/api/backup/export')
+        measured = path.startswith('/api/') and path != '/api/admin/database-health'
+        started = time.perf_counter()
+        if measured:
+            with db_monitoring.monitor.lock:
+                db_monitoring.monitor.active += 1
         try:
             with _activity_gate.enter(exclusive=exclusive):
                 if exclusive and get_job_manager().has_pending():
@@ -185,6 +191,15 @@ def concurrent_request(function):
             return handler._send_json({'error': str(exc)}, status=409)
         except TwsCapacity as exc:
             return handler._send_json({'error': str(exc)}, status=503)
+        finally:
+            if measured:
+                elapsed = (time.perf_counter() - started) * 1000
+                status = getattr(handler, '_monitor_status', 500)
+                db_monitoring.monitor.record('http', db_monitoring.route_label(path) + ' ' + str(status), elapsed, status >= 500)
+                if exclusive:
+                    db_monitoring.monitor.record('backup', path.rsplit('/', 1)[-1] + ':' + str(status), elapsed, status >= 400)
+                with db_monitoring.monitor.lock:
+                    db_monitoring.monitor.active -= 1
     return run
 
 
@@ -2751,7 +2766,7 @@ def get_latest_price_for_symbol(symbol):
 
 
 def get_db_connection():
-    conn = sqlite3.connect(DB_PATH)
+    conn = db_monitoring.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
@@ -16216,6 +16231,10 @@ def get_alert_by_id(conn, alert_id):
 
 
 class BakingMoneyHandler(SimpleHTTPRequestHandler):
+    def send_response(self, code, message=None):
+        self._monitor_status = code
+        return super().send_response(code, message)
+
     @concurrent_request
     def do_HEAD(self):
         return super().do_HEAD()
@@ -16309,6 +16328,28 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
         parsed_url = urlparse(self.path)
         path = parsed_url.path
         query = parse_qs(parsed_url.query or "")
+        if path == '/api/admin/database-health':
+            try:
+                hours = int((query.get('hours') or ['24'])[0])
+                if hours not in (1, 24, 168):
+                    raise ValueError()
+            except ValueError:
+                return self._send_json({'error': 'hours must be 1, 24 or 168'}, 400)
+            data = db_monitoring.monitor.snapshot(hours)
+            data['databases'] = {'main': db_monitoring.database_status(DB_PATH),
+                                 'operations': db_monitoring.database_status(operational_db_path())}
+            manager = _job_managers.get(str(DB_PATH))
+            data['workers'] = {'ai': {'running': bool(manager and manager.worker.is_alive()),
+                                      'pending': len(manager.pending_resources) if manager else 0},
+                               'tws': {'running': bool(_tws_worker and _tws_worker.thread.is_alive()),
+                                       'queued': _tws_worker.queue.qsize() if _tws_worker else 0,
+                                       'capacity': 16}}
+            data['maintenance'] = _activity_gate.exclusive
+            data['restore_recovery_pending'] = (BACKUP_DIR / 'restore-pending.json').exists()
+            data['notes'] = ['Percentiles are histogram estimates; database call time includes execution and any lock wait.',
+                             'Transaction time covers BEGIN/first write through commit or rollback; it is not exact write-lock occupancy.',
+                             'History is local diagnostics and is excluded from portfolio backups. No data exists before monitoring was installed.']
+            return self._send_json(data)
         if dispatch_operational_request(self, 'GET', path, query,
                 lambda: ReviewRunStore(operational_db_path()), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts):
             return
@@ -18560,6 +18601,7 @@ if __name__ == "__main__":
 
     evaluation_backup.recover_pending(BACKUP_DIR)
     init_db()
+    db_monitoring.monitor.start_history(BASE_DIR / 'monitoring' / 'history.json')
     server = create_http_server()
     print(f"Server running at http://{HOST}:{PORT}")
     try:
@@ -18570,3 +18612,4 @@ if __name__ == "__main__":
             manager.close()
         if _tws_worker is not None:
             _tws_worker.close()
+        db_monitoring.monitor.close()

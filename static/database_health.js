@@ -48,6 +48,10 @@
     const metrics = snapshot.metrics;
     const locks = metrics.filter(m => m.kind === 'db').reduce((n, m) => n + m.busy_errors, 0);
     const failures = metrics.filter(m => m.kind === 'http').reduce((n, m) => n + m.errors, 0);
+    if (snapshot.coverage?.capacity_truncated) {
+      const warning = node('p', 'Incomplete history: the storage limit prevents full coverage of this time window from being verified. All totals, error counts, percentiles and charts below describe retained samples only; zero errors does not establish an error-free window.', content);
+      warning.className = 'status warning'; warning.setAttribute('role', 'alert');
+    }
     node('p', `${snapshot.active_requests} active requests · ${locks} database busy/locked errors · ${failures} server errors`, content);
     if (locks) node('p', 'Database contention detected. Compare transaction duration with database calls and request timings below.', content);
     if (snapshot.history_error) node('p', snapshot.history_error, content);
@@ -68,6 +72,7 @@
       snapshot.trend.filter(m => m.kind === 'backup').slice(-20).reverse().map(m =>
         [new Date(m.timestamp * 1000).toLocaleString(), m.count, m.errors, number(m.max_ms)]));
     node('h3', 'Measurement coverage', content);
+    if (snapshot.coverage?.capacity_lost_until) node('p', `History capacity: ${snapshot.coverage.series_limit} series. ${snapshot.coverage.dropped_series} series and ${snapshot.coverage.dropped_samples} samples recorded as discarded since collection began. Full coverage cannot be verified before ${new Date(snapshot.coverage.capacity_lost_until * 1000).toLocaleString()}.`, content);
     node('p', snapshot.first_sample_at ? `Earliest sample in this window: ${new Date(snapshot.first_sample_at * 1000).toLocaleString()}. Server started: ${new Date(snapshot.observed_since * 1000).toLocaleString()}.` : 'No samples in this window.', content);
     snapshot.notes.forEach(text => node('p', text, content));
   }

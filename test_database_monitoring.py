@@ -3,6 +3,8 @@ import json
 from pathlib import Path
 import sqlite3
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -11,6 +13,65 @@ from test_http_concurrency import ConcurrentHTTPTests
 
 
 class MetricsTests(unittest.TestCase):
+    def test_capacity_loss_is_explicit_scoped_to_window_and_survives_restart(self):
+        monitor = dm.Monitor()
+        now = int(time.time() // 300) * 300
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(dm, 'MAX_SERIES', 2):
+            path = Path(td) / 'history.json'
+            monitor.start_history(path)
+            with mock.patch.object(dm.time, 'time', return_value=now - 7200):
+                monitor.record('db', 'main:INSERT', 20, error=True, busy=True)
+            with mock.patch.object(dm.time, 'time', return_value=now):
+                monitor.record('db', 'main:SELECT', 1)
+                monitor.record('http', '/api/analysis 200', 1)
+                day = monitor.snapshot(24)
+                self.assertTrue(day['coverage']['capacity_truncated'])
+                self.assertEqual(day['coverage']['dropped_samples'], 1)
+                self.assertEqual(day['coverage']['dropped_series'], 1)
+                self.assertEqual(sum(m['busy_errors'] for m in day['metrics']), 0)
+                self.assertFalse(monitor.snapshot(1)['coverage']['capacity_truncated'])
+            monitor.close()
+            restored = dm.Monitor()
+            restored.start_history(path)
+            try:
+                self.assertTrue(restored.snapshot(24)['coverage']['capacity_truncated'])
+                self.assertEqual(restored.snapshot(24)['coverage']['dropped_samples'], 1)
+            finally:
+                restored.close()
+
+    def test_shutdown_waits_for_slow_flush_then_persists_latest_counts(self):
+        monitor = dm.Monitor()
+        entered, release, closed = threading.Event(), threading.Event(), threading.Event()
+        with tempfile.TemporaryDirectory() as td:
+            monitor.path = Path(td) / 'history.json'
+            monitor.record('http', '/api/analysis 200', 1)
+            original = Path.write_text
+            def slow_write(path, data, **kwargs):
+                if threading.current_thread().name == 'slow-metrics-test':
+                    entered.set()
+                    if not release.wait(10):
+                        raise TimeoutError('Test gate expired')
+                return original(path, data, **kwargs)
+            with mock.patch.object(Path, 'write_text', slow_write):
+                monitor.thread = threading.Thread(target=monitor.flush, name='slow-metrics-test')
+                monitor.thread.start()
+                self.assertTrue(entered.wait(2))
+                monitor.record('http', '/api/analysis 200', 2)
+                closer = threading.Thread(target=lambda: (monitor.close(), closed.set()))
+                closer.start()
+                try:
+                    # Previously close returned after two seconds, leaving an
+                    # older writer able to replace its final snapshot.
+                    self.assertFalse(closed.wait(2.2))
+                finally:
+                    release.set()
+                    closer.join(3)
+                    monitor.thread.join(3)
+                self.assertTrue(closed.is_set())
+                data = json.loads(monitor.path.read_text())
+                self.assertEqual(data['rows'][0][3][0], 2)
+                self.assertIsNone(monitor.history_error)
+
     def test_histograms_retention_and_history_restart(self):
         monitor = dm.Monitor()
         with tempfile.TemporaryDirectory() as td:
@@ -86,6 +147,7 @@ class DashboardHTTPTests(ConcurrentHTTPTests):
         self.assertEqual(data['hours'], 168)
         self.assertEqual(set(data['databases']), {'main', 'operations'})
         self.assertIn('workers', data)
+        self.assertIn('coverage', data)
         self.assertEqual(self.request('GET', '/api/admin/database-health?hours=999')[0], 400)
 
 

@@ -18,7 +18,9 @@ test('dashboard renders safe text, exports aggregates and reports stale errors',
   let fail = false, downloaded = false;
   const data = {metrics: [{kind: 'http', label: '<img onerror=alert(1)>', count: 1, p95_ms: 20}], trend: [],
     databases: {main: {exists: true, bytes: 42, journal_mode: 'delete'}}, open_connections: {},
-    workers: {}, active_requests: 0, notes: ['Coverage note'], hours: 24};
+    workers: {}, active_requests: 0, notes: ['Coverage note'], hours: 24,
+    coverage: {capacity_truncated: true, capacity_lost_until: 12345,
+      series_limit: 30000, dropped_series: 1, dropped_samples: 1}};
   const context = {document: doc, MutationObserver: class {observe() {}}, AbortController,
     setTimeout: () => 1, clearTimeout() {}, setInterval() {}, Blob,
     URL: {createObjectURL() { downloaded = true; return 'blob:diagnostics'; }, revokeObjectURL() {}},
@@ -29,6 +31,8 @@ test('dashboard renders safe text, exports aggregates and reports stale errors',
   const walk = e => { if (e.textContent) texts.push(e.textContent); e.children.forEach(walk); };
   walk(elements.get('db-health-content'));
   assert(texts.includes('<img onerror=alert(1)>'));
+  assert(texts.some(text => text.startsWith('Incomplete history:')));
+  assert(texts.some(text => text.includes('zero errors does not establish an error-free window')));
   elements.get('db-health-download').events.click();
   assert(downloaded);
   fail = true;

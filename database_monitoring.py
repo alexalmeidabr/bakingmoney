@@ -26,6 +26,7 @@ def route_label(path):
 class Monitor:
     def __init__(self):
         self.lock = threading.Lock()
+        self.flush_lock = threading.Lock()
         self.rows = {}
         self.connections = {'main': 0, 'operations': 0}
         self.active = 0
@@ -35,6 +36,9 @@ class Monitor:
         self.stop = threading.Event()
         self.thread = None
         self.last_prune = 0
+        self.capacity_lost_until = 0
+        self.dropped_series = 0
+        self.dropped_samples = 0
 
     def record(self, kind, label, milliseconds, error=False, busy=False):
         try:
@@ -48,7 +52,10 @@ class Monitor:
                     self.rows = {k: v for k, v in self.rows.items() if k[0] >= now - RETENTION}
                     self.last_prune = now
                 if key not in self.rows and len(self.rows) >= MAX_SERIES:
-                    del self.rows[min(self.rows)]
+                    oldest = min(self.rows)
+                    self.capacity_lost_until = max(self.capacity_lost_until, oldest[0] + 300)
+                    self.dropped_series += 1
+                    self.dropped_samples += self.rows.pop(oldest)[0]
                 row = self.rows.setdefault(key, [0, 0., 0., 0, 0, [0] * (len(LIMITS) + 1)])
                 row[0] += 1
                 row[1] += milliseconds
@@ -68,6 +75,17 @@ class Monitor:
                 if self.path.stat().st_size > 32 * 1024 * 1024:
                     raise ValueError('History exceeds size limit')
                 data = json.loads(self.path.read_text(encoding='utf-8'))
+                loss = data.get('capacity_loss', {})
+                for field in ('capacity_lost_until', 'dropped_series', 'dropped_samples'):
+                    value = loss.get(field, 0)
+                    if type(value) is not int or value < 0:
+                        raise ValueError('Invalid capacity-loss metadata')
+                    setattr(self, field, value)
+                # Legacy snapshots at the cap cannot prove that no earlier
+                # buckets were evicted by the previous implementation.
+                if 'capacity_loss' not in data and len(data['rows']) >= MAX_SERIES:
+                    self.capacity_lost_until = max(self.capacity_lost_until,
+                                                   max(row[0] for row in data['rows']) + 300)
                 for timestamp, kind, label, row in data['rows'][-MAX_SERIES:]:
                     if (timestamp >= time.time() - RETENTION and kind in {'http', 'db', 'transaction', 'backup', 'worker'}
                             and isinstance(label, str) and len(label) <= 180
@@ -86,12 +104,20 @@ class Monitor:
     def flush(self):
         if self.path is None:
             return
+        # Acquire before taking the snapshot, so a delayed writer can never
+        # replace a snapshot taken later. Collection uses its own short lock.
+        with self.flush_lock:
+            self._flush_locked()
+
+    def _flush_locked(self):
         try:
             with self.lock:
                 rows = [[*k, [*v[:5], list(v[5])]] for k, v in self.rows.items() if k[0] >= time.time() - RETENTION]
+                loss = dict(capacity_lost_until=self.capacity_lost_until,
+                            dropped_series=self.dropped_series, dropped_samples=self.dropped_samples)
             self.path.parent.mkdir(parents=True, exist_ok=True)
             temporary = self.path.with_suffix('.tmp')
-            temporary.write_text(json.dumps({'schema_version': 1, 'rows': rows}, allow_nan=False), encoding='utf-8')
+            temporary.write_text(json.dumps({'schema_version': 2, 'rows': rows, 'capacity_loss': loss}, allow_nan=False), encoding='utf-8')
             os.replace(temporary, self.path)
             self.history_error = None
         except Exception:
@@ -100,7 +126,7 @@ class Monitor:
     def close(self):
         self.stop.set()
         if self.thread:
-            self.thread.join(2)
+            self.thread.join()
         self.flush()
 
     def snapshot(self, hours):
@@ -109,6 +135,10 @@ class Monitor:
             rows = [(k, [*v[:5], list(v[5])]) for k, v in self.rows.items()
                     if k[0] >= time.time() - hours * 3600]
             active, connections = self.active, dict(self.connections)
+            coverage = dict(capacity_truncated=self.capacity_lost_until > time.time() - hours * 3600,
+                            capacity_lost_until=self.capacity_lost_until or None,
+                            dropped_series=self.dropped_series, dropped_samples=self.dropped_samples,
+                            series_limit=MAX_SERIES)
         for (timestamp, kind, label), row in rows:
             for dest, key in ((groups, (kind, label)), (trend, (timestamp, kind))):
                 total = dest.setdefault(key, [0, 0., 0., 0, 0, [0] * (len(LIMITS) + 1)])
@@ -129,6 +159,7 @@ class Monitor:
         return dict(hours=hours, observed_since=self.started, active_requests=active,
                     first_sample_at=min((k[0] for k, _ in rows), default=None),
                     open_connections=connections, history_error=self.history_error,
+                    coverage=coverage,
                     metrics=[dict(kind=k[0], label=k[1], **values(v)) for k, v in sorted(groups.items())],
                     trend=[dict(timestamp=k[0], kind=k[1], **values(v)) for k, v in sorted(trend.items())])
 

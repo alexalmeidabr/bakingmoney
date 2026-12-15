@@ -2,6 +2,8 @@
 import re
 import uuid
 import sqlite3
+import time
+from database_monitoring import monitor
 from background_jobs import JobCapacity, JobConflict
 from review_runs import RunConflict
 
@@ -55,9 +57,17 @@ def dispatch(handler, method, path, query, store_factory, jobs_factory, validate
             captured = {}
             detached._send_json = lambda data, status=200: captured.update(status_code=status, data=data)
 
+            queued_at = time.perf_counter()
             def execute():
-                getattr(detached, name)(*args)
-                return captured
+                started = time.perf_counter()
+                monitor.record('worker', 'ai:queue', (started - queued_at) * 1000)
+                failed = True
+                try:
+                    getattr(detached, name)(*args)
+                    failed = captured.get('status_code', 500) >= 400
+                    return captured
+                finally:
+                    monitor.record('worker', 'ai:execution', (time.perf_counter() - started) * 1000, failed)
             key = handler.headers.get('X-Request-ID') or payload.get('request_id') or str(uuid.uuid4())
             job = jobs_factory().submit(key, path, payload, execute, resources=ai_resources(path, payload))
             handler._send_json({'ok': True, 'job': job, 'status_url': '/api/jobs/' + job['id']}, 202)

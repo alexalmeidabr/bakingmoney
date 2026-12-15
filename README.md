@@ -70,6 +70,10 @@ Work-agent reviews use the [operational progress and recovery protocol](docs/wor
 
 ## Evaluation archive
 
+**Admin · Database Health** provides request and database timings, transaction and
+lock-error metrics, worker activity, storage/backup status and seven days of local
+history. See [database health monitoring](docs/database-health.md).
+
 The backend supports simultaneous UI and ChatGPT Work/MCP requests. See
 [HTTP concurrency and conflict handling](docs/http-concurrency.md) for request
 admission, TWS ownership, safe saves and exclusive backup maintenance.

@@ -4,6 +4,8 @@ from concurrent.futures import Future
 from contextvars import copy_context
 import queue
 import threading
+import time
+from database_monitoring import monitor
 
 
 class TwsCapacity(ValueError):
@@ -30,7 +32,7 @@ class TwsWorker:
             if self.closed or not self.thread.is_alive():
                 raise TwsCapacity('TWS worker is stopped')
             try:
-                self.queue.put_nowait((future, copy_context(), callback))
+                self.queue.put_nowait((future, copy_context(), callback, time.perf_counter()))
             except queue.Full:
                 raise TwsCapacity('TWS queue is full; wait for current refreshes to finish') from None
         # Do not time out and claim cancellation: the operation may still be running.
@@ -45,11 +47,17 @@ class TwsWorker:
                 try:
                     if item is None:
                         return
-                    future, context, callback = item
+                    future, context, callback, queued_at = item
+                    started = time.perf_counter()
+                    monitor.record('worker', 'tws:queue', (started - queued_at) * 1000)
+                    failed = False
                     try:
                         future.set_result(context.run(callback))
                     except BaseException as exc:
+                        failed = True
                         future.set_exception(exc)
+                    finally:
+                        monitor.record('worker', 'tws:execution', (time.perf_counter() - started) * 1000, failed)
                 finally:
                     self.queue.task_done()
         finally:

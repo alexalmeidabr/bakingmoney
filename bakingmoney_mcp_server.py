@@ -23,6 +23,7 @@ ROUTES = {
 ROUTES['GET'] += [r'/api/review-runs(?:/[A-Za-z0-9_-]+)?', r'/api/jobs(?:/[A-Za-z0-9_-]+)?']
 ROUTES['POST'] += [r'/api/review-runs(?:/[A-Za-z0-9_-]+/events)?']
 ROUTES['GET'] += [r'/api/ib-connections']
+ROUTES['GET'] += [r'/api/paper-trading', r'/api/paper-trading/cycles/[a-f0-9]{32}']
 ROUTES['POST'] += [r'/api/ib-connections/refresh']
 ROUTES['GET'] += [rf'/api/evaluations/{S}(?:/{S}(?:/files/{S})?)?']
 ROUTES['POST'] += [rf'/api/evaluations/{S}/{S}(?:/files|/accept)?']
@@ -48,6 +49,7 @@ ENDPOINTS = [
     ("get_positions", "GET", "/api/positions"),
     ("get_ib_accounts", "GET", "/api/ib-accounts"),
     ("get_ib_connections", "GET", "/api/ib-connections"),
+    ("get_paper_trade_monitor", "GET", "/api/paper-trading"),
     ("refresh_ib_connections", "POST", "/api/ib-connections/refresh"),
     ("list_analyses", "GET", "/api/analysis"),
     ("get_analysis", "GET", "/api/analysis/{symbol}"),

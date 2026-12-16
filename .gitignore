@@ -19,6 +19,7 @@ bakingmoney-tunnel.yaml
 
 # Database
 *.db
+*.paper-executor.lock
 
 # Uploaded/local app data
 uploads/

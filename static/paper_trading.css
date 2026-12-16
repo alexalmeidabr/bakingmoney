@@ -1,0 +1,13 @@
+#paper-trading .paper-card { border: 1px solid #d5dfeb; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
+#paper-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 1rem; }
+#paper-fields label { display: flex; flex-direction: column; gap: .35rem; }
+#paper-fields input, #paper-fields select, #paper-account-confirm { max-width: 100%; padding: .5rem; }
+#paper-fields input[type=checkbox] { align-self: flex-start; }
+#paper-trading .paper-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; margin: .75rem 0; }
+#paper-trading button { min-height: 36px; }
+#paper-trading button:disabled { opacity: .5; cursor: not-allowed; }
+#paper-trading .paper-stop { border-color: #b42318; color: #b42318; }
+#paper-trading pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 28rem; overflow: auto; }
+#paper-trading td { overflow-wrap: anywhere; max-width: 32rem; }
+#paper-trading details { margin: .75rem 0; padding: .65rem; border: 1px solid #d5dfeb; }
+#paper-trading #paper-message { overflow-wrap: anywhere; }

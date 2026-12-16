@@ -1,0 +1,612 @@
+"""Durable, fail-closed paper order engine. No broker or web imports here."""
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, ROUND_FLOOR, ROUND_CEILING
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import sqlite3
+import threading
+import uuid
+from zoneinfo import ZoneInfo
+
+TERMINAL = {'FILLED', 'CANCELLED', 'REJECTED'}
+DEFAULTS = dict(schedule_mode='daily', minutes_after_open=30, interval_minutes=30,
+                min_trade_usd=300., max_order_pct=10., max_position_pct=10., daily_turnover_pct=20.,
+                initial_deployment_enabled=False, initial_turnover_pct=100., cash_buffer_usd=100.,
+                max_spread_pct=.5, max_quote_age_seconds=10., max_price_drift_pct=1.,
+                limit_buffer_pct=.1, order_timeout_seconds=120.)
+BOUNDS = dict(minutes_after_open=(0, 300), interval_minutes=(15, 240), min_trade_usd=(1, 100000),
+              max_order_pct=(.1, 10), max_position_pct=(.1, 10), daily_turnover_pct=(.1, 100),
+              initial_turnover_pct=(.1, 100), cash_buffer_usd=(100, 1000000), max_spread_pct=(.01, 1),
+              max_quote_age_seconds=(1, 10), max_price_drift_pct=(.01, 2),
+              limit_buffer_pct=(0, .25), order_timeout_seconds=(30, 600))
+
+
+class TradingBlocked(ValueError):
+    pass
+
+
+class OrderNotSubmitted(TradingBlocked):
+    """The broker adapter proves this intent never entered the socket boundary."""
+
+
+def now_utc(): return datetime.now(timezone.utc)
+def stamp(value=None): return (value or now_utc()).isoformat()
+def encode(value): return json.dumps(value, sort_keys=True, allow_nan=False, separators=(',', ':'))
+def digest(value): return hashlib.sha256(encode(value).encode()).hexdigest()
+
+
+def number(value):
+    if isinstance(value, bool): raise TradingBlocked('Boolean is not a numeric trading input.')
+    try: result = float(value)
+    except (TypeError, ValueError, OverflowError): raise TradingBlocked('Missing numeric trading input.') from None
+    if not math.isfinite(result): raise TradingBlocked('Non-finite trading input.')
+    return result
+
+
+def date(value):
+    try:
+        result = datetime.fromisoformat(value)
+        if result.tzinfo is None: raise ValueError()
+        return result
+    except (TypeError, ValueError): raise TradingBlocked('Missing timezone-aware broker timestamp.') from None
+
+
+def settings_patch(current, patch):
+    if not isinstance(patch, dict) or set(patch) - set(DEFAULTS): raise TradingBlocked('Unknown execution settings.')
+    result = {**current, **patch}
+    if result['schedule_mode'] not in {'daily', 'interval'}: raise TradingBlocked('Choose daily or interval evaluation.')
+    if not isinstance(result['initial_deployment_enabled'], bool): raise TradingBlocked('Initial deployment must be a boolean.')
+    for key, (low, high) in BOUNDS.items():
+        value = number(result[key])
+        if not low <= value <= high: raise TradingBlocked(f'{key} must be between {low} and {high}.')
+        if key in {'minutes_after_open', 'interval_minutes'} and int(value) != value:
+            raise TradingBlocked(f'{key} must be whole minutes.')
+        result[key] = value
+    return result
+
+
+def schedule_slot(now, settings):
+    local = now.astimezone(ZoneInfo('America/New_York'))
+    minute = local.hour * 60 + local.minute
+    start = 570 + int(settings['minutes_after_open'])
+    if local.weekday() > 4 or minute < start or minute >= 960: return None
+    if settings['schedule_mode'] == 'daily':
+        if minute >= min(start + 30, 960): return None
+        return f'{local.date()}:daily'
+    return f"{local.date()}:interval:{(minute - start) // int(settings['interval_minutes'])}"
+
+
+def evaluate_order(row, quote, snapshot, settings, *, reserve, daily_used, fee, now, turnover_pct=None):
+    if not re.fullmatch(r'DU[0-9]+', str(snapshot.get('account', ''))):
+        raise TradingBlocked('Execution is restricted to the verified DU paper account.')
+    action = row.get('action')
+    if action not in {'Add', 'Strong Add', 'Starter Buy', 'Trim', 'Strong Trim', 'Sell', 'Strong Sell'}:
+        raise TradingBlocked('The action plan does not recommend an executable trade.')
+    if row.get('allocation_execution_blocked') or row.get('allocation_status', 'ready') != 'ready':
+        raise TradingBlocked('The allocation model blocks this instrument.')
+    if any(row.get(k) for k in ('rating_guardrail_applied', 'extension_guardrail_applied', 'minimum_trade_size_blocked')):
+        raise TradingBlocked('An action-plan execution guardrail is active.')
+    if quote.get('currency') != 'USD' or quote.get('sec_type') != 'STK':
+        raise TradingBlocked('Only USD stocks and stock-type ETFs are supported.')
+    if not quote.get('live') or quote.get('halted') or not quote.get('regular_hours'):
+        raise TradingBlocked('A live, unhalted quote during regular hours is required.')
+    age = (now - date(quote.get('observed_at'))).total_seconds()
+    if not 0 <= age <= settings['max_quote_age_seconds']: raise TradingBlocked('Execution quote is stale or future-dated.')
+    bid, ask = number(quote.get('bid')), number(quote.get('ask'))
+    if bid <= 0 or ask < bid: raise TradingBlocked('Invalid bid/ask spread.')
+    if (ask - bid) / ((ask + bid) / 2) * 100 > settings['max_spread_pct']:
+        raise TradingBlocked('Bid/ask spread exceeds the configured limit.')
+    basis = number(row.get('current_price'))
+    if basis <= 0 or abs((ask + bid) / 2 / basis - 1) * 100 > settings['max_price_drift_pct']:
+        raise TradingBlocked('Price changed materially; rebuild the action plan.')
+    conid = int(number(quote.get('conid')))
+    if conid <= 0 or quote.get('symbol') != row.get('symbol'): raise TradingBlocked('Contract identity mismatch.')
+    nav = number(snapshot.get('nav'))
+    if nav <= 0: raise TradingBlocked('Positive fresh net liquidation is required.')
+    positions = snapshot.get('positions', {})
+    if any(number(p.get('quantity')) < 0 for p in positions.values()): raise TradingBlocked('Short positions require manual review.')
+    owned = number(positions.get(str(conid), {}).get('quantity', 0))
+    if any(p.get('symbol') == row.get('symbol') and str(p.get('conid')) != str(conid) and number(p.get('quantity')) != 0
+           for p in positions.values()): raise TradingBlocked('Owned contract differs from the selected contract.')
+    buy = action in {'Add', 'Strong Add', 'Starter Buy'}
+    tick = Decimal(str(number(quote.get('min_tick'))))
+    if tick <= 0: raise TradingBlocked('A verified market-rule tick is required.')
+    raw = Decimal(str(ask if buy else bid)) * (Decimal(1) + Decimal(str(settings['limit_buffer_pct'])) / 100 * (1 if buy else -1))
+    limit = float((raw / tick).to_integral_value(rounding=ROUND_CEILING if buy else ROUND_FLOOR) * tick)
+    if limit <= 0: raise TradingBlocked('Invalid limit price.')
+    target = number(row.get('target_weight_mid'))
+    if not 0 <= target <= 100: raise TradingBlocked('Invalid target weight.')
+    cap = min(settings['max_position_pct'], number(row.get('linear_effective_cap', settings['max_position_pct'])))
+    if buy: target = min(target, cap)
+    if action in {'Sell', 'Strong Sell'}: target = 0
+    quantity = math.floor(max(0, nav * target / 100 / limit - owned) if buy else max(0, owned - nav * target / 100 / limit))
+    remaining = max(0, nav * (turnover_pct or settings['daily_turnover_pct']) / 100 - daily_used)
+    quantity = min(quantity, math.floor(nav * settings['max_order_pct'] / 100 / limit), math.floor(remaining / limit))
+    fee = number(fee)
+    if fee < 0: raise TradingBlocked('Invalid commission estimate.')
+    if buy:
+        cash = min(number(snapshot.get(k)) for k in ('cash', 'settled_cash', 'available_funds'))
+        quantity = min(quantity, math.floor(max(0, cash - reserve - settings['cash_buffer_usd'] - fee) / limit))
+    else: quantity = min(quantity, math.floor(owned))
+    minimum = max(settings['min_trade_usd'], number(row.get('minimum_execution_amount', 0)))
+    if quantity <= 0 or quantity * limit < minimum: raise TradingBlocked('Trade below minimum after cash, reserve, share or turnover limits.')
+    return dict(account=snapshot['account'], conid=conid, symbol=row['symbol'], side='BUY' if buy else 'SELL',
+                quantity=quantity, limit_price=limit, estimated_fee=fee)
+
+
+class ExecutionLock:
+    def __init__(self, path): self.path, self.file = Path(path), None
+    def acquire(self):
+        if self.file: return True
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        f = self.path.open('a+b')
+        if f.tell() == 0: f.write(b'0'); f.flush()
+        f.seek(0)
+        try:
+            if os.name == 'nt':
+                import msvcrt
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError: f.close(); return False
+        self.file = f
+        return True
+    def close(self):
+        if self.file:
+            self.file.close(); self.file = None
+
+
+class PaperStore:
+    def __init__(self, path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.db() as c:
+            c.executescript('''
+                CREATE TABLE IF NOT EXISTS paper_control (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS paper_cycles (id TEXT PRIMARY KEY,slot TEXT UNIQUE,state TEXT,created_at TEXT,plan TEXT,next_index INTEGER DEFAULT 0,blocked TEXT DEFAULT '[]',revision INTEGER,bootstrap INTEGER);
+                CREATE TABLE IF NOT EXISTS paper_orders (id TEXT PRIMARY KEY,cycle_id TEXT,row_index INTEGER,ref TEXT UNIQUE,account TEXT,client_id INTEGER,conid INTEGER,symbol TEXT,side TEXT,quantity REAL,limit_price REAL,estimated_fee REAL,state TEXT,filled REAL DEFAULT 0,perm_id INTEGER,order_id INTEGER,created_at TEXT,updated_at TEXT,reason TEXT,UNIQUE(cycle_id,row_index));
+                CREATE UNIQUE INDEX IF NOT EXISTS paper_one_active_contract ON paper_orders(account,conid) WHERE state NOT IN ('FILLED','CANCELLED','REJECTED');
+                CREATE TABLE IF NOT EXISTS paper_fills (exec_id TEXT PRIMARY KEY,ref TEXT,account TEXT,client_id INTEGER,conid INTEGER,quantity REAL,cum_qty REAL,price REAL,commission REAL,time TEXT);
+                CREATE TABLE IF NOT EXISTS paper_events (id INTEGER PRIMARY KEY,time TEXT,kind TEXT,message TEXT);
+            ''')
+            c.execute('INSERT OR IGNORE INTO paper_control VALUES (1,?)', (encode(dict(state='paused', reason='Not enabled', settings=DEFAULTS, revision=0,
+                       account=None, last_snapshot=None, last_cycle_id=None, command=None, busy=False, cancel_requested=False)),))
+    @contextmanager
+    def db(self):
+        c = sqlite3.connect(self.path, timeout=5)
+        c.row_factory = sqlite3.Row
+        try:
+            with c: yield c
+        finally: c.close()
+    def control(self):
+        with self.db() as c: return json.loads(c.execute('SELECT data FROM paper_control WHERE id=1').fetchone()[0])
+    def change(self, function, bump=False):
+        with self.db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            value = json.loads(c.execute('SELECT data FROM paper_control WHERE id=1').fetchone()[0])
+            function(value)
+            if bump: value['revision'] += 1
+            c.execute('UPDATE paper_control SET data=? WHERE id=1', (encode(value),))
+            return value
+    def event(self, kind, message):
+        with self.db() as c: c.execute('INSERT INTO paper_events(time,kind,message) VALUES (?,?,?)', (stamp(), kind, str(message)[:2000]))
+    def pause(self, reason):
+        current = self.control()
+        if current['state'] == 'paused' and current['reason'] == reason and current.get('command') is None: return
+        self.change(lambda v: v.update(state='paused', reason=reason, command=None), bump=True)
+        with self.db() as c: c.execute("UPDATE paper_cycles SET state='abandoned' WHERE state='active'")
+        self.event('pause', reason)
+    def configure(self, patch):
+        values = settings_patch(self.control()['settings'], patch)
+        self.pause('Execution settings changed; preview and rearm required.')
+        return self.change(lambda v: v.update(settings=values), bump=True)
+    def orders(self, active=False):
+        with self.db() as c:
+            return [dict(r) for r in c.execute("SELECT * FROM paper_orders" + (" WHERE state NOT IN ('FILLED','CANCELLED','REJECTED')" if active else '') + ' ORDER BY created_at,id')]
+    def status(self, offset=0, limit=50):
+        with self.db() as c:
+            cycles = []
+            for r in c.execute('SELECT * FROM paper_cycles ORDER BY created_at DESC,rowid DESC LIMIT ? OFFSET ?', (limit, offset)):
+                r = dict(r); plan = json.loads(r['plan']); r['blocked'] = json.loads(r['blocked'])
+                r['plan'] = {k: plan.get(k) for k in ('account', 'fingerprint', 'observed_at', 'settings')}
+                r['plan']['rows'] = [{k: row.get(k) for k in ('symbol', 'action', 'current_price', 'target_weight_mid',
+                                     'analysis_version_id', 'execution_blocked_reason', 'execution_contract')} for row in plan.get('rows', [])]
+                cycles.append(r)
+            return dict(control=self.control(), cycles=cycles,
+                        orders=[dict(r) for r in c.execute('SELECT * FROM paper_orders ORDER BY created_at DESC,rowid DESC LIMIT ? OFFSET ?', (limit, offset))],
+                        fills=[dict(r) for r in c.execute('SELECT * FROM paper_fills ORDER BY time DESC,exec_id DESC LIMIT ? OFFSET ?', (limit, offset))],
+                        events=[dict(r) for r in c.execute('SELECT * FROM paper_events ORDER BY id DESC LIMIT ? OFFSET ?', (limit, offset))],
+                        **{'total_'+key: c.execute('SELECT count(*) FROM paper_'+key).fetchone()[0] for key in ('orders', 'fills', 'events', 'cycles')},
+                        offset=offset, limit=limit)
+    def cycle(self, cycle_id):
+        with self.db() as c: row = c.execute('SELECT * FROM paper_cycles WHERE id=?', (cycle_id,)).fetchone()
+        if not row: return None
+        row = dict(row); row['plan'] = json.loads(row['plan']); row['blocked'] = json.loads(row['blocked']); return row
+    def has_slot(self, slot):
+        with self.db() as c:
+            return c.execute('SELECT 1 FROM paper_cycles WHERE slot=?', (slot,)).fetchone() is not None
+    def new_cycle(self, plan, slot, preview, bootstrap=False):
+        control = self.control(); identity = uuid.uuid4().hex
+        # Preserve the frozen plan exactly; ordering is an explicit execution step.
+        with self.db() as c:
+            try: c.execute('INSERT INTO paper_cycles(id,slot,state,created_at,plan,revision,bootstrap) VALUES (?,?,?,?,?,?,?)',
+                           (identity, slot, 'preview' if preview else 'active', stamp(), encode(plan), control['revision'], int(bootstrap)))
+            except sqlite3.IntegrityError: return None
+        self.change(lambda v: v.update(last_cycle_id=identity))
+        return identity
+    def skip_row(self, cycle, reason):
+        blocked = cycle['blocked'] + [dict(symbol=cycle['plan']['rows'][cycle['next_index']].get('symbol'), reason=str(reason))]
+        with self.db() as c: c.execute('UPDATE paper_cycles SET next_index=next_index+1,blocked=? WHERE id=? AND next_index=?', (encode(blocked), cycle['id'], cycle['next_index']))
+        self.event('blocked', f"{blocked[-1]['symbol']}: {reason}")
+    def claim(self, cycle, intent, now):
+        identity = uuid.uuid4().hex
+        intent = dict(intent, id=identity, cycle_id=cycle['id'], row_index=cycle['next_index'], ref='bm-paper-' + identity,
+                      state='SUBMITTING', created_at=stamp(now), updated_at=stamp(now))
+        with self.db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            control = json.loads(c.execute('SELECT data FROM paper_control WHERE id=1').fetchone()[0])
+            if control['state'] != 'running' or control['revision'] != cycle['revision']:
+                raise TradingBlocked('Execution was paused or settings changed before submission.')
+            fields = ','.join(intent); marks = ','.join('?' for _ in intent)
+            try: c.execute(f'INSERT INTO paper_orders({fields}) VALUES ({marks})', tuple(intent.values()))
+            except sqlite3.IntegrityError: raise TradingBlocked('An order already owns this contract or cycle step.') from None
+            c.execute('UPDATE paper_cycles SET next_index=next_index+1 WHERE id=?', (cycle['id'],))
+        return intent
+    def update_order(self, ref, **changes):
+        allowed = {'state', 'filled', 'perm_id', 'order_id', 'reason', 'updated_at'}
+        if not changes or set(changes) - allowed: raise ValueError('Invalid order journal update')
+        with self.db() as c: c.execute('UPDATE paper_orders SET ' + ','.join(k+'=?' for k in changes) + ' WHERE ref=?', (*changes.values(), ref))
+    def fill(self, value):
+        fields = ('exec_id', 'ref', 'account', 'client_id', 'conid', 'quantity', 'cum_qty', 'price', 'commission', 'time')
+        with self.db() as c:
+            old = c.execute('SELECT * FROM paper_fills WHERE exec_id=?', (value.get('exec_id'),)).fetchone()
+            if old and any(str(old[k]) != str(value.get(k)) for k in ('ref', 'account', 'client_id', 'conid')):
+                raise TradingBlocked('An execution ID was reused with a different order identity.')
+            if old and any(number(old[k]) != number(value.get(k)) for k in ('quantity', 'cum_qty', 'price')):
+                raise TradingBlocked('An execution correction requires manual reconciliation; original evidence was retained.')
+            cursor = c.execute('INSERT OR IGNORE INTO paper_fills VALUES (?,?,?,?,?,?,?,?,?,?)', tuple(value.get(k) for k in fields))
+            # Commission reports can arrive after executions; preserve identity/quantity.
+            if value.get('commission') is not None:
+                c.execute('UPDATE paper_fills SET commission=? WHERE exec_id=?', (value['commission'], value['exec_id']))
+            return cursor.rowcount == 1
+    def daily_used(self, now):
+        local = now.astimezone(ZoneInfo('America/New_York'))
+        start = datetime.combine(local.date(), datetime.min.time(), local.tzinfo).astimezone(timezone.utc)
+        with self.db() as c:
+            fills = {r['ref']: (r['shares'], r['notional']) for r in c.execute(
+                'SELECT ref,sum(quantity) shares,sum(quantity*price) notional FROM paper_fills GROUP BY ref')}
+        total = 0.
+        for order in self.orders():
+            if date(order['created_at']) < start: continue
+            shares, notional = fills.get(order['ref'], (0, 0))
+            total += notional + max(0, order['filled'] - shares) * order['limit_price']
+            if order['state'] not in TERMINAL: total += max(0, order['quantity'] - order['filled']) * order['limit_price']
+        return total
+
+
+def native_state(status, filled, quantity):
+    if filled >= quantity: return 'FILLED'
+    return {'Filled': 'UNCERTAIN', 'Cancelled': 'CANCELLED', 'ApiCancelled': 'CANCELLED',
+            'Inactive': 'REJECTED', 'Submitted': 'SUBMITTED', 'PreSubmitted': 'SUBMITTED',
+            'PendingSubmit': 'SUBMITTING', 'ApiPending': 'SUBMITTING', 'PendingCancel': 'CANCEL_REQUESTED'}.get(status, 'UNCERTAIN')
+
+
+class PaperEngine:
+    def __init__(self, store, broker, clock=now_utc, action_lock=None):
+        self.store, self.broker, self.clock = store, broker, clock
+        self.action_lock = action_lock or threading.RLock()
+    def startup(self):
+        self.store.pause('App restarted; reconcile and explicitly enable paper execution.')
+        self.store.change(lambda v: v.update(busy=False, command=None))
+    def _identity(self, data):
+        if (not re.fullmatch(r'DU[0-9]+', str(self.broker.account or ''))
+                or data.get('account') != self.broker.account):
+            raise TradingBlocked('Broker account is not the configured DU paper account.')
+        if not 0 <= (self.clock() - date(data.get('observed_at'))).total_seconds() <= 30:
+            raise TradingBlocked('Fresh broker account evidence is required.')
+        for key in ('nav', 'cash', 'settled_cash', 'available_funds'): number(data.get(key))
+        if not isinstance(data.get('positions'), dict) or not isinstance(data.get('orders'), list) or not isinstance(data.get('fills'), list):
+            raise TradingBlocked('Incomplete broker reconciliation snapshot.')
+    def reconcile(self, strict=True):
+        data = self.broker.snapshot(); self._identity(data)
+        saved = {o['ref']: o for o in self.store.orders()}
+        expected = (self.store.control().get('last_snapshot') or {}).get('positions')
+        expected = {str(k): number(v['quantity']) for k, v in expected.items()} if expected is not None else None
+        problem = None
+        for fill in data['fills']:
+            local = saved.get(fill.get('ref'))
+            if not local: continue
+            if any(str(fill.get(k)) != str(local[k]) for k in ('account', 'client_id', 'conid')):
+                raise TradingBlocked('Execution account/client/contract mismatch.')
+            qty, cum, price = (number(fill.get(k)) for k in ('quantity', 'cum_qty', 'price'))
+            if not fill.get('exec_id') or not 0 < qty <= local['quantity'] or not qty <= cum <= local['quantity'] or price <= 0:
+                raise TradingBlocked('Invalid execution report; manual reconciliation required.')
+            if self.store.fill(fill) and expected is not None:
+                key = str(local['conid'])
+                expected[key] = expected.get(key, 0) + qty * (1 if local['side'] == 'BUY' else -1)
+            if cum > local['filled']:
+                local['filled'] = cum
+                self.store.update_order(local['ref'], filled=cum)
+        observed = {}
+        for remote in data['orders']:
+            if remote.get('account') != self.broker.account: raise TradingBlocked('Foreign account in paper order snapshot.')
+            local = saved.get(remote.get('ref'))
+            if not local:
+                if remote.get('status') not in {'Filled', 'Cancelled', 'ApiCancelled', 'Inactive'}:
+                    problem = 'An external or untracked paper order is open; reconcile it before enabling.'
+                continue
+            if any(str(remote.get(k)) != str(local[k]) for k in ('account', 'client_id', 'conid', 'side')) or number(remote.get('quantity')) != local['quantity']:
+                self.store.pause('Broker order identity differs from its durable intent.')
+                raise TradingBlocked('Broker order identity differs from its durable intent.')
+            changed_price = number(remote.get('limit_price')) != local['limit_price']
+            changed_ids = ((local['perm_id'] not in (None, 0) and remote.get('perm_id') not in (None, 0)
+                            and remote['perm_id'] != local['perm_id']) or
+                           (local['order_id'] is not None and remote.get('order_id') is not None and remote['order_id'] != local['order_id']))
+            if changed_price or changed_ids:
+                self.store.pause('Broker order price or permanent identity changed; review the order in TWS.')
+                raise TradingBlocked('Broker order price or permanent identity changed; review the order in TWS.')
+            observed[local['ref']] = remote
+            filled = max(local['filled'], number(remote.get('filled')))
+            if not 0 <= filled <= local['quantity']: raise TradingBlocked('Invalid broker filled quantity.')
+            state = native_state(remote.get('status'), filled, local['quantity'])
+            if local['state'] in TERMINAL and state not in TERMINAL: state = local['state']
+            self.store.update_order(local['ref'], state=state, filled=filled, perm_id=remote.get('perm_id') or local['perm_id'],
+                                    order_id=remote.get('order_id') if remote.get('order_id') is not None else local['order_id'], updated_at=stamp(self.clock()))
+            local.update(state=state, filled=filled)
+            witnessed = max([0, *[number(f.get('cum_qty')) for f in data['fills'] if f.get('ref') == local['ref']]])
+            if filled > witnessed:
+                problem = 'Broker filled quantity awaits execution evidence; reconcile before enabling.'
+            if state == 'UNCERTAIN': problem = 'Broker order state is uncertain; no automatic replay is allowed.'
+        for local in self.store.orders(active=True):
+            if local['ref'] not in observed:
+                if local['filled'] >= local['quantity']:
+                    self.store.update_order(local['ref'], state='FILLED')
+                else:
+                    self.store.update_order(local['ref'], state='UNCERTAIN', reason='Not found in broker open/completed orders.')
+                    problem = 'An order is missing from broker history; reconcile before enabling. It will not be resent.'
+        actual = {str(k): number(v['quantity']) for k, v in data['positions'].items()}
+        if expected is not None and any(abs(expected.get(k, 0) - actual.get(k, 0)) > .000001 for k in expected.keys() | actual.keys()):
+            problem = 'Paper holdings changed outside verified executions; review and reconcile before enabling.'
+        public = {k: data[k] for k in ('account', 'nav', 'cash', 'settled_cash', 'available_funds', 'positions', 'observed_at')}
+        self.store.change(lambda v: v.update(last_snapshot=public, account=self.broker.account))
+        if problem:
+            self.store.pause(problem)
+            if strict: raise TradingBlocked(problem)
+        return data
+    def command(self, name, account=None, expected_revision=None):
+        if name == 'pause':
+            with self.action_lock: self.store.pause('Paused locally; open orders continue to be monitored.')
+            return
+        if name == 'stop':
+            with self.action_lock:
+                self.store.pause('Stopped locally; cancellation of owned paper orders requested.')
+                self.store.change(lambda v: v.update(cancel_requested=True))
+            return
+        revision = self.store.control()['revision']
+        if expected_revision is not None and revision != expected_revision:
+            raise TradingBlocked('A newer Pause, Stop or settings change superseded this command.')
+        data = self.reconcile()
+        if name == 'reconcile': return data
+        if name == 'arm':
+            if not self.broker.allowed or account != self.broker.account:
+                raise TradingBlocked('Local paper permission and exact account confirmation are required.')
+            if self.store.orders(active=True): raise TradingBlocked('Resolve or cancel outstanding orders before enabling.')
+            def arm(value):
+                if value['revision'] != revision: raise TradingBlocked('Control state changed during reconciliation.')
+                value.update(state='running', reason='Paper execution enabled locally.', account=account, cancel_requested=False)
+            with self.action_lock: self.store.change(arm, bump=True)
+            self.store.event('enabled', 'Paper execution enabled for the verified account.')
+            return
+        if name not in {'preview', 'run'}: raise TradingBlocked('Unknown paper execution command.')
+        if name == 'run' and self.store.control()['state'] != 'running': raise TradingBlocked('Enable paper execution before running a cycle.')
+        return self._begin(data, 'preview:' + uuid.uuid4().hex if name == 'preview' else 'manual:' + uuid.uuid4().hex,
+                           name == 'preview', expected_revision=revision)
+    def _begin(self, data, slot, preview=False, expected_revision=None):
+        control = self.store.control()
+        if expected_revision is not None and control['revision'] != expected_revision:
+            raise TradingBlocked('A newer control change superseded plan preparation.')
+        active = self.store.cycle(control.get('last_cycle_id'))
+        if active and active['state'] == 'active': raise TradingBlocked('A paper cycle is already active; pause it before previewing another plan.')
+        plan = self.broker.plan(data)
+        if plan.get('account') != self.broker.account or not isinstance(plan.get('rows'), list) or not plan.get('fingerprint'):
+            raise TradingBlocked('Incomplete paper action plan.')
+        if not 0 <= (self.clock() - date(plan.get('observed_at'))).total_seconds() <= 180:
+            raise TradingBlocked('Plan preparation exceeded its freshness budget.')
+        rows = [r for r in plan['rows'] if r.get('action') in {'Add', 'Strong Add', 'Starter Buy', 'Trim', 'Strong Trim', 'Sell', 'Strong Sell'}]
+        rows.sort(key=lambda r: r.get('action') in {'Add', 'Strong Add', 'Starter Buy'})
+        plan = {**plan, 'rows': rows, 'settings': control['settings'], 'account_snapshot': data}
+        if not preview and self.store.control()['revision'] != control['revision']:
+            raise TradingBlocked('Execution state changed while preparing the plan.')
+        bootstrap = bool(control['settings']['initial_deployment_enabled'] and not any(number(p['quantity']) for p in data['positions'].values()) and not self.store.orders())
+        identity = self.store.new_cycle(plan, slot, preview, bootstrap)
+        if identity:
+            self.store.event('preview' if preview else 'cycle', f'Prepared paper action plan cycle {identity}.')
+            if preview:
+                cycle = self.store.cycle(identity)
+                for item in rows:
+                    try:
+                        if item.get('execution_blocked_reason'): raise TradingBlocked(item['execution_blocked_reason'])
+                        self._intent(cycle, item, data)
+                    except (TradingBlocked, ValueError) as exc:
+                        cycle['next_index'] = rows.index(item)
+                        self.store.skip_row(cycle, exc)
+                        cycle = self.store.cycle(identity)
+            return identity
+    def _intent(self, cycle, item, data):
+        settings = cycle['plan']['settings']
+        quote = self.broker.quote(item, data)
+        linear = cycle['plan'].get('summary', {}).get('linear_summary', {})
+        reserve = number(linear.get('protected_cash_after_release', linear.get('target_reserve_amount', 0)))
+        reserve = max(0, reserve, number(linear.get('minimum_cash_reserve_amount', 0)))
+        if item.get('minimum_execution_amount') is None:
+            item = {**item, 'minimum_execution_amount': cycle['plan'].get('settings_min_trade_usd', 0)}
+        args = dict(reserve=reserve, daily_used=self.store.daily_used(self.clock()), now=self.clock(),
+                    turnover_pct=settings['initial_turnover_pct'] if cycle['bootstrap'] else settings['daily_turnover_pct'])
+        intent = evaluate_order(item, quote, data, settings, fee=0, **args)
+        intent.update(client_id=self.broker.client_id, ref='bm-paper-preview')
+        estimate = self.broker.preview_order(intent)
+        intent = evaluate_order(item, quote, data, settings, fee=number(estimate.get('commission')), **args)
+        intent['client_id'] = self.broker.client_id
+        return intent, quote, reserve
+    def step(self, monitor=False):
+        try:
+            control = self.store.control()
+            if not monitor and not self.store.orders(active=True) and control['state'] != 'running' and not control.get('cancel_requested'): return
+            data = self.reconcile(strict=False)
+            control = self.store.control()
+            active = self.store.orders(active=True)
+            if active:
+                for order in active:
+                    expired = (self.clock() - date(order['created_at'])).total_seconds() >= control['settings']['order_timeout_seconds']
+                    if (control.get('cancel_requested') or expired) and order['state'] != 'CANCEL_REQUESTED':
+                        if not self.broker.allowed: raise TradingBlocked('Paper trading permission is required to cancel the owned order.')
+                        if self.broker.cancel(order):
+                            self.store.update_order(order['ref'], state='CANCEL_REQUESTED', reason='Awaiting broker cancellation acknowledgement.')
+                            self.store.event('cancel_requested', order['ref'])
+                return
+            if control.get('cancel_requested'):
+                self.store.change(lambda v: v.update(cancel_requested=False))
+            if control['state'] != 'running': return
+            if not self.broker.allowed: raise TradingBlocked('Paper execution environment permission is disabled.')
+            cycle = self.store.cycle(control.get('last_cycle_id'))
+            if not cycle or cycle['state'] != 'active':
+                slot = schedule_slot(self.clock(), control['settings'])
+                if slot:
+                    if self.store.has_slot(slot): return
+                    identity = self._begin(data, slot)
+                    cycle = self.store.cycle(identity) if identity else None
+                else: return
+            if not cycle: return
+            if cycle['revision'] != self.store.control()['revision'] or cycle['plan']['fingerprint'] != self.broker.fingerprint():
+                raise TradingBlocked('Plan inputs or execution settings changed; preview and rearm required.')
+            while cycle['next_index'] < len(cycle['plan']['rows']):
+                item = cycle['plan']['rows'][cycle['next_index']]
+                item = {**item, 'minimum_execution_amount': max(number(item.get('minimum_execution_amount') or 0),
+                            number(cycle['plan'].get('settings_min_trade_usd') or 0))}
+                try:
+                    if item.get('execution_blocked_reason'): raise TradingBlocked(item['execution_blocked_reason'])
+                    intent, quote, reserve = self._intent(cycle, item, data)
+                    # What-if can wait on the network. Refresh cash, positions and
+                    # all open orders again before committing any broker instruction.
+                    fresh = self.reconcile()
+                    updated = evaluate_order(item, quote, fresh, cycle['plan']['settings'], reserve=reserve,
+                        daily_used=self.store.daily_used(self.clock()), fee=intent['estimated_fee'], now=self.clock(),
+                        turnover_pct=cycle['plan']['settings']['initial_turnover_pct'] if cycle['bootstrap'] else None)
+                    intent['quantity'] = min(intent['quantity'], updated['quantity'])
+                except (TradingBlocked, ValueError) as exc:
+                    self.store.skip_row(cycle, exc); cycle = self.store.cycle(cycle['id']); continue
+                # Network-bound quote/what-if completed. Check again immediately
+                # before the write-ahead record and nonblocking socket dispatch.
+                if cycle['plan']['fingerprint'] != self.broker.fingerprint(): raise TradingBlocked('Analysis changed before submission.')
+                with self.action_lock:
+                    intent = self.store.claim(cycle, intent, self.clock())
+                    try:
+                        remote = self.broker.submit(intent)
+                        if any(str(remote.get(k)) != str(intent[k]) for k in ('ref', 'account', 'client_id', 'conid', 'side')):
+                            raise TradingBlocked('Submission receipt identity mismatch.')
+                        filled = number(remote.get('filled', 0))
+                        if not 0 <= filled <= intent['quantity'] or number(remote.get('quantity')) != intent['quantity'] or number(remote.get('limit_price')) != intent['limit_price']:
+                            raise TradingBlocked('Submission receipt quantity or price mismatch.')
+                        self.store.update_order(intent['ref'], state=native_state(remote.get('status'), filled, intent['quantity']),
+                                                order_id=remote.get('order_id'), perm_id=remote.get('perm_id'), filled=filled)
+                    except OrderNotSubmitted as exc:
+                        self.store.update_order(intent['ref'], state='REJECTED', reason=str(exc)[:1000])
+                        raise TradingBlocked('Order blocked before broker dispatch; rebuild and rearm after review.') from exc
+                    except Exception as exc:
+                        self.store.update_order(intent['ref'], state='UNCERTAIN', reason=str(exc)[:1000])
+                        raise TradingBlocked('Submission outcome uncertain; reconcile broker history. No automatic replay.') from exc
+                self.store.event('submitted', f"{intent['side']} {intent['quantity']} {intent['symbol']} paper shares at limit {intent['limit_price']}.")
+                return
+            with self.store.db() as c: c.execute("UPDATE paper_cycles SET state='completed' WHERE id=?", (cycle['id'],))
+            self.store.event('completed', f"Paper cycle {cycle['id']} completed.")
+        except Exception as exc:
+            self.store.pause(str(exc))
+            return False
+
+
+class PaperService:
+    """One app-owned monitor thread. HTTP only queues commands; never owns IB."""
+    def __init__(self, store, broker_factory, activity_gate=None):
+        self.store, self.factory, self.gate = store, broker_factory, activity_gate
+        self.actions = threading.RLock()
+        self.stop_event = threading.Event()
+        self.ready = threading.Event()
+        self.thread = None
+        self.lease = ExecutionLock(store.path.with_suffix('.paper-executor.lock'))
+        self.owns_process = False
+    def start(self):
+        if self.thread and self.thread.is_alive(): return
+        self.owns_process = self.lease.acquire()
+        if not self.owns_process: return
+        self.thread = threading.Thread(target=self._run, name='BakingMoney-Paper-Execution', daemon=True)
+        self.thread.start()
+    def request(self, name, account=None):
+        if not self.thread or not self.thread.is_alive() or not self.owns_process:
+            raise TradingBlocked('The paper monitor is not available in this app process.')
+        with self.actions:
+            if name in {'pause', 'stop'}:
+                self.store.pause('Paused locally.' if name == 'pause' else 'Stopped locally; cancellation requested.')
+                if name == 'stop': self.store.change(lambda v: v.update(cancel_requested=True))
+                return
+            def enqueue(value):
+                if value.get('busy') or value.get('command'): raise TradingBlocked('A paper operation is already in progress.')
+                value['command'] = dict(name=name, account=account, revision=value['revision'], request_id=uuid.uuid4().hex)
+            self.store.change(enqueue)
+    def _run(self):
+        import asyncio
+        from contextlib import nullcontext
+        loop = asyncio.new_event_loop(); asyncio.set_event_loop(loop)
+        broker = None
+        engine = None
+        try:
+            self.store.pause('App restarted; reconcile and explicitly enable paper execution.')
+            self.store.change(lambda v: v.update(busy=False, command=None))
+            self.ready.set()
+            while not self.stop_event.is_set():
+                try:
+                    with self.gate.enter() if self.gate else nullcontext():
+                        control = self.store.control()
+                        command = control.get('command')
+                        needed = command or control['state'] == 'running' or control.get('cancel_requested') or self.store.orders(active=True)
+                        if needed and engine is None:
+                            broker = self.factory()
+                            engine = PaperEngine(self.store, broker, action_lock=self.actions)
+                        if command:
+                            claimed = [False]
+                            def claim_command(value):
+                                if value.get('command') == command and value['revision'] == command.get('revision'):
+                                    value.update(command=None, busy=True); claimed[0] = True
+                            with self.actions: self.store.change(claim_command)
+                            if claimed[0]:
+                                try: engine.command(command['name'], account=command.get('account'), expected_revision=command['revision'])
+                                finally: self.store.change(lambda v: v.update(busy=False))
+                        if engine and engine.step(monitor=True) is False:
+                            broker.close(); broker = engine = None
+                        if broker: broker.pump(.05)
+                except Exception as exc:
+                    self.store.pause(str(exc))
+                    if broker:
+                        try: broker.close()
+                        except Exception: pass
+                    broker = engine = None
+                # Pump while idle; blocking time.sleep would starve IB events.
+                for _ in range(10):
+                    if self.stop_event.wait(.5): break
+                    try:
+                        with self.gate.enter() if self.gate else nullcontext():
+                            if broker: broker.pump(0)
+                    except Exception: pass
+        finally:
+            if broker: broker.close()
+            loop.close()
+            self.lease.close(); self.owns_process = False
+    def close(self):
+        self.stop_event.set()
+        if self.thread: self.thread.join(20)
+        if not self.thread or not self.thread.is_alive(): self.lease.close()

@@ -10,6 +10,10 @@ const {
 
 const appSource = fs.readFileSync('static/app.js', 'utf8');
 
+test('paper trading is a supported main navigation view', () => {
+  assert.deepEqual(normalizeScreen({view: 'paper-trading'}), {view: 'paper-trading'});
+});
+
 function functionSource(name) {
   const marker = `function ${name}(`;
   const start = appSource.indexOf(marker);

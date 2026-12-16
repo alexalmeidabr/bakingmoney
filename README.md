@@ -55,6 +55,29 @@ The selector shows the connection profile, last checked state and last successfu
 
 `GET /api/ib-connections` returns the last observed connection states without contacting TWS. `POST /api/ib-connections/refresh` checks each configured profile independently and returns per-profile results plus saved accounts. An HTTP 200 on this discovery endpoint means the check completed: inspect each profile's status for connection success. Cached portfolio reads remain available without TWS. Global analysis price/history requests continue using the live profile; account-specific portfolio and trigger-quote refreshes use the assigned profile. This does not bypass IBKR market-data subscription or sharing restrictions.
 
+### Paper action-plan execution
+
+Open **Paper Trading** for the execution dashboard. It evaluates the current Linear v2 action plan without manual price triggers and monitors orders independently of browser tabs. The existing live and paper portfolio readers remain read-only. Execution uses a separate paper-only client (default 21), requires the exact persisted `DU...` account, and starts paused after every app restart or restore.
+
+Execution is **disabled by default**. After installing updated requirements (including `tzdata` on Windows), preserve your live port and configure:
+
+```dotenv
+IB_PAPER_ENABLED=true
+IB_PAPER_ACCOUNT_ID=YOUR_EXACT_DU_PAPER_ACCOUNT_ID
+IB_PAPER_TRADING_ALLOWED=false
+IB_PAPER_EXECUTION_CLIENT_ID=21
+```
+
+Use **Preview** and **Reconcile** to inspect the paper plan before activation. To permit paper orders, explicitly change `IB_PAPER_TRADING_ALLOWED=true`, restart the app/MCP and reload the browser. Enable API order access only in the **paper** TWS session (uncheck its Read-Only API); keep the live TWS session read-only. In the local browser dashboard, type the exact paper account and click **Enable / Resume**. Neither the environment flag nor the schedule enables execution by itself. Trading mutations are not exposed through MCP. Local controls reject forwarded/proxied requests.
+
+The evaluation schedule is editable: once daily or at intervals during the US regular session, with a configurable offset after opening and interval length. Default: daily, 30 minutes after opening. Missed windows are not replayed. Broker liquid hours govern each actual order, including holidays/early closes. Order monitoring runs separately every few seconds and continues while paused or the browser is closed after a broker session is opened. **Run once** is an explicit additional evaluation when enabled. Changing settings pauses execution and abandons unsent plan steps; preview and rearm after review.
+
+MCP exposes the monitor through a read-only status tool; it receives no local browser control token and cannot enable trading, run cycles or cancel orders. Execution limits can leave residual allocation gaps for later evaluations.
+
+Only whole-share USD stocks/ETFs are supported. Orders are marketable DAY limits, one at a time, with regular-hours, fresh live quote, spread, price-drift, contract/tick-rule, portfolio cap, settled-cash, reserve and commission checks. Sales must fill and funds must be confirmed before buys. Foreign cash, missing USD evidence, external open orders and unsupported instruments block execution. SGOV/other cash-equivalent holdings are not treated as spendable USD or automatically liquidated. Default order and position caps are 10% NAV; daily gross turnover is 20%; a separate initial empty-account deployment option can permit up to 100%. A minimum extra $100 cash buffer is kept. No automatic repricing or market-order fallback; unfilled orders request cancellation after 120 seconds.
+
+**Pause** prevents new submissions; **Stop and cancel** also requests cancellation of executor-owned orders and keeps monitoring acknowledgements and partial fills. Neither liquidates positions or cancels manual orders. Ambiguous submissions are journaled and never blindly resent. Missing history, corrections or manual holding changes require reconciliation and explicit rearming. Only one process can own execution for a database. Backup restore is blocked while enabled or orders remain unresolved; the journal is included in `bakingmoney.db` backups. The dashboard pages orders, fills, cycles and audit events. Read-only `GET /api/paper-trading/cycles/{id}` exposes the complete frozen cycle evidence; normal status responses keep plan projections compact.
+
 ### Run tests
 
 From the project root:

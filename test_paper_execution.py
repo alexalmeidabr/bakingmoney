@@ -1,0 +1,292 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+import threading
+from datetime import datetime, timezone
+
+from paper_execution import PaperStore, PaperEngine, PaperService, ExecutionLock, DEFAULTS, evaluate_order, schedule_slot, TradingBlocked, OrderNotSubmitted
+
+NOW = datetime(2026, 12, 16, 15, 5, tzinfo=timezone.utc)
+
+
+def snapshot(**changes):
+    return dict(account='DU12345', nav=117000, cash=117000, settled_cash=117000,
+                available_funds=117000, positions={}, orders=[], fills=[], observed_at=NOW.isoformat(), **changes)
+
+
+def row(**changes):
+    return dict(symbol='AAA', action='Add', allocation_status='ready', target_weight_mid=8,
+                linear_effective_cap=10, current_price=100, **changes)
+
+
+def quote(**changes):
+    result = dict(conid=1, symbol='AAA', sec_type='STK', currency='USD', bid=99.99, ask=100,
+                  observed_at=NOW.isoformat(), live=True, halted=False, regular_hours=True, min_tick=.01)
+    result.update(changes)
+    return result
+
+
+class PolicyTests(unittest.TestCase):
+    def test_schedule_is_configurable_and_dst_aware(self):
+        self.assertIsNotNone(schedule_slot(NOW, DEFAULTS))
+        self.assertIsNone(schedule_slot(NOW, {**DEFAULTS, 'minutes_after_open': 60}))
+        summer = datetime(2026, 6, 16, 14, 5, tzinfo=timezone.utc)
+        self.assertIsNotNone(schedule_slot(summer, DEFAULTS))
+        self.assertNotEqual(schedule_slot(NOW, {**DEFAULTS, 'schedule_mode': 'interval', 'interval_minutes': 15}),
+                            schedule_slot(NOW.replace(minute=20), {**DEFAULTS, 'schedule_mode': 'interval', 'interval_minutes': 15}))
+
+    def test_whole_share_cash_and_position_caps(self):
+        intent = evaluate_order(row(), quote(), snapshot(), DEFAULTS, reserve=1000, daily_used=0, fee=1, now=NOW)
+        self.assertEqual(intent['side'], 'BUY')
+        self.assertLessEqual(intent['quantity'] * intent['limit_price'] + 1 + 100 + 1000, 117000)
+        self.assertLessEqual(intent['quantity'] * intent['limit_price'], 9360)
+        self.assertEqual(intent['quantity'], int(intent['quantity']))
+
+    def test_cash_must_be_settled_not_projected_sale_proceeds(self):
+        data = snapshot(); data.update(cash=200, settled_cash=200, available_funds=200)
+        with self.assertRaises(TradingBlocked):
+            evaluate_order(row(), quote(), data, DEFAULTS, reserve=100, daily_used=0, fee=1, now=NOW)
+
+    def test_rejects_bad_price_account_instrument_and_market(self):
+        for changes in ({'live': False}, {'regular_hours': False}, {'halted': True}, {'ask': 120},
+                        {'observed_at': '2020-01-01T00:00:00+00:00'}, {'currency': 'EUR'}, {'sec_type': 'OPT'}):
+            with self.subTest(changes=changes), self.assertRaises(TradingBlocked):
+                evaluate_order(row(), quote(**changes), snapshot(), DEFAULTS, reserve=0, daily_used=0, fee=1, now=NOW)
+        data = snapshot(); data['account'] = 'U12345'
+        with self.assertRaises(TradingBlocked):
+            evaluate_order(row(), quote(), data, DEFAULTS, reserve=0, daily_used=0, fee=1, now=NOW)
+
+
+class FakeBroker:
+    account, client_id, allowed = 'DU12345', 21, True
+    def __init__(self):
+        self.data = snapshot()
+        self.sent, self.cancelled = [], []
+        self.fail_submit = False
+        self.hash = 'frozen'
+    def snapshot(self): return json.loads(json.dumps(self.data))
+    def fingerprint(self): return self.hash
+    def plan(self, data):
+        return dict(account=self.account, fingerprint=self.hash, observed_at=NOW.isoformat(), rows=[row()],
+                    summary={'linear_summary': {'protected_cash_after_release': 1000}})
+    def quote(self, item, data): return quote()
+    def preview_order(self, intent): return {'commission': 1}
+    def submit(self, intent):
+        self.sent.append(dict(intent))
+        if self.fail_submit: raise TimeoutError('unknown broker outcome')
+        order = dict(intent, status='Submitted', filled=0, perm_id=123, order_id=7)
+        self.data['orders'] = [order]
+        return order
+    def cancel(self, order): self.cancelled.append(order['ref']); return True
+    def pump(self, seconds): pass
+    def close(self): pass
+
+
+class EngineTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        self.store = PaperStore(Path(self.tmp.name) / 'test.db')
+        self.broker = FakeBroker()
+        self.engine = PaperEngine(self.store, self.broker, clock=lambda: NOW)
+        self.engine.startup()
+    def arm_and_run(self):
+        self.engine.command('arm', account=self.broker.account)
+        self.engine.command('run')
+        self.engine.step()
+
+    def test_disabled_default_preview_never_submits(self):
+        self.engine.command('preview')
+        self.assertEqual(self.broker.sent, [])
+        self.assertEqual(self.store.control()['state'], 'paused')
+        self.assertEqual(len(self.store.status()['cycles']), 1)
+
+    def test_write_ahead_and_uncertain_submission_never_replay(self):
+        self.broker.fail_submit = True
+        self.arm_and_run()
+        self.assertEqual(len(self.broker.sent), 1)
+        self.assertEqual(self.store.status()['orders'][0]['state'], 'UNCERTAIN')
+        self.assertEqual(self.store.control()['state'], 'paused')
+        self.engine.step()
+        self.engine.startup()
+        self.engine.step()
+        self.assertEqual(len(self.broker.sent), 1)
+
+    def test_duplicate_fills_are_idempotent_and_partial_cancel_is_retained(self):
+        self.arm_and_run()
+        order = self.broker.data['orders'][0]
+        order.update(status='Submitted', filled=10)
+        fill = dict(exec_id='exec1', ref=order['ref'], account=self.broker.account, client_id=21,
+                    conid=1, quantity=10, cum_qty=10, price=100, commission=1, time=NOW.isoformat())
+        self.broker.data.update(fills=[fill, fill], positions={'1': {'conid': 1, 'symbol': 'AAA', 'quantity': 10}})
+        self.engine.step()
+        self.engine.command('stop')
+        self.engine.step()
+        self.assertEqual(len(self.store.status()['fills']), 1)
+        self.assertEqual(len(self.broker.cancelled), 1)
+        self.assertNotIn(self.store.status()['orders'][0]['state'], ('FILLED', 'CANCELLED'))
+        order['status'] = 'Cancelled'
+        self.engine.step()
+        saved = self.store.status()['orders'][0]
+        self.assertEqual((saved['state'], saved['filled']), ('CANCELLED', 10))
+
+    def test_restart_and_settings_changes_pause(self):
+        self.engine.command('arm', account=self.broker.account)
+        self.assertEqual(self.store.control()['state'], 'running')
+        self.engine.startup()
+        self.assertEqual(self.store.control()['state'], 'paused')
+        self.engine.command('arm', account=self.broker.account)
+        self.store.configure({'minutes_after_open': 90})
+        self.assertEqual(self.store.control()['state'], 'paused')
+        self.assertEqual(self.store.control()['settings']['minutes_after_open'], 90)
+
+    def test_external_order_and_wrong_account_block(self):
+        self.broker.data['orders'] = [dict(ref='manual', account=self.broker.account, status='Submitted')]
+        with self.assertRaises(TradingBlocked): self.engine.command('arm', account=self.broker.account)
+        self.assertEqual(self.broker.sent, [])
+        self.broker.data = snapshot(); self.broker.data['account'] = 'U12345'
+        with self.assertRaises(TradingBlocked): self.engine.command('arm', account=self.broker.account)
+
+    def test_fingerprint_change_blocks_pending_plan(self):
+        self.engine.command('arm', account=self.broker.account)
+        self.engine.command('run')
+        self.broker.hash = 'changed'
+        self.engine.step()
+        self.assertEqual(self.broker.sent, [])
+        self.assertEqual(self.store.control()['state'], 'paused')
+
+    def test_single_process_lock(self):
+        first = ExecutionLock(Path(self.tmp.name) / 'lock')
+        second = ExecutionLock(Path(self.tmp.name) / 'lock')
+        self.assertTrue(first.acquire()); self.addCleanup(first.close)
+        self.assertFalse(second.acquire()); self.addCleanup(second.close)
+
+    def test_idle_service_does_not_construct_a_broker_or_contact_tws(self):
+        calls = []
+        def factory():
+            calls.append('connected')
+            return self.broker
+        service = PaperService(self.store, factory)
+        try:
+            service.start()
+            self.assertTrue(service.ready.wait(2))
+            self.assertEqual(calls, [])
+        finally: service.close()
+
+    def test_cash_is_rechecked_after_what_if_before_socket_submission(self):
+        def what_if(intent):
+            self.broker.data.update(cash=100, settled_cash=100, available_funds=100)
+            return {'commission': 1}
+        self.broker.preview_order = what_if
+        self.arm_and_run()
+        self.assertEqual(self.broker.sent, [])
+
+    def test_stop_cancels_owned_order_even_when_external_order_is_open(self):
+        self.arm_and_run()
+        self.broker.data['orders'].append(dict(ref='manual', account=self.broker.account, status='Submitted'))
+        self.engine.command('stop')
+        self.engine.step()
+        self.assertEqual(self.broker.cancelled, [self.broker.sent[0]['ref']])
+
+    def test_terminal_status_and_filled_quantity_never_regress_on_stale_callbacks(self):
+        self.arm_and_run()
+        submitted = dict(self.broker.data['orders'][0])
+        complete = dict(submitted, status='Filled', filled=submitted['quantity'])
+        self.broker.data['orders'] = [complete, submitted]
+        self.engine.step()
+        order = self.store.status()['orders'][0]
+        self.assertEqual(order['state'], 'FILLED')
+        self.assertEqual(order['filled'], order['quantity'])
+
+    def test_preview_cannot_orphan_an_active_execution_cycle(self):
+        self.engine.command('arm', account=self.broker.account)
+        self.engine.command('run')
+        identity = self.store.control()['last_cycle_id']
+        with self.assertRaises(TradingBlocked): self.engine.command('preview')
+        self.assertEqual(self.store.control()['last_cycle_id'], identity)
+
+    def test_corrected_execution_is_not_silently_counted_twice(self):
+        self.arm_and_run()
+        order = self.broker.sent[0]
+        fill = dict(exec_id='same', ref=order['ref'], account=order['account'], client_id=21,
+                    conid=1, quantity=1, cum_qty=1, price=100, commission=1, time=NOW.isoformat())
+        self.store.fill(fill)
+        with self.assertRaises(TradingBlocked): self.store.fill(dict(fill, quantity=2, cum_qty=2))
+        self.assertEqual(self.store.status()['fills'][0]['quantity'], 1)
+
+    def test_captured_enable_cannot_override_a_later_stop(self):
+        revision = self.store.control()['revision']
+        self.engine.command('stop')
+        with self.assertRaises(TradingBlocked):
+            self.engine.command('arm', account=self.broker.account, expected_revision=revision)
+        self.assertEqual(self.store.control()['state'], 'paused')
+        self.assertTrue(self.store.control()['cancel_requested'])
+
+    def test_definite_no_submission_is_rejected_not_permanently_uncertain(self):
+        def not_sent(intent): raise OrderNotSubmitted('Quote expired before the socket boundary.')
+        self.broker.submit = not_sent
+        self.arm_and_run()
+        self.assertEqual(self.store.status()['orders'][0]['state'], 'REJECTED')
+        self.assertEqual(self.store.orders(active=True), [])
+        self.engine.command('arm', account=self.broker.account)
+        self.assertEqual(self.store.control()['state'], 'running')
+
+    def test_broker_order_price_or_persistent_identity_change_pauses(self):
+        self.arm_and_run()
+        self.broker.data['orders'][0]['limit_price'] = 200
+        with self.assertRaises(TradingBlocked): self.engine.reconcile()
+        self.assertEqual(self.store.control()['state'], 'paused')
+
+    def test_actual_improved_sell_fills_count_toward_gross_turnover(self):
+        self.broker.data['positions'] = {'1': {'conid': 1, 'symbol': 'AAA', 'quantity': 300}}
+        original_plan = self.broker.plan
+        def sell_plan(data):
+            plan = original_plan(data); plan['rows'][0]['action'] = 'Trim'; return plan
+        self.broker.plan = sell_plan
+        self.arm_and_run()
+        order = self.store.status()['orders'][0]
+        self.assertEqual(order['side'], 'SELL')
+        self.store.update_order(order['ref'], state='FILLED', filled=order['quantity'])
+        self.store.fill(dict(exec_id='real-price', ref=order['ref'], account=order['account'], client_id=21,
+                            conid=1, quantity=order['quantity'], cum_qty=order['quantity'], price=105, commission=1, time=NOW.isoformat()))
+        self.assertEqual(self.store.daily_used(NOW), order['quantity'] * 105)
+
+    def test_worker_cannot_execute_an_enable_captured_before_stop(self):
+        entered, release, completed = threading.Event(), threading.Event(), threading.Event()
+        original = PaperEngine.command
+        def delayed(engine, name, *args, **kwargs):
+            if name == 'arm':
+                entered.set()
+                release.wait(3)
+            try: return original(engine, name, *args, **kwargs)
+            finally: completed.set()
+        original_snapshot = self.broker.snapshot
+        def fresh_snapshot():
+            data = original_snapshot(); data['observed_at'] = datetime.now(timezone.utc).isoformat(); return data
+        self.broker.snapshot = fresh_snapshot
+        service = PaperService(self.store, lambda: self.broker)
+        with mock.patch.object(PaperEngine, 'command', delayed):
+            try:
+                service.start(); self.assertTrue(service.ready.wait(2))
+                service.request('arm', account=self.broker.account)
+                self.assertTrue(entered.wait(7))
+                service.request('stop'); release.set()
+                self.assertTrue(completed.wait(2))
+                self.assertFalse(any(e['kind'] == 'enabled' for e in self.store.status()['events']))
+                self.assertEqual(self.broker.sent, [])
+            finally: release.set(); service.close()
+
+    def test_completed_schedule_slot_does_not_rebuild_the_same_plan(self):
+        calls = []
+        original = self.broker.plan
+        def empty_plan(data):
+            calls.append('plan')
+            plan = original(data); plan['rows'] = []; return plan
+        self.broker.plan = empty_plan
+        self.engine.command('arm', account=self.broker.account)
+        self.engine.step(); self.engine.step()
+        self.assertEqual(calls, ['plan'])
+
+
+if __name__ == '__main__': unittest.main()

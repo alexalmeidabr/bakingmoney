@@ -1,0 +1,352 @@
+import os
+import sqlite3
+import tempfile
+import threading
+import unittest
+from datetime import datetime, timezone
+from types import SimpleNamespace as N
+from unittest.mock import patch
+from ib_insync import Stock, Order, OrderStatus, Trade, Execution, Fill, CommissionReport
+from eventkit import Event
+
+import paper_broker
+
+
+class FakeIB:
+    def __init__(self):
+        self.client = self
+        self.wrapper = self
+        self.accountSummaryEvent = Event()
+        self.pendingTickersEvent = Event()
+        self.calls = []
+        self.open = []
+        self.completed = []
+        self.executions = []
+        self.pos = []
+        self.accounts = ['DU123']
+        self.tags = {'NetLiquidation': 100000, 'TotalCashValue': 50000, 'CashBalance':50000, 'SettledCash': 49000, 'AvailableFunds': 48000}
+        self.contract = Stock('ABC', 'SMART', 'USD', conId=123)
+        self.details = N(contract=self.contract, minTick=.01, validExchanges='SMART', marketRuleIds='26',
+                         liquidHours='20260616:0930-20260616:1600', timeZoneId='America/New_York')
+        self.data_type = 1
+    def connect(self, *a, **k): self.calls.append(('connect', a, k)); return self
+    def disconnect(self): self.calls.append(('disconnect',))
+    def isConnected(self): return True
+    def managedAccounts(self): return self.accounts
+    def reqPositions(self): return self.pos
+    def cancelPositions(self): self.calls.append(('cancelPositions',))
+    def getReqId(self): return 42
+    def startReq(self, request_id): return None
+    def reqAccountSummary(self, *args):
+        for tag, value in self.tags.items(): self.accountSummaryEvent.emit(N(account='DU123', tag=tag, value=str(value), currency='USD'))
+    def cancelAccountSummary(self, req_id): self.calls.append(('cancelSummary',req_id))
+    def _run(self, value): return value
+    def reqAllOpenOrders(self): return self.open
+    def reqCompletedOrders(self, apiOnly): return self.completed
+    def reqExecutions(self, *a): return self.executions
+    def fills(self): return self.executions
+    def trades(self): return self.open
+    def qualifyContracts(self, c): return [self.contract]
+    def reqContractDetails(self, c): return [self.details]
+    def reqMarketRule(self, r): return [N(lowEdge=0, increment=.01), N(lowEdge=100, increment=.05)]
+    def reqMarketDataType(self, v): pass
+    def reqMktData(self, c, *args):
+        self.ticker = N(contract=c, marketDataType=self.data_type, halted=0, bid=100, ask=100.1, ticks=[])
+        return self.ticker
+    def cancelMktData(self, c): pass
+    def sleep(self, seconds):
+        if hasattr(self, 'ticker'):
+            now = datetime.now(timezone.utc)
+            self.ticker.ticks = [N(tickType=1, price=100, size=1, time=now), N(tickType=2, price=100.1, size=1, time=now)]
+            self.pendingTickersEvent.emit([self.ticker])
+    def whatIfOrder(self, c, o): self.preview = o; return N(commission='1.25', commissionCurrency='USD')
+    def placeOrder(self, c, o):
+        self.calls.append(('place',)); o.clientId=21; o.orderId=7
+        t = Trade(c, o, OrderStatus(status='PendingSubmit')); self.open.append(t); return t
+    def cancelOrder(self, o): self.calls.append(('cancel', o)); return True
+
+
+class BrokerFixture(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(); self.db = os.path.join(self.tmp.name, 'test.db')
+        c=self.conn(); c.execute('create table ib_accounts(account_id text, connection_profile text)'); c.execute("insert into ib_accounts values ('DU123','paper')")
+        c.execute('create table analysis_versions(id integer, symbol text, expected_price real)'); c.execute("insert into analysis_versions values(1,'ABC',140)")
+        c.execute('create table app_settings(key text, value text)'); c.commit(); c.close()
+        self.ib = FakeIB()
+        self.web = N(get_db_connection=self.conn, get_ib_profiles=lambda: {'paper': N(error=None, host='127.0.0.1', port=7497, client_id=20, expected_accounts=('DU123',)), 'live': N(host='127.0.0.1',port=7496,client_id=7)})
+        self.web.list_analysis_symbols=lambda conn:[dict(row) for row in conn.execute('select id as analysis_version_id,symbol,expected_price from analysis_versions v where id=(select max(id) from analysis_versions latest where latest.symbol=v.symbol) order by symbol')]
+        self.web.get_general_configuration=lambda conn:dict(conn.execute('select key,value from app_settings'))
+        self.env=patch.dict(os.environ, {'IB_PAPER_ACCOUNT_ID':'DU123','IB_PAPER_TRADING_ALLOWED':'false'}, clear=True); self.env.start()
+        self.factory=patch('ib_insync.IB', return_value=self.ib); self.factory.start()
+    def tearDown(self): self.factory.stop(); self.env.stop(); self.tmp.cleanup()
+    def conn(self):
+        c=sqlite3.connect(self.db); c.row_factory=sqlite3.Row; return c
+    def broker(self): return paper_broker.PaperBroker(self.web)
+    def intent(self): return dict(account='DU123', client_id=21, ref='bm-paper-abc', conid=123, symbol='ABC', side='BUY', quantity=3, limit_price=100.15)
+
+
+class BrokerTests(BrokerFixture):
+    def test_readonly_and_dedicated_client(self):
+        b=self.broker(); self.assertFalse(b.allowed); self.assertEqual(self.ib.calls[0][2]['clientId'],21); self.assertTrue(self.ib.calls[0][2]['readonly'])
+    def test_live_account_rejected_before_connection(self):
+        os.environ['IB_PAPER_ACCOUNT_ID']='U123'
+        with self.assertRaises(ValueError): self.broker()
+        self.assertEqual(self.ib.calls,[])
+    def test_binding_required_before_connection(self):
+        c=self.conn(); c.execute("update ib_accounts set connection_profile='live'"); c.commit(); c.close()
+        with self.assertRaises(ValueError): self.broker()
+        self.assertEqual(self.ib.calls,[])
+    def test_managed_mismatch_disconnects(self):
+        self.ib.accounts=['U123']
+        with self.assertRaises(ValueError): self.broker()
+        self.assertEqual(self.ib.calls[-1],('disconnect',))
+    def test_snapshot_requires_all_fresh_cash_fields(self):
+        b=self.broker(); del self.ib.tags['SettledCash']
+        with self.assertRaises(ValueError): b.snapshot()
+    def test_snapshot_external_orders_dedup_fills(self):
+        o=Order(account='DU123', clientId=9, orderRef='manual', orderId=8, totalQuantity=7, action='BUY')
+        self.ib.open=[Trade(self.ib.contract,o,OrderStatus(status='Submitted',filled=3))]
+        e=Execution(execId='e1', acctNumber='DU123',clientId=9,orderRef='manual', shares=3,cumQty=3,price=100)
+        f=Fill(self.ib.contract,e,CommissionReport(execId='e1',commission=1,currency='USD'),datetime.now(timezone.utc))
+        self.ib.executions=[f,f]
+        s=self.broker().snapshot(); self.assertEqual(s['orders'][0]['client_id'],9); self.assertEqual(s['orders'][0]['filled'],3); self.assertEqual(len(s['fills']),1)
+    def test_owner_thread(self):
+        b=self.broker(); errors=[]
+        def other():
+            try: b.snapshot()
+            except RuntimeError as e: errors.append(e)
+        t=threading.Thread(target=other); t.start(); t.join(); self.assertEqual(len(errors),1)
+    def test_disabled_submit_never_places(self):
+        b=self.broker()
+        with self.assertRaises(ValueError): b.submit(self.intent())
+        self.assertFalse(any(c[0]=='place' for c in self.ib.calls))
+    def test_unknown_contract_cannot_submit(self):
+        os.environ['IB_PAPER_TRADING_ALLOWED']='true'; b=self.broker()
+        with self.assertRaises(ValueError): b.submit(self.intent())
+    def test_cancel_manual_ref_rejected(self):
+        b=self.broker(); i=self.intent(); i['ref']='manual'
+        with self.assertRaises(ValueError): b.cancel(i)
+    def test_fingerprint_ignores_positions_cash(self):
+        b=self.broker(); before=b.fingerprint(); c=self.conn(); c.execute('create table positions_cache(qty real)'); c.execute('insert into positions_cache values(10)'); c.commit(); c.close(); self.assertEqual(before,b.fingerprint())
+        c=self.conn(); c.execute('update analysis_versions set expected_price=150'); c.commit(); c.close(); self.assertNotEqual(before,b.fingerprint())
+    def test_quote_requires_live_ticks_and_uses_market_rule(self):
+        b=self.broker(); b._contracts[123]=self.ib.contract
+        q=b.quote({'execution_contract':dict(conid=123,symbol='ABC')},{'account':'DU123','positions':{}})
+        self.assertTrue(q['live']); self.assertEqual(q['min_tick'],.05)
+    def test_delayed_quote_rejected(self):
+        self.ib.data_type=3; b=self.broker(); b._contracts[123]=self.ib.contract
+        with self.assertRaises(ValueError): b.quote({'execution_contract':dict(conid=123,symbol='ABC')},{'account':'DU123','positions':{}})
+    def test_session_dst(self):
+        self.assertTrue(paper_broker.regular_hours('20260309:0930-20260309:1600','America/New_York',datetime(2026,3,9,13,31,tzinfo=timezone.utc)))
+        self.assertFalse(paper_broker.regular_hours('20260309:CLOSED','America/New_York',datetime(2026,3,9,13,31,tzinfo=timezone.utc)))
+
+
+
+class DispatchTests(BrokerFixture):
+    def prepared(self):
+        os.environ['IB_PAPER_TRADING_ALLOWED']='true'; b=self.broker(); b._contracts[123]=self.ib.contract
+        with self.session():
+            b.quote(dict(symbol='ABC',execution_contract=dict(conid=123)),dict(account='DU123',positions={}))
+        return b
+    def session(self): return patch('paper_broker.regular_hours', return_value=True)
+    def test_submit_limit_day_exact_account_and_no_repeat(self):
+        b=self.prepared()
+        with self.session(): result=b.submit(self.intent())
+        self.assertEqual(result['ref'],'bm-paper-abc'); self.assertEqual(result['account'],'DU123')
+        o=self.ib.open[0].order
+        self.assertEqual((o.orderType,o.tif,o.outsideRth,o.account),('LMT','DAY',False,'DU123'))
+        with self.session(), self.assertRaises(ValueError): b.submit(self.intent())
+    def test_whatif_commission_and_no_submit(self):
+        b=self.prepared(); self.assertEqual(b.preview_order(self.intent()),{'commission':1.25})
+        self.assertFalse(any(c[0]=='place' for c in self.ib.calls))
+    def test_whatif_unknown_currency_rejected(self):
+        b=self.prepared(); self.ib.whatIfOrder=lambda c,o:N(commission=1,commissionCurrency='EUR')
+        with self.assertRaises(ValueError): b.preview_order(self.intent())
+    def test_tick_and_session_guard(self):
+        b=self.prepared(); i=self.intent(); i['limit_price']=100.12
+        with self.session(), self.assertRaises(ValueError): b.submit(i)
+        with patch('paper_broker.regular_hours',return_value=False), self.assertRaises(ValueError): b.submit(self.intent())
+    def test_submit_wrong_account_client_ref_contract(self):
+        b=self.prepared()
+        for field,value in [('account','DU999'),('client_id',20),('ref','manual'),('conid',999),('symbol','XYZ'),('side','SHORT'),('quantity',1.2)]:
+            i=self.intent(); i[field]=value
+            with self.subTest(field=field), self.session(), self.assertRaises(ValueError): b.submit(i)
+    def test_permission_revocation_and_binding_checked_each_dispatch(self):
+        b=self.prepared(); os.environ['IB_PAPER_TRADING_ALLOWED']='false'
+        with self.session(), self.assertRaises(ValueError): b.submit(self.intent())
+        os.environ['IB_PAPER_TRADING_ALLOWED']='true'
+        c=self.conn(); c.execute("update ib_accounts set connection_profile='live'"); c.commit(); c.close()
+        with self.session(), self.assertRaises(ValueError): b.submit(self.intent())
+    def test_cancel_only_exact_own_identity(self):
+        b=self.prepared()
+        with self.session(): record=b.submit(self.intent())
+        bad=dict(record,conid=999)
+        self.assertFalse(b.cancel(bad))
+        self.assertTrue(b.cancel(record)); self.assertEqual(self.ib.calls[-1][0],'cancel')
+    def test_uncertain_submission_cannot_retry(self):
+        b=self.prepared()
+        def fail(*a): raise OSError('uncertain network')
+        self.ib.placeOrder=fail
+        with self.session(), self.assertRaises(OSError): b.submit(self.intent())
+        with self.session(), self.assertRaises(ValueError): b.submit(self.intent())
+    def test_quote_owned_never_uses_symbol_fallback(self):
+        b=self.broker(); b._contracts[123]=self.ib.contract
+        s=dict(account='DU123', positions={'999':dict(symbol='ABC',conid=999,quantity=3)})
+        with self.assertRaises(ValueError): b.quote(dict(symbol='ABC',execution_contract=dict(conid=123)),s)
+    def test_quote_requires_actual_events_not_fields(self):
+        b=self.broker(); b._contracts[123]=self.ib.contract; self.ib.sleep=lambda s:None
+        with self.assertRaises(ValueError): b.quote(dict(symbol='ABC',execution_contract=dict(conid=123)),dict(account='DU123',positions={}))
+    def test_quote_halt_unknown_rejected(self):
+        b=self.broker(); b._contracts[123]=self.ib.contract
+        original=self.ib.reqMktData
+        def request(*args):
+            t=original(*args); t.halted=float('nan'); return t
+        self.ib.reqMktData=request
+        with self.assertRaises(ValueError): b.quote(dict(symbol='ABC',execution_contract=dict(conid=123)),dict(account='DU123',positions={}))
+    def test_plan_persists_paper_observations_and_builds_without_manual(self):
+        b=self.broker(); c=self.conn(); paper_broker.action_plan_prices.init_schema(c); c.commit(); c.close()
+        self.web.list_analysis_symbols=lambda c:[dict(symbol='ABC',analysis_version_id=1)]
+        captured={}
+        self.web.save_positions_cache=lambda c,p,**k:captured.update(positions=p,position_args=k)
+        self.web.save_portfolio_summary_cache=lambda c,s,**k:captured.update(summary=s,summary_args=k)
+        def build(c,**kwargs):
+            captured['build']=kwargs
+            captured['selection']=paper_broker.action_plan_prices.load_contract_selections(c,'DU123')
+            captured['observations']=paper_broker.action_plan_prices.load_observations(c,'DU123')
+            return dict(linear_action_plan=[dict(symbol='ABC',action='Add')],summary=dict(test=True),settings=dict(action_min_executable_trade_amount=450))
+        self.web.build_action_plan=build
+        p=b.plan(b.snapshot()); self.assertTrue(p['rows'][0]['execution_quote']['live']); self.assertEqual(p['settings_min_trade_usd'],450)
+        self.assertEqual(captured['build'],dict(account_id='DU123',include_manual_execution=False))
+        self.assertEqual(captured['selection']['ABC']['contract_key'],'conid:123')
+        self.assertIn('ABC',captured['observations']); self.assertEqual(captured['summary']['actual_cash'],50000)
+    def test_plan_missing_quote_explicitly_blocks_row(self):
+        b=self.broker(); c=self.conn(); paper_broker.action_plan_prices.init_schema(c); c.commit(); c.close()
+        self.web.list_analysis_symbols=lambda c:[dict(symbol='ABC',analysis_version_id=1)]
+        self.web.save_positions_cache=lambda *a,**k:None
+        self.web.save_portfolio_summary_cache=lambda *a,**k:None
+        self.web.build_action_plan=lambda c,**k:dict(linear_action_plan=[dict(symbol='ABC',action='Add')],summary={},settings=dict(action_min_executable_trade_amount=300))
+        self.ib.data_type=3
+        p=b.plan(b.snapshot()); row=p['rows'][0]
+        self.assertIsNone(row['execution_quote']); self.assertIn('real-time',row['execution_blocked_reason'])
+    def test_completed_partial_fill_uses_cumulative_quantity_not_duplicates(self):
+        o=Order(account='DU123',clientId=21,orderRef='bm-paper-x',orderId=9,totalQuantity=7,action='BUY')
+        self.ib.completed=[Trade(self.ib.contract,o,OrderStatus(status='Cancelled',filled=0))]
+        e=Execution(execId='e2',acctNumber='DU123',clientId=21,orderRef='bm-paper-x',shares=2,cumQty=5,price=100)
+        f=Fill(self.ib.contract,e,CommissionReport(),datetime.now(timezone.utc)); self.ib.executions=[f,f]
+        s=self.broker().snapshot(); self.assertEqual(s['orders'][0]['filled'],5)
+
+    def test_submit_rejects_quote_expired_during_whatif(self):
+        b=self.prepared(); b._quote_evidence[123]['observed_at']='2020-01-01T00:00:00+00:00'
+        with self.session(), self.assertRaisesRegex(ValueError,'expired'): b.submit(self.intent())
+    def test_cancel_after_restart_needs_no_contract_cache(self):
+        b=self.prepared()
+        with self.session(): record=b.submit(self.intent())
+        b._contracts.clear(); self.assertTrue(b.cancel(record))
+    def test_fresh_cash_request_subscriptions_are_closed(self):
+        b=self.broker(); b.snapshot(); b.snapshot()
+        self.assertEqual(sum(c[0]=='cancelSummary' for c in self.ib.calls),2)
+        self.assertEqual(sum(c[0]=='cancelPositions' for c in self.ib.calls),4)
+    def test_requires_usd_ledger_cash(self):
+        del self.ib.tags['CashBalance']
+        with self.assertRaisesRegex(ValueError,'incomplete'): self.broker().snapshot()
+    def test_foreign_cash_blocks_aggregate_settled_funds(self):
+        original=self.ib.reqAccountSummary
+        def request(*args):
+            original(*args); self.ib.accountSummaryEvent.emit(N(account='DU123',tag='CashBalance',value='1000',currency='EUR'))
+        self.ib.reqAccountSummary=request
+        with self.assertRaisesRegex(ValueError,'Foreign cash'): self.broker().snapshot()
+    def test_actual_linear_v2_web_plan_uses_isolated_paper_cache(self):
+        # Import with environment/restore side effects disabled, then use a disposable DB.
+        with patch('dotenv.load_dotenv'), patch('evaluation_backup.recover_pending'), patch.dict(os.environ,{'USERPROFILE':self.tmp.name}):
+            import web_server as web
+        from test_rating_model_v2 import inputs
+        path=os.path.join(self.tmp.name,'full.db')
+        with patch.object(web,'DB_PATH',path), patch.dict(os.environ,{'IB_PAPER_ENABLED':'true'}):
+            web.init_db(); c=web.get_db_connection()
+            now=web.utcnow_iso() if hasattr(web,'utcnow_iso') else web.utc_now_iso()
+            web.upsert_ib_account(c,'DU123'); c.execute("update ib_accounts set connection_profile='paper' where account_id='DU123'")
+            c.execute('INSERT INTO analysis_roots(symbol,created_at,updated_at) VALUES(?,?,?)',('ABC',now,now))
+            root_id=c.execute("select id from analysis_roots where symbol='ABC'").fetchone()[0]
+            variables=[dict(variable='Upside',type='Bullish',driver_category='Core Driver',confidence=8,importance=10),dict(variable='Downside',type='Bearish',driver_category='Core Driver',confidence=5,importance=10)]
+            web._insert_analysis_version(c,root_id,'ABC','ABC',100,'Model','Summary','Assumptions',inputs()['scenarios'],web.normalize_key_variables_for_payload(variables),'{}','test',score_methodology=web.FIVE_YEAR_OUTCOME_V2)
+            c.commit(); c.close()
+            b=paper_broker.PaperBroker(web); p=b.plan(b.snapshot()); row=p['rows'][0]
+            self.assertEqual(row['linear_model_version'],web.LINEAR_MODEL_V2)
+            self.assertEqual(row['execution_contract']['conid'],123); self.assertNotIn('execution_blocked_reason',row)
+            c=web.get_db_connection()
+            saved=web.load_portfolio_summary_cache(c,account_id='DU123'); c.close()
+            self.assertEqual(saved['actual_cash'],50000)
+    def test_completed_terminal_evidence_wins_over_stale_trade_cache(self):
+        o=Order(account='DU123',clientId=21,orderRef='bm-paper-x',orderId=9,totalQuantity=7,action='BUY')
+        self.ib.open=[Trade(self.ib.contract,o,OrderStatus(status='Submitted',filled=3))]
+        self.ib.completed=[Trade(self.ib.contract,o,OrderStatus(status='Filled',filled=0))]
+        s=self.broker().snapshot(); self.assertEqual(len(s['orders']),1)
+        self.assertEqual((s['orders'][0]['status'],s['orders'][0]['filled']),('Filled',7))
+    def test_snapshot_timeout_raises_and_closes_position_request(self):
+        b=self.broker()
+        def fail(): raise TimeoutError('No positionEnd')
+        self.ib.reqPositions=fail
+        with self.assertRaises(TimeoutError): b.snapshot()
+        self.assertEqual(sum(c[0]=='cancelPositions' for c in self.ib.calls),2)
+    def test_live_endpoint_and_reader_client_collision_rejected(self):
+        os.environ['IB_PAPER_EXECUTION_CLIENT_ID']='20'
+        with self.assertRaises(ValueError): self.broker()
+        os.environ['IB_PAPER_EXECUTION_CLIENT_ID']='21'
+        original=self.web.get_ib_profiles
+        def collision():
+            profiles=original(); profiles['paper'].port=7496; return profiles
+        self.web.get_ib_profiles=collision
+        with self.assertRaises(ValueError): self.broker()
+        self.assertEqual(self.ib.calls,[])
+
+    def test_fingerprint_ignores_history_and_hashes_selected_variables_settings_overlays(self):
+        c=self.conn()
+        c.execute('create table analysis_version_key_variables(id integer,analysis_version_id integer,variable_text text,variable_type text,driver_category text,confidence real,importance real)')
+        c.execute("insert into analysis_versions values(2,'ABC',160)")
+        c.execute("insert into analysis_version_key_variables values(1,1,'Old','Bullish','Core Driver',5,5)")
+        c.execute("insert into analysis_version_key_variables values(2,2,'Current','Bullish','Core Driver',7,8)")
+        c.execute('create table analysis_external_scenarios(id integer,analysis_version_id integer,external_weight real,scenarios_json text)')
+        c.execute("insert into analysis_external_scenarios values(1,2,20,'[]')")
+        c.execute('alter table analysis_versions add column raw_ai_response text')
+        c.execute("update analysis_versions set raw_ai_response=? where id=1", ('historical artifact ' * 10000,))
+        c.commit(); c.close()
+        b=self.broker(); before=b.fingerprint()
+        c=self.conn(); c.execute('update analysis_versions set expected_price=999,raw_ai_response=? where id=1',('Changed historical artifact ' * 10000,)); c.execute("update analysis_version_key_variables set confidence=1 where analysis_version_id=1"); c.commit(); c.close()
+        self.assertEqual(before,b.fingerprint())
+        c=self.conn(); c.execute("update analysis_version_key_variables set variable_text='Revised' where analysis_version_id=2"); c.commit(); c.close()
+        variables=b.fingerprint(); self.assertNotEqual(before,variables)
+        c=self.conn(); c.execute('update analysis_version_key_variables set confidence=9 where analysis_version_id=2'); c.commit(); c.close()
+        confidence=b.fingerprint(); self.assertNotEqual(variables,confidence)
+        c=self.conn(); c.execute("insert into app_settings values('linear_v2.max_single_stock_pct','8')"); c.commit(); c.close()
+        settings=b.fingerprint(); self.assertNotEqual(confidence,settings)
+        c=self.conn(); c.execute('update analysis_external_scenarios set external_weight=30'); c.commit(); c.close()
+        self.assertNotEqual(settings,b.fingerprint())
+
+    def test_definite_quote_expiry_is_not_submitted(self):
+        from paper_execution import OrderNotSubmitted
+        b=self.prepared(); b._quote_evidence[123]['observed_at']='2020-01-01T00:00:00+00:00'
+        with self.session(), self.assertRaises(OrderNotSubmitted): b.submit(self.intent())
+        self.assertNotIn(self.intent()['ref'],b._sent_refs)
+    def test_definite_disabled_permission_is_not_submitted(self):
+        from paper_execution import OrderNotSubmitted
+        b=self.prepared(); os.environ['IB_PAPER_TRADING_ALLOWED']='false'
+        with self.assertRaises(OrderNotSubmitted): b.submit(self.intent())
+        self.assertNotIn(self.intent()['ref'],b._sent_refs)
+    def test_socket_timeout_is_not_downgraded(self):
+        from paper_execution import OrderNotSubmitted
+        b=self.prepared()
+        def fail(*args): raise TimeoutError('Socket receipt uncertain')
+        self.ib.placeOrder=fail
+        with self.session(), self.assertRaises(TimeoutError) as caught: b.submit(self.intent())
+        self.assertNotIsInstance(caught.exception,OrderNotSubmitted)
+        os.environ['IB_PAPER_TRADING_ALLOWED']='false'
+        with self.assertRaises(Exception) as duplicate: b.submit(self.intent())
+        self.assertNotIsInstance(duplicate.exception,OrderNotSubmitted)
+    def test_cancel_accepts_broker_order_id_zero(self):
+        b=self.prepared()
+        with self.session(): record=b.submit(self.intent())
+        self.ib.open[0].order.orderId=0; record['order_id']=0
+        self.assertTrue(b.cancel(record))
+        for invalid in (None,-1):
+            record['order_id']=invalid
+            with self.assertRaises(ValueError): b.cancel(record)

@@ -88,7 +88,7 @@ class RatingV2IntegrationTests(unittest.TestCase):
         self.assertEqual(detail['rating_details']['inputs']['current_price'], 100)
         self.assertEqual(detail['effective_scenario_source'], 'internal_scenarios')
 
-    def test_settings_change_only_v2_ratings_not_allocation_or_legacy(self):
+    def test_settings_change_v2_allocation_permissions_but_preserve_legacy(self):
         before_settings = app.get_general_configuration(self.conn)
         self.assertIn('rating_settings_v2', before_settings)
         before_decision = app.list_analysis_symbols(self.conn, decision_only=True)
@@ -97,7 +97,9 @@ class RatingV2IntegrationTests(unittest.TestCase):
         app.save_general_configuration(self.conn, {'rating_settings_v2': {'strong_buy_min_expected_cagr': 30, 'buy_min_expected_cagr': 25, 'speculative_buy_min_expected_cagr': 30}})
         self.assertEqual(self.version()['rating'], 'Hold')
         self.assertEqual(app.list_analysis_symbols(self.conn, decision_only=True), before_decision)
-        self.assertEqual(app.build_action_plan(self.conn), before_plan)
+        after_plan = app.build_action_plan(self.conn)
+        self.assertEqual(before_plan['summary']['decision_basis'], 'latest_analysis_linear_v2')
+        self.assertNotEqual(after_plan['linear_action_plan'], before_plan['linear_action_plan'])
         self.assertEqual(app.get_analysis_detail(self.conn, 'TEST', self.legacy)['version'], before_legacy)
         settings = app.get_general_configuration(self.conn)
         self.assertEqual(settings['rating_settings'], before_settings['rating_settings'])

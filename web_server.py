@@ -44,6 +44,10 @@ from rating_model_v2 import (
     RATING_MODEL_V2, DEFAULT_RATING_SETTINGS_V2,
     evaluate_rating_v2, validate_rating_settings_v2,
 )
+from linear_model_v2 import (
+    LINEAR_MODEL_V2, DEFAULT_LINEAR_SETTINGS_V2, WEIGHTS as LINEAR_V2_WEIGHTS,
+    validate_linear_settings_v2, evaluate_linear_v2, allocate_linear_v2,
+)
 from key_variable_review_drafts import (
     ReviewDraftConflict,
     create_review_draft,
@@ -3137,6 +3141,12 @@ def get_rating_settings_v2(conn):
     return validate_rating_settings_v2(stored)
 
 
+def get_linear_settings_v2(conn):
+    rows = conn.execute("SELECT key, value FROM app_settings WHERE key LIKE 'linear_v2.%'").fetchall()
+    stored = {row['key'][len('linear_v2.'):]: float(row['value']) for row in rows}
+    return validate_linear_settings_v2(stored)
+
+
 def normalize_probabilities(probabilities_by_name):
     required = ["Bear", "Base", "Bull"]
     values = {name: max(0.0, float(probabilities_by_name.get(name, 0.0))) for name in required}
@@ -3670,6 +3680,9 @@ def get_general_configuration(conn):
         "rating_settings_v2": get_rating_settings_v2(conn),
         "rating_model_version_v2": RATING_MODEL_V2,
         "rating_settings_v2_defaults": dict(DEFAULT_RATING_SETTINGS_V2),
+        "linear_settings_v2": get_linear_settings_v2(conn),
+        "linear_settings_v2_defaults": dict(DEFAULT_LINEAR_SETTINGS_V2),
+        "linear_model_version_v2": LINEAR_MODEL_V2,
         "scenario_probability_settings": get_scenario_probability_settings(conn),
         "action_plan_settings": get_action_plan_settings(conn),
     }
@@ -3682,6 +3695,17 @@ def save_general_configuration(conn, settings):
     # Validate v2 before any writes in this mixed configuration request. The
     # separate namespace leaves legacy ratings and allocation settings intact.
     v2_settings = None
+    linear_v2_settings = None
+    if 'linear_settings_v2' in settings:
+        payload_linear = settings['linear_settings_v2']
+        if not isinstance(payload_linear, dict):
+            raise ValueError('linear_settings_v2 must be an object')
+        linear_v2_settings = validate_linear_settings_v2({**get_linear_settings_v2(conn), **payload_linear})
+    active_linear = linear_v2_settings or get_linear_settings_v2(conn)
+    action_minimum = (settings.get('action_plan_settings') or {}).get(
+        'action_min_cash_unallocated_target', get_action_plan_settings(conn)['action_min_cash_unallocated_target'])
+    if not isinstance(action_minimum, (float, int)) or not math.isfinite(action_minimum) or not 0 <= action_minimum <= active_linear['max_reserve_pct']:
+        raise ValueError('Minimum reserve must be between zero and the Linear v2 maximum reserve')
     if 'rating_settings_v2' in settings:
         payload_v2 = settings['rating_settings_v2']
         if not isinstance(payload_v2, dict):
@@ -3819,6 +3843,13 @@ def save_general_configuration(conn, settings):
                 (key, str(value), now),
             )
 
+    if linear_v2_settings is not None:
+        for key, value in linear_v2_settings.items():
+            conn.execute(
+                'INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?) '
+                'ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at',
+                ('linear_v2.' + key, str(value), now),
+            )
     if v2_settings is not None:
         for key, value in v2_settings.items():
             conn.execute(
@@ -7680,7 +7711,7 @@ def _display_support_preview(key_variables):
 def list_analysis_symbols(conn, *, decision_only=False):
     started_at = time.perf_counter() if PERF_LOG_ENABLED else None
     rating_settings = get_rating_settings(conn)
-    # Allocation intentionally never loads or applies v2 rating settings.
+    # Explicit decision_only reads retain the legacy historical evaluator.
     rating_settings_v2 = None if decision_only else get_rating_settings_v2(conn)
     latest_release_dates = get_latest_earnings_release_dates_by_symbol(conn)
     next_releases = get_next_earnings_releases_by_symbol(conn)
@@ -12511,10 +12542,12 @@ def _linear_portfolio_opportunity_score(rows, settings):
     total_weight = 0.0
     for row in rows:
         weight = max(0.0, safe_number(row.get("pre_reserve_target_mid")) or 0.0)
-        expected_cagr, diagnostic = calculate_probability_weighted_expected_cagr(
-            row.get("effective_scenarios"),
-            row.get("current_price"),
-        )
+        if row.get('linear_model_version') == LINEAR_MODEL_V2:
+            expected_cagr = (row.get('allocation_details') or {}).get('inputs', {}).get('probability_weighted_scenario_cagr_pct')
+            diagnostic = None if expected_cagr is not None else 'Pending allocation inputs'
+        else:
+            expected_cagr, diagnostic = calculate_probability_weighted_expected_cagr(
+                row.get("effective_scenarios"), row.get("current_price"))
         if diagnostic is None and configuration_diagnostic is not None:
             diagnostic = configuration_diagnostic
         excess_cagr = expected_cagr - benchmark if expected_cagr is not None and benchmark is not None else None
@@ -12597,6 +12630,8 @@ def _apply_linear_dynamic_reserve(rows, settings):
     reserve_scale_factor = 1.0
     if pre_reserve_total_mid > maximum_deployable_equity + 1e-9:
         reserve_scale_factor = maximum_deployable_equity / pre_reserve_total_mid if pre_reserve_total_mid > 0 else 1.0
+    if settings.get('linear_settings_v2') is not None:
+        reserve_scale_factor = 1.0 - dynamic_reserve / 100.0
     reserve_scale_factor = _clamp(reserve_scale_factor, 0.0, 1.0)
     for row in rows:
         final_low = (safe_number(row.get("pre_reserve_target_low")) or 0.0) * reserve_scale_factor
@@ -12837,6 +12872,11 @@ def _linear_bootstrap_candidates(bootstrap_intentions, minimum_trade_amount):
         minimum_lot = _linear_bootstrap_minimum_lot(row.get("current_price"), minimum_trade_amount)
         if minimum_lot is None:
             continue
+        if row.get('linear_model_version') == LINEAR_MODEL_V2:
+            total = safe_number(row.get('total_portfolio_value')) or 0.0
+            projected = ((safe_number(row.get('current_position_market_value')) or 0.0) + minimum_lot[1])
+            if total <= 0 or projected / total * 100.0 > (safe_number(row.get('target_weight_mid')) or 0.0) + 1e-9:
+                continue
         candidates.append((row, *minimum_lot))
     candidates.sort(key=lambda item: (
         -(safe_number(item[0].get("target_weight_mid")) or 0.0),
@@ -12925,6 +12965,11 @@ def _apply_linear_cash_constrained_execution_layer(rows, total_portfolio_value, 
     bootstrap_intentions = []
     for row in rows:
         _reset_linear_bootstrap_diagnostics(row)
+        if row.get('allocation_execution_blocked'):
+            row.update(desired_share_count=0, desired_whole_share_amount=0.0, suggested_share_count=0,
+                       executable_action_amount=0.0, unfunded_action_amount=0.0, unfunded_share_count=0,
+                       executable_action='Watch / Pending Allocation', funding_status='Pending allocation data')
+            continue
         if manual_execution and row.get("manual_trigger_blocked"):
             row["desired_share_count"] = 0
             row["desired_whole_share_amount"] = 0.0
@@ -13246,6 +13291,8 @@ def _linear_position_status(current_weight, target_low, target_high, target_mid)
 
 
 def _linear_action_explanation(row):
+    if row.get('allocation_execution_blocked'):
+        return 'Allocation data is pending; no executable recommendation is generated. ' + (row.get('allocation_details') or {}).get('reason', '')
     action = row.get("action") or "Re-evaluate"
     position_status = row.get("position_status")
     if (row.get("manual_trigger_status") == "eligible"
@@ -13288,7 +13335,7 @@ def _linear_action_explanation(row):
 
 def _linear_detail_diagnostics(row):
     cap_amount = safe_number(row.get("linear_cap_applied")) or 0.0
-    return {
+    result = {
         "linear_explanation": _linear_action_explanation(row),
         "linear_target_breakdown": {
             "linear_score": row.get("linear_allocation_score"),
@@ -13350,9 +13397,26 @@ def _linear_detail_diagnostics(row):
             "whole_share_minimum": "Triggered" if row.get("minimum_trade_size_blocked") and not row.get("minimum_trade_size_blocked_by_configured_minimum") else "Not triggered",
         },
     }
+    if row.get('linear_model_version') == LINEAR_MODEL_V2:
+        result['linear_score_breakdown'] = {
+            'model_version': LINEAR_MODEL_V2, 'linear_score': row.get('linear_allocation_score'),
+            'price_basis': row.get('allocation_price_basis'),
+            'analysis_version_id': row.get('analysis_version_id'),
+            'components': (row.get('allocation_details') or {}).get('components', {}),
+            'contributions': (row.get('allocation_details') or {}).get('contributions', {}),
+            'inputs': (row.get('allocation_details') or {}).get('inputs', {}),
+            'gates': (row.get('allocation_details') or {}).get('gates', []),
+            'potential_status': (row.get('allocation_details') or {}).get('potential_status'),
+            'linear_min_score_threshold': row.get('linear_min_score_threshold'),
+            'allocation_power': row.get('linear_score_allocation_power'),
+        }
+        result['guardrails']['allocation_data'] = row.get('allocation_status')
+    return result
 
 
 def _linear_action_decision_path(row, action):
+    if row.get('allocation_execution_blocked'):
+        return [{'status': 'blocked', 'text': _linear_action_explanation(row)}]
     path = [{"status": "pass", "text": f"Rating is {row.get('rating') or 'Hold'}."}]
     current_weight = safe_number(row.get("current_position_weight"))
     target_low = safe_number(row.get("target_weight_low")) or 0.0
@@ -13502,6 +13566,8 @@ def _linear_release_date_warning_details(release_date, warning_days, today=None)
 def block_stale_price_execution(rows):
     """Keep allocation intent visible only when no usable sizing price exists."""
     for row in rows or []:
+        if row.get('allocation_execution_blocked'):
+            continue
         if has_usable_action_plan_price(row):
             continue
         desired_action = row.get("desired_action") or row.get("action")
@@ -13529,7 +13595,100 @@ def block_stale_price_execution(rows):
         })
 
 
+def _compute_linear_action_plan_v2(candidates, total_portfolio_value, cash_like_available, settings, manual_triggers):
+    config = validate_linear_settings_v2(settings.get('linear_settings_v2'))
+    runtime = {**settings, 'linear_settings_v2': config,
+               'linear_min_score_threshold': config['score_threshold'],
+               'linear_score_allocation_power': config['allocation_power'],
+               'linear_reserve_benchmark_yield_pct': config['reserve_benchmark_yield_pct'],
+               'linear_min_equity_excess_cagr_pct': config['min_equity_excess_cagr_pct'],
+               'linear_full_attractiveness_equity_excess_cagr_pct': config['full_equity_excess_cagr_pct'],
+               'linear_max_reserve_pct': config['max_reserve_pct'],
+               'linear_block_buy_actions_for_hold_rating': True}
+    evaluations = [evaluate_linear_v2(item, settings=config, rating_settings=settings.get('rating_settings_v2'))
+                   for item in candidates]
+    protected = 0.0
+    account_blocked = False
+    for item, evaluation in zip(candidates, evaluations):
+        if evaluation['status'] != 'pending_data':
+            continue
+        owned = abs(safe_number(item.get('owned_share_quantity')) or 0) > 0
+        weight = safe_number(item.get('current_position_weight'))
+        if owned and (weight is None or not math.isfinite(weight) or weight < 0):
+            account_blocked = True
+        elif owned:
+            protected += weight
+    account_blocked = account_blocked or protected > 100
+    allocation = allocate_linear_v2(evaluations, settings=config, target_total=max(0.0, 100.0 - protected))
+    total_weight = sum(item['allocation_weight'] for item in allocation)
+    rows = []
+    for item, evaluation in zip(candidates, allocation):
+        values = evaluation['inputs']
+        score = evaluation['score']
+        before_cap = ((100.0 - min(100.0, protected)) * evaluation['allocation_weight'] / total_weight
+                      if total_weight > 0 else 0.0)
+        target = evaluation['target_before_reserve']
+        row = {**item, 'mode': 'linear', 'linear_model_version': LINEAR_MODEL_V2,
+               'allocation_status': evaluation['status'], 'allocation_details': evaluation,
+               'allocation_price_basis': item.get('current_price'),
+               'allocation_execution_blocked': account_blocked or evaluation['status'] == 'pending_data',
+               'rating': evaluation['rating'], 'rating_details': evaluation['rating_details'],
+               'expected_price': item.get('expected_price_effective', item.get('expected_price')),
+               'expected_cagr': values.get('expected_cagr_pct'),
+               'upside': ((item.get('expected_price_effective', item.get('expected_price')) / item['current_price'] - 1) * 100)
+                         if values else None,
+               'linear_allocation_score': score, 'final_linear_score': score,
+               'linear_expected_cagr_score': evaluation['components'].get('expected_price_cagr'),
+               'linear_core_net_score': evaluation['components'].get('core_net_support'),
+               'linear_min_score_threshold': config['score_threshold'],
+               'linear_score_allocation_power': config['allocation_power'],
+               'linear_allocation_weight': evaluation['allocation_weight'],
+               'linear_allocation_score_input': max(0.0, (score or 0) - config['score_threshold']),
+               'linear_total_powered_score': total_weight,
+               'linear_target_mid_before_caps': before_cap, 'linear_target_mid': target,
+               'linear_effective_cap': evaluation.get('cap'),
+               'linear_effective_cap_reason': evaluation.get('cap_reason'),
+               'linear_cap_applied': max(0.0, before_cap - target),
+               'linear_cap_reason': ('Speculative Buy combined limit' if evaluation['group_cap_applied']
+                                     else evaluation.get('cap_reason')),
+               'speculative_group_cap_applied': evaluation['group_cap_applied'],
+               'total_portfolio_value': total_portfolio_value}
+        row.setdefault('current_position_weight', 0.0)
+        row.setdefault('current_position_market_value', 0.0)
+        row.update(_linear_release_date_warning_details(row.get('release_date'), settings.get('linear_release_date_warning_days')))
+        rows.append(row)
+    result = _finish_linear_action_plan(rows, candidates, total_portfolio_value, cash_like_available,
+                                        runtime, 100.0, manual_triggers)
+    for collection in (result['rows'], (result.get('manual_execution') or {}).get('rows', [])):
+        for row in collection:
+            if row['allocation_status'] == 'pending_data':
+                # Null describes unavailable targets; zero would misleadingly imply a liquidation target.
+                for key in ('target_weight_low', 'target_weight_mid', 'target_weight_high',
+                            'linear_target_weight_low', 'linear_target_weight_mid', 'linear_target_weight_high',
+                            'final_target_low', 'final_target_mid', 'final_target_high', 'linear_target_mid'):
+                    row[key] = None
+                row['position_status'] = 'PENDING_ALLOCATION_DATA'
+                row['position_gap_to_mid'] = None
+            row.update(_linear_detail_diagnostics(row))
+    summaries = [result['summary']]
+    if 'manual_execution' in result:
+        summaries.append(result['manual_execution']['summary'])
+    for summary in summaries:
+        summary.update(linear_model_version=LINEAR_MODEL_V2,
+                       eligible_stock_count=sum(1 for r in rows if r['allocation_details'].get('eligible')),
+                       pending_allocation_data_symbols=[r['symbol'] for r in rows if r['allocation_status'] == 'pending_data'],
+                       allocation_account_blocked=account_blocked, protected_pending_exposure_pct=protected,
+                       total_unallocated_target_pct=max(0.0, 100.0 - protected - summary['final_total_target_mid']),
+                       cap_residual_target_pct=max(0.0, 100.0 - protected - summary['pre_reserve_total_target_mid']),
+                       speculative_group_target_pct=sum(r['target_weight_mid'] or 0 for r in result['rows'] if r['rating'] == 'Speculative Buy'))
+    return result
+
+
 def compute_linear_action_plan(candidates, total_portfolio_value, cash_like_available, settings, manual_triggers=None):
+    if settings.get('linear_settings_v2') is not None or any(
+            item.get('score_methodology') == FIVE_YEAR_OUTCOME_V2 for item in candidates):
+        return _compute_linear_action_plan_v2(candidates, total_portfolio_value, cash_like_available,
+                                              settings, manual_triggers)
     target_total = safe_number(settings.get("linear_allocated_target_total_pct")) or 0.0
     weight_keys = ["linear_expected_cagr_weight", "linear_upside_weight", "linear_core_confidence_weight", "linear_potential_confidence_weight", "linear_confidence_quality_weight"]
     weight_total = sum(safe_number(settings.get(key)) or 0.0 for key in weight_keys)
@@ -13653,6 +13812,12 @@ def compute_linear_action_plan(candidates, total_portfolio_value, cash_like_avai
         row["linear_effective_cap_reason"] = cap_reason
         rows.append(row)
     allocated_total = _apply_linear_caps_and_redistribute(rows, target_total, settings)
+    return _finish_linear_action_plan(rows, candidates, total_portfolio_value, cash_like_available,
+                                      settings, target_total, manual_triggers)
+
+
+def _finish_linear_action_plan(rows, candidates, total_portfolio_value, cash_like_available,
+                               settings, target_total, manual_triggers):
     add_tolerance = (safe_number(settings.get("linear_add_band_tolerance_pct")) or 0.0) / 100.0
     trim_tolerance = (safe_number(settings.get("linear_trim_band_tolerance_pct")) or 0.0) / 100.0
     for row in rows:
@@ -13704,7 +13869,10 @@ def compute_linear_action_plan(candidates, total_portfolio_value, cash_like_avai
         position_status = _linear_position_status(current_weight, target_low, target_high, target_mid)
         owned_quantity = safe_number(row.get("owned_share_quantity"))
         has_position = abs(owned_quantity) > 0 if owned_quantity is not None else current_weight is not None and current_weight > 0
-        if (rating_label in {"Sell", "Strong Sell"} or target_mid <= 0) and has_position:
+        if row.get('allocation_execution_blocked'):
+            action = 'Watch / Pending Allocation'
+            sizing_action = 'Undetermined'
+        elif (rating_label in {"Sell", "Strong Sell"} or target_mid <= 0) and has_position:
             action = "Sell"
             sizing_action = action
         elif current_weight is None:
@@ -13858,6 +14026,8 @@ def compute_linear_action_plan(candidates, total_portfolio_value, cash_like_avai
             })
             row.pop("manual_quote_source", None)
             row.update(calculate_manual_reservation(row, preference, total_portfolio_value, min_trade))
+            if row.get('allocation_execution_blocked'):
+                row.update(requested_reservation=0.0, planned_purchase_amount_at_trigger=0.0)
             row["unfulfilled_reservation"] = row["requested_reservation"]
         manual_execution = _apply_linear_cash_constrained_execution_layer(
             manual_rows,
@@ -13906,15 +14076,12 @@ def build_action_plan(conn, account_id=None, include_manual_execution=False,
     settings = get_action_plan_settings(conn)
     dynamic_mode = bool(settings.get("action_use_dynamic_bucket_sizing", True))
     weighted_count_enabled = bool(settings.get("action_use_weighted_eligible_count", True))
-    # Rating v2 is active in analysis views. Allocation migration is deliberately
-    # separate: preserve the last legacy decision and never consume v2 support.
-    analysis_items = list_analysis_symbols(conn, decision_only=True)
-    pending_rating_symbols = [row["symbol"] for row in conn.execute(
-        """SELECT r.symbol FROM analysis_roots r JOIN analysis_versions v ON v.analysis_root_id = r.id
-           WHERE v.id = (SELECT id FROM analysis_versions x WHERE x.analysis_root_id = r.id
-                         ORDER BY version_number DESC LIMIT 1)
-             AND v.score_methodology = ? ORDER BY r.symbol""", (FIVE_YEAR_OUTCOME_V2,),
-    )]
+    analysis_items = list_analysis_symbols(conn)
+    use_v2 = any(item.get('score_methodology') == FIVE_YEAR_OUTCOME_V2 for item in analysis_items)
+    if use_v2:
+        settings = {**settings, 'linear_settings_v2': get_linear_settings_v2(conn),
+                    'rating_settings_v2': get_rating_settings_v2(conn)}
+    pending_rating_symbols = []
     resolved_account_id = resolve_portfolio_account(conn, account_id)
     if resolved_account_id and not is_portfolio_data_available(conn, resolved_account_id):
         raise PortfolioDataUnavailableError(PORTFOLIO_DATA_UNAVAILABLE_ERROR)
@@ -13954,7 +14121,11 @@ def build_action_plan(conn, account_id=None, include_manual_execution=False,
     for symbol in symbols:
         analysis = analysis_by_symbol.get(symbol)
         if not analysis:
-            continue
+            if not use_v2:
+                continue
+            # Unreviewed owned exposure cannot silently become available target capacity.
+            analysis = {'symbol': symbol, 'company_name': symbol, 'score_methodology': None,
+                        'current_price': None, 'expected_price': None, 'effective_scenarios': []}
         position = positions_by_symbol.get(symbol)
         owned = bool(position and abs(safe_number(position.get("position")) or 0.0) > 0)
         # The price and side events belong to one received snapshot. Its receipt
@@ -13988,6 +14159,26 @@ def build_action_plan(conn, account_id=None, include_manual_execution=False,
             market_value / total_portfolio_value * 100.0
             if market_value is not None and total_portfolio_value > 0 else None
         )
+        if use_v2:
+            candidate = {**analysis, 'symbol': symbol,
+                         'analysis_price_basis': analysis.get('current_price'),
+                         'current_price': action_plan_price['price'],
+                         'current_position_weight': current_position_weight,
+                         'current_position_market_value': market_value,
+                         'owned_share_quantity': position_quantity,
+                         'position_price_status': action_plan_price['price_status'],
+                         'contract_key': action_plan_price.get('contract_key') or (position or {}).get('contract_key'),
+                         **{key: action_plan_price.get(key) for key in (
+                             'price_source', 'price_last_successful_at', 'market_observed_at',
+                             'retrieved_at', 'persisted_at', 'price_timestamp_kind', 'acquisition_kind',
+                             'price_warning', 'price_sizing_source', 'manual_quote_proof')}}
+            evaluation = evaluate_linear_v2(candidate, settings=settings['linear_settings_v2'],
+                                            rating_settings=settings['rating_settings_v2'])
+            candidate['rating'] = evaluation['rating']
+            candidate['rating_details'] = evaluation['rating_details']
+            if _is_action_plan_eligible(candidate, owned, settings) or evaluation['status'] == 'pending_data':
+                candidates.append(candidate)
+            continue
         if not _is_action_plan_eligible(analysis, owned, settings):
             continue
         rating = analysis.get("rating") or "Hold"
@@ -14106,6 +14297,24 @@ def build_action_plan(conn, account_id=None, include_manual_execution=False,
         }
         candidates.append(candidate)
 
+    if use_v2:
+        manual_triggers = (manual_trigger_preferences if manual_trigger_preferences is not None
+                           else {item['symbol']: item for item in list_manual_execution_triggers(conn, account_id=resolved_account_id)}
+                           if resolved_account_id else {}) if include_manual_execution else None
+        linear_payload = compute_linear_action_plan(candidates, total_portfolio_value, cash_like_available,
+                                                    settings, manual_triggers=manual_triggers)
+        summary = {**portfolio_cash_summary, 'linear_summary': linear_payload['summary'],
+                   'decision_basis': 'latest_analysis_linear_v2',
+                   'pending_rating_calibration_symbols': [],
+                   'pending_allocation_calibration_symbols': [],
+                   'pending_allocation_data_symbols': linear_payload['summary']['pending_allocation_data_symbols']}
+        payload = {'action_plan': linear_payload['rows'], 'linear_action_plan': linear_payload['rows'],
+                   'settings': settings, 'summary': summary}
+        if include_manual_execution:
+            manual = linear_payload['manual_execution']
+            payload['manual_execution'] = {'linear_action_plan': manual['rows'], 'summary': manual['summary'],
+                                           'price_verification': manual['price_verification']}
+        return payload
     equity_buckets = ["Strong Buy", "Buy", "Speculative Buy", "Hold"]
     bucket_counts = {bucket: 0 for bucket in ACTION_PLAN_BUCKET_KEYS}
     bucket_score_totals = {bucket: 0.0 for bucket in ACTION_PLAN_BUCKET_KEYS}
@@ -14448,10 +14657,17 @@ def build_simulation_action_plan(conn, account_id, simulation_id):
     return payload
 
 
+def _get_allocation_analysis_detail(conn, payload, symbol):
+    row = next((item for item in payload.get('linear_action_plan', [])
+                if normalize_symbol(item.get('symbol')) == symbol), None)
+    version_id = row.get('analysis_version_id') if row else None
+    return get_analysis_detail(conn, symbol, version_id=version_id)
+
+
 def get_simulation_action_plan_details(conn, account_id, simulation_id, symbol):
     normalized = _manual_execution_symbol(symbol)
     payload = build_simulation_action_plan(conn, account_id, simulation_id)
-    detail = get_analysis_detail(conn, normalized)
+    detail = _get_allocation_analysis_detail(conn, payload, normalized)
     variables = detail["version"].get("key_variables") or [] if detail and detail.get("version") else []
     manual_payload = {
         "linear_action_plan": payload["manual_execution"]["linear_action_plan"],
@@ -14505,14 +14721,7 @@ def build_linear_action_plan_detail(payload, symbol, variables=None):
 def get_action_plan_detail(conn, symbol, account_id=None):
     normalized = normalize_symbol(symbol)
     payload = build_action_plan(conn, account_id=account_id)
-    detail = get_analysis_detail(conn, normalized)
-    if detail and detail.get("version", {}).get("score_methodology") == FIVE_YEAR_OUTCOME_V2:
-        legacy = conn.execute(
-            """SELECT v.id FROM analysis_versions v WHERE v.symbol = ?
-               AND v.score_methodology = ? ORDER BY v.version_number DESC LIMIT 1""",
-            (normalized, LEGACY_SCORE_METHODOLOGY),
-        ).fetchone()
-        detail = get_analysis_detail(conn, normalized, version_id=legacy["id"]) if legacy else None
+    detail = _get_allocation_analysis_detail(conn, payload, normalized)
     variables = []
     if detail and detail.get("version"):
         variables = detail["version"].get("key_variables") or []
@@ -14522,14 +14731,7 @@ def get_action_plan_detail(conn, symbol, account_id=None):
 def get_manual_action_plan_details(conn, symbol, account_id=None):
     normalized = normalize_symbol(symbol)
     payload = build_action_plan(conn, account_id=account_id, include_manual_execution=True)
-    detail = get_analysis_detail(conn, normalized)
-    if detail and detail.get("version", {}).get("score_methodology") == FIVE_YEAR_OUTCOME_V2:
-        legacy = conn.execute(
-            """SELECT v.id FROM analysis_versions v WHERE v.symbol = ?
-               AND v.score_methodology = ? ORDER BY v.version_number DESC LIMIT 1""",
-            (normalized, LEGACY_SCORE_METHODOLOGY),
-        ).fetchone()
-        detail = get_analysis_detail(conn, normalized, version_id=legacy["id"]) if legacy else None
+    detail = _get_allocation_analysis_detail(conn, payload, normalized)
     variables = detail["version"].get("key_variables") or [] if detail and detail.get("version") else []
     manual_payload = {
         "linear_action_plan": payload["manual_execution"]["linear_action_plan"],

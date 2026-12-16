@@ -680,14 +680,21 @@
           </section>
           <section class="detail-card">
             <h3>V2 Rating Settings</h3>
-            <p class="form-help">Five-year price return, Base return, additive Core support and Bear midpoint loss limits. Potential Driver counts are not required. These settings affect analysis ratings; allocation continues to use legacy analyses and ratings.</p>
+            <p class="form-help">Five-year price return, Base return, additive Core support and Bear midpoint loss limits. Potential Driver counts are not required. These settings govern analysis ratings and purchase permissions in Linear v2.</p>
             <p class="form-help">The Bear midpoint loss limit is measured from the current-price basis to the midpoint of the five-year Bear price range. It is not a maximum possible loss or an interim drawdown limit. Returns exclude interim dividends.</p>
             <div id="config-rating-v2-fields" class="table-actions config-actions settings-grid"></div>
             <button id="config-rating-v2-restore-defaults" type="button">Restore V2 Rating Defaults</button>
           </section>
           <section class="detail-card">
-            <h3>Legacy Rating Settings / Allocation</h3>
-            <p class="form-help">These thresholds continue to govern legacy versions and the allocation model. V2 analysis ratings use the separate settings above.</p>
+            <h3>Linear v2 Allocation Settings</h3>
+            <p class="form-help">40% expected-price CAGR, 20% Base CAGR, 25% Core support, 10% Bear resilience and a signed 5% Potential adjustment. Weights sum to 1. The minimum expected return is derived from the reserve benchmark plus minimum excess CAGR. Changes apply when configuration is saved.</p>
+            <p class="form-help">Position limits apply to target midpoints before Dynamic Reserve. The Bear-low loss budget is a sizing rule, not a maximum-loss guarantee. Owned Holds may retain a target but cannot receive additions; a valid zero target may imply an exit. Unavailable allocation data blocks execution.</p>
+            <div id="config-linear-v2-fields" class="table-actions config-actions settings-grid"></div>
+            <button id="config-linear-v2-restore-defaults" type="button">Restore Linear V2 Defaults</button>
+          </section>
+          <section class="detail-card">
+            <h3>Legacy Rating Settings</h3>
+            <p class="form-help">These thresholds govern historical legacy versions and legacy-only portfolios. Linear v2 uses the separate rating and allocation settings.</p>
             <div class="table-actions config-actions settings-grid">
               <label>Min conviction hold threshold <input id="config-rating-min-conviction-hold-threshold" type="number" min="0" max="10" step="0.1" value="5.0" /></label>
               <label>Strong Buy min upside <input id="config-rating-strong-buy-min-upside" type="number" step="0.1" value="50.0" /></label>
@@ -783,8 +790,8 @@
             </div>
             </template>
 
-            <h4>Linear Allocation Settings</h4>
-            <p class="form-help">Linear Allocation is the portfolio-wide model used for Action Plan recommendations.</p>
+            <h4>Legacy Linear / Shared Execution Settings</h4>
+            <p class="form-help">Legacy score weights, ranges, bonuses, confidence caps and reserve controls below apply only to legacy-only portfolios. Linear v2 uses its separate settings above. Band tolerances, release warnings, the high-extension guardrail and the shared funding controls remain active for both models.</p>
             <div class="table-actions config-actions settings-grid">
               <label>Linear allocated target total % <input data-action-plan-setting="linear_allocated_target_total_pct" type="number" min="0" max="100" step="0.1" value="100" /></label>
               <label>Linear reserve benchmark yield % <input data-action-plan-setting="linear_reserve_benchmark_yield_pct" type="number" step="0.1" value="4" /></label>
@@ -1193,6 +1200,7 @@
     <script src="/static/review_progress.js"></script>
     <script src="/static/evaluation_archive.js"></script>
     <script src="/static/rating_v2.js"></script>
+    <script src="/static/linear_v2.js"></script>
     <script src="/static/app.js"></script>
     <script src="/static/database_health.js"></script>
   </body>

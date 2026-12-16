@@ -72,7 +72,7 @@
     node('summary', `Rating criteria: ${details.rating}`, panel);
     node('p', details.reason || '', panel);
     node('p', 'Five-year price returns exclude interim dividends. The Bear midpoint loss limit is not a maximum possible loss or an interim drawdown limit; actual losses can be greater.', panel);
-    node('p', 'Analysis ratings are calibrated under v2. Allocation and trade suggestions still use legacy analyses and their legacy ratings.', panel);
+    node('p', 'Linear v2 uses the latest analysis, with ratings and returns recalculated on its sizing-price basis. Legacy-only portfolios retain the legacy evaluator.', panel);
     node('p', `Rating model: ${details.model_version || 'N/A'}`, panel);
     const inputs = node('dl', undefined, panel);
     Object.entries(details.inputs || {}).forEach(([key, value]) => {

@@ -1988,13 +1988,31 @@ const formatPercent = (value) => (typeof value !== 'number' || Number.isNaN(valu
 const valueClass = (value) => (typeof value !== 'number' || Number.isNaN(value) || value === 0 ? '' : value > 0 ? 'pnl-positive' : 'pnl-negative');
 const formatConfidencePair = (bullish, bearish) => `${formatNumber(bullish, 2)} / ${formatNumber(bearish, 2)}`;
 const isFiniteNumber = (value) => typeof value === 'number' && Number.isFinite(value);
-const formatVersionedSupport = (item, category) => {
+const getVersionedSupportFields = (item, category) => {
   const support = item?.support_preview;
-  if (item?.score_methodology !== 'five_year_outcome_v2_2026_12_07' || !support) return null;
-  const bull = support.groups?.[`${category} Bullish`]?.support_points;
-  const bear = support.groups?.[`${category} Bearish`]?.support_points;
-  const net = support.net_support?.[category];
-  return isFiniteNumber(net) ? `${net >= 0 ? '+' : ''}${net.toFixed(2)} (${formatNumber(bull, 2)} / ${formatNumber(bear, 2)})` : 'N/A';
+  if (item?.score_methodology !== 'five_year_outcome_v2_2026_12_07'
+      && item?.linear_model_version !== 'linear_v2_2026_12_16') return null;
+  // The version-bound support preview is shared by Analysis and Action Plan.
+  // Allocation-only rows can instead expose the same raw inputs in their diagnostics.
+  const inputs = item?.allocation_details?.inputs;
+  const prefix = category === 'Core Driver' ? 'core' : 'potential';
+  return support ? {
+    diff: support.net_support?.[category],
+    bullish: support.groups?.[`${category} Bullish`]?.support_points,
+    bearish: support.groups?.[`${category} Bearish`]?.support_points,
+  } : {
+    diff: inputs?.[`${prefix}_net_support`],
+    bullish: inputs?.[`${prefix}_bull_support`],
+    bearish: inputs?.[`${prefix}_bear_support`],
+  };
+};
+const formatVersionedSupport = (item, category) => {
+  const fields = getVersionedSupportFields(item, category);
+  if (fields === null) return null;
+  if (!isFiniteNumber(fields.diff)) return 'N/A';
+  const net = `${fields.diff >= 0 ? '+' : ''}${fields.diff.toFixed(2)}`;
+  return isFiniteNumber(fields.bullish) && isFiniteNumber(fields.bearish)
+    ? `${net} (${formatNumber(fields.bullish, 2)} / ${formatNumber(fields.bearish, 2)})` : net;
 };
 const formatConfidenceDiffDisplay = (diff, bullish, bearish) => {
   if (!isFiniteNumber(bullish) || !isFiniteNumber(bearish)) return 'N/A';
@@ -2025,6 +2043,17 @@ const formatCoreConfidenceDisplay = (item) => {
 const formatPotentialConfidenceDisplay = (item) => formatVersionedSupport(item, 'Potential Driver') ?? formatConfidenceDiffDisplay(
   item?.potential_confidence_diff, item?.potential_bullish_confidence, item?.potential_bearish_confidence,
 );
+const getConfidenceSortValue = (item, category) => {
+  const support = getVersionedSupportFields(item, category);
+  if (support !== null) return isFiniteNumber(support.diff) ? support.diff : null;
+  const direct = category === 'Core Driver' ? item?.core_confidence_diff : item?.potential_confidence_diff;
+  if (isFiniteNumber(direct)) return direct;
+  const fields = category === 'Core Driver'
+    ? getCoreConfidenceFields(item)
+    : { bullish: item?.potential_bullish_confidence, bearish: item?.potential_bearish_confidence };
+  if (isFiniteNumber(fields.diff)) return fields.diff;
+  return isFiniteNumber(fields.bullish) && isFiniteNumber(fields.bearish) ? fields.bullish - fields.bearish : null;
+};
 function parseDateValue(value) {
   if (!value) return null;
   const parsed = new Date(value);
@@ -2215,6 +2244,10 @@ const RATING_SORT_ORDER = { 'Strong Sell': 1, Sell: 2, Hold: 3, 'Speculative Buy
 const sortAnalysis = (items) => [...items].sort((a, b) => {
   if (analysisSort.key === 'rating') {
     return compareValues(RATING_SORT_ORDER[a.rating] || 0, RATING_SORT_ORDER[b.rating] || 0, analysisSort.direction);
+  }
+  if (['core_confidence_diff', 'potential_confidence_diff'].includes(analysisSort.key)) {
+    const category = analysisSort.key === 'core_confidence_diff' ? 'Core Driver' : 'Potential Driver';
+    return compareValues(getConfidenceSortValue(a, category), getConfidenceSortValue(b, category), analysisSort.direction);
   }
   return compareValues(a[analysisSort.key], b[analysisSort.key], analysisSort.direction);
 });
@@ -3118,8 +3151,8 @@ function renderActionPlanDetail(item) {
       ['Upside', formatPercent(item.upside)],
       ['Expected CAGR', formatPercent(item.expected_cagr)],
       ['Rating', escapeHtml(item.rating || 'Hold')],
-      ['Core Confidence', item.linear_model_version && typeof BakingMoneyLinearV2 !== 'undefined' ? BakingMoneyLinearV2.support(item, 'Core') : formatConfidenceDiffDisplay(item.core_confidence_diff, item.core_bullish_confidence, item.core_bearish_confidence)],
-      ['Potential Confidence', item.linear_model_version && typeof BakingMoneyLinearV2 !== 'undefined' ? BakingMoneyLinearV2.support(item, 'Potential') : formatConfidenceDiffDisplay(item.potential_confidence_diff, item.potential_bullish_confidence, item.potential_bearish_confidence)],
+      ['Core Confidence', formatCoreConfidenceDisplay(item)],
+      ['Potential Confidence', formatPotentialConfidenceDisplay(item)],
       ['Momentum', escapeHtml(formatLinearMomentum(item))],
       ['Extension Risk', isFiniteNumber(item.extension_risk) ? `${formatNumber(item.extension_risk)}${item.extension_label ? ` ${escapeHtml(item.extension_label)}` : ''}` : '—'],
       ['Release Date', escapeHtml(formatLinearReleaseDate(item))],
@@ -3288,28 +3321,12 @@ function getActionPlanNumericSortValue(item, key) {
   if (key === 'release_date') return getLinearReleaseDateSortValue(item);
   if (key === 'target_band') return window.ActionPlanSorting.getTargetBandMidpoint(item);
   if (key === 'expected_cagr') return window.ActionPlanSorting.getLinearCagrValue(item);
-  if (item.linear_model_version === 'linear_v2_2026_12_16' && ['core_confidence_diff', 'potential_confidence_diff'].includes(key)) {
-    const supportKey = key === 'core_confidence_diff' ? 'core_net_support' : 'potential_net_support';
-    const support = item.allocation_details?.inputs?.[supportKey];
-    return typeof support === 'number' && Number.isFinite(support) ? support : null;
+  if (['core_confidence_diff', 'potential_confidence_diff'].includes(key)) {
+    return getConfidenceSortValue(item, key === 'core_confidence_diff' ? 'Core Driver' : 'Potential Driver');
   }
   if (key === 'current_position_market_value') {
     const value = Number(item.current_position_market_value ?? item.market_value ?? item.position_market_value ?? 0);
     return Number.isFinite(value) ? value : 0;
-  }
-  if (key === 'core_confidence_diff') {
-    const direct = Number(item.core_confidence_diff);
-    if (Number.isFinite(direct)) return direct;
-    const bullish = Number(item.core_bullish_confidence);
-    const bearish = Number(item.core_bearish_confidence);
-    return Number.isFinite(bullish) && Number.isFinite(bearish) ? bullish - bearish : null;
-  }
-  if (key === 'potential_confidence_diff') {
-    const direct = Number(item.potential_confidence_diff);
-    if (Number.isFinite(direct)) return direct;
-    const bullish = Number(item.potential_bullish_confidence);
-    const bearish = Number(item.potential_bearish_confidence);
-    return Number.isFinite(bullish) && Number.isFinite(bearish) ? bullish - bearish : null;
   }
   const value = Number(item[key]);
   return Number.isFinite(value) ? value : null;
@@ -3512,8 +3529,8 @@ function renderActionPlanBucketCompanyTable(rows, bucket) {
       <td>${escapeHtml(item.funding_status || 'No funding needed')}</td>
       <td>${marketValue}</td>
       <td class="${valueClass(item.upside)}">${formatPercent(item.upside)}</td>
-      <td>${item.linear_model_version && typeof BakingMoneyLinearV2 !== 'undefined' ? BakingMoneyLinearV2.support(item, 'Core') : formatConfidenceDiffDisplay(item.core_confidence_diff, item.core_bullish_confidence, item.core_bearish_confidence)}</td>
-      <td>${item.linear_model_version && typeof BakingMoneyLinearV2 !== 'undefined' ? BakingMoneyLinearV2.support(item, 'Potential') : formatConfidenceDiffDisplay(item.potential_confidence_diff, item.potential_bullish_confidence, item.potential_bearish_confidence)}</td>
+      <td>${formatCoreConfidenceDisplay(item)}</td>
+      <td>${formatPotentialConfidenceDisplay(item)}</td>
       <td>${formatNumber(item.company_allocation_score ?? tb.company_allocation_score ?? tb.company_bucket_score ?? item?.score_breakdown?.company_allocation_score)}</td>
       <td>${formatNumber(item.bucket_sizing_score ?? tb.bucket_sizing_score ?? item?.score_breakdown?.bucket_sizing_score)}</td>
       <td>${formatPercent(item.target_mid_before_caps ?? tb.target_mid_before_caps ?? tb.target_before_caps)}</td>
@@ -3687,7 +3704,7 @@ function renderLinearAllocationRows() {
       const displayedPrice = getActionPlanPriceDisplay(item, manualMode);
       const execution = getLinearActionTableExecutionDisplay(item, manualMode);
       const shares = execution.shares === '—' ? '—' : formatSuggestedShareCount({ suggested_share_count: execution.shares });
-      row.innerHTML = `<td class="symbol-cell"><button class="symbol-link linear-allocation-symbol" data-symbol="${escapeHtml(item.symbol)}">${escapeHtml(item.symbol)}</button></td><td class="action-cell">${escapeHtml((manualMode ? item.recommended_action : item.action) || 'Hold')}</td><td class="market-value-cell">${formatCurrencyValue(item.current_position_market_value ?? 0, 'USD')}</td><td class="target-gap-cell">${formatCurrencyValue(item.target_gap_amount, 'USD')}</td><td class="action-amount-cell">${escapeHtml(execution.actionAmount)}</td><td class="shares-cell">${shares}</td><td class="funding-cell">${escapeHtml(execution.funding)}</td><td class="current-price-cell" title="${escapeHtml(displayedPrice.title)}">${displayedPrice.price}${displayedPrice.warning ? ' ⚠' : ''}</td><td class="rating-cell">${escapeHtml(item.rating || 'Hold')}</td><td class="release-date-cell" title="${escapeHtml(releaseTitle)}">${escapeHtml(formatLinearReleaseDate(item))}${renderLinearReleaseDateWarning(item)}</td><td class="upside-cell ${valueClass(item.upside)}">${formatPercent(item.upside)}</td><td class="cagr-cell ${valueClass(cagr)}">${formatLinearCagrPercent(item)}</td><td class="core-confidence-cell">${item.linear_model_version && typeof BakingMoneyLinearV2 !== 'undefined' ? BakingMoneyLinearV2.support(item, 'Core') : formatConfidenceDiffDisplay(item.core_confidence_diff, item.core_bullish_confidence, item.core_bearish_confidence)}</td><td class="potential-confidence-cell">${item.linear_model_version && typeof BakingMoneyLinearV2 !== 'undefined' ? BakingMoneyLinearV2.support(item, 'Potential') : formatConfidenceDiffDisplay(item.potential_confidence_diff, item.potential_bullish_confidence, item.potential_bearish_confidence)}</td><td class="momentum-cell" title="${escapeHtml(momentumTitle)}">${escapeHtml(formatLinearMomentum(item))}</td><td class="current-weight-cell">${formatPercent(item.current_position_weight)}</td><td class="target-band-cell">${targetBand}</td><td class="gap-cell ${valueClass(item.position_gap_to_mid)}">${formatPercent(item.position_gap_to_mid)}</td><td class="linear-score-cell">${formatNumber(item.linear_allocation_score)}</td>`;
+      row.innerHTML = `<td class="symbol-cell"><button class="symbol-link linear-allocation-symbol" data-symbol="${escapeHtml(item.symbol)}">${escapeHtml(item.symbol)}</button></td><td class="action-cell">${escapeHtml((manualMode ? item.recommended_action : item.action) || 'Hold')}</td><td class="market-value-cell">${formatCurrencyValue(item.current_position_market_value ?? 0, 'USD')}</td><td class="target-gap-cell">${formatCurrencyValue(item.target_gap_amount, 'USD')}</td><td class="action-amount-cell">${escapeHtml(execution.actionAmount)}</td><td class="shares-cell">${shares}</td><td class="funding-cell">${escapeHtml(execution.funding)}</td><td class="current-price-cell" title="${escapeHtml(displayedPrice.title)}">${displayedPrice.price}${displayedPrice.warning ? ' ⚠' : ''}</td><td class="rating-cell">${escapeHtml(item.rating || 'Hold')}</td><td class="release-date-cell" title="${escapeHtml(releaseTitle)}">${escapeHtml(formatLinearReleaseDate(item))}${renderLinearReleaseDateWarning(item)}</td><td class="upside-cell ${valueClass(item.upside)}">${formatPercent(item.upside)}</td><td class="cagr-cell ${valueClass(cagr)}">${formatLinearCagrPercent(item)}</td><td class="core-confidence-cell">${formatCoreConfidenceDisplay(item)}</td><td class="potential-confidence-cell">${formatPotentialConfidenceDisplay(item)}</td><td class="momentum-cell" title="${escapeHtml(momentumTitle)}">${escapeHtml(formatLinearMomentum(item))}</td><td class="current-weight-cell">${formatPercent(item.current_position_weight)}</td><td class="target-band-cell">${targetBand}</td><td class="gap-cell ${valueClass(item.position_gap_to_mid)}">${formatPercent(item.position_gap_to_mid)}</td><td class="linear-score-cell">${formatNumber(item.linear_allocation_score)}</td>`;
       if (manualMode && manualExecutionCalculationState !== 'current') {
         const label = manualExecutionCalculationState === 'recalculating' ? 'Recalculating' : 'Outdated';
         for (const selector of ['.action-amount-cell', '.shares-cell', '.funding-cell']) row.querySelector(selector).textContent = label;
@@ -3736,10 +3753,10 @@ function renderLinearAllocationRows() {
         <td class="${valueClass(item.upside)}">${formatPercent(item.upside)}</td>
         <td class="${valueClass(cagr)}">${formatLinearCagrPercent(item)}</td>
         <td>${formatNumber(item.linear_allocation_score)}</td>
-        <td class="${valueClass(item.core_confidence_diff)}">${formatNumber(item.core_confidence_diff)}</td>
-        <td class="${valueClass(item.potential_confidence_diff)}">${formatNumber(item.potential_confidence_diff)}</td>
-        <td>${formatNumber(item.core_bullish_confidence)}</td>
-        <td>${formatNumber(item.core_bearish_confidence)}</td>
+        <td class="${valueClass(getConfidenceSortValue(item, 'Core Driver'))}">${formatCoreConfidenceDisplay(item)}</td>
+        <td class="${valueClass(getConfidenceSortValue(item, 'Potential Driver'))}">${formatPotentialConfidenceDisplay(item)}</td>
+        <td>${formatNumber((getVersionedSupportFields(item, 'Core Driver') ?? getCoreConfidenceFields(item)).bullish)}</td>
+        <td>${formatNumber((getVersionedSupportFields(item, 'Core Driver') ?? getCoreConfidenceFields(item)).bearish)}</td>
         <td>${formatPercent(item.cap_applied ?? item.linear_cap_applied)}</td>
         <td>${escapeHtml(item.cap_reason || item.linear_cap_reason || '—')}</td>
         <td>${escapeHtml(item.funding_status || 'No funding needed')}</td>
@@ -3836,7 +3853,7 @@ function renderActionPlan() {
   sortActionPlanItems(getFilteredActionPlanItems()).forEach((item) => {
     const row = document.createElement('tr');
     const targetBand = `<span class="target-band-range">${formatPercent(item.target_weight_low)} – ${formatPercent(item.target_weight_high)}</span><span class="target-band-mid">(mid ${formatPercent(item.target_weight_mid)})</span>`;
-    row.innerHTML = `<td class="symbol-cell"><button class="symbol-link" data-symbol="${escapeHtml(item.symbol)}">${escapeHtml(item.symbol)}</button></td><td class="action-cell">${escapeHtml(item.action)}</td><td class="target-gap-cell">${formatCurrencyValue(item.target_gap_amount, 'USD')}</td><td class="action-amount-cell">${escapeHtml(item.action_amount_label || '—')}</td><td class="shares-cell">${formatSuggestedShareCount(item)}</td><td class="funding-cell">${escapeHtml(item.funding_status || 'No funding needed')}</td><td class="trigger-price-cell">${formatCurrencyValue(item.trigger_price, 'USD')}</td><td class="current-price-cell">${formatCurrencyValue(item.current_price, 'USD')}</td><td class="distance-cell ${valueClass(item.distance_to_trigger_percent)}">${formatPercent(item.distance_to_trigger_percent)}</td><td class="rating-cell">${escapeHtml(item.rating || 'Hold')}</td><td class="upside-cell ${valueClass(item.upside)}">${formatPercent(item.upside)}</td><td class="core-confidence-cell">${item.linear_model_version && typeof BakingMoneyLinearV2 !== 'undefined' ? BakingMoneyLinearV2.support(item, 'Core') : formatConfidenceDiffDisplay(item.core_confidence_diff, item.core_bullish_confidence, item.core_bearish_confidence)}</td><td class="potential-confidence-cell">${item.linear_model_version && typeof BakingMoneyLinearV2 !== 'undefined' ? BakingMoneyLinearV2.support(item, 'Potential') : formatConfidenceDiffDisplay(item.potential_confidence_diff, item.potential_bullish_confidence, item.potential_bearish_confidence)}</td><td class="current-weight-cell">${formatPercent(item.current_position_weight)}</td><td class="target-band-cell">${targetBand}</td><td class="gap-cell ${valueClass(item.position_gap_to_mid)}">${formatPercent(item.position_gap_to_mid)}</td><td class="reason-cell">${escapeHtml(item.reason)}</td>`;
+    row.innerHTML = `<td class="symbol-cell"><button class="symbol-link" data-symbol="${escapeHtml(item.symbol)}">${escapeHtml(item.symbol)}</button></td><td class="action-cell">${escapeHtml(item.action)}</td><td class="target-gap-cell">${formatCurrencyValue(item.target_gap_amount, 'USD')}</td><td class="action-amount-cell">${escapeHtml(item.action_amount_label || '—')}</td><td class="shares-cell">${formatSuggestedShareCount(item)}</td><td class="funding-cell">${escapeHtml(item.funding_status || 'No funding needed')}</td><td class="trigger-price-cell">${formatCurrencyValue(item.trigger_price, 'USD')}</td><td class="current-price-cell">${formatCurrencyValue(item.current_price, 'USD')}</td><td class="distance-cell ${valueClass(item.distance_to_trigger_percent)}">${formatPercent(item.distance_to_trigger_percent)}</td><td class="rating-cell">${escapeHtml(item.rating || 'Hold')}</td><td class="upside-cell ${valueClass(item.upside)}">${formatPercent(item.upside)}</td><td class="core-confidence-cell">${formatCoreConfidenceDisplay(item)}</td><td class="potential-confidence-cell">${formatPotentialConfidenceDisplay(item)}</td><td class="current-weight-cell">${formatPercent(item.current_position_weight)}</td><td class="target-band-cell">${targetBand}</td><td class="gap-cell ${valueClass(item.position_gap_to_mid)}">${formatPercent(item.position_gap_to_mid)}</td><td class="reason-cell">${escapeHtml(item.reason)}</td>`;
     actionPlanTableBody.appendChild(row);
   });
   actionPlanTableBody.querySelectorAll('.symbol-link').forEach((btn) => btn.addEventListener('click', () => navigateToScreen({

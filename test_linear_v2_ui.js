@@ -70,7 +70,9 @@ test('Action Plan and Simulator v2 detail opens the detail view and masks outdat
 test('Core and Potential sorting uses displayed additive support and keeps missing values unavailable',()=>{
   const source=fs.readFileSync('static/app.js','utf8');
   const start=source.indexOf('function getActionPlanNumericSortValue('),end=source.indexOf('\nfunction ',start+1);
-  const context={};vm.createContext(context);vm.runInContext(source.slice(start,end),context);
+  const context={};vm.createContext(context);
+  vm.runInContext(source.slice(source.indexOf('const formatNumber ='), source.indexOf('function parseDateValue(')),context);
+  vm.runInContext(source.slice(start,end),context);
   const sort=context.getActionPlanNumericSortValue;
   const item={linear_model_version:'linear_v2_2026_12_16',core_confidence_diff:null,potential_confidence_diff:null,
     allocation_details:{inputs:{core_net_support:-1.25,potential_net_support:2.5}}};

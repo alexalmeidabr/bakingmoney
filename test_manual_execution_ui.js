@@ -855,7 +855,7 @@ test('manual allocation rows mask stale execution figures and then render backen
     manualTriggerLabel: () => 'trigger', formatCurrencyValue: (value) => `$${Number(value || 0).toFixed(2)}`,
     formatPercent: (value) => `${value ?? 0}%`, formatNumber: (value) => String(value ?? 0),
     formatLinearReleaseDate: () => '', renderLinearReleaseDateWarning: () => '',
-    formatLinearCagrPercent: () => '', formatConfidenceDiffDisplay: () => '', formatLinearMomentum: () => '',
+    formatLinearCagrPercent: () => '', formatCoreConfidenceDisplay: () => '', formatPotentialConfidenceDisplay: () => '', formatLinearMomentum: () => '',
     formatSuggestedShareCount: (item) => String(item.suggested_share_count ?? 0),
     valueClass: () => '', escapeHtml: String, manualQuoteExpired: () => false,
     hasLinearTargetCap: () => false,

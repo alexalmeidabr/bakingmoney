@@ -53,11 +53,11 @@ If the external scenario prices or probabilities were manually edited, replay re
 
 At the HTTP response boundary, non-finite numeric values are represented as JSON `null` so browsers can read Pending data and its diagnostics. The original stored values and in-memory validation inputs are not altered; incoming write validation remains strict.
 
-## Allocation is deliberately separate
+## Linear v2 allocation
 
-The Action Plan continues to call `list_analysis_symbols(..., decision_only=True)`, selecting each company's latest **legacy** version and applying the existing legacy rating settings. No normalization, weight, penalty, cap, target, trigger, funding or trade calculation is changed. V2-only companies do not enter allocation through this PR.
+The approved [Linear v2 model](linear-v2.md) now uses the latest analysis version and recalculates the rating on its resolved sizing-price basis. Rating settings control purchase permission; the separate `linear_v2.*` settings control scores, targets and limits. Historical legacy reads still use the legacy evaluator, and legacy-only portfolios retain the legacy engine.
 
-The Action Plan identifies symbols awaiting allocation calibration through `pending_allocation_calibration_symbols` and the decision basis `latest_legacy_analysis_until_allocation_calibration`. The older `pending_rating_calibration_symbols` remains as a compatibility alias with the same symbol list. Its UI explicitly explains why an allocation-view rating can differ from the calibrated Analysis rating.
+The v2 decision basis is `latest_analysis_linear_v2`; `pending_allocation_data_symbols` identifies incomplete or incompatible inputs. The prior calibration symbol lists remain empty compatibility fields for v2. An invalid owned position is protected from execution and redistribution; this is distinct from a valid zero target. Allocation-view ratings may differ from Analysis when their price bases differ, and both bases are exposed.
 
 ## Calibration status
 

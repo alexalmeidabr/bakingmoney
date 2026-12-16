@@ -133,7 +133,7 @@ Do not manipulate confidence scores to force a preferred rating.
 
 ## 27. CURRENT BAKINGMONEY RATING SETTINGS
 
-December 16, 2026: tagged v2 analyses use the approved, separate model in [rating-v2.md](../rating-v2.md). It combines five-year expected-price CAGR, Base CAGR, Bear midpoint loss limits and additive Core support. Read that document for the exact rules and missing-data behavior. Allocation still uses each symbol's latest legacy version and its legacy rating settings; allocation calibration is a separate change.
+December 16, 2026: tagged v2 analyses use the approved model in [rating-v2.md](../rating-v2.md). It combines five-year expected-price CAGR, Base CAGR, Bear midpoint loss limits and additive Core support. The separately approved [Linear v2 model](../linear-v2.md) now governs allocation when v2 analyses are present; it uses the latest versions and the resolved sizing-price basis. Historical legacy reads retain their own evaluator. Read both documents for exact rules and missing-data behavior.
 
 The thresholds below govern the legacy live score meaning. They have not been calibrated for the proposed preview and must not be applied to its support values.
 

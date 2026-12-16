@@ -85,7 +85,7 @@ Each external scenario set has a weight 0–1, three named scenarios and probabi
 
 ### Rating order and live thresholds
 
-**December 16, 2026:** v2 analysis ratings use the separate `rating_v2_2026_12_16` model and `rating_v2.*` settings described in [rating-v2.md](../rating-v2.md). Evaluation order is Strong Sell, either Sell route, Strong Buy, Buy, Speculative Buy, Hold. Effective valuation and scenario risk must describe one coherent five-year set. Invalid required data yields Pending data. The legacy rules below remain active for legacy versions and allocation only. Allocation still chooses the latest legacy version per company; it does not consume v2 support or ratings in this change.
+**December 16, 2026:** v2 analysis ratings use the separate `rating_v2_2026_12_16` model and `rating_v2.*` settings described in [rating-v2.md](../rating-v2.md). Evaluation order is Strong Sell, either Sell route, Strong Buy, Buy, Speculative Buy, Hold. Effective valuation and scenario risk must describe one coherent five-year set. Invalid required data yields Pending data. The separately calibrated [Linear v2 model](../linear-v2.md) uses the latest analysis and ratings on its sizing-price basis, with a separate `linear_v2.*` configuration. The legacy formulas below remain the reference for historical versions and legacy-only portfolios; they must not consume additive support points.
 
 The evaluation order is Strong Buy → Buy → Strong Sell → Sell → Speculative Buy → Hold. The main gates use Core means/net; Speculative Buy has additional Potential gates. Upside is percent; confidence and net differences are on the 0–10 scale.
 

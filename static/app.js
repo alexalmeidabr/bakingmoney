@@ -2974,6 +2974,19 @@ async function refreshTriggerPrices(onlySymbols = null) {
 
 function renderActionPlanDetail(item) {
   if (!item) return;
+  if (item.linear_model_version === 'linear_v2_2026_12_16' && typeof BakingMoneyLinearV2 !== 'undefined') {
+    const manualOutdated = actionPlanExecutionMode === 'with' && manualExecutionCalculationState !== 'current';
+    const displayedItem = manualOutdated ? { ...item, executable_action_amount: null, suggested_share_count: null,
+      funding_status: 'Outdated; refresh Action Plan' } : item;
+    selectedActionPlanDetail = item;
+    actionPlanDetailTitleEl.textContent = 'Action Detail: ' + item.symbol;
+    actionPlanDetailStatusEl.textContent = item.linear_explanation || item.reason || '';
+    actionPlanDetailStatusEl.className = item.allocation_status === 'pending_data' ? 'status warning' : 'status';
+    actionPlanDetailContentEl.replaceChildren();
+    BakingMoneyLinearV2.renderExplanation(actionPlanDetailContentEl, displayedItem);
+    showActionPlanDetailView();
+    return;
+  }
   const manualFiguresUnavailable = actionPlanExecutionMode === 'with' && manualExecutionCalculationState !== 'current';
   const manualFiguresLabel = manualExecutionCalculationState === 'recalculating' ? 'Recalculating' : 'Outdated; refresh Action Plan';
   selectedActionPlanDetail = item;
@@ -3105,8 +3118,8 @@ function renderActionPlanDetail(item) {
       ['Upside', formatPercent(item.upside)],
       ['Expected CAGR', formatPercent(item.expected_cagr)],
       ['Rating', escapeHtml(item.rating || 'Hold')],
-      ['Core Confidence', formatConfidenceDiffDisplay(item.core_confidence_diff, item.core_bullish_confidence, item.core_bearish_confidence)],
-      ['Potential Confidence', formatConfidenceDiffDisplay(item.potential_confidence_diff, item.potential_bullish_confidence, item.potential_bearish_confidence)],
+      ['Core Confidence', item.linear_model_version && typeof BakingMoneyLinearV2 !== 'undefined' ? BakingMoneyLinearV2.support(item, 'Core') : formatConfidenceDiffDisplay(item.core_confidence_diff, item.core_bullish_confidence, item.core_bearish_confidence)],
+      ['Potential Confidence', item.linear_model_version && typeof BakingMoneyLinearV2 !== 'undefined' ? BakingMoneyLinearV2.support(item, 'Potential') : formatConfidenceDiffDisplay(item.potential_confidence_diff, item.potential_bullish_confidence, item.potential_bearish_confidence)],
       ['Momentum', escapeHtml(formatLinearMomentum(item))],
       ['Extension Risk', isFiniteNumber(item.extension_risk) ? `${formatNumber(item.extension_risk)}${item.extension_label ? ` ${escapeHtml(item.extension_label)}` : ''}` : '—'],
       ['Release Date', escapeHtml(formatLinearReleaseDate(item))],
@@ -3183,8 +3196,8 @@ async function loadActionPlan(options = {}) {
     manualExecutionCalculationState = 'current';
     renderActionPlan();
     if (options.preserveDetail && latestActionPlanDetailPayload) renderSelectedActionPlanDetail(latestActionPlanDetailPayload);
-    const pending = payload.summary?.pending_rating_calibration_symbols || [];
-    actionPlanStatusEl.textContent = `Loaded ${payload.linear_action_plan?.length || 0} Linear Allocation rows.${pending.length ? ` Allocation and ratings in this view for ${pending.join(', ')} use their last legacy analysis. Calibrated v2 ratings are shown in Analysis; allocation migration is deferred.` : ''}`;
+    const pending = payload.summary?.pending_allocation_data_symbols || [];
+    actionPlanStatusEl.textContent = `Loaded ${payload.linear_action_plan?.length || 0} Linear Allocation rows.${payload.summary?.decision_basis === 'latest_analysis_linear_v2' ? ' Linear v2 uses the latest analysis and sizing-price basis.' : ' Legacy-only allocation.'}${pending.length ? ` Pending allocation data: ${pending.join(', ')}. Pending positions do not generate executable recommendations.` : ''}`;
     actionPlanStatusEl.className = 'status';
     return true;
   } catch (error) {
@@ -3275,6 +3288,11 @@ function getActionPlanNumericSortValue(item, key) {
   if (key === 'release_date') return getLinearReleaseDateSortValue(item);
   if (key === 'target_band') return window.ActionPlanSorting.getTargetBandMidpoint(item);
   if (key === 'expected_cagr') return window.ActionPlanSorting.getLinearCagrValue(item);
+  if (item.linear_model_version === 'linear_v2_2026_12_16' && ['core_confidence_diff', 'potential_confidence_diff'].includes(key)) {
+    const supportKey = key === 'core_confidence_diff' ? 'core_net_support' : 'potential_net_support';
+    const support = item.allocation_details?.inputs?.[supportKey];
+    return typeof support === 'number' && Number.isFinite(support) ? support : null;
+  }
   if (key === 'current_position_market_value') {
     const value = Number(item.current_position_market_value ?? item.market_value ?? item.position_market_value ?? 0);
     return Number.isFinite(value) ? value : 0;
@@ -3494,8 +3512,8 @@ function renderActionPlanBucketCompanyTable(rows, bucket) {
       <td>${escapeHtml(item.funding_status || 'No funding needed')}</td>
       <td>${marketValue}</td>
       <td class="${valueClass(item.upside)}">${formatPercent(item.upside)}</td>
-      <td>${formatConfidenceDiffDisplay(item.core_confidence_diff, item.core_bullish_confidence, item.core_bearish_confidence)}</td>
-      <td>${formatConfidenceDiffDisplay(item.potential_confidence_diff, item.potential_bullish_confidence, item.potential_bearish_confidence)}</td>
+      <td>${item.linear_model_version && typeof BakingMoneyLinearV2 !== 'undefined' ? BakingMoneyLinearV2.support(item, 'Core') : formatConfidenceDiffDisplay(item.core_confidence_diff, item.core_bullish_confidence, item.core_bearish_confidence)}</td>
+      <td>${item.linear_model_version && typeof BakingMoneyLinearV2 !== 'undefined' ? BakingMoneyLinearV2.support(item, 'Potential') : formatConfidenceDiffDisplay(item.potential_confidence_diff, item.potential_bullish_confidence, item.potential_bearish_confidence)}</td>
       <td>${formatNumber(item.company_allocation_score ?? tb.company_allocation_score ?? tb.company_bucket_score ?? item?.score_breakdown?.company_allocation_score)}</td>
       <td>${formatNumber(item.bucket_sizing_score ?? tb.bucket_sizing_score ?? item?.score_breakdown?.bucket_sizing_score)}</td>
       <td>${formatPercent(item.target_mid_before_caps ?? tb.target_mid_before_caps ?? tb.target_before_caps)}</td>
@@ -3655,6 +3673,8 @@ function openLinearCapExplanationModal(item) {
 function renderLinearAllocationRows() {
   const manualMode = actionPlanExecutionMode === 'with';
   const rows = getDisplayedLinearActionPlanItems(latestActionPlanPayload, actionPlanExecutionMode);
+  if (typeof BakingMoneyLinearV2 !== 'undefined') BakingMoneyLinearV2.updateSupportHeaders(
+    document.getElementById('action-plan-linear-actions-table'), rows.some(item => item.linear_model_version === 'linear_v2_2026_12_16'));
   const actionRows = sortLinearActionPlanItems(getFilteredLinearActionPlanItems());
   if (actionPlanLinearActionsTableBody) {
     actionPlanLinearActionsTableBody.innerHTML = '';
@@ -3667,7 +3687,7 @@ function renderLinearAllocationRows() {
       const displayedPrice = getActionPlanPriceDisplay(item, manualMode);
       const execution = getLinearActionTableExecutionDisplay(item, manualMode);
       const shares = execution.shares === '—' ? '—' : formatSuggestedShareCount({ suggested_share_count: execution.shares });
-      row.innerHTML = `<td class="symbol-cell"><button class="symbol-link linear-allocation-symbol" data-symbol="${escapeHtml(item.symbol)}">${escapeHtml(item.symbol)}</button></td><td class="action-cell">${escapeHtml((manualMode ? item.recommended_action : item.action) || 'Hold')}</td><td class="market-value-cell">${formatCurrencyValue(item.current_position_market_value ?? 0, 'USD')}</td><td class="target-gap-cell">${formatCurrencyValue(item.target_gap_amount, 'USD')}</td><td class="action-amount-cell">${escapeHtml(execution.actionAmount)}</td><td class="shares-cell">${shares}</td><td class="funding-cell">${escapeHtml(execution.funding)}</td><td class="current-price-cell" title="${escapeHtml(displayedPrice.title)}">${displayedPrice.price}${displayedPrice.warning ? ' ⚠' : ''}</td><td class="rating-cell">${escapeHtml(item.rating || 'Hold')}</td><td class="release-date-cell" title="${escapeHtml(releaseTitle)}">${escapeHtml(formatLinearReleaseDate(item))}${renderLinearReleaseDateWarning(item)}</td><td class="upside-cell ${valueClass(item.upside)}">${formatPercent(item.upside)}</td><td class="cagr-cell ${valueClass(cagr)}">${formatLinearCagrPercent(item)}</td><td class="core-confidence-cell">${formatConfidenceDiffDisplay(item.core_confidence_diff, item.core_bullish_confidence, item.core_bearish_confidence)}</td><td class="potential-confidence-cell">${formatConfidenceDiffDisplay(item.potential_confidence_diff, item.potential_bullish_confidence, item.potential_bearish_confidence)}</td><td class="momentum-cell" title="${escapeHtml(momentumTitle)}">${escapeHtml(formatLinearMomentum(item))}</td><td class="current-weight-cell">${formatPercent(item.current_position_weight)}</td><td class="target-band-cell">${targetBand}</td><td class="gap-cell ${valueClass(item.position_gap_to_mid)}">${formatPercent(item.position_gap_to_mid)}</td><td class="linear-score-cell">${formatNumber(item.linear_allocation_score)}</td>`;
+      row.innerHTML = `<td class="symbol-cell"><button class="symbol-link linear-allocation-symbol" data-symbol="${escapeHtml(item.symbol)}">${escapeHtml(item.symbol)}</button></td><td class="action-cell">${escapeHtml((manualMode ? item.recommended_action : item.action) || 'Hold')}</td><td class="market-value-cell">${formatCurrencyValue(item.current_position_market_value ?? 0, 'USD')}</td><td class="target-gap-cell">${formatCurrencyValue(item.target_gap_amount, 'USD')}</td><td class="action-amount-cell">${escapeHtml(execution.actionAmount)}</td><td class="shares-cell">${shares}</td><td class="funding-cell">${escapeHtml(execution.funding)}</td><td class="current-price-cell" title="${escapeHtml(displayedPrice.title)}">${displayedPrice.price}${displayedPrice.warning ? ' ⚠' : ''}</td><td class="rating-cell">${escapeHtml(item.rating || 'Hold')}</td><td class="release-date-cell" title="${escapeHtml(releaseTitle)}">${escapeHtml(formatLinearReleaseDate(item))}${renderLinearReleaseDateWarning(item)}</td><td class="upside-cell ${valueClass(item.upside)}">${formatPercent(item.upside)}</td><td class="cagr-cell ${valueClass(cagr)}">${formatLinearCagrPercent(item)}</td><td class="core-confidence-cell">${item.linear_model_version && typeof BakingMoneyLinearV2 !== 'undefined' ? BakingMoneyLinearV2.support(item, 'Core') : formatConfidenceDiffDisplay(item.core_confidence_diff, item.core_bullish_confidence, item.core_bearish_confidence)}</td><td class="potential-confidence-cell">${item.linear_model_version && typeof BakingMoneyLinearV2 !== 'undefined' ? BakingMoneyLinearV2.support(item, 'Potential') : formatConfidenceDiffDisplay(item.potential_confidence_diff, item.potential_bullish_confidence, item.potential_bearish_confidence)}</td><td class="momentum-cell" title="${escapeHtml(momentumTitle)}">${escapeHtml(formatLinearMomentum(item))}</td><td class="current-weight-cell">${formatPercent(item.current_position_weight)}</td><td class="target-band-cell">${targetBand}</td><td class="gap-cell ${valueClass(item.position_gap_to_mid)}">${formatPercent(item.position_gap_to_mid)}</td><td class="linear-score-cell">${formatNumber(item.linear_allocation_score)}</td>`;
       if (manualMode && manualExecutionCalculationState !== 'current') {
         const label = manualExecutionCalculationState === 'recalculating' ? 'Recalculating' : 'Outdated';
         for (const selector of ['.action-amount-cell', '.shares-cell', '.funding-cell']) row.querySelector(selector).textContent = label;
@@ -3747,6 +3767,7 @@ function renderLinearActionPlanCommonSummary(summary, unavailableLabel = null) {
   const releaseNote = (summary.opportunity_release_budget || 0) > 0
     ? `<p class="status">Released reserve funds are available only for executable Buy or Strong Buy adds at full attractiveness. Target bands and the default reserve remain the strategic allocation reference.</p>`
     : '';
+  const allocationNotice = summary.linear_model_version ? '<p class="form-help">Linear v2: Dynamic Reserve ' + formatPercent(summary.dynamic_reserve_pct) + '; total unallocated target ' + formatPercent(summary.total_unallocated_target_pct) + '; capacity left by limits ' + formatPercent(summary.cap_residual_target_pct) + '. Pending exposure is protected separately.</p>' : '';
   return `<div class="summary-grid action-plan-summary-cards"><div class="summary-item"><div class="label">Default Max Equity Allocation</div><div class="value">${formatPercent(summary.maximum_deployable_equity_pct)}</div></div>
     <div class="summary-item"><div class="label">Default Reserve Target Amount</div><div class="value">${formatCurrencyValue(summary.target_reserve_amount, 'USD')}</div></div>
     <div class="summary-item"><div class="label">Current Cash or cash-like</div><div class="value">${formatCurrencyValue(summary.current_cash_unallocated, 'USD')}</div></div>
@@ -3759,7 +3780,7 @@ function renderLinearActionPlanCommonSummary(summary, unavailableLabel = null) {
     <div class="summary-item"><div class="label">Unfunded Linear Add Demand</div><div class="value">${fundingValue(summary.unfunded_add_demand)}</div></div>
     <div class="summary-item"><div class="label">Eligible Stocks</div><div class="value">${formatNumber(summary.eligible_stock_count, 0)}</div></div>
     <div class="summary-item"><div class="label">Capped Stocks</div><div class="value">${formatNumber(summary.capped_stock_count, 0)}</div></div></div>
-    ${reserveShortfallWarning}${releaseNote}`;
+    ${allocationNotice}${reserveShortfallWarning}${releaseNote}`;
 }
 
 function renderActionPlanSummaryCards(summary, modeLabel) {
@@ -3815,7 +3836,7 @@ function renderActionPlan() {
   sortActionPlanItems(getFilteredActionPlanItems()).forEach((item) => {
     const row = document.createElement('tr');
     const targetBand = `<span class="target-band-range">${formatPercent(item.target_weight_low)} – ${formatPercent(item.target_weight_high)}</span><span class="target-band-mid">(mid ${formatPercent(item.target_weight_mid)})</span>`;
-    row.innerHTML = `<td class="symbol-cell"><button class="symbol-link" data-symbol="${escapeHtml(item.symbol)}">${escapeHtml(item.symbol)}</button></td><td class="action-cell">${escapeHtml(item.action)}</td><td class="target-gap-cell">${formatCurrencyValue(item.target_gap_amount, 'USD')}</td><td class="action-amount-cell">${escapeHtml(item.action_amount_label || '—')}</td><td class="shares-cell">${formatSuggestedShareCount(item)}</td><td class="funding-cell">${escapeHtml(item.funding_status || 'No funding needed')}</td><td class="trigger-price-cell">${formatCurrencyValue(item.trigger_price, 'USD')}</td><td class="current-price-cell">${formatCurrencyValue(item.current_price, 'USD')}</td><td class="distance-cell ${valueClass(item.distance_to_trigger_percent)}">${formatPercent(item.distance_to_trigger_percent)}</td><td class="rating-cell">${escapeHtml(item.rating || 'Hold')}</td><td class="upside-cell ${valueClass(item.upside)}">${formatPercent(item.upside)}</td><td class="core-confidence-cell">${formatConfidenceDiffDisplay(item.core_confidence_diff, item.core_bullish_confidence, item.core_bearish_confidence)}</td><td class="potential-confidence-cell">${formatConfidenceDiffDisplay(item.potential_confidence_diff, item.potential_bullish_confidence, item.potential_bearish_confidence)}</td><td class="current-weight-cell">${formatPercent(item.current_position_weight)}</td><td class="target-band-cell">${targetBand}</td><td class="gap-cell ${valueClass(item.position_gap_to_mid)}">${formatPercent(item.position_gap_to_mid)}</td><td class="reason-cell">${escapeHtml(item.reason)}</td>`;
+    row.innerHTML = `<td class="symbol-cell"><button class="symbol-link" data-symbol="${escapeHtml(item.symbol)}">${escapeHtml(item.symbol)}</button></td><td class="action-cell">${escapeHtml(item.action)}</td><td class="target-gap-cell">${formatCurrencyValue(item.target_gap_amount, 'USD')}</td><td class="action-amount-cell">${escapeHtml(item.action_amount_label || '—')}</td><td class="shares-cell">${formatSuggestedShareCount(item)}</td><td class="funding-cell">${escapeHtml(item.funding_status || 'No funding needed')}</td><td class="trigger-price-cell">${formatCurrencyValue(item.trigger_price, 'USD')}</td><td class="current-price-cell">${formatCurrencyValue(item.current_price, 'USD')}</td><td class="distance-cell ${valueClass(item.distance_to_trigger_percent)}">${formatPercent(item.distance_to_trigger_percent)}</td><td class="rating-cell">${escapeHtml(item.rating || 'Hold')}</td><td class="upside-cell ${valueClass(item.upside)}">${formatPercent(item.upside)}</td><td class="core-confidence-cell">${item.linear_model_version && typeof BakingMoneyLinearV2 !== 'undefined' ? BakingMoneyLinearV2.support(item, 'Core') : formatConfidenceDiffDisplay(item.core_confidence_diff, item.core_bullish_confidence, item.core_bearish_confidence)}</td><td class="potential-confidence-cell">${item.linear_model_version && typeof BakingMoneyLinearV2 !== 'undefined' ? BakingMoneyLinearV2.support(item, 'Potential') : formatConfidenceDiffDisplay(item.potential_confidence_diff, item.potential_bullish_confidence, item.potential_bearish_confidence)}</td><td class="current-weight-cell">${formatPercent(item.current_position_weight)}</td><td class="target-band-cell">${targetBand}</td><td class="gap-cell ${valueClass(item.position_gap_to_mid)}">${formatPercent(item.position_gap_to_mid)}</td><td class="reason-cell">${escapeHtml(item.reason)}</td>`;
     actionPlanTableBody.appendChild(row);
   });
   actionPlanTableBody.querySelectorAll('.symbol-link').forEach((btn) => btn.addEventListener('click', () => navigateToScreen({
@@ -7621,6 +7642,10 @@ function getRatingSettingsFromForm() {
   };
 }
 
+function applyLinearV2SettingsToForm(settings) {
+  if (typeof BakingMoneyLinearV2 !== 'undefined') BakingMoneyLinearV2.renderSettings(document.getElementById('config-linear-v2-fields'), settings || {});
+}
+
 function applyRatingV2SettingsToForm(settings) {
   if (typeof BakingMoneyRatingV2 !== 'undefined') BakingMoneyRatingV2.renderSettings(document.getElementById('config-rating-v2-fields'), settings || {});
 }
@@ -7768,6 +7793,7 @@ function cancelGeneralConfigurationEdits() {
   applyScenarioProbabilitySettingsToForm(savedGeneralSettings.scenario_probability_settings || DEFAULT_SCENARIO_PROBABILITY_SETTINGS);
   applyRatingSettingsToForm(savedGeneralSettings.rating_settings || DEFAULT_RATING_SETTINGS);
   applyRatingV2SettingsToForm(savedGeneralSettings.rating_settings_v2);
+  applyLinearV2SettingsToForm(savedGeneralSettings.linear_settings_v2);
   applyActionPlanSettingsToForm(savedGeneralSettings.action_plan_settings || DEFAULT_ACTION_PLAN_SETTINGS);
   configurationStatusEl.textContent = 'Unsaved changes reverted.';
   configurationStatusEl.className = 'status';
@@ -7793,6 +7819,7 @@ async function loadGeneralConfiguration() {
     applyScenarioProbabilitySettingsToForm(settings.scenario_probability_settings || DEFAULT_SCENARIO_PROBABILITY_SETTINGS);
     applyRatingSettingsToForm(settings.rating_settings || DEFAULT_RATING_SETTINGS);
     applyRatingV2SettingsToForm(settings.rating_settings_v2);
+    applyLinearV2SettingsToForm(settings.linear_settings_v2);
     applyActionPlanSettingsToForm(settings.action_plan_settings || DEFAULT_ACTION_PLAN_SETTINGS);
     configurationStatusEl.textContent = 'Configuration loaded.';
   } catch (error) { configurationStatusEl.textContent = `Error: ${error.message}`; configurationStatusEl.className = 'status error'; }
@@ -7828,7 +7855,9 @@ async function saveGeneralConfiguration() {
 
   const ratingSettings = getRatingSettingsFromForm();
   let ratingSettingsV2;
+  let linearSettingsV2;
   try {
+    linearSettingsV2 = typeof BakingMoneyLinearV2 !== 'undefined' ? BakingMoneyLinearV2.readSettings(document.getElementById('config-linear-v2-fields')) : undefined;
     ratingSettingsV2 = typeof BakingMoneyRatingV2 !== 'undefined'
       ? BakingMoneyRatingV2.readSettings(document.getElementById('config-rating-v2-fields')) : undefined;
   } catch (error) {
@@ -7852,12 +7881,13 @@ async function saveGeneralConfiguration() {
   }
 
   configurationStatusEl.textContent = 'Saving configuration…'; configurationStatusEl.className = 'status';
-  try { const response = await fetch('/api/configuration/general', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ settings: { ib_price_wait_seconds: waitSeconds, ib_delayed_price_extra_wait_seconds: delayedPriceExtraWaitSeconds, scenario_multi_pass_enabled: configScenarioMultiPassEnabledEl.checked, scenario_pass_count: passCount, scenario_probability_settings: scenarioProbabilitySettings, rating_settings: ratingSettings, rating_settings_v2: ratingSettingsV2, action_plan_settings: actionPlanSettings } }) });
+  try { const response = await fetch('/api/configuration/general', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ settings: { ib_price_wait_seconds: waitSeconds, ib_delayed_price_extra_wait_seconds: delayedPriceExtraWaitSeconds, scenario_multi_pass_enabled: configScenarioMultiPassEnabledEl.checked, scenario_pass_count: passCount, scenario_probability_settings: scenarioProbabilitySettings, rating_settings: ratingSettings, rating_settings_v2: ratingSettingsV2, linear_settings_v2: linearSettingsV2, action_plan_settings: actionPlanSettings } }) });
     const payload = await response.json(); if (!response.ok) throw new Error(extractErrorMessage(payload, 'Unable to save configuration')); savedGeneralSettings = payload.settings || null; configurationStatusEl.textContent = 'Configuration saved.';
     if (savedGeneralSettings) {
       applyScenarioProbabilitySettingsToForm(savedGeneralSettings.scenario_probability_settings || DEFAULT_SCENARIO_PROBABILITY_SETTINGS);
       applyRatingSettingsToForm(savedGeneralSettings.rating_settings || DEFAULT_RATING_SETTINGS);
       applyRatingV2SettingsToForm(savedGeneralSettings.rating_settings_v2);
+  applyLinearV2SettingsToForm(savedGeneralSettings.linear_settings_v2);
       applyActionPlanSettingsToForm(savedGeneralSettings.action_plan_settings || DEFAULT_ACTION_PLAN_SETTINGS);
     }
     await loadAnalysis();
@@ -8365,3 +8395,7 @@ setActionPlanActionFilterOpen(false);
 setEarningsCalendarDateFilterOpen(false);
 initializeConfigHelpIcons();
 loadPortfolioAccounts({ preserveCurrent: false }).finally(initializeBrowserNavigation);
+
+document.getElementById('config-linear-v2-restore-defaults')?.addEventListener('click', () => {
+  if (savedGeneralSettings?.linear_settings_v2_defaults) applyLinearV2SettingsToForm(savedGeneralSettings.linear_settings_v2_defaults);
+});

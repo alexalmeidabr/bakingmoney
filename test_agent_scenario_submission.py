@@ -330,8 +330,9 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         self.assertEqual(legacy_decision["analysis_version_id"], self.version_id)
         self.assertEqual(legacy_decision["score_methodology"], "legacy_directional_v1")
         plan = web_server.build_action_plan(self.conn)
-        self.assertEqual(plan["summary"]["pending_rating_calibration_symbols"], ["TEST"])
-        self.assertEqual(plan["summary"]["decision_basis"], "latest_legacy_analysis_until_allocation_calibration")
+        self.assertEqual(plan["summary"]["pending_rating_calibration_symbols"], [])
+        self.assertEqual(plan["summary"]["decision_basis"], "latest_analysis_linear_v2")
+        self.assertEqual(plan['linear_action_plan'][0]['analysis_version_id'], result['version_id'])
         self.assertEqual(web_server.submit_agent_scenarios(self.conn, "TEST", payload)["version_id"], result["version_id"])
 
     def test_versioned_rubric_requires_matching_preflight_and_reconciliation(self):

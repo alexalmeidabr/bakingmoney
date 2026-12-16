@@ -6,7 +6,7 @@ import unittest
 from datetime import datetime, timezone
 from types import SimpleNamespace as N
 from unittest.mock import patch
-from ib_insync import Stock, Order, OrderStatus, Trade, Execution, Fill, CommissionReport
+from ib_insync import IB as NativeIB, Stock, Order, OrderState, OrderStatus, Trade, Execution, Fill, CommissionReport, Position
 from eventkit import Event
 
 import paper_broker
@@ -86,6 +86,68 @@ class BrokerFixture(unittest.TestCase):
 
 
 class BrokerTests(BrokerFixture):
+    def native_completed(self, ref, status, quantity=7, perm_id=123):
+        native = NativeIB()
+        native.wrapper.startReq('completedOrders')
+        native.wrapper.completedOrder(self.ib.contract, Order(account='DU123', orderRef=ref,
+            permId=perm_id, totalQuantity=quantity, action='BUY', orderType='LMT', lmtPrice=100),
+            OrderState(status=status))
+        return native.wrapper._results['completedOrders'][0]
+
+    def test_native_completed_order_reconciles_after_reconnect(self):
+        from paper_execution import PaperStore, PaperEngine
+        for status, filled in [('Filled', 7), ('Cancelled', 5), ('Cancelled', 0)]:
+            with self.subTest(status=status, filled=filled):
+                path = os.path.join(self.tmp.name, f'{status}-{filled}.db')
+                store = PaperStore(path)
+                store.change(lambda v: v.update(state='running'))
+                cycle = store.cycle(store.new_cycle({'rows': []}, 'test', False))
+                intent = dict(self.intent(), quantity=7, limit_price=100, estimated_fee=1)
+                saved = store.claim(cycle, intent, datetime.now(timezone.utc))
+                store.update_order(saved['ref'], state='SUBMITTED', perm_id=123, order_id=7)
+                self.ib.completed = [self.native_completed(saved['ref'], status)]
+                self.ib.executions = []
+                self.ib.pos = []
+                if filled:
+                    e = Execution(execId=f'exec-{status}', acctNumber='DU123', clientId=21,
+                        permId=123, orderRef=saved['ref'], shares=filled, cumQty=filled, price=100)
+                    self.ib.executions = [Fill(self.ib.contract, e, CommissionReport(), datetime.now(timezone.utc))]
+                    self.ib.pos = [Position('DU123', self.ib.contract, filled, 100)]
+                broker = self.broker()
+                evidence = broker.snapshot()['orders'][0]
+                self.assertIsNone(evidence['client_id'])
+                self.assertIsNone(evidence['order_id'])
+                self.assertEqual(evidence['filled'], filled)
+                PaperEngine(store, broker).reconcile()
+                order = store.orders()[0]
+                self.assertEqual((order['state'], order['filled']), ('FILLED' if status == 'Filled' else 'CANCELLED', filled))
+                self.assertEqual((order['client_id'], order['order_id'], order['perm_id']), (21, 7, 123))
+                self.assertEqual(store.control()['state'], 'running')
+
+    def test_native_completed_and_live_evidence_merge_by_permanent_identity(self):
+        completed = self.native_completed('bm-paper-native', 'Cancelled')
+        live = Trade(self.ib.contract, Order(account='DU123', clientId=21, orderId=7,
+            orderRef='bm-paper-native', permId=123, totalQuantity=7, action='BUY', orderType='LMT', lmtPrice=100),
+            OrderStatus(status='Submitted', filled=2))
+        self.ib.open = [live]
+        self.ib.completed = [completed]
+        # Native completedOrder also inserts its result into ib.trades().
+        self.ib.trades = lambda: [live, completed]
+        orders = self.broker().snapshot()['orders']
+        self.assertEqual(len(orders), 1)
+        self.assertEqual((orders[0]['client_id'], orders[0]['order_id'], orders[0]['filled'], orders[0]['status']),
+                         (21, 7, 2, 'Cancelled'))
+
+    def test_completed_evidence_preserves_explicit_identity_conflicts(self):
+        completed = self.native_completed('bm-paper-native', 'Cancelled')
+        completed.order.clientId = 22
+        self.ib.completed = [completed]
+        self.ib.open = [Trade(self.ib.contract, Order(account='DU123', clientId=21, orderId=7,
+            orderRef='bm-paper-native', permId=123, totalQuantity=7, action='BUY', orderType='LMT', lmtPrice=100),
+            OrderStatus(status='Submitted'))]
+        with self.assertRaisesRegex(ValueError, 'Conflicting broker order'):
+            self.broker().snapshot()
+
     def test_readonly_and_dedicated_client(self):
         b=self.broker(); self.assertFalse(b.allowed); self.assertEqual(self.ib.calls[0][2]['clientId'],21); self.assertTrue(self.ib.calls[0][2]['readonly'])
     def test_live_account_rejected_before_connection(self):

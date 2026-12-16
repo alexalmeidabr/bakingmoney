@@ -122,17 +122,20 @@ class PaperBroker:
             raise ValueError('Broker contract has no conid')
         return dict(conid=conid, symbol=c.symbol, currency=c.currency, sec_type=c.secType)
 
-    def _order(self, trade):
+    def _order(self, trade, *, completed=False):
         o, s, c = trade.order, trade.orderStatus, trade.contract
         if not o.account:
             raise ValueError('Broker order account evidence missing')
         if o.account != self.account:
             return None
         # Native status.filled is authoritative; trade.fills may repeat executions.
-        return dict(ref=o.orderRef, account=o.account, client_id=o.clientId,
+        # completedOrder omits both API IDs; native Order defaults are zero.
+        # Zero remains a genuine identity on open-order callbacks (client 0).
+        return dict(ref=o.orderRef, account=o.account, client_id=None if completed and o.clientId == 0 else o.clientId,
                     conid=int(c.conId), symbol=c.symbol, side=o.action,
                     quantity=number(o.totalQuantity), filled=number(s.filled), status=s.status,
-                    perm_id=o.permId or s.permId, order_id=o.orderId,
+                    perm_id=o.permId or s.permId, order_id=None if completed and o.orderId == 0 else o.orderId,
+                    identity_source='completed' if completed else 'api',
                     limit_price=number(o.lmtPrice) if o.orderType == 'LMT' else None)
 
     def snapshot(self):
@@ -179,12 +182,25 @@ class PaperBroker:
             normalized[str(c.conId)] = item
             self._contracts[int(c.conId)] = c
         orders = {}
-        for trade in [*self.ib.trades(), *self.ib.reqAllOpenOrders(), *self.ib.reqCompletedOrders(False)]:
-            item = self._order(trade)
+        # Completed callbacks also enter ib.trades(), including on connect. Use
+        # the completed response as their authoritative source so its omitted
+        # IDs cannot return disguised as an API client-0/order-0 observation.
+        terminal = {'Filled', 'Cancelled', 'ApiCancelled', 'Inactive'}
+        evidence = [(t, False) for t in self.ib.trades() if t.orderStatus.status not in terminal]
+        evidence += [(t, False) for t in self.ib.reqAllOpenOrders()]
+        evidence += [(t, True) for t in self.ib.reqCompletedOrders(False)]
+        for trade, completed in evidence:
+            item = self._order(trade, completed=completed)
             if item:
-                key = (item['account'], item['client_id'], item['order_id'], item['perm_id'], item['ref'])
+                key = ((item['account'], 'perm', item['perm_id'], item['ref']) if item['perm_id'] else
+                       (item['account'], 'api', item['client_id'], item['order_id'], item['ref']))
                 previous = orders.get(key)
                 if previous:
+                    for field in ('client_id', 'order_id', 'conid', 'side', 'quantity', 'limit_price'):
+                        if previous[field] is not None and item[field] is not None and previous[field] != item[field]:
+                            raise ValueError('Conflicting broker order identity or financial evidence')
+                    for field in ('client_id', 'order_id'):
+                        if item[field] is None: item[field] = previous[field]
                     item['filled'] = max(previous['filled'], item['filled'])
                 orders[key] = item
         fills = {}
@@ -204,14 +220,17 @@ class PaperBroker:
                 except (ValueError, TypeError):
                     pass
             fills[e.execId] = dict(exec_id=e.execId, ref=e.orderRef, account=e.acctNumber,
-                client_id=e.clientId, conid=int(f.contract.conId), quantity=number(e.shares),
+                client_id=e.clientId, perm_id=e.permId, conid=int(f.contract.conId), quantity=number(e.shares),
                 cum_qty=number(e.cumQty), price=number(e.price, positive=True), commission=commission,
                 time=(f.time.astimezone(timezone.utc).isoformat() if f.time and f.time.utcoffset() is not None else None))
         # Completed-order callbacks omit orderStatus.filled in ib_insync. Recover
         # cumulative execution evidence once by identity, never sum callback copies.
         for item in orders.values():
             matched = [f['cum_qty'] for f in fills.values() if f['ref'] and
-                       all(f[k] == item[k] for k in ('account', 'client_id', 'ref', 'conid'))]
+                       all(f[k] == item[k] for k in ('account', 'ref', 'conid')) and
+                       (f['client_id'] == item['client_id'] or
+                        item['client_id'] is None and item['identity_source'] == 'completed' and
+                        item['perm_id'] and f['perm_id'] == item['perm_id'])]
             item['filled'] = max([item['filled'], *matched])
             if item['status'] == 'Filled':
                 item['filled'] = max(item['filled'], item['quantity'])

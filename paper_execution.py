@@ -12,6 +12,7 @@ import sqlite3
 import threading
 import uuid
 from zoneinfo import ZoneInfo
+from request_concurrency import MaintenanceBusy
 
 TERMINAL = {'FILLED', 'CANCELLED', 'REJECTED'}
 DEFAULTS = dict(schedule_mode='daily', minutes_after_open=30, interval_minutes=30,
@@ -324,6 +325,8 @@ class PaperEngine:
             if not local: continue
             if any(str(fill.get(k)) != str(local[k]) for k in ('account', 'client_id', 'conid')):
                 raise TradingBlocked('Execution account/client/contract mismatch.')
+            if local['perm_id'] not in (None, 0) and fill.get('perm_id') not in (None, 0, local['perm_id']):
+                raise TradingBlocked('Execution permanent identity mismatch.')
             qty, cum, price = (number(fill.get(k)) for k in ('quantity', 'cum_qty', 'price'))
             if not fill.get('exec_id') or not 0 < qty <= local['quantity'] or not qty <= cum <= local['quantity'] or price <= 0:
                 raise TradingBlocked('Invalid execution report; manual reconciliation required.')
@@ -341,7 +344,17 @@ class PaperEngine:
                 if remote.get('status') not in {'Filled', 'Cancelled', 'ApiCancelled', 'Inactive'}:
                     problem = 'An external or untracked paper order is open; reconcile it before enabling.'
                 continue
-            if any(str(remote.get(k)) != str(local[k]) for k in ('account', 'client_id', 'conid', 'side')) or number(remote.get('quantity')) != local['quantity']:
+            missing_api_ids = remote.get('client_id') is None or remote.get('order_id') is None
+            permanent_id = remote.get('perm_id')
+            proven_completed = (remote.get('identity_source') == 'completed' and permanent_id not in (None, 0)
+                and (permanent_id == local['perm_id'] or any(
+                    f.get('perm_id') == permanent_id and all(str(f.get(k)) == str(local[k])
+                    for k in ('ref', 'account', 'client_id', 'conid')) for f in data['fills'])))
+            if missing_api_ids and not proven_completed:
+                self.store.pause('Completed order lacks verified permanent identity; reconcile before enabling.')
+                raise TradingBlocked('Completed order lacks verified permanent identity; reconcile before enabling.')
+            identity_fields = ('account', 'conid', 'side') + (() if remote.get('client_id') is None else ('client_id',))
+            if any(str(remote.get(k)) != str(local[k]) for k in identity_fields) or number(remote.get('quantity')) != local['quantity']:
                 self.store.pause('Broker order identity differs from its durable intent.')
                 raise TradingBlocked('Broker order identity differs from its durable intent.')
             changed_price = number(remote.get('limit_price')) != local['limit_price']
@@ -558,6 +571,16 @@ class PaperService:
                 if value.get('busy') or value.get('command'): raise TradingBlocked('A paper operation is already in progress.')
                 value['command'] = dict(name=name, account=account, revision=value['revision'], request_id=uuid.uuid4().hex)
             self.store.change(enqueue)
+    @contextmanager
+    def _admission(self):
+        from contextlib import ExitStack, nullcontext
+        with ExitStack() as stack:
+            try: stack.enter_context(self.gate.enter() if self.gate else nullcontext())
+            except MaintenanceBusy: admitted = False
+            else: admitted = True
+            # Only gate admission is deferred. Failures inside admitted work,
+            # including MaintenanceBusy, still propagate and pause execution.
+            yield admitted
     def _run(self):
         import asyncio
         from contextlib import nullcontext
@@ -570,25 +593,26 @@ class PaperService:
             self.ready.set()
             while not self.stop_event.is_set():
                 try:
-                    with self.gate.enter() if self.gate else nullcontext():
-                        control = self.store.control()
-                        command = control.get('command')
-                        needed = command or control['state'] == 'running' or control.get('cancel_requested') or self.store.orders(active=True)
-                        if needed and engine is None:
-                            broker = self.factory()
-                            engine = PaperEngine(self.store, broker, action_lock=self.actions)
-                        if command:
-                            claimed = [False]
-                            def claim_command(value):
-                                if value.get('command') == command and value['revision'] == command.get('revision'):
-                                    value.update(command=None, busy=True); claimed[0] = True
-                            with self.actions: self.store.change(claim_command)
-                            if claimed[0]:
-                                try: engine.command(command['name'], account=command.get('account'), expected_revision=command['revision'])
-                                finally: self.store.change(lambda v: v.update(busy=False))
-                        if engine and engine.step(monitor=True) is False:
-                            broker.close(); broker = engine = None
-                        if broker: broker.pump(.05)
+                    with self._admission() as admitted:
+                        if admitted:
+                            control = self.store.control()
+                            command = control.get('command')
+                            needed = command or control['state'] == 'running' or control.get('cancel_requested') or self.store.orders(active=True)
+                            if needed and engine is None:
+                                broker = self.factory()
+                                engine = PaperEngine(self.store, broker, action_lock=self.actions)
+                            if command:
+                                claimed = [False]
+                                def claim_command(value):
+                                    if value.get('command') == command and value['revision'] == command.get('revision'):
+                                        value.update(command=None, busy=True); claimed[0] = True
+                                with self.actions: self.store.change(claim_command)
+                                if claimed[0]:
+                                    try: engine.command(command['name'], account=command.get('account'), expected_revision=command['revision'])
+                                    finally: self.store.change(lambda v: v.update(busy=False))
+                            if engine and engine.step(monitor=True) is False:
+                                broker.close(); broker = engine = None
+                            if broker: broker.pump(.05)
                 except Exception as exc:
                     self.store.pause(str(exc))
                     if broker:

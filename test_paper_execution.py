@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from unittest import mock
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from paper_execution import PaperStore, PaperEngine, PaperService, ExecutionLock, DEFAULTS, evaluate_order, schedule_slot, TradingBlocked, OrderNotSubmitted
@@ -85,6 +86,68 @@ class FakeBroker:
 
 
 class EngineTests(unittest.TestCase):
+    def test_maintenance_error_inside_admitted_engine_work_still_pauses(self):
+        from request_concurrency import ActivityGate, MaintenanceBusy
+        gate = ActivityGate()
+        closed = threading.Event()
+        self.broker.close = closed.set
+        service = PaperService(self.store, lambda: self.broker, gate)
+        def broken_step(engine, monitor=False): raise MaintenanceBusy('Failure inside admitted engine work')
+        with mock.patch.object(PaperEngine, 'step', broken_step):
+            try:
+                service.start(); self.assertTrue(service.ready.wait(2))
+                self.store.change(lambda v: v.update(state='running'))
+                self.assertTrue(closed.wait(7))
+                control = self.store.control()
+                self.assertEqual(control['state'], 'paused')
+                self.assertEqual(control['reason'], 'Failure inside admitted engine work')
+                self.assertEqual(gate.active, 0)
+            finally: service.close()
+
+    def test_backup_export_defers_worker_without_pausing_or_abandoning_cycle(self):
+        from request_concurrency import ActivityGate, MaintenanceBusy
+        gate = ActivityGate()
+        original_enter = gate.enter
+        denied, stepped = threading.Event(), threading.Event()
+        denials = []
+        @contextmanager
+        def observed_enter(*args, **kwargs):
+            try:
+                with original_enter(*args, **kwargs): yield
+            except MaintenanceBusy:
+                # Cross the idle-pump attempts and a full outer worker iteration.
+                denials.append(True)
+                if len(denials) >= 12: denied.set()
+                raise
+        gate.enter = observed_enter
+        closed, created = [], []
+        self.broker.close = lambda: closed.append(True)
+        def factory():
+            created.append(True)
+            return self.broker
+        def step(engine, monitor=False): stepped.set()
+        service = PaperService(self.store, factory, gate)
+        with mock.patch.object(PaperEngine, 'step', step):
+            try:
+                service.start(); self.assertTrue(service.ready.wait(2))
+                self.store.change(lambda v: v.update(state='running'))
+                self.assertTrue(stepped.wait(7))
+                with original_enter(exclusive=True):
+                    cycle_id = self.store.new_cycle({'rows': []}, 'export-overlap', False)
+                    before = self.store.control()
+                    events = self.store.status()['events']
+                    stepped.clear()
+                    self.assertTrue(denied.wait(7))
+                    self.assertEqual(self.store.control(), before)
+                    self.assertEqual(self.store.cycle(cycle_id)['state'], 'active')
+                    self.assertEqual(self.store.status()['events'], events)
+                    self.assertEqual(closed, [])
+                self.assertTrue(stepped.wait(7))
+                self.assertEqual(created, [True])
+                self.assertEqual(self.store.control()['state'], 'running')
+                self.assertEqual(self.store.cycle(cycle_id)['state'], 'active')
+            finally: service.close()
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
         self.store = PaperStore(Path(self.tmp.name) / 'test.db')
@@ -287,6 +350,35 @@ class EngineTests(unittest.TestCase):
         self.engine.command('arm', account=self.broker.account)
         self.engine.step(); self.engine.step()
         self.assertEqual(calls, ['plan'])
+
+    def test_completed_missing_ids_require_verified_permanent_identity(self):
+        self.arm_and_run()
+        original = dict(self.broker.data['orders'][0])
+        for changes in ({'perm_id': 999}, {'perm_id': None}, {'identity_source': 'api'},
+                        {'client_id': 22}, {'client_id': 0}, {'order_id': 0}):
+            with self.subTest(changes=changes):
+                self.broker.data['orders'] = [dict(original, status='Cancelled', client_id=None,
+                    order_id=None, identity_source='completed') | changes]
+                with self.assertRaises(TradingBlocked): self.engine.reconcile()
+                self.assertEqual(self.store.orders()[0]['state'], 'SUBMITTED')
+                self.assertEqual(self.store.orders()[0]['order_id'], 7)
+
+    def test_execution_permanent_id_proves_completed_uncertain_submission(self):
+        self.broker.fail_submit = True
+        self.arm_and_run()
+        intent = self.broker.sent[0]
+        quantity = intent['quantity']
+        self.broker.data['orders'] = [dict(intent, status='Filled', filled=quantity,
+            client_id=None, order_id=None, perm_id=123, identity_source='completed')]
+        self.broker.data['fills'] = [dict(exec_id='after-reconnect', ref=intent['ref'],
+            account=intent['account'], client_id=21, perm_id=123, conid=1, quantity=quantity,
+            cum_qty=quantity, price=100, commission=1, time=NOW.isoformat())]
+        self.broker.data['positions'] = {'1': dict(conid=1, symbol='AAA', quantity=quantity)}
+        self.engine.reconcile()
+        saved = self.store.orders()[0]
+        self.assertEqual((saved['state'], saved['filled'], saved['perm_id']), ('FILLED', quantity, 123))
+        self.assertIsNone(saved['order_id'])
+        self.assertEqual(len(self.broker.sent), 1)
 
 
 if __name__ == '__main__': unittest.main()

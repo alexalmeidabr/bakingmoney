@@ -35,6 +35,26 @@ Local web UI for IBKR positions + AI-powered analysis using standard-library `ht
 6. Open:
    http://127.0.0.1:8080
 
+### Live and paper TWS connections
+
+Keep the existing `IB_HOST`, `IB_PORT` and `IB_CLIENT_ID` for live TWS. Add the following to your local `.env` to enable a second connection:
+
+```dotenv
+IB_PAPER_ENABLED=true
+IB_PAPER_HOST=127.0.0.1
+IB_PAPER_PORT=7497
+IB_PAPER_CLIENT_ID=20
+IB_PAPER_ACCOUNT_ID=YOUR_EXACT_PAPER_ACCOUNT_ID
+```
+
+Replace the account ID with the actual ID obtained independently from your **paper** TWS login; a port number does not prove account type. Restart BakingMoney and its MCP bridge after configuration changes. Enable socket clients in each TWS session and keep **Read-Only API checked**. BakingMoney also connects with `readonly=True`; this change adds no order placement or trading enablement. Credentials remain in TWS.
+
+Open **My Positions → Discover / Refresh all** to check both profiles and register the paper portfolio, including a cash-only portfolio. **Refresh** updates the selected account's assigned profile. Accounts absent from a session retain their saved data. Profiles have independent workers, so an unavailable live session does not block a separate paper refresh. Both TWS sessions may run simultaneously on distinct endpoints; either may also be offline.
+
+The selector shows the connection profile, last checked state and last successful portfolio refresh. Existing unbound cached accounts route to the legacy live profile until successfully verified and bound; `profile_verified` in the API distinguishes these from verified bindings. Paper requires an exact account match; mismatches and attempts to move a verified account between profiles are blocked before cache writes. Disabling paper preserves its data and prevents selected paper refreshes from using live TWS. Optional `IB_LIVE_ACCOUNT_IDS` pins the complete managed-account list for the live profile.
+
+`GET /api/ib-connections` returns the last observed connection states without contacting TWS. `POST /api/ib-connections/refresh` checks each configured profile independently and returns per-profile results plus saved accounts. An HTTP 200 on this discovery endpoint means the check completed: inspect each profile's status for connection success. Cached portfolio reads remain available without TWS. Global analysis price/history requests continue using the live profile; account-specific portfolio and trigger-quote refreshes use the assigned profile. This does not bypass IBKR market-data subscription or sharing restrictions.
+
 ### Run tests
 
 From the project root:

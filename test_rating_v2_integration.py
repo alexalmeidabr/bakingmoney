@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import unittest
+from io import BytesIO
 from unittest import mock
 
 import web_server as app
@@ -35,6 +36,45 @@ class RatingV2IntegrationTests(unittest.TestCase):
 
     def version(self):
         return app.get_analysis_detail(self.conn, 'TEST')['version']
+
+    def public_json(self, payload):
+        handler = object.__new__(app.BakingMoneyHandler)
+        handler.send_response = lambda status: None
+        handler.send_header = lambda name, value: None
+        handler.end_headers = lambda: None
+        handler.wfile = BytesIO()
+        handler._send_json(payload)
+        return json.loads(handler.wfile.getvalue(), parse_constant=lambda token: self.fail(f'Invalid JSON token for browsers: {token}'))
+
+    def test_nonfinite_saved_inputs_are_readable_pending_data_in_public_json(self):
+        for field in ('current_price', 'confidence'):
+            with self.subTest(field=field):
+                if field == 'current_price':
+                    self.conn.execute('UPDATE analysis_versions SET current_price = ? WHERE id = ?', (float('inf'), self.latest))
+                else:
+                    self.conn.execute('UPDATE analysis_version_key_variables SET confidence = ? WHERE analysis_version_id = ?', (float('inf'), self.latest))
+                self.conn.commit()
+                detail = self.public_json(app.get_analysis_detail(self.conn, 'TEST'))
+                listing = self.public_json({'analysis': app.list_analysis_symbols(self.conn)})
+                self.assertEqual(detail['version']['rating'], 'Pending data')
+                self.assertEqual(listing['analysis'][0]['rating'], 'Pending data')
+                self.assertTrue(detail['version']['rating_details']['missing_data'])
+                if field == 'current_price':
+                    self.assertIsNone(detail['version']['current_price'])
+                    self.assertIsNone(listing['analysis'][0]['current_price'])
+                    self.assertEqual(self.conn.execute('SELECT current_price FROM analysis_versions WHERE id = ?', (self.latest,)).fetchone()[0], float('inf'))
+                    self.conn.execute('UPDATE analysis_versions SET current_price = 100 WHERE id = ?', (self.latest,))
+                else:
+                    self.assertTrue(all(v['confidence'] is None for v in detail['version']['key_variables']))
+                    self.assertEqual(self.conn.execute('SELECT confidence FROM analysis_version_key_variables WHERE analysis_version_id = ? LIMIT 1', (self.latest,)).fetchone()[0], float('inf'))
+
+    def test_public_json_maps_nonfinite_numbers_to_null_without_changing_valid_values(self):
+        payload = {'nested': [float('nan'), {'up': float('inf'), 'down': -float('inf')}],
+                   'tuple': (float('inf'),), 'finite': 12.5, 'zero': 0, 'boolean': True, 'text': 'Infinity is text', 'missing': None}
+        result = self.public_json(payload)
+        self.assertEqual(result, {'nested': [None, {'up': None, 'down': None}], 'tuple': [None],
+                                  'finite': 12.5, 'zero': 0, 'boolean': True, 'text': 'Infinity is text', 'missing': None})
+        self.assertEqual(payload['nested'][1]['up'], float('inf'))
 
     def test_list_and_detail_use_v2_and_preserve_null_legacy_scores(self):
         listed = app.list_analysis_symbols(self.conn)[0]

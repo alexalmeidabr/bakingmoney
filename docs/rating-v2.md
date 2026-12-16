@@ -49,6 +49,10 @@ The analysis detail page presents these in an expandable Rating criteria panel. 
 
 Work-agent submission previews expose `scenario_set_rating_preview`. For `add_to_existing`, this is explicitly an **external-set preview**, not the resulting blended overlay rating. Independently read the resulting analysis after saving for the effective rating. New-version previews are also marked as previews. Exact replay can return an original stored submission receipt while the independently read rating reflects current configuration; never silently rewrite an old receipt.
 
+If the external scenario prices or probabilities were manually edited, replay returns the current set with `scenario_set_rating_preview: null` and `rating_status: invalidated_by_scenario_edit`. The immutable stored agent receipt is preserved. A rename or overlay-weight-only change preserves the preview, because it does not change this scenario set's per-share outcomes.
+
+At the HTTP response boundary, non-finite numeric values are represented as JSON `null` so browsers can read Pending data and its diagnostics. The original stored values and in-memory validation inputs are not altered; incoming write validation remains strict.
+
 ## Allocation is deliberately separate
 
 The Action Plan continues to call `list_analysis_symbols(..., decision_only=True)`, selecting each company's latest **legacy** version and applying the existing legacy rating settings. No normalization, weight, penalty, cap, target, trigger, funding or trade calculation is changed. V2-only companies do not enter allocation through this PR.

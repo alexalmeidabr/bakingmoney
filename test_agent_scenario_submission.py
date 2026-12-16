@@ -947,6 +947,38 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         self.assertAlmostEqual(retry["external_total_weight_after"], .5)
         self.assertEqual(len(web_server.list_external_scenarios(self.conn, self.version_id)), 1)
 
+    def test_v2_external_retry_invalidates_rating_after_manual_scenario_edit(self):
+        version_id = web_server.submit_agent_scenarios(self.conn, 'TEST', self.v2_payload())['version_id']
+        payload = {'mode': 'add_to_existing', 'base_version_id': version_id,
+                   'scenario_runs': [run(i) for i in range(5)], 'title': 'V2 agent set', 'external_weight': .4,
+                   'final_base_reconciliation': {'consistent': True,
+                       'explanation': 'The synthetic scenario set retains the same funded Base economics.'}}
+        original = web_server.submit_agent_scenarios(self.conn, 'TEST', payload)
+        original_preview = original['scenario_set_rating_preview']
+        self.assertEqual(original_preview['rating'], 'Buy')
+        self.assertEqual(original_preview['inputs']['effective_expected_price'], 40.75)
+        item = original['external_scenario']
+        # Renaming or changing overlay weight does not change this set's rating.
+        web_server.update_external_scenario(self.conn, version_id, item['id'],
+            {'title': 'Renamed set', 'external_weight': .5, 'scenario_json': item['scenario_json']})
+        unchanged = web_server.submit_agent_scenarios(self.conn, 'TEST', payload)
+        self.assertEqual(unchanged['scenario_set_rating_preview'], original_preview)
+        web_server.update_external_scenario(self.conn, version_id, item['id'], {
+            'title': 'Edited set', 'external_weight': .5,
+            'scenarios': [{'name': name, 'price_low': price, 'price_high': price, 'probability': probability}
+                          for name, price, probability in [('Bear', 1, .25), ('Base', 2, .5), ('Bull', 3, .25)]]})
+        web_server.recalculate_final_scenario_overlay(self.conn, version_id)
+        replay = web_server.submit_agent_scenarios(self.conn, 'TEST', payload)
+        self.assertTrue(replay['already_saved'])
+        self.assertEqual(replay['scenario_set_expected_price'], 2)
+        self.assertIsNone(replay['scenario_set_rating_preview'])
+        self.assertEqual(replay['rating_status'], 'invalidated_by_scenario_edit')
+        self.assertIsNone(replay['external_scenario']['agent_runs'])
+        stored = self.conn.execute('SELECT agent_submission_preview_json FROM analysis_external_scenarios WHERE id = ?',
+                                   (item['id'],)).fetchone()[0]
+        self.assertEqual(json.loads(stored)['scenario_set_rating_preview'], original_preview)
+        self.assertEqual(len(web_server.list_external_scenarios(self.conn, version_id)), 1)
+
     def test_external_set_rechecks_weight_inside_save_transaction(self):
         payload = self.payload("add_to_existing")
         payload.update({"title": "Agent set", "external_weight": .4})

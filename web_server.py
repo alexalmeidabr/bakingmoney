@@ -9986,6 +9986,12 @@ def _saved_external_submission_result(conn, row):
         # probability details and assumptions no longer describe this set.
         preview["probability_meta"] = None
         preview["assumptions"] = None
+        if 'scenario_set_rating_preview' in preview:
+            # The replay reflects the edited scenario set. Its original agent
+            # rating is no longer applicable; preserve the stored receipt but
+            # do not mix that obsolete rating with the current scenario prices.
+            preview['scenario_set_rating_preview'] = None
+            preview['rating_status'] = 'invalidated_by_scenario_edit'
     return {"dry_run": False, **preview, "external_scenario": item,
             "final_scenario_overlay": get_final_scenario_overlay(conn, row["analysis_version_id"]),
             "already_saved": True}
@@ -16311,6 +16317,22 @@ def get_alert_by_id(conn, alert_id):
 
 
 
+def _json_response_value(value):
+    """Copy public response data into standard JSON without changing its source.
+
+    Invalid persisted numbers remain available to rating/input validation, but
+    must become null at the wire boundary so browsers can read Pending data.
+    This does not normalize or relax any incoming write validation.
+    """
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {key: _json_response_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_response_value(item) for item in value]
+    return value
+
+
 class BakingMoneyHandler(SimpleHTTPRequestHandler):
     def send_response(self, code, message=None):
         self._monitor_status = code
@@ -16325,7 +16347,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
 
     def _send_json(self, payload, status=200):
         serialization_started = time.perf_counter() if PERF_LOG_ENABLED else None
-        body = json.dumps(payload).encode("utf-8")
+        body = json.dumps(_json_response_value(payload), allow_nan=False).encode("utf-8")
         if serialization_started is not None:
             log_performance("json_serialization", serialization_started, bytes=len(body))
         self.send_response(status)

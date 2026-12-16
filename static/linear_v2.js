@@ -45,42 +45,102 @@
       result[key]=Number(raw);
     });return result;
   }
-  function metric(parent,key,raw) { node('dt',key,parent);node('dd',typeof raw==='number'?value(raw):raw??'N/A',parent); }
+  const number = (x, digits=2) => Number.isFinite(x) ? x.toLocaleString('en-US', {minimumFractionDigits:digits, maximumFractionDigits:digits}) : 'N/A';
+  const percent = x => Number.isFinite(x) ? `${number(x)}%` : 'N/A';
+  const weight = x => Number.isFinite(x) ? percent(x*100) : 'N/A';
+  const money = x => Number.isFinite(x) ? `$${number(x)}` : 'N/A';
+  const signed = x => Number.isFinite(x) ? `${x>=0?'+':''}${number(x)}` : 'N/A';
+  const yesNo = x => x == null ? 'N/A' : x ? 'Yes' : 'No';
+  function metric(parent,key,raw) {
+    const card=node('div',undefined,parent);card.className='detail-metric-card';
+    node('dt',key,card);node('dd',raw??'N/A',card);
+  }
+  function metrics(parent, entries, row=false) {
+    const list=node('dl',undefined,parent);
+    list.className=`action-detail-metrics${row?' linear-score-card-row':''}`;
+    entries.forEach(([key,raw])=>metric(list,key,raw));return list;
+  }
+  function section(parent,title) {
+    const card=node('section',undefined,parent);card.className='detail-card';node('h4',title,card);return card;
+  }
+  function explanation(parent,title,body) {
+    const box=node('div',undefined,parent);box.className='action-detail-explanation';
+    node('h5',title,box);node('p',body,box);
+  }
   function renderExplanation(container,item) {
     if(!container||!item)return;
-    const detail=item.allocation_details||{},card=node('section',undefined,container);card.className='detail-card';
-    node('h4','Linear v2 allocation',card);
-    node('p',item.allocation_status==='pending_data'?'Pending allocation data: execution is blocked; unavailable targets are not liquidation instructions.':detail.reason||'',card);
-    node('p',`Allocation model: ${item.linear_model_version||'N/A'}. Potential is a signed adjustment capped at its configured weight; unavailable Potential adds no adjustment.`,card);
-    const list=node('dl',undefined,card);
-    metric(list,'Symbol',item.symbol);metric(list,'Analysis version ID',item.analysis_version_id);
-    metric(list,'Scoring price basis',item.allocation_price_basis);
-    metric(list,'Original analysis-price basis',item.analysis_price_basis);
-    metric(list,'Scoring methodology',item.score_methodology);
-    metric(list,'Effective scenario source',item.effective_scenario_source);
-    if (detail.stale_overlay_internal_fallback) node('p','Stale overlay ignored: coherent internal scenario fallback is used.',card);
-    metric(list,'Verified execution price',item.manual_verified_price);
-    metric(list,'Rating',item.rating);metric(list,'Score',item.linear_allocation_score);
-    metric(list,'Potential availability',detail.potential_status||'unavailable');
-    Object.entries(detail.inputs||{}).forEach(([key,raw])=>metric(list,key.replaceAll('_',' '),raw));
-    Object.entries(detail.components||{}).forEach(([key,raw])=>metric(list,`${labels[key]||key}: normalized`,raw));
-    Object.entries(detail.contributions||{}).forEach(([key,raw])=>metric(list,`${labels[key]||key}: score contribution`,raw));
-    metric(list,'Score threshold',item.linear_min_score_threshold);metric(list,'Allocation power',item.linear_score_allocation_power);
-    metric(list,'Pre-cap target (% NAV)',item.linear_target_mid_before_caps);
-    metric(list,'Individual cap (% NAV)',item.linear_effective_cap);
-    metric(list,'Cap reason',item.linear_cap_reason);
-    metric(list,'Combined speculative limit applied',item.speculative_group_cap_applied?'Yes':'No');
-    metric(list,'Capped target before reserve (% NAV)',item.pre_reserve_target_mid);
-    metric(list,'Reserve scale',item.reserve_scale_factor);
-    metric(list,'Final target low (% NAV)',item.target_weight_low);
-    metric(list,'Final target midpoint (% NAV)',item.target_weight_mid);
-    metric(list,'Final target high (% NAV)',item.target_weight_high);
-    metric(list,'Action',item.action);metric(list,'Suggested whole shares',item.suggested_share_count);
-    metric(list,'Executable amount',item.executable_action_amount);metric(list,'Funding status',item.funding_status);
-    (detail.gates||[]).forEach(g=>node('p',`${g.name}: ${g.passed?'Pass':'Fail'}; actual ${typeof g.value==='number'?value(g.value):g.value}; required ${g.threshold}`,card));
-    (detail.missing_data||[]).forEach(message=>node('p',message,card));
-    node('p','Owned Hold positions can retain a target but cannot receive additions. A valid zero target can imply an exit even while the analytical rating remains Hold.',card);
-    node('p','Targets reflect score excess, individual and combined limits, then Dynamic Reserve. Residual capacity stays in cash. Bear losses describe five-year terminal outcomes; they are not maximum possible losses or interim drawdown limits. Price returns exclude dividends.',card);
+    const detail=item.allocation_details||{},inputs=detail.inputs||{},settings=detail.settings||{};
+    const summary=section(container,'Action Summary');
+    if(item.allocation_status==='pending_data') {
+      const notice=node('p','Pending allocation data: execution is blocked; unavailable targets are not liquidation instructions.',summary);
+      notice.className='status warning';
+    } else if(detail.reason) node('p',detail.reason,summary);
+    metrics(summary,[['Symbol',item.symbol],['Company Name',item.company_name],['Action',item.action],
+      ['Action Amount',money(item.executable_action_amount)],['Action Shares Amount',number(item.suggested_share_count,0)],
+      ['Rating',item.rating],['Current Price',money(item.current_price??inputs.current_price)],
+      ['Current Market Value',money(item.current_position_market_value)],
+      ['Expected Price',money(inputs.effective_expected_price??item.expected_price_effective??item.expected_price)],
+      ['Upside',percent(item.upside)],['Expected CAGR',percent(inputs.expected_cagr_pct??item.expected_cagr)],
+      ['Funding Status',item.funding_status]]);
+    const position=section(container,'Position vs Target Band');
+    const total=item.portfolio_value_used??item.total_portfolio_value;
+    const targetValue=Number.isFinite(total)&&Number.isFinite(item.target_weight_mid)?total*item.target_weight_mid/100:null;
+    metrics(position,[['Current Position Market Value',money(item.current_position_market_value)],
+      ['Target Gap Amount',money(item.target_gap_amount)],['Target Market Value',money(targetValue)],
+      ['Current Position Weight',percent(item.current_position_weight)],['Target Low',percent(item.target_weight_low)],
+      ['Target Mid',percent(item.target_weight_mid)],['Target High',percent(item.target_weight_high)],
+      ['Gap to Mid',percent(item.position_gap_to_mid)]]);
+    const calculation=section(container,'Linear Target Calculation');
+    const rows=node('div',undefined,calculation);rows.className='action-detail-metric-rows';
+    metrics(rows,[['Linear Score',number(item.linear_allocation_score,4)]],true);
+    const components=[
+      ['expected_price_cagr','expected_weight','Expected CAGR',percent(inputs.expected_cagr_pct)],
+      ['base_price_cagr','base_weight','Base CAGR',percent(inputs.base_cagr_pct)],
+      ['core_net_support','core_weight','Core Net support',signed(inputs.core_net_support)],
+      ['bear_resilience','downside_weight','Bear Midpoint Loss',percent(inputs.bear_loss_pct)],
+      ['potential_net_adjustment','potential_weight','Potential Net support',detail.potential_status==='unavailable'?'Unavailable':signed(inputs.potential_net_support)],
+    ];
+    components.forEach(([key,setting,label,input])=>metrics(rows,[
+      [`${labels[key]} Weight`,weight(settings[setting])],[label,input],
+      ['Normalized Score',number(detail.components?.[key],4)],
+      ['Score Contribution',number(detail.contributions?.[key],4)],
+    ],true));
+    metrics(calculation,[['Core Bull Support',number(inputs.core_bull_support)],['Core Bear Support',number(inputs.core_bear_support)],
+      ['Potential Availability',detail.potential_status||'unavailable'],
+      ['Minimum Score Threshold',number(item.linear_min_score_threshold??settings.score_threshold,4)]]);
+    explanation(calculation,'How this target is calculated','Linear v2 combines normalized Expected-price CAGR, Base-price CAGR, Core Net support and Bear resilience using the configured weights. Potential is a signed adjustment capped at its configured weight; unavailable Potential adds no adjustment. The API supplies the normalized scores and contributions. Eligibility gates and the minimum score threshold determine whether the score can receive a target.');
+    const target=section(container,'Target Band Calculation');
+    metrics(target,[['Linear Score',number(item.linear_allocation_score,4)],
+      ['Minimum Score Threshold',number(item.linear_min_score_threshold??settings.score_threshold,4)],
+      ['Score Allocation Power',number(item.linear_score_allocation_power??settings.allocation_power)],
+      ['Allocation Weight',number(item.linear_allocation_weight,4)],
+      ['Total Allocation Weight',number(item.linear_total_powered_score,4)],
+      ['Target Allocation Pool',percent(item.linear_target_allocation_pool)],
+      ['Pre-Cap Target Mid',percent(item.linear_target_mid_before_caps)],['Individual Cap',percent(item.linear_effective_cap)],
+      ['Cap Reason',item.linear_cap_reason],['Combined Speculative Limit Applied',yesNo(item.speculative_group_cap_applied)],
+      ['Pre-Reserve Target Mid',percent(item.pre_reserve_target_mid)],['Reserve Scale Factor',number(item.reserve_scale_factor,4)],
+      ['Add Band Tolerance',percent(item.linear_add_band_tolerance_pct)],['Trim Band Tolerance',percent(item.linear_trim_band_tolerance_pct)],
+      ['Final Target Low',percent(item.target_weight_low)],['Final Target Mid',percent(item.target_weight_mid)],
+      ['Final Target High',percent(item.target_weight_high)]]);
+    explanation(target,'How this target band is calculated','The score above the minimum threshold is raised to the configured allocation power and normalized across eligible stocks. Individual and combined limits apply before Dynamic Reserve scales the targets. Residual capacity stays in cash. Add and trim tolerances define the band around the final midpoint.');
+    const guardrails=section(container,'Guardrails');
+    (detail.gates||[]).forEach(g=>{
+      const scoreGate=g.name==='Score above threshold';
+      const format=x=>typeof x==='number'?(scoreGate?number(x,4):percent(x)):x;
+      metrics(guardrails,[[g.name,g.passed?'Pass':'Fail'],['Actual',format(g.value)],['Required',format(g.threshold)]],true);
+    });
+    (detail.missing_data||[]).forEach(message=>{const p=node('p',message,guardrails);p.className='status warning';});
+    explanation(guardrails,'Allocation rules','Owned Hold positions can retain a target but cannot receive additions. A valid zero target can imply an exit even while the analytical rating remains Hold. Bear losses describe five-year terminal outcomes; they are not maximum possible losses or interim drawdown limits. Price returns exclude dividends.');
+    const context=section(container,'Scenario and Price Context');
+    metrics(context,[['Bear Midpoint',money(inputs.bear_midpoint)],['Base Midpoint',money(inputs.base_midpoint)],
+      ['Bear Terminal Return',percent(inputs.bear_return_pct)],['Bear-Low Loss',weight(inputs.bear_low_loss_fraction)],
+      ['Probability-Weighted Scenario CAGR',percent(inputs.probability_weighted_scenario_cagr_pct)],
+      ['Scoring Price Basis',money(item.allocation_price_basis)],['Original Analysis-Price Basis',money(item.analysis_price_basis)],
+      ['Verified Execution Price',money(item.manual_verified_price)]]);
+    if(detail.stale_overlay_internal_fallback) {const p=node('p','Stale overlay ignored: coherent internal scenario fallback is used.',context);p.className='status warning';}
+    const metadata=node('details',undefined,context);node('summary','Version and methodology details',metadata);
+    metrics(metadata,[['Analysis Version ID',item.analysis_version_id],['Allocation Model',item.linear_model_version],
+      ['Scoring Methodology',item.score_methodology],['Effective Scenario Source',item.effective_scenario_source]]);
   }
   function support(item,category) {
     const detail=item.allocation_details||{},inputs=detail.inputs||{};

@@ -54,7 +54,7 @@
 - [x] Write and run failing JS tests for environment/status labels and selection-safe refresh behavior.
 - [x] Implement controls, statuses and setup instructions including exact paper account ID.
 - [x] Run all Python and Node tests, inspect diff and review the whole change.
-- [ ] Publish the new branch and PR.
+- [x] Publish the new branch and PR: https://github.com/alexalmeidabr/bakingmoney/pull/92.
 
 ## Verification
 

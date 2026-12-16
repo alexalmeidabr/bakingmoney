@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 import action_plan_prices
 from linear_model_v2 import LINEAR_MODEL_V2
-from paper_execution import OrderNotSubmitted
+from paper_execution import OrderNotSubmitted, is_paper_account_id
 
 
 def utcnow():
@@ -59,7 +59,7 @@ class PaperBroker:
         self._quote_evidence = {}
         profiles = web.get_ib_profiles()
         self._profile = profiles.get('paper')
-        if not re.fullmatch(r'DU[0-9]+', self.account) or not self._profile or self._profile.error:
+        if not is_paper_account_id(self.account) or not self._profile or self._profile.error:
             raise ValueError('A valid exact DU paper account/profile is required')
         if tuple(self._profile.expected_accounts) != (self.account,):
             raise ValueError('Paper profile expected account mismatch')

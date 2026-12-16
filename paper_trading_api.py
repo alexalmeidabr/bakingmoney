@@ -6,7 +6,7 @@ import secrets
 from contextlib import closing, nullcontext
 from urllib.parse import urlparse, parse_qs
 
-from paper_execution import PaperStore, TradingBlocked
+from paper_execution import PaperStore, TradingBlocked, is_paper_account_id
 
 CONTROL_TOKEN = secrets.token_urlsafe(32)
 
@@ -17,7 +17,7 @@ def permission(web):
     try:
         client = int(os.environ.get('IB_PAPER_EXECUTION_CLIENT_ID', '21'))
         with closing(web.get_db_connection()) as c: saved = web.get_ib_account(c, account)
-        configured = bool(profile and not profile.error and re.fullmatch(r'DU[0-9]+', account)
+        configured = bool(profile and not profile.error and is_paper_account_id(account)
                           and saved and saved.get('connection_profile') == 'paper'
                           and client > 0 and client not in {web.IB_CLIENT_ID, profile.client_id})
     except (ValueError, TypeError): client, configured = None, False
@@ -77,10 +77,10 @@ def dispatch(web, handler, method):
             handler._send_json({'control': store.control()}); return True
         if command not in {'preview', 'arm', 'run', 'reconcile', 'pause', 'stop'}:
             handler._send_json({'error': 'Unknown paper execution command.'}, 404); return True
-        if set(body) != ({'account'} if command == 'arm' else set()): raise ValueError('Unexpected paper control arguments.')
+        if set(body) != ({'account'} if command in {'arm', 'run'} else set()): raise ValueError('Unexpected paper control arguments.')
         if command not in {'pause', 'stop'} and not permitted['configured']:
             handler._send_json({'error': 'Configure and verify the exact DU paper account first.'}, 403); return True
-        if command in {'arm', 'run'} and (not permitted['allowed'] or command == 'arm' and body.get('account') != permitted['account']):
+        if command in {'arm', 'run'} and (not permitted['allowed'] or body.get('account') != permitted['account']):
             handler._send_json({'error': 'Paper permission and exact account confirmation are required.'}, 403); return True
         service.request(command, account=body.get('account'))
         handler._send_json({'control': store.control(), 'message': 'Paper command queued; inspect monitor results.'}, 200 if command == 'pause' else 202)

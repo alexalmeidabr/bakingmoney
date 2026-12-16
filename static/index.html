@@ -46,15 +46,16 @@
           </div>
           <div class="paper-card">
             <h3>Explicit paper controls</h3>
-            <label for="paper-account-confirm">Type the exact configured DU paper account to enable or resume</label>
-            <input id="paper-account-confirm" type="text" autocomplete="off" spellcheck="false" placeholder="DU account" />
+            <p id="paper-readiness" class="status" role="status" aria-live="polite"></p>
+            <label for="paper-account-confirm">Type the exact configured paper account to execute once or enable automatic trading</label>
+            <input id="paper-account-confirm" type="text" autocomplete="off" spellcheck="false" placeholder="Paper account ID" />
             <div class="paper-controls">
-              <button type="button" id="paper-arm" disabled>Enable / Resume</button>
-              <button type="button" id="paper-run" disabled>Run once</button>
+              <button type="button" id="paper-run" disabled>Execute action plan now</button>
+              <button type="button" id="paper-arm" disabled>Enable / Resume automatic trading</button>
               <button type="button" id="paper-pause" disabled>Pause</button>
               <button type="button" id="paper-stop" class="paper-stop" disabled>Stop and cancel</button>
             </div>
-            <p>Enable / Resume authorizes scheduled submissions. Run once requests one cycle subject to server gates. Pause prevents new orders. Stop also requests cancellation of this executor’s open orders; it does not liquidate positions. Cancellation remains pending until broker confirmation.</p>
+            <p>Execute action plan now runs one fresh paper plan during regular market hours, using all configured limits. From paused, it returns to paused when the cycle finishes; automatic trading stays off. If automatic trading is already enabled, it stays enabled. Enable / Resume automatic trading authorizes scheduled submissions. Pause prevents new orders. Stop also requests cancellation of this executor's open orders; it does not liquidate positions. Cancellation remains pending until broker confirmation.</p>
           </div>
           <div class="paper-controls" aria-label="Paper history pages">
             <button type="button" id="paper-prev" disabled>Previous 50</button>
@@ -1242,6 +1243,6 @@
     <script src="/static/linear_v2.js?v=linear-score-calculation-20261216"></script>
     <script src="/static/app.js?v=dual-ib-connections-20261216"></script>
     <script src="/static/database_health.js"></script>
-    <script src="/static/paper_trading.js?v=paper-executor-20261216"></script>
+    <script src="/static/paper_trading.js?v=paper-manual-20261216"></script>
   </body>
 </html>

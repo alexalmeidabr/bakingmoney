@@ -119,7 +119,7 @@ def paper_restore_blocked():
     if not exists: return False
     store = PaperStore(DB_PATH)
     control = store.control()
-    return bool(control['state'] == 'running' or control.get('busy') or control.get('command') or store.orders(active=True))
+    return bool(control['state'] in {'running', 'manual'} or control.get('busy') or control.get('command') or store.orders(active=True))
 _ib_profile_status = {}
 _ib_profile_status_lock = threading.Lock()
 

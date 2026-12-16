@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 from request_concurrency import MaintenanceBusy
 
 TERMINAL = {'FILLED', 'CANCELLED', 'REJECTED'}
+EXECUTING = {'running', 'manual'}
 DEFAULTS = dict(schedule_mode='daily', minutes_after_open=30, interval_minutes=30,
                 min_trade_usd=300., max_order_pct=10., max_position_pct=10., daily_turnover_pct=20.,
                 initial_deployment_enabled=False, initial_turnover_pct=100., cash_buffer_usd=100.,
@@ -33,6 +34,10 @@ class TradingBlocked(ValueError):
 
 class OrderNotSubmitted(TradingBlocked):
     """The broker adapter proves this intent never entered the socket boundary."""
+
+
+def is_paper_account_id(value):
+    return bool(re.fullmatch(r'DUR?[0-9]+', str(value or '')))
 
 
 def now_utc(): return datetime.now(timezone.utc)
@@ -83,7 +88,7 @@ def schedule_slot(now, settings):
 
 
 def evaluate_order(row, quote, snapshot, settings, *, reserve, daily_used, fee, now, turnover_pct=None):
-    if not re.fullmatch(r'DU[0-9]+', str(snapshot.get('account', ''))):
+    if not is_paper_account_id(snapshot.get('account')):
         raise TradingBlocked('Execution is restricted to the verified DU paper account.')
     action = row.get('action')
     if action not in {'Add', 'Strong Add', 'Starter Buy', 'Trim', 'Strong Trim', 'Sell', 'Strong Sell'}:
@@ -252,7 +257,7 @@ class PaperStore:
         with self.db() as c:
             c.execute('BEGIN IMMEDIATE')
             control = json.loads(c.execute('SELECT data FROM paper_control WHERE id=1').fetchone()[0])
-            if control['state'] != 'running' or control['revision'] != cycle['revision']:
+            if control['state'] not in EXECUTING or control['revision'] != cycle['revision']:
                 raise TradingBlocked('Execution was paused or settings changed before submission.')
             fields = ','.join(intent); marks = ','.join('?' for _ in intent)
             try: c.execute(f'INSERT INTO paper_orders({fields}) VALUES ({marks})', tuple(intent.values()))
@@ -306,7 +311,7 @@ class PaperEngine:
         self.store.pause('App restarted; reconcile and explicitly enable paper execution.')
         self.store.change(lambda v: v.update(busy=False, command=None))
     def _identity(self, data):
-        if (not re.fullmatch(r'DU[0-9]+', str(self.broker.account or ''))
+        if (not is_paper_account_id(self.broker.account)
                 or data.get('account') != self.broker.account):
             raise TradingBlocked('Broker account is not the configured DU paper account.')
         if not 0 <= (self.clock() - date(data.get('observed_at'))).total_seconds() <= 30:
@@ -410,6 +415,8 @@ class PaperEngine:
             if not self.broker.allowed or account != self.broker.account:
                 raise TradingBlocked('Local paper permission and exact account confirmation are required.')
             if self.store.orders(active=True): raise TradingBlocked('Resolve or cancel outstanding orders before enabling.')
+            active = self.store.cycle(self.store.control().get('last_cycle_id'))
+            if active and active['state'] == 'active': raise TradingBlocked('A paper cycle is already active; wait or pause it first.')
             def arm(value):
                 if value['revision'] != revision: raise TradingBlocked('Control state changed during reconciliation.')
                 value.update(state='running', reason='Paper execution enabled locally.', account=account, cancel_requested=False)
@@ -417,10 +424,17 @@ class PaperEngine:
             self.store.event('enabled', 'Paper execution enabled for the verified account.')
             return
         if name not in {'preview', 'run'}: raise TradingBlocked('Unknown paper execution command.')
-        if name == 'run' and self.store.control()['state'] != 'running': raise TradingBlocked('Enable paper execution before running a cycle.')
+        manual = False
+        if name == 'run':
+            if not self.broker.allowed or account != self.broker.account:
+                raise TradingBlocked('Local paper permission and exact account confirmation are required.')
+            if self.store.orders(active=True): raise TradingBlocked('Resolve outstanding orders before starting a paper cycle.')
+            state = self.store.control()['state']
+            if state not in {'paused', 'running'}: raise TradingBlocked('A paper cycle is already active; wait or pause it first.')
+            manual = state == 'paused'
         return self._begin(data, 'preview:' + uuid.uuid4().hex if name == 'preview' else 'manual:' + uuid.uuid4().hex,
-                           name == 'preview', expected_revision=revision)
-    def _begin(self, data, slot, preview=False, expected_revision=None):
+                           name == 'preview', expected_revision=revision, manual=manual)
+    def _begin(self, data, slot, preview=False, expected_revision=None, manual=False):
         control = self.store.control()
         if expected_revision is not None and control['revision'] != expected_revision:
             raise TradingBlocked('A newer control change superseded plan preparation.')
@@ -434,10 +448,17 @@ class PaperEngine:
         rows = [r for r in plan['rows'] if r.get('action') in {'Add', 'Strong Add', 'Starter Buy', 'Trim', 'Strong Trim', 'Sell', 'Strong Sell'}]
         rows.sort(key=lambda r: r.get('action') in {'Add', 'Strong Add', 'Starter Buy'})
         plan = {**plan, 'rows': rows, 'settings': control['settings'], 'account_snapshot': data}
-        if not preview and self.store.control()['revision'] != control['revision']:
-            raise TradingBlocked('Execution state changed while preparing the plan.')
         bootstrap = bool(control['settings']['initial_deployment_enabled'] and not any(number(p['quantity']) for p in data['positions'].values()) and not self.store.orders())
-        identity = self.store.new_cycle(plan, slot, preview, bootstrap)
+        with self.action_lock:
+            if not preview and self.store.control()['revision'] != control['revision']:
+                raise TradingBlocked('Execution state changed while preparing the plan.')
+            if manual:
+                self.store.change(lambda v: v.update(state='manual', account=self.broker.account,
+                    reason='Executing one paper action-plan cycle; automatic trading is off.', cancel_requested=False), bump=True)
+            try: identity = self.store.new_cycle(plan, slot, preview, bootstrap)
+            except Exception:
+                if manual: self.store.pause('Manual cycle could not be recorded; no automatic trading enabled.')
+                raise
         if identity:
             self.store.event('preview' if preview else 'cycle', f'Prepared paper action plan cycle {identity}.')
             if preview:
@@ -470,7 +491,7 @@ class PaperEngine:
     def step(self, monitor=False):
         try:
             control = self.store.control()
-            if not monitor and not self.store.orders(active=True) and control['state'] != 'running' and not control.get('cancel_requested'): return
+            if not monitor and not self.store.orders(active=True) and control['state'] not in EXECUTING and not control.get('cancel_requested'): return
             data = self.reconcile(strict=False)
             control = self.store.control()
             active = self.store.orders(active=True)
@@ -485,10 +506,13 @@ class PaperEngine:
                 return
             if control.get('cancel_requested'):
                 self.store.change(lambda v: v.update(cancel_requested=False))
-            if control['state'] != 'running': return
+            if control['state'] not in EXECUTING: return
             if not self.broker.allowed: raise TradingBlocked('Paper execution environment permission is disabled.')
             cycle = self.store.cycle(control.get('last_cycle_id'))
             if not cycle or cycle['state'] != 'active':
+                if control['state'] == 'manual':
+                    self.store.pause('Manual cycle is complete or unavailable; automatic trading remains off.')
+                    return
                 slot = schedule_slot(self.clock(), control['settings'])
                 if slot:
                     if self.store.has_slot(slot): return
@@ -536,8 +560,12 @@ class PaperEngine:
                         raise TradingBlocked('Submission outcome uncertain; reconcile broker history. No automatic replay.') from exc
                 self.store.event('submitted', f"{intent['side']} {intent['quantity']} {intent['symbol']} paper shares at limit {intent['limit_price']}.")
                 return
-            with self.store.db() as c: c.execute("UPDATE paper_cycles SET state='completed' WHERE id=?", (cycle['id'],))
-            self.store.event('completed', f"Paper cycle {cycle['id']} completed.")
+            with self.action_lock:
+                current = self.store.control()
+                if current['revision'] != cycle['revision']: return
+                with self.store.db() as c: c.execute("UPDATE paper_cycles SET state='completed' WHERE id=?", (cycle['id'],))
+                self.store.event('completed', f"Paper cycle {cycle['id']} completed.")
+                if current['state'] == 'manual': self.store.pause('Manual paper cycle completed; automatic trading remains off.')
         except Exception as exc:
             self.store.pause(str(exc))
             return False
@@ -567,6 +595,9 @@ class PaperService:
                 self.store.pause('Paused locally.' if name == 'pause' else 'Stopped locally; cancellation requested.')
                 if name == 'stop': self.store.change(lambda v: v.update(cancel_requested=True))
                 return
+            active = self.store.cycle(self.store.control().get('last_cycle_id'))
+            if name in {'arm', 'run', 'preview'} and active and active['state'] == 'active':
+                raise TradingBlocked('A paper cycle is already active; wait or pause it first.')
             def enqueue(value):
                 if value.get('busy') or value.get('command'): raise TradingBlocked('A paper operation is already in progress.')
                 value['command'] = dict(name=name, account=account, revision=value['revision'], request_id=uuid.uuid4().hex)
@@ -597,7 +628,7 @@ class PaperService:
                         if admitted:
                             control = self.store.control()
                             command = control.get('command')
-                            needed = command or control['state'] == 'running' or control.get('cancel_requested') or self.store.orders(active=True)
+                            needed = command or control['state'] in EXECUTING or control.get('cancel_requested') or self.store.orders(active=True)
                             if needed and engine is None:
                                 broker = self.factory()
                                 engine = PaperEngine(self.store, broker, action_lock=self.actions)

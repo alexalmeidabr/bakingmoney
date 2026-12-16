@@ -70,7 +70,7 @@
   function normalization(key, inputs, settings, potentialStatus) {
     const n=x=>number(x,2), bracket=x=>x<0?`(${n(x)})`:n(x);
     const range=(input,low,high)=>[input,low,high].every(Number.isFinite)
-      ? `(${n(input)} - ${bracket(low)}) � (${n(high)} - ${bracket(low)})` : 'Calculation unavailable';
+      ? `(${n(input)} − ${bracket(low)}) ÷ (${n(high)} − ${bracket(low)})` : 'Calculation unavailable';
     switch(key) {
       case 'expected_price_cagr': {
         const low=Number.isFinite(settings.reserve_benchmark_yield_pct)&&Number.isFinite(settings.min_equity_excess_cagr_pct)
@@ -80,10 +80,10 @@
       case 'base_price_cagr': return range(inputs.base_cagr_pct,settings.base_min_cagr,settings.base_full_cagr);
       case 'core_net_support': return range(inputs.core_net_support,settings.core_min,settings.core_full);
       case 'bear_resilience': return [inputs.bear_loss_pct,settings.bear_full_loss_pct].every(Number.isFinite)
-        ? `1 - limit(${n(inputs.bear_loss_pct)} � ${n(settings.bear_full_loss_pct)}, 0, 1)` : 'Calculation unavailable';
-      case 'potential_net_adjustment': return potentialStatus==='unavailable' ? 'Unavailable  no adjustment'
+        ? `1 − limit(${n(inputs.bear_loss_pct)} ÷ ${n(settings.bear_full_loss_pct)}, 0, 1)` : 'Calculation unavailable';
+      case 'potential_net_adjustment': return potentialStatus==='unavailable' ? 'Unavailable → no adjustment'
         : [inputs.potential_net_support,settings.potential_full].every(Number.isFinite)
-          ? `${bracket(inputs.potential_net_support)} � ${n(settings.potential_full)}` : 'Calculation unavailable';
+          ? `${bracket(inputs.potential_net_support)} ÷ ${n(settings.potential_full)}` : 'Calculation unavailable';
       default: return 'Calculation unavailable';
     }
   }
@@ -95,7 +95,7 @@
     const table=node('table',undefined,card);table.className='linear-v2-score-table';
     node('caption','How each input contributes to the Linear Score',table);
     const header=node('tr',undefined,node('thead',undefined,table));
-    const columns=['Component','Input  normalization','Normalized Score','Weight','Contribution'];
+    const columns=['Component','Input → normalization','Normalized Score','Weight','Contribution'];
     columns.forEach(label=>{const th=node('th',label,header);th.setAttribute('scope','col');});
     const body=node('tbody',undefined,table);
     const definitions=[
@@ -121,9 +121,9 @@
     const sum=node('div',undefined,card);sum.className='linear-v2-score-total';
     node('strong','Final Linear Score',sum);
     const contributions=definitions.map(([key])=>detail.contributions?.[key]);
-    const terms=contributions.every(Number.isFinite)?contributions.map((x,i)=>`${i?(x<0?' - ':' + '):x<0?'-':''}${number(Math.abs(x),4)}`).join(''):null;
+    const terms=contributions.every(Number.isFinite)?contributions.map((x,i)=>`${i?(x<0?' − ':' + '):x<0?'−':''}${number(Math.abs(x),4)}`).join(''):null;
     node('span',terms===null?'Contribution breakdown unavailable':`limit(${terms}, 0, 1) = ${number(item.linear_allocation_score,4)}`,sum);
-    node('p','Contribution = normalized score � weight. Normalized scores are limited to 0-1; Potential is limited to -1-+1. The final sum is limited to 0-1. Displayed values are rounded; the final score uses the full-precision API calculation.',card).className='muted';
+    node('p','Contribution = normalized score × weight. Normalized scores are limited to 0–1; Potential is limited to −1–+1. The final sum is limited to 0–1. Displayed values are rounded; the final score uses the full-precision API calculation.',card).className='muted';
     const detailBox=node('details',undefined,card);node('summary','Normalization ranges and allocation input',detailBox);
     metrics(detailBox,[['Expected CAGR Floor',Number.isFinite(settings.reserve_benchmark_yield_pct)&&Number.isFinite(settings.min_equity_excess_cagr_pct)?percent(settings.reserve_benchmark_yield_pct+settings.min_equity_excess_cagr_pct):'N/A'],
       ['Expected CAGR Full Score',percent(settings.expected_full_cagr)],['Base CAGR Floor',percent(settings.base_min_cagr)],

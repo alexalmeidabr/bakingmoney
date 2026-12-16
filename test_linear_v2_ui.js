@@ -164,12 +164,12 @@ test('score walkthrough substitutes saved ranges and shows weighted contribution
       components:{expected_price_cagr:.8,base_price_cagr:1,core_net_support:.8,bear_resilience:.75,potential_net_adjustment:-.4},
       contributions:{expected_price_cagr:.32,base_price_cagr:.2,core_net_support:.2,bear_resilience:.075,potential_net_adjustment:-.02}}});
   const s=text(root);
-  assert.match(s,/\(22.00 - 6.00\) � \(26.00 - 6.00\)/);
-  assert.match(s,/\(30.00 - 0.00\) � \(20.00 - 0.00\)/);
-  assert.match(s,/\(1.80 - \(-3.00\)\) � \(3.00 - \(-3.00\)\)/);
-  assert.match(s,/1 - limit\(20.00 � 80.00, 0, 1\)/);
-  assert.match(s,/\(-0.80\) � 2.00/);
-  assert.match(s,/limit\(0.3200 \+ 0.2000 \+ 0.2000 \+ 0.0750 - 0.0200, 0, 1\) = 0.7550/);
+  assert.match(s,/\(22.00 − 6.00\) ÷ \(26.00 − 6.00\)/);
+  assert.match(s,/\(30.00 − 0.00\) ÷ \(20.00 − 0.00\)/);
+  assert.match(s,/\(1.80 − \(-3.00\)\) ÷ \(3.00 − \(-3.00\)\)/);
+  assert.match(s,/1 − limit\(20.00 ÷ 80.00, 0, 1\)/);
+  assert.match(s,/\(-0.80\) ÷ 2.00/);
+  assert.match(s,/limit\(0.3200 \+ 0.2000 \+ 0.2000 \+ 0.0750 − 0.0200, 0, 1\) = 0.7550/);
   assert.match(s,/Score Above Minimum 0.4550/);
   assert.equal(root.children[0].children[0].textContent,'Linear Score Calculation');
 });

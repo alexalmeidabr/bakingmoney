@@ -67,9 +67,77 @@
     const box=node('div',undefined,parent);box.className='action-detail-explanation';
     node('h5',title,box);node('p',body,box);
   }
+  function normalization(key, inputs, settings, potentialStatus) {
+    const n=x=>number(x,2), bracket=x=>x<0?`(${n(x)})`:n(x);
+    const range=(input,low,high)=>[input,low,high].every(Number.isFinite)
+      ? `(${n(input)} − ${bracket(low)}) ÷ (${n(high)} − ${bracket(low)})` : 'Calculation unavailable';
+    switch(key) {
+      case 'expected_price_cagr': {
+        const low=Number.isFinite(settings.reserve_benchmark_yield_pct)&&Number.isFinite(settings.min_equity_excess_cagr_pct)
+          ? settings.reserve_benchmark_yield_pct+settings.min_equity_excess_cagr_pct : null;
+        return range(inputs.expected_cagr_pct,low,settings.expected_full_cagr);
+      }
+      case 'base_price_cagr': return range(inputs.base_cagr_pct,settings.base_min_cagr,settings.base_full_cagr);
+      case 'core_net_support': return range(inputs.core_net_support,settings.core_min,settings.core_full);
+      case 'bear_resilience': return [inputs.bear_loss_pct,settings.bear_full_loss_pct].every(Number.isFinite)
+        ? `1 − limit(${n(inputs.bear_loss_pct)} ÷ ${n(settings.bear_full_loss_pct)}, 0, 1)` : 'Calculation unavailable';
+      case 'potential_net_adjustment': return potentialStatus==='unavailable' ? 'Unavailable → no adjustment'
+        : [inputs.potential_net_support,settings.potential_full].every(Number.isFinite)
+          ? `${bracket(inputs.potential_net_support)} ÷ ${n(settings.potential_full)}` : 'Calculation unavailable';
+      default: return 'Calculation unavailable';
+    }
+  }
+  function renderScoreCalculation(container,item,detail,inputs,settings) {
+    const card=section(container,'Linear Score Calculation');card.className+=' linear-v2-score';
+    metrics(card,[['Linear Score',number(item.linear_allocation_score,4)],
+      ['Minimum Score',number(item.linear_min_score_threshold??settings.score_threshold,4)],
+      ['Eligible for Sizing',yesNo(detail.eligible)]]);
+    const table=node('table',undefined,card);table.className='linear-v2-score-table';
+    node('caption','How each input contributes to the Linear Score',table);
+    const header=node('tr',undefined,node('thead',undefined,table));
+    const columns=['Component','Input → normalization','Normalized Score','Weight','Contribution'];
+    columns.forEach(label=>{const th=node('th',label,header);th.setAttribute('scope','col');});
+    const body=node('tbody',undefined,table);
+    const definitions=[
+      ['expected_price_cagr','expected_weight','Expected CAGR',percent(inputs.expected_cagr_pct)],
+      ['base_price_cagr','base_weight','Base CAGR',percent(inputs.base_cagr_pct)],
+      ['core_net_support','core_weight','Core Net support',signed(inputs.core_net_support)],
+      ['bear_resilience','downside_weight','Bear Midpoint Loss',percent(inputs.bear_loss_pct)],
+      ['potential_net_adjustment','potential_weight','Potential Net support',detail.potential_status==='unavailable'?'Unavailable':signed(inputs.potential_net_support)],
+    ];
+    definitions.forEach(([key,setting,label,input])=>{
+      const tr=node('tr',undefined,body);
+      const title=node('th',labels[key],tr);title.setAttribute('scope','row');
+      const formula=node('td',undefined,tr);formula.setAttribute('data-label',columns[1]);
+      node('strong',`${label}: ${input}`,formula);
+      const equation=node('span',normalization(key,inputs,settings,detail.potential_status),formula);
+      equation.className='linear-v2-equation';
+      const normalized=detail.components?.[key],contribution=detail.contributions?.[key];
+      [number(normalized,4),weight(settings[setting]),number(contribution,4)].forEach((raw,i)=>{
+        const cell=node('td',raw,tr);cell.setAttribute('data-label',columns[i+2]);
+        if(i===2)cell.className=Number.isFinite(contribution)&&contribution<0?'pnl-negative':'linear-v2-contribution';
+      });
+    });
+    const sum=node('div',undefined,card);sum.className='linear-v2-score-total';
+    node('strong','Final Linear Score',sum);
+    const contributions=definitions.map(([key])=>detail.contributions?.[key]);
+    const terms=contributions.every(Number.isFinite)?contributions.map((x,i)=>`${i?(x<0?' − ':' + '):x<0?'−':''}${number(Math.abs(x),4)}`).join(''):null;
+    node('span',terms===null?'Contribution breakdown unavailable':`limit(${terms}, 0, 1) = ${number(item.linear_allocation_score,4)}`,sum);
+    node('p','Contribution = normalized score × weight. Normalized scores are limited to 0–1; Potential is limited to −1–+1. The final sum is limited to 0–1. Displayed values are rounded; the final score uses the full-precision API calculation.',card).className='muted';
+    const detailBox=node('details',undefined,card);node('summary','Normalization ranges and allocation input',detailBox);
+    metrics(detailBox,[['Expected CAGR Floor',Number.isFinite(settings.reserve_benchmark_yield_pct)&&Number.isFinite(settings.min_equity_excess_cagr_pct)?percent(settings.reserve_benchmark_yield_pct+settings.min_equity_excess_cagr_pct):'N/A'],
+      ['Expected CAGR Full Score',percent(settings.expected_full_cagr)],['Base CAGR Floor',percent(settings.base_min_cagr)],
+      ['Base CAGR Full Score',percent(settings.base_full_cagr)],['Core Support Floor',signed(settings.core_min)],
+      ['Core Support Full Score',signed(settings.core_full)],['Bear Loss at Zero Resilience',percent(settings.bear_full_loss_pct)],
+      ['Potential Support at Full Adjustment',number(settings.potential_full)],
+      ['Core Bull Support',number(inputs.core_bull_support)],['Core Bear Support',number(inputs.core_bear_support)],
+      ['Potential Availability',detail.potential_status||'unavailable'],
+      ['Score Above Minimum',number(item.linear_allocation_score_input,4)]]);
+  }
   function renderExplanation(container,item) {
     if(!container||!item)return;
     const detail=item.allocation_details||{},inputs=detail.inputs||{},settings=detail.settings||{};
+    renderScoreCalculation(container,item,detail,inputs,settings);
     const summary=section(container,'Action Summary');
     if(item.allocation_status==='pending_data') {
       const notice=node('p','Pending allocation data: execution is blocked; unavailable targets are not liquidation instructions.',summary);
@@ -90,25 +158,6 @@
       ['Current Position Weight',percent(item.current_position_weight)],['Target Low',percent(item.target_weight_low)],
       ['Target Mid',percent(item.target_weight_mid)],['Target High',percent(item.target_weight_high)],
       ['Gap to Mid',percent(item.position_gap_to_mid)]]);
-    const calculation=section(container,'Linear Target Calculation');
-    const rows=node('div',undefined,calculation);rows.className='action-detail-metric-rows';
-    metrics(rows,[['Linear Score',number(item.linear_allocation_score,4)]],true);
-    const components=[
-      ['expected_price_cagr','expected_weight','Expected CAGR',percent(inputs.expected_cagr_pct)],
-      ['base_price_cagr','base_weight','Base CAGR',percent(inputs.base_cagr_pct)],
-      ['core_net_support','core_weight','Core Net support',signed(inputs.core_net_support)],
-      ['bear_resilience','downside_weight','Bear Midpoint Loss',percent(inputs.bear_loss_pct)],
-      ['potential_net_adjustment','potential_weight','Potential Net support',detail.potential_status==='unavailable'?'Unavailable':signed(inputs.potential_net_support)],
-    ];
-    components.forEach(([key,setting,label,input])=>metrics(rows,[
-      [`${labels[key]} Weight`,weight(settings[setting])],[label,input],
-      ['Normalized Score',number(detail.components?.[key],4)],
-      ['Score Contribution',number(detail.contributions?.[key],4)],
-    ],true));
-    metrics(calculation,[['Core Bull Support',number(inputs.core_bull_support)],['Core Bear Support',number(inputs.core_bear_support)],
-      ['Potential Availability',detail.potential_status||'unavailable'],
-      ['Minimum Score Threshold',number(item.linear_min_score_threshold??settings.score_threshold,4)]]);
-    explanation(calculation,'How this target is calculated','Linear v2 combines normalized Expected-price CAGR, Base-price CAGR, Core Net support and Bear resilience using the configured weights. Potential is a signed adjustment capped at its configured weight; unavailable Potential adds no adjustment. The API supplies the normalized scores and contributions. Eligibility gates and the minimum score threshold determine whether the score can receive a target.');
     const target=section(container,'Target Band Calculation');
     metrics(target,[['Linear Score',number(item.linear_allocation_score,4)],
       ['Minimum Score Threshold',number(item.linear_min_score_threshold??settings.score_threshold,4)],

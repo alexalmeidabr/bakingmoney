@@ -94,6 +94,61 @@ test('v2 details identify original price, rubric and effective scenario source',
   const root=new Element();api().renderExplanation(root,{analysis_version_id:42,allocation_price_basis:120,
     analysis_price_basis:100,score_methodology:'five_year_outcome_v2_2026_12_07',effective_scenario_source:'internal_scenarios',
     allocation_details:{stale_overlay_internal_fallback:true}});
-  const s=text(root);assert.match(s,/Original analysis-price basis/);assert.match(s,/100/);
+  const s=text(root);assert.match(s,/Original Analysis-Price Basis/);assert.match(s,/100/);
   assert.match(s,/five_year_outcome_v2_2026_12_07/);assert.match(s,/internal_scenarios/);assert.match(s,/fallback/i);
+});
+
+const descendants = root => root.children.flatMap(n=>[n,...descendants(n)]);
+const metricValues = root => descendants(root).filter(n=>n.tagName==='dl').flatMap(dl=>dl.children)
+  .filter(n=>n.children[0]?.tagName==='dt').map(n=>[n.children[0].textContent,n.children[1].textContent]);
+
+test('v2 details restore styled sections, metric cards and grouped score rows with correct units',()=>{
+  const root=new Element();api().renderExplanation(root,{
+    symbol:'TEST',company_name:'Example Company',action:'Add',rating:'Buy',
+    current_price:12.57,expected_price:28.505519,upside:126.77,expected_cagr:17.792797,
+    executable_action_amount:1257,suggested_share_count:100,current_position_weight:2,
+    current_position_market_value:2000,total_portfolio_value:100000,target_gap_amount:1500,
+    target_weight_low:3.15,target_weight_mid:3.5,target_weight_high:3.85,
+    linear_allocation_score:.713903,linear_min_score_threshold:.3,
+    allocation_details:{potential_status:'available',settings:{expected_weight:.4,potential_weight:.05},
+      inputs:{expected_cagr_pct:17.792797,bear_low_loss_fraction:.408115,potential_net_support:-.5},
+      components:{expected_price_cagr:.62657,potential_net_adjustment:-.25},
+      contributions:{expected_price_cagr:.250628,potential_net_adjustment:-.0125},
+      gates:[{name:'Return above reserve hurdle',passed:true,value:17.792797,threshold:5.7}]},
+  });
+  assert.deepEqual(root.children.map(n=>n.children[0].textContent),[
+    'Action Summary','Position vs Target Band','Linear Target Calculation',
+    'Target Band Calculation','Guardrails','Scenario and Price Context',
+  ]);
+  const lists=descendants(root).filter(n=>n.tagName==='dl');
+  assert(lists.length>6);assert(lists.every(dl=>dl.className.includes('action-detail-metrics')));
+  assert(lists.every(dl=>dl.children.every(n=>n.className==='detail-metric-card')));
+  const rows=lists.filter(dl=>dl.className.includes('linear-score-card-row'));
+  assert.equal(rows.filter(dl=>dl.children.length===4).length,5);
+  const pairs=metricValues(root);
+  const find=key=>pairs.find(([label])=>label===key)?.[1];
+  assert.equal(find('Current Price'),'$12.57');assert.equal(find('Action Amount'),'$1,257.00');
+  assert.equal(find('Expected CAGR'),'17.79%');assert.equal(find('Expected-price CAGR Weight'),'40.00%');
+  assert.equal(find('Potential signed adjustment Weight'),'5.00%');
+  assert.equal(find('Potential Net support'),'-0.50');assert.equal(find('Bear-Low Loss'),'40.81%');
+  assert.equal(find('Target Mid'),'3.50%');assert.equal(find('Target Market Value'),'$3,500.00');
+  assert.equal(find('Linear Score'),'0.7139');
+  assert(pairs.some(([k,v])=>k==='Score Contribution'&&v==='-0.0125'));
+  const metadata=descendants(root).find(n=>n.tagName==='details');
+  assert(metadata);assert.equal(metadata.open,undefined);
+});
+
+test('missing numeric values remain unavailable while valid zero values retain their units',()=>{
+  const root=new Element();api().renderExplanation(root,{
+    allocation_status:'pending_data',current_price:NaN,executable_action_amount:null,
+    suggested_share_count:null,target_weight_mid:null,target_weight_low:null,target_weight_high:null,
+    linear_allocation_score:null,allocation_details:{potential_status:'unavailable',
+      inputs:{core_net_support:0,potential_net_support:0},contributions:{potential_net_adjustment:0}},
+  });
+  const pairs=metricValues(root),find=key=>pairs.find(([k])=>k===key)?.[1];
+  assert.equal(find('Current Price'),'N/A');assert.equal(find('Action Amount'),'N/A');
+  assert.equal(find('Action Shares Amount'),'N/A');assert.equal(find('Target Mid'),'N/A');
+  assert.equal(find('Target Market Value'),'N/A');assert.equal(find('Linear Score'),'N/A');
+  assert.equal(find('Core Net support'),'+0.00');assert.equal(find('Potential Net support'),'Unavailable');
+  assert(pairs.some(([k,v])=>k==='Score Contribution'&&v==='0.0000'));
 });

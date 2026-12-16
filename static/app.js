@@ -3874,6 +3874,7 @@ function syncSelectAllCheckbox() {
 }
 
 function showAnalysisList() {
+  if (typeof window !== 'undefined') window.ReviewProgress?.hideCompany?.();
   closeAnalysisActionTab();
   analysisListView.classList.remove('hidden');
   analysisDetailView.classList.add('hidden');
@@ -4357,6 +4358,7 @@ function setView(targetView, options = {}) {
   else if (enteringSimulator && !options.skipLoad && selectedSimulation) rememberPlanPreferences();
   if (enteringSimulator && !options.skipLoad) loadSimulations();
   const skipLoad = options.skipLoad === true;
+  if (typeof window !== 'undefined') window.ReviewProgress?.hideCompany?.();
   menuItems.forEach((item) => item.classList.toggle('active', item.dataset.view === targetView));
   views.forEach((view) => view.classList.toggle('active', view.id === targetView));
   if (targetView === 'analysis') { showAnalysisList(); if (!skipLoad) loadAnalysis(); }
@@ -5510,6 +5512,7 @@ async function openAnalysisDetailFromPositions(symbol) {
 
 async function loadAnalysisDetail(symbol, versionId = null, options = {}) {
   if (!options.preserveAnalysisDetail && closeAnalysisActionTab() === false) return false;
+  if (typeof window !== 'undefined') window.ReviewProgress?.hideCompany?.();
   analysisDetailStatus.textContent = `Loading ${symbol} detail…`;
   analysisDetailStatus.className = 'status';
   if (!options.preserveAnalysisDetail) analysisSummary.classList.add('hidden');

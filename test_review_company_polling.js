@@ -1,0 +1,107 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {install} = require('./static/review_progress.js');
+const settle = () => new Promise(resolve => setImmediate(resolve));
+const reply = runs => new Response(JSON.stringify({runs}), {status:200});
+const run = status => ({status, stages:{lead:{status:'running',health:'ok',message:'Research'}}});
+
+function harness(fetcher=async()=>reply([run('running')])) {
+ const timers=new Map(), listeners={}, calls=[];
+ let next=0, active=true, detailHidden=false;
+ const panel={hidden:true,textContent:''};
+ const document={hidden:false,visibilityState:'visible',
+  getElementById:id=>id==='work-review-progress'?panel:id==='analysis'?{classList:{contains:()=>active}}:
+   id==='analysis-detail-view'?{classList:{contains:()=>detailHidden}}:null,
+  addEventListener:(name,fn)=>listeners[name]=fn};
+ const win={document,fetch:async(url,init)=>{calls.push({url,init});return fetcher(url,init);},
+  sessionStorage:{getItem:()=>null,setItem(){}},
+  setTimeout:(fn,delay)=>{const id=++next;timers.set(id,{fn,delay});return id;},
+  clearTimeout:id=>timers.delete(id),addEventListener:(name,fn)=>listeners[name]=fn};
+ const controller=install(win);
+ return {controller,document,panel,calls,timers,
+  setActive:value=>active=value,setDetailHidden:value=>detailHidden=value,
+  async tick(){assert.equal(timers.size,1);const [id,timer]=timers.entries().next().value;timers.delete(id);timer.fn();await settle();},
+  async visibility(hidden){document.hidden=hidden;document.visibilityState=hidden?'hidden':'visible';listeners.visibilitychange();await settle();},
+  pagehide:()=>listeners.pagehide()};
+}
+
+test('empty, completed and cancelled journals are read once without a recurring timer',async()=>{
+ for(const runs of [[],[run('completed')],[run('cancelled')]]) {
+  const h=harness(async()=>reply(runs));await h.controller.showCompany('NU');
+  assert.equal(h.calls.length,1);assert.equal(h.timers.size,0);
+  assert.equal(h.panel.hidden,runs.length===0);
+  await h.visibility(true);await h.visibility(false);
+  assert.equal(h.calls.length,1);
+ }
+});
+
+test('running reviews refresh after five seconds and stop when completed',async()=>{
+ let calls=0;const h=harness(async()=>reply([run(++calls===1?'running':'completed')]));
+ await h.controller.showCompany('NU');
+ assert.equal([...h.timers.values()][0].delay,5000);
+ await h.tick();assert.equal(h.calls.length,2);assert.equal(h.timers.size,0);
+ assert.match(h.panel.textContent,/completed/);
+ assert(h.calls.every(c=>c.url==='/api/review-runs?symbol=NU'&&!c.init.method));
+});
+
+test('blocked and failed resumable reviews use a slower refresh and prefer an ongoing journal',async()=>{
+ for(const status of ['blocked','failed']) {
+  const h=harness(async()=>reply([run('completed'),run(status)]));await h.controller.showCompany('NU');
+  assert.equal([...h.timers.values()][0].delay,30000);assert.match(h.panel.textContent,new RegExp(status));
+  h.controller.hideCompany();assert.equal(h.timers.size,0);
+ }
+});
+
+test('navigation cancels the timer even when a hidden parent leaves the detail child unhidden',async()=>{
+ const h=harness();await h.controller.showCompany('NU');h.setActive(false);await h.tick();
+ assert.equal(h.calls.length,1);assert.equal(h.timers.size,0);
+ const hidden=harness();hidden.setActive(false);await hidden.controller.showCompany('NU');
+ assert.equal(hidden.calls.length,0);
+ hidden.setActive(true);hidden.setDetailHidden(true);await hidden.controller.showCompany('NU');
+ assert.equal(hidden.calls.length,0);
+});
+
+test('background tabs pause polling and resume once without duplicate requests or timers',async()=>{
+ const h=harness();await h.controller.showCompany('NU');
+ await h.visibility(true);assert.equal(h.timers.size,0);
+ await h.visibility(false);assert.equal(h.calls.length,2);assert.equal(h.timers.size,1);
+ await h.visibility(false);assert.equal(h.calls.length,2);assert.equal(h.timers.size,1);
+ h.pagehide();assert.equal(h.timers.size,0);assert.equal(h.panel.hidden,true);
+});
+
+test('navigation aborts an in-flight read and a late old-company response cannot replace the new company',async()=>{
+ let resolveOld;
+ const h=harness(async url=>url.endsWith('NU')?new Promise(resolve=>resolveOld=resolve):reply([run('completed')]));
+ const old=h.controller.showCompany('NU');const signal=h.calls[0].init.signal;
+ await h.controller.showCompany('NVDA');assert.equal(signal.aborted,true);
+ const text=h.panel.textContent;resolveOld(reply([run('running')]));await old;
+ assert.equal(h.panel.textContent,text);assert.equal(h.timers.size,0);
+ h.controller.hideCompany();await h.visibility(true);await h.visibility(false);
+ assert.equal(h.calls.length,2);assert.equal(h.panel.hidden,true);
+});
+
+test('backgrounding during a read aborts it and ignores its late response',async()=>{
+ let resolveOld;
+ const h=harness(async()=>new Promise(resolve=>resolveOld=resolve));
+ const reading=h.controller.showCompany('NU');const signal=h.calls[0].init.signal;
+ await h.visibility(true);assert.equal(signal.aborted,true);
+ resolveOld(reply([run('running')]));await reading;
+ assert.equal(h.timers.size,0);assert.equal(h.panel.hidden,true);
+});
+
+test('status failures back off and stop after three attempts without submitting work',async()=>{
+ const h=harness(async()=>{throw Error('Offline');});await h.controller.showCompany('NU');
+ assert.equal([...h.timers.values()][0].delay,10000);await h.tick();
+ assert.equal([...h.timers.values()][0].delay,20000);await h.tick();
+ assert.equal(h.calls.length,3);assert.equal(h.timers.size,0);
+ assert.match(h.panel.textContent,/unavailable.*Reopen/);
+ assert(h.calls.every(c=>!c.init.method));
+});
+
+test('a hung read is bounded and navigation prevents its timeout from rearming polling',async()=>{
+ const h=harness(async(url,{signal})=>new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(Error('Aborted')))));
+ const reading=h.controller.showCompany('NU');
+ assert.equal([...h.timers.values()][0].delay,15000);await h.tick();await reading;
+ assert.match(h.panel.textContent,/unavailable/);assert.equal([...h.timers.values()][0].delay,10000);
+ h.controller.hideCompany();assert.equal(h.timers.size,0);
+});

@@ -110,28 +110,72 @@
   }
   renderRecovery();
   if (Object.keys(pending).length) Promise.resolve().then(() => recoverPending());
-  let timer = null; let generation = 0;
-  async function showCompany(symbol) {
-   const current = ++generation; if (timer) win.clearTimeout(timer);
-   const panel = win.document.getElementById('work-review-progress'); if (!panel) return;
-   async function refresh() {
-    const detail = win.document.getElementById('analysis-detail-view');
-    if (current !== generation || detail?.classList.contains('hidden')) return;
-    try {
-     const reply = await nativeFetch(`/api/review-runs?symbol=${encodeURIComponent(symbol)}`);
-     if (!reply.ok) throw new Error('Unable to read review progress');
-     const run = (await reply.json()).runs?.[0]; if (current !== generation) return;
-     panel.hidden = !run;
-     if (run) {
-      const stages = Object.entries(run.stages).filter(([,s]) => s.status !== 'pending');
-      panel.textContent = `Work review ${run.status} — ${stages.map(([name,s]) => `${name.replaceAll('_',' ')}: ${s.health}${s.message ? ' (' + s.message + ')' : ''}`).join('; ')}. External workers are coordinated in Work.`;
-     }
-    } catch (error) { if (current === generation) { panel.hidden = false; panel.textContent = 'Review status unavailable; this does not mean the review stopped.'; } }
-    if (current === generation) timer = win.setTimeout(refresh, 5000);
-   }
-   await refresh();
+  let timer = null; let generation = 0; let company = null; let polling = false;
+  let request = null; let failures = 0;
+  const visible = () => {
+   const detail = win.document.getElementById('analysis-detail-view');
+   return Boolean(detail && !win.document.hidden && win.document.visibilityState !== 'hidden'
+    && win.document.getElementById('analysis')?.classList.contains('active')
+    && !detail.classList.contains('hidden'));
+  };
+  function pauseCompany() {
+   ++generation;
+   if (timer !== null) win.clearTimeout(timer);
+   timer = null; request?.abort(); request = null;
   }
-  return {showCompany, recoverPending, releasePending};
+  function hideCompany() {
+   pauseCompany(); company = null; polling = false; failures = 0;
+   const panel = win.document.getElementById('work-review-progress');
+   if (panel) { panel.hidden = true; panel.textContent = ''; }
+  }
+  async function refreshCompany() {
+   if (!company || !polling || !visible() || request) return;
+   const current = ++generation, symbol = company;
+   const panel = win.document.getElementById('work-review-progress'); if (!panel) return;
+   const controller = new AbortController(); request = controller;
+   const timeout = win.setTimeout(() => controller.abort(), 15000);
+   let delay = 5000;
+   try {
+    const reply = await nativeFetch(`/api/review-runs?symbol=${encodeURIComponent(symbol)}`, {signal: controller.signal});
+    if (!reply.ok) throw new Error('Unable to read review progress');
+    const runs = (await reply.json()).runs || [];
+    if (current !== generation || !visible()) return;
+    failures = 0;
+    // Failed/blocked journals are resumable, unlike completed/cancelled runs.
+    const ongoing = run => ['running', 'blocked', 'failed'].includes(run.status);
+    const run = runs.find(ongoing) || runs[0];
+    panel.hidden = !run;
+    panel.textContent = '';
+    if (run) {
+     const stages = Object.entries(run.stages || {}).filter(([,s]) => s.status !== 'pending');
+     panel.textContent = `Work review ${run.status} — ${stages.map(([name,s]) => `${name.replaceAll('_',' ')}: ${s.health}${s.message ? ' (' + s.message + ')' : ''}`).join('; ')}. External workers are coordinated in Work.`;
+    }
+    polling = Boolean(run && ongoing(run));
+    if (run?.status !== 'running') delay = 30000;
+   } catch (error) {
+    if (current !== generation || !visible()) return;
+    panel.hidden = false;
+    panel.textContent = 'Review status unavailable; this does not mean the review stopped. Reopen company details to retry.';
+    polling = ++failures < 3;
+    delay = 5000 * (2 ** failures);
+   } finally {
+    win.clearTimeout(timeout);
+    if (current === generation) request = null;
+   }
+   if (current === generation && polling && visible()) {
+    timer = win.setTimeout(() => { timer = null; void refreshCompany(); }, delay);
+   }
+  }
+  async function showCompany(symbol) {
+   hideCompany(); company = symbol; polling = Boolean(symbol);
+   await refreshCompany();
+  }
+  win.document.addEventListener?.('visibilitychange', () => {
+   if (!visible()) pauseCompany();
+   else if (company && polling && timer === null && !request) void refreshCompany();
+  });
+  win.addEventListener?.('pagehide', hideCompany);
+  return {showCompany, hideCompany, recoverPending, releasePending};
  }
  if (typeof module !== 'undefined' && module.exports) module.exports = {awaitJob, install, isAI};
  if (global?.document && global.fetch) global.ReviewProgress = install(global);

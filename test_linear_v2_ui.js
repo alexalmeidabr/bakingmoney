@@ -117,23 +117,23 @@ test('v2 details restore styled sections, metric cards and grouped score rows wi
       gates:[{name:'Return above reserve hurdle',passed:true,value:17.792797,threshold:5.7}]},
   });
   assert.deepEqual(root.children.map(n=>n.children[0].textContent),[
-    'Action Summary','Position vs Target Band','Linear Target Calculation',
+    'Linear Score Calculation','Action Summary','Position vs Target Band',
     'Target Band Calculation','Guardrails','Scenario and Price Context',
   ]);
   const lists=descendants(root).filter(n=>n.tagName==='dl');
   assert(lists.length>6);assert(lists.every(dl=>dl.className.includes('action-detail-metrics')));
   assert(lists.every(dl=>dl.children.every(n=>n.className==='detail-metric-card')));
-  const rows=lists.filter(dl=>dl.className.includes('linear-score-card-row'));
-  assert.equal(rows.filter(dl=>dl.children.length===4).length,5);
+  const rows=descendants(root).find(n=>n.tagName==='tbody').children;
+  assert.equal(rows.length,5);
   const pairs=metricValues(root);
   const find=key=>pairs.find(([label])=>label===key)?.[1];
   assert.equal(find('Current Price'),'$12.57');assert.equal(find('Action Amount'),'$1,257.00');
-  assert.equal(find('Expected CAGR'),'17.79%');assert.equal(find('Expected-price CAGR Weight'),'40.00%');
-  assert.equal(find('Potential signed adjustment Weight'),'5.00%');
-  assert.equal(find('Potential Net support'),'-0.50');assert.equal(find('Bear-Low Loss'),'40.81%');
+  assert.equal(find('Expected CAGR'),'17.79%');assert.equal(rows[0].children[3].textContent,'40.00%');
+  assert.equal(rows[4].children[3].textContent,'5.00%');
+  assert.match(text(rows[4]),/Potential Net support: -0.50/);assert.equal(find('Bear-Low Loss'),'40.81%');
   assert.equal(find('Target Mid'),'3.50%');assert.equal(find('Target Market Value'),'$3,500.00');
   assert.equal(find('Linear Score'),'0.7139');
-  assert(pairs.some(([k,v])=>k==='Score Contribution'&&v==='-0.0125'));
+  assert.equal(rows[4].children[4].textContent,'-0.0125');
   const metadata=descendants(root).find(n=>n.tagName==='details');
   assert(metadata);assert.equal(metadata.open,undefined);
 });
@@ -149,6 +149,33 @@ test('missing numeric values remain unavailable while valid zero values retain t
   assert.equal(find('Current Price'),'N/A');assert.equal(find('Action Amount'),'N/A');
   assert.equal(find('Action Shares Amount'),'N/A');assert.equal(find('Target Mid'),'N/A');
   assert.equal(find('Target Market Value'),'N/A');assert.equal(find('Linear Score'),'N/A');
-  assert.equal(find('Core Net support'),'+0.00');assert.equal(find('Potential Net support'),'Unavailable');
-  assert(pairs.some(([k,v])=>k==='Score Contribution'&&v==='0.0000'));
+  assert.match(text(root),/Core Net support: \+0.00/);assert.match(text(root),/Potential Net support: Unavailable/);
+  const rows=descendants(root).find(n=>n.tagName==='tbody').children;
+  assert.equal(rows[4].children[4].textContent,'0.0000');
+});
+
+test('score walkthrough substitutes saved ranges and shows weighted contributions and the final sum',()=>{
+  const root=new Element();api().renderExplanation(root,{linear_allocation_score:.755,
+    linear_allocation_score_input:.455,allocation_details:{eligible:true,potential_status:'available',
+      settings:{reserve_benchmark_yield_pct:4,min_equity_excess_cagr_pct:2,expected_full_cagr:26,
+        base_min_cagr:0,base_full_cagr:20,core_min:-3,core_full:3,bear_full_loss_pct:80,potential_full:2,
+        expected_weight:.4,base_weight:.2,core_weight:.25,downside_weight:.1,potential_weight:.05},
+      inputs:{expected_cagr_pct:22,base_cagr_pct:30,core_net_support:1.8,bear_loss_pct:20,potential_net_support:-.8},
+      components:{expected_price_cagr:.8,base_price_cagr:1,core_net_support:.8,bear_resilience:.75,potential_net_adjustment:-.4},
+      contributions:{expected_price_cagr:.32,base_price_cagr:.2,core_net_support:.2,bear_resilience:.075,potential_net_adjustment:-.02}}});
+  const s=text(root);
+  assert.match(s,/\(22.00 - 6.00\) � \(26.00 - 6.00\)/);
+  assert.match(s,/\(30.00 - 0.00\) � \(20.00 - 0.00\)/);
+  assert.match(s,/\(1.80 - \(-3.00\)\) � \(3.00 - \(-3.00\)\)/);
+  assert.match(s,/1 - limit\(20.00 � 80.00, 0, 1\)/);
+  assert.match(s,/\(-0.80\) � 2.00/);
+  assert.match(s,/limit\(0.3200 \+ 0.2000 \+ 0.2000 \+ 0.0750 - 0.0200, 0, 1\) = 0.7550/);
+  assert.match(s,/Score Above Minimum 0.4550/);
+  assert.equal(root.children[0].children[0].textContent,'Linear Score Calculation');
+});
+
+test('updated entry page requests new score renderer and styles instead of cached unversioned assets',()=>{
+  const html=fs.readFileSync('static/index.html','utf8');
+  assert.match(html,/src="\/static\/linear_v2\.js\?v=linear-score-calculation-20261216"/);
+  assert.match(html,/href="\/static\/styles\.css\?v=linear-score-calculation-20261216"/);
 });

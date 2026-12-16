@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import nullcontext
+from concurrent.futures import ThreadPoolExecutor
 from functools import wraps
 import hashlib
 import json
@@ -59,6 +60,7 @@ import action_plan_prices
 from background_jobs import JobManager, JobConflict, report_progress
 from request_concurrency import ActivityGate, MaintenanceBusy
 from tws_worker import TwsWorker, TwsCapacity
+from ib_connections import active_profile, profile_settings, validate_accounts, bind_accounts, ProfileError
 from review_runs import ReviewRunStore
 from operational_api import dispatch as dispatch_operational_request, ai_operation
 from evaluation_api import dispatch as dispatch_evaluation_request
@@ -90,12 +92,83 @@ _job_managers = {}
 _job_manager_lock = threading.Lock()
 _activity_gate = ActivityGate()
 _tws_worker = None
+_paper_tws_worker = None
 _tws_worker_lock = threading.Lock()
+_ib_profile_status = {}
+_ib_profile_status_lock = threading.Lock()
+
+
+def get_ib_profiles():
+    return profile_settings(IB_HOST, IB_PORT, IB_CLIENT_ID, os.environ)
+
+
+def run_ib_profile(profile_id, callback):
+    if profile_id not in get_ib_profiles():
+        raise ProfileError('The account connection profile is disabled.')
+    token = active_profile.set(profile_id)
+    try:
+        return get_tws_worker().call(callback)
+    finally:
+        active_profile.reset(token)
+
+
+def set_ib_profile_status(profile_id, status, message=None, successful=False):
+    with _ib_profile_status_lock:
+        state = dict(_ib_profile_status.get(profile_id, {}))
+        state.update(status=status, message=message, checked_at=utc_now_iso())
+        if successful:
+            state['last_successful_refresh_at'] = utc_now_iso()
+        _ib_profile_status[profile_id] = state
+
+
+def ib_connection_statuses():
+    with _ib_profile_status_lock:
+        states = deepcopy(_ib_profile_status)
+    return [dict(profile_id=p.id, environment=p.id, host=p.host, port=p.port,
+                 readonly=True, **(dict(status='configuration_error', message=p.error) if p.error
+                                  else states.get(p.id, {'status': 'not_checked', 'message': None})))
+            for p in get_ib_profiles().values()]
+
+
+def ib_profile_for_account(account_id):
+    conn = get_db_connection()
+    try:
+        account = get_ib_account(conn, account_id)
+    finally:
+        conn.close()
+    if not account:
+        raise ProfileError('Select a saved account, or use Discover / Refresh all first.')
+    profile_id = account.get('connection_profile')
+    configured = get_ib_profiles()
+    paper = configured.get('paper')
+    if not profile_id:
+        profile_id = 'paper' if paper and account_id in paper.expected_accounts else 'live'
+    if profile_id not in configured:
+        raise ProfileError('This account connection profile is disabled; saved data was preserved.')
+    if configured[profile_id].error:
+        raise ProfileError(configured[profile_id].error)
+    return profile_id
+
+
+def account_profile_disabled(account_id):
+    if not account_id:
+        return False
+    conn = get_db_connection()
+    try:
+        account = get_ib_account(conn, account_id)
+    finally:
+        conn.close()
+    return bool(account and account.get('connection_profile')
+                and account['connection_profile'] not in get_ib_profiles())
 
 
 def get_tws_worker():
-    global _tws_worker
+    global _tws_worker, _paper_tws_worker
     with _tws_worker_lock:
+        if active_profile.get() == 'paper':
+            if _paper_tws_worker is None:
+                _paper_tws_worker = TwsWorker(close_paper_tws_connection)
+            return _paper_tws_worker
         if _tws_worker is None:
             _tws_worker = TwsWorker(close_tws_connection)
         return _tws_worker
@@ -108,6 +181,15 @@ def close_tws_connection():
             _ib.disconnect()
         finally:
             _ib = None
+
+
+def close_paper_tws_connection():
+    global _paper_ib
+    if _paper_ib is not None:
+        try:
+            _paper_ib.disconnect()
+        finally:
+            _paper_ib = None
 
 
 def on_tws_worker(function):
@@ -127,7 +209,16 @@ def request_resources(handler, method, path):
     if method == 'GET':
         query = parse_qs(urlparse(handler.path).query)
         refreshing = str(query.get('refresh', ['0'])[0]).lower() in {'1', 'true', 'yes', 'on'}
-        return ('portfolio-refresh',) if path == '/api/positions' and refreshing else ()
+        if path == '/api/positions' and refreshing:
+            if 'paper' in get_ib_profiles():
+                account_id = query.get('account_id', [None])[0]
+                try:
+                    profile = ib_profile_for_account(account_id) if account_id else None
+                except ProfileError:
+                    profile = None
+                return ('portfolio-refresh:' + profile,) if profile else ('portfolio-refresh:live', 'portfolio-refresh:paper')
+            return ('portfolio-refresh',)
+        return ()
     if method == 'HEAD' or ai_operation(path):
         return ()
     if path.endswith('/agent-scenarios'):
@@ -168,7 +259,15 @@ def request_resources(handler, method, path):
     if path.startswith('/api/alerts'):
         return ('alerts',)
     if path == '/api/manual-execution-quotes/refresh':
+        if 'paper' in get_ib_profiles():
+            account_id = parse_qs(urlparse(handler.path).query).get('account_id', [None])[0]
+            try:
+                return ('portfolio-quotes:' + ib_profile_for_account(account_id),)
+            except ProfileError:
+                return ('portfolio-quotes:live', 'portfolio-quotes:paper')
         return ('portfolio-quotes',)
+    if path == '/api/ib-connections/refresh':
+        return ('portfolio-refresh:live', 'portfolio-refresh:paper')
     if path.startswith('/api/manual-execution-triggers/'):
         return ('trigger:' + path.rsplit('/', 1)[-1].upper(),)
     if path.startswith('/api/action-plan-simulations'):
@@ -2275,6 +2374,7 @@ EARNINGS_REVIEW_WORKFLOW_PROMPT_KEYS = (
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s - %(message)s"
 
 _ib = None
+_paper_ib = None
 logger = logging.getLogger(__name__)
 
 
@@ -2299,19 +2399,37 @@ def ensure_event_loop():
 
 
 def get_ib_connection():
-    global _ib
+    global _ib, _paper_ib
     if not get_tws_worker().is_owner():
         raise RuntimeError('TWS connections may only be accessed by the dedicated TWS worker')
     ensure_event_loop()
     from ib_insync import IB
 
-    if _ib and _ib.isConnected():
-        return _ib
-
-    _ib = IB()
-    _ib.connect(IB_HOST, IB_PORT, clientId=IB_CLIENT_ID, timeout=5)
-    _ib.reqMarketDataType(3)
-    return _ib
+    profile_id = active_profile.get()
+    profile = get_ib_profiles().get(profile_id)
+    if profile is None or profile.error:
+        raise ProfileError(profile.error if profile else 'Connection profile is disabled.')
+    ib = _paper_ib if profile_id == 'paper' else _ib
+    if ib and ib.isConnected():
+        return ib
+    ib = IB()
+    try:
+        ib.connect(profile.host, profile.port, clientId=profile.client_id, timeout=5,
+                   readonly=True, account=profile.expected_accounts[0] if profile_id == 'paper' else '')
+        if 'paper' in get_ib_profiles():
+            validate_accounts(None, profile, get_managed_ib_account_ids(ib))
+        ib.reqMarketDataType(3)
+    except Exception:
+        ib.disconnect()
+        raise
+    if profile_id == 'paper':
+        _paper_ib = ib
+    else:
+        _ib = ib
+    if hasattr(ib, 'disconnectedEvent'):
+        ib.disconnectedEvent += lambda: set_ib_profile_status(profile_id, 'offline', 'TWS session disconnected; saved data retained.')
+    set_ib_profile_status(profile_id, 'connected')
+    return ib
 
 
 def utc_now_iso():
@@ -4547,7 +4665,7 @@ def upsert_ib_account(conn, account_id, display_name=None, last_seen_at=None):
 def list_ib_accounts(conn):
     rows = conn.execute(
         """
-        SELECT account_id, display_name, created_at, last_seen_at, updated_at
+        SELECT account_id, display_name, created_at, last_seen_at, updated_at, connection_profile
         FROM ib_accounts
         ORDER BY account_id ASC
         """
@@ -4561,7 +4679,7 @@ def get_ib_account(conn, account_id):
         return None
     row = conn.execute(
         """
-        SELECT account_id, display_name, created_at, last_seen_at, updated_at
+        SELECT account_id, display_name, created_at, last_seen_at, updated_at, connection_profile
         FROM ib_accounts
         WHERE account_id = ?
         """,
@@ -4574,8 +4692,12 @@ def reconcile_legacy_account_to_real_account(conn, real_account_id):
     normalized_real_account_id = _normalize_ib_account_id(real_account_id)
     if not normalized_real_account_id or normalized_real_account_id == LEGACY_IB_ACCOUNT_ID:
         return False
+    # A legacy cache predates profile bindings. Only the original live profile
+    # may claim it; paper discovery must never migrate its holdings or settings.
+    if active_profile.get() == 'paper' or normalized_real_account_id in get_ib_profiles()['live'].forbidden_accounts:
+        return False
 
-    accounts = list_ib_accounts(conn)
+    accounts = [account for account in list_ib_accounts(conn) if account.get('connection_profile') != 'paper']
     if len(accounts) != 1 or accounts[0]["account_id"] != LEGACY_IB_ACCOUNT_ID:
         return False
 
@@ -4641,18 +4763,31 @@ def _resolve_cache_account_id(conn, account_id=None, allow_none_when_empty=True)
 
 def serialize_ib_accounts_for_api(conn):
     accounts = list_ib_accounts(conn)
+    states = {state['profile_id']: state for state in ib_connection_statuses()}
+    configured_paper = get_ib_profiles().get('paper')
+    for account in accounts:
+        account['profile_verified'] = bool(account.get('connection_profile'))
+        account['connection_profile'] = account.get('connection_profile') or (
+            'paper' if configured_paper and account['account_id'] in configured_paper.expected_accounts else 'live')
     real_accounts = [
         account
         for account in accounts
         if account.get("account_id") != LEGACY_IB_ACCOUNT_ID
     ]
-    visible_accounts = real_accounts if real_accounts else accounts
+    legacy_with_paper = any(a['account_id'] == LEGACY_IB_ACCOUNT_ID for a in accounts) and (
+        configured_paper is not None or any(a.get('connection_profile') == 'paper' for a in accounts))
+    visible_accounts = accounts if legacy_with_paper else (real_accounts if real_accounts else accounts)
     return [
         {
             "account_id": account["account_id"],
             "display_name": account.get("display_name"),
             "masked_account_id": mask_ib_account_id(account.get("account_id")),
             "portfolio_data_available": is_portfolio_data_available(conn, account.get("account_id")),
+            "connection_profile": account.get('connection_profile'),
+            "environment": account.get('connection_profile'),
+            "profile_verified": account['profile_verified'],
+            "connection_status": states.get(account.get('connection_profile') or 'live', {}).get('status', 'disabled'),
+            "last_successful_refresh_at": (load_portfolio_summary_cache(conn, account['account_id']) or {}).get('updated_at'),
         }
         for account in visible_accounts
     ]
@@ -4965,6 +5100,9 @@ def _create_ib_accounts_table(conn):
         )
         """
     )
+    columns = {row[1] for row in conn.execute('PRAGMA table_info(ib_accounts)')}
+    if 'connection_profile' not in columns:
+        conn.execute('ALTER TABLE ib_accounts ADD COLUMN connection_profile TEXT')
 
 
 def _create_positions_cache_table(conn):
@@ -16678,6 +16816,8 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
             return self.handle_positions_api(refresh=refresh, account_id=account_id, ownership_only=ownership_only)
         if path == "/api/ib-accounts":
             return self.handle_ib_accounts_get()
+        if path == '/api/ib-connections':
+            return self._send_json({'connections': ib_connection_statuses()})
         if path == "/api/analysis":
             self._perf_endpoint_started = time.perf_counter() if PERF_LOG_ENABLED else None
             self._perf_endpoint_path = path
@@ -16773,6 +16913,8 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
     @concurrent_request
     def do_POST(self):
         path = urlparse(self.path).path
+        if path == '/api/ib-connections/refresh':
+            return self.handle_ib_connections_refresh()
         if dispatch_operational_request(self, 'POST', path, parse_qs(urlparse(self.path).query),
                 lambda: ReviewRunStore(operational_db_path()), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts):
             return
@@ -17096,10 +17238,22 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
         finally:
             conn.close()
 
-    def handle_positions_api(self, refresh=False, account_id=None, ownership_only=False):
+    def handle_positions_api(self, refresh=False, account_id=None, ownership_only=False, _profile_refresh=False):
+        if refresh and account_profile_disabled(account_id):
+            return self._send_json({'error': 'Account connection profile is disabled; saved data was preserved.',
+                                    'code': 'ib_profile_unavailable'}, status=409)
+        if refresh and 'paper' in get_ib_profiles() and not _profile_refresh:
+            if not account_id:
+                return BakingMoneyHandler.handle_ib_connections_refresh(self)
+            try:
+                profile_id = ib_profile_for_account(account_id)
+            except ProfileError as exc:
+                return self._send_json({'error': str(exc), 'code': 'ib_profile_unavailable'}, status=409)
+            return run_ib_profile(profile_id, lambda: BakingMoneyHandler.handle_positions_api(
+                self, refresh=True, account_id=account_id, ownership_only=ownership_only, _profile_refresh=True))
         if refresh and not get_tws_worker().is_owner():
             return get_tws_worker().call(lambda: BakingMoneyHandler.handle_positions_api(self,
-                refresh=refresh, account_id=account_id, ownership_only=ownership_only))
+                refresh=refresh, account_id=account_id, ownership_only=ownership_only, _profile_refresh=_profile_refresh))
         if not refresh:
             conn = get_db_connection()
             try:
@@ -17170,6 +17324,15 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
             ensure_event_loop()
             ib = get_ib_connection()
             managed_account_ids = get_managed_ib_account_ids(ib)
+            profile = get_ib_profiles()[active_profile.get()]
+            if 'paper' in get_ib_profiles():
+                identity_conn = get_db_connection()
+                try:
+                    validate_accounts(identity_conn, profile, managed_account_ids)
+                finally:
+                    identity_conn.close()
+                if requested_account_id and requested_account_id not in managed_account_ids:
+                    raise ProfileError('Selected account is unavailable in its assigned TWS session; saved data was preserved.')
             positions = ib.positions()
             position_account_ids = _ib_account_ids_from_positions(positions)
             account_summaries_by_account = {}
@@ -17298,11 +17461,13 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
 
             conn = get_db_connection()
             try:
-                if len(account_ids_to_refresh) == 1:
+                if len(account_ids_to_refresh) == 1 and active_profile.get() == 'live':
                     reconcile_legacy_account_to_real_account(conn, account_ids_to_refresh[0])
                 conn.execute("BEGIN")
                 for discovered_account_id in discovered_account_ids:
                     upsert_ib_account(conn, discovered_account_id, last_seen_at=utc_now_iso())
+                if discovered_account_ids:
+                    bind_accounts(conn, profile, discovered_account_ids)
                 for refresh_account_id in account_ids_to_refresh:
                     account_summary = account_summaries_by_account.get(refresh_account_id)
                     account_data = data_by_account.get(refresh_account_id, [])
@@ -17338,6 +17503,8 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
                             observation.update({key: proof.get(key) for key in ("bid", "ask", "bid_tick_at", "ask_tick_at")})
                         action_plan_prices.persist_observation(conn, refresh_account_id, row["symbol"], observation)
                 conn.commit()
+                set_ib_profile_status(active_profile.get(), ('partial' if account_ids_skipped else 'connected') if account_ids_to_refresh else 'unavailable',
+                                      account_summary_warning, successful=bool(account_ids_to_refresh))
                 for refresh_account_id in account_ids_to_refresh:
                     _session_received_quotes[(str(DB_PATH), refresh_account_id)] = {
                         row["symbol"]: (row.get("contract_key"), row.get("price_last_successful_at"))
@@ -17447,7 +17614,11 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
                 raise
             finally:
                 conn.close()
+        except ProfileError as exc:
+            set_ib_profile_status(active_profile.get(), 'account_mismatch', str(exc))
+            return self._send_json({'error': str(exc), 'code': 'ib_account_mismatch'}, status=409)
         except MultipleIBAccountsDetectedError as exc:
+            set_ib_profile_status(active_profile.get(), 'account_mismatch', str(exc))
             logger.warning("Positions API rejected unsafe multi-account live refresh: %s", exc)
             self._send_json(
                 {
@@ -17457,6 +17628,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
                 status=409,
             )
         except Exception as exc:
+            set_ib_profile_status(active_profile.get(), 'offline', 'TWS connection unavailable; saved data retained.')
             logger.warning("Positions API live path unavailable; client may use cached fallback (%s)", exc)
             conn = get_db_connection()
             try:
@@ -18409,7 +18581,39 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
     def handle_ib_accounts_get(self):
         conn = get_db_connection()
         try:
-            self._send_json({"accounts": serialize_ib_accounts_for_api(conn)})
+            self._send_json({"accounts": serialize_ib_accounts_for_api(conn), 'connections': ib_connection_statuses()})
+        finally:
+            conn.close()
+
+    def handle_ib_connections_refresh(self):
+        # This handler runs on HTTP threads. Each task enters its own profile worker;
+        # an offline live socket never serializes a paper request behind its timeout.
+        class Capture:
+            response = None
+
+            def _send_json(self, payload, status=200):
+                self.response = (status, payload)
+
+        def refresh_profile(profile_id):
+            profile = get_ib_profiles()[profile_id]
+            if profile.error:
+                set_ib_profile_status(profile_id, 'configuration_error', profile.error)
+                return
+            captured = Capture()
+            try:
+                run_ib_profile(profile_id, lambda: BakingMoneyHandler.handle_positions_api(
+                    captured, refresh=True, _profile_refresh=True))
+            except Exception:
+                logger.exception('Unable to refresh IB connection profile=%s', profile_id)
+                set_ib_profile_status(profile_id, 'offline', 'TWS connection unavailable; saved data retained.')
+
+        profile_ids = list(get_ib_profiles())
+        with ThreadPoolExecutor(max_workers=len(profile_ids)) as pool:
+            list(pool.map(refresh_profile, profile_ids))
+        conn = get_db_connection()
+        try:
+            return self._send_json({'connections': ib_connection_statuses(),
+                                    'accounts': serialize_ib_accounts_for_api(conn)})
         finally:
             conn.close()
 
@@ -18515,8 +18719,25 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
     def handle_manual_execution_trigger_delete(self, symbol, account_id=None):
         return self._handle_manual_execution_request("delete", symbol, account_id)
 
-    @on_tws_worker
-    def handle_manual_execution_quotes_refresh(self, account_id=None):
+    def handle_manual_execution_quotes_refresh(self, account_id=None, _profile_quotes=False):
+        if account_profile_disabled(account_id):
+            return self._send_json({'error': 'Account connection profile is disabled; saved data was preserved.',
+                                    'code': 'ib_profile_unavailable'}, status=409)
+        if 'paper' in get_ib_profiles() and not _profile_quotes:
+            try:
+                conn = get_db_connection()
+                try:
+                    resolved = resolve_portfolio_account(conn, account_id)
+                finally:
+                    conn.close()
+                profile_id = ib_profile_for_account(resolved)
+            except (ProfileError, PortfolioAccountResolutionError) as exc:
+                return self._send_json({'error': str(exc)}, status=409)
+            return run_ib_profile(profile_id, lambda: BakingMoneyHandler.handle_manual_execution_quotes_refresh(
+                self, account_id=resolved, _profile_quotes=True))
+        if not get_tws_worker().is_owner():
+            return get_tws_worker().call(lambda: BakingMoneyHandler.handle_manual_execution_quotes_refresh(
+                self, account_id=account_id, _profile_quotes=_profile_quotes))
         body = self._read_json_body()
         if not isinstance(body, dict) or set(body) != {"symbols"} or not isinstance(body["symbols"], list):
             return self._send_json({"error": "A JSON object with a symbols array is required"}, status=400)
@@ -18558,6 +18779,12 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
             ensure_event_loop()
             ib = get_ib_connection()
             managed = get_managed_ib_account_ids(ib)
+            if 'paper' in get_ib_profiles():
+                identity_conn = get_db_connection()
+                try:
+                    validate_accounts(identity_conn, get_ib_profiles()[active_profile.get()], managed)
+                finally:
+                    identity_conn.close()
             if resolved not in managed:
                 return self._send_json({
                     "error": "Selected portfolio account is unavailable in TWS",
@@ -18917,4 +19144,6 @@ if __name__ == "__main__":
             manager.close()
         if _tws_worker is not None:
             _tws_worker.close()
+        if _paper_tws_worker is not None:
+            _paper_tws_worker.close()
         db_monitoring.monitor.close()

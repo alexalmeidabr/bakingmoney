@@ -14,9 +14,29 @@
 
   function getAccountOptionLabel(account) {
     const label = getAccountLabel(account);
+    if (account?.environment === 'live' || account?.environment === 'paper') {
+      const environment = account.environment === 'paper' ? 'Paper' : 'Live';
+      const state = connectionLabel(account.connection_status);
+      return `${environment} · ${label} · ${state}${account.portfolio_data_available === false ? ' — portfolio data unavailable' : ''}`;
+    }
     return account?.portfolio_data_available === false
       ? `${label} - portfolio data unavailable`
       : label;
+  }
+
+  function connectionLabel(status) {
+    return ({ connected: 'Connected', offline: 'Offline — saved data',
+      disabled: 'Disabled — saved data', account_mismatch: 'Account mismatch — saved data',
+      configuration_error: 'Configuration needed', unavailable: 'Refresh unavailable — saved data',
+      partial: 'Partially refreshed', not_checked: 'Not checked — saved data' })[status] || 'Not checked — saved data';
+  }
+
+  function getAccountConnectionSummary(account) {
+    if (!account?.environment) return '';
+    const updated = account.last_successful_refresh_at;
+    const date = updated ? new Date(updated) : null;
+    const stamp = date && Number.isFinite(date.getTime()) ? ` Last successful refresh: ${date.toLocaleString()}.` : '';
+    return `${getAccountOptionLabel(account)}.${stamp}`;
   }
 
   function resolveInitialPortfolioAccount(accounts, savedAccountId) {
@@ -84,6 +104,8 @@
     STORAGE_KEY,
     getAccountLabel,
     getAccountOptionLabel,
+    connectionLabel,
+    getAccountConnectionSummary,
     isPortfolioAccountScopedUrl,
     normalizeAccountId,
     resolveInitialPortfolioAccount,

@@ -22,6 +22,8 @@ ROUTES = {
 }
 ROUTES['GET'] += [r'/api/review-runs(?:/[A-Za-z0-9_-]+)?', r'/api/jobs(?:/[A-Za-z0-9_-]+)?']
 ROUTES['POST'] += [r'/api/review-runs(?:/[A-Za-z0-9_-]+/events)?']
+ROUTES['GET'] += [r'/api/ib-connections']
+ROUTES['POST'] += [r'/api/ib-connections/refresh']
 ROUTES['GET'] += [rf'/api/evaluations/{S}(?:/{S}(?:/files/{S})?)?']
 ROUTES['POST'] += [rf'/api/evaluations/{S}/{S}(?:/files|/accept)?']
 ROUTES = {method: [re.compile(pattern) for pattern in patterns] for method, patterns in ROUTES.items()}
@@ -45,6 +47,8 @@ ENDPOINTS = [
     # Portfolio, analysis, and action plan
     ("get_positions", "GET", "/api/positions"),
     ("get_ib_accounts", "GET", "/api/ib-accounts"),
+    ("get_ib_connections", "GET", "/api/ib-connections"),
+    ("refresh_ib_connections", "POST", "/api/ib-connections/refresh"),
     ("list_analyses", "GET", "/api/analysis"),
     ("get_analysis", "GET", "/api/analysis/{symbol}"),
     ("create_analysis", "POST", "/api/analysis"),

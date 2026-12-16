@@ -29,6 +29,18 @@ test('unavailable account labels are visibly marked without exposing raw ids', (
   assert.equal(getAccountOptionLabel(account('DU222222', false)), '****2222 - portfolio data unavailable');
 });
 
+test('live and paper labels include the assigned connection state', () => {
+  assert.equal(getAccountOptionLabel(account('DU222222', true, { environment: 'paper', connection_status: 'connected' })),
+    'Paper · ****2222 · Connected');
+  assert.equal(getAccountOptionLabel(account('U111111', true, { environment: 'live', connection_status: 'offline' })),
+    'Live · ****1111 · Offline — saved data');
+});
+
+test('disabled paper connections stay visibly disabled rather than appearing live', () => {
+  assert.equal(getAccountOptionLabel(account('DU222222', true, { environment: 'paper', connection_status: 'disabled' })),
+    'Paper · ****2222 · Disabled — saved data');
+});
+
 test('restores a valid saved account even when portfolio data is unavailable', () => {
   assert.deepEqual(
     resolveInitialPortfolioAccount([account('DU111111', true), account('DU222222', false)], 'DU222222'),

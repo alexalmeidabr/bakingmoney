@@ -7,6 +7,8 @@ const positionsTableBody = positionsTable.querySelector('tbody');
 const positionsPortfolioSummaryEl = document.getElementById('positions-portfolio-summary');
 const positionsPortfolioSummaryWarningEl = document.getElementById('positions-portfolio-summary-warning');
 const refreshBtn = document.getElementById('refresh-btn');
+const ibDiscoverRefreshBtn = document.getElementById('ib-discover-refresh-btn');
+const ibConnectionsStatusEl = document.getElementById('ib-connections-status');
 const positionSortHeaders = document.querySelectorAll('#positions-table th.sortable');
 const positionsRatingFilterEl = document.getElementById('positions-rating-filter');
 const positionsRatingFilterToggleEl = document.getElementById('positions-rating-filter-toggle');
@@ -313,6 +315,8 @@ let actionPlanQuoteRequestId = 0;
 let manualExecutionCalculationState = 'current';
 let actionPlanPendingRequest = null;
 let portfolioAccounts = [];
+let portfolioConnections = [];
+let positionsRequestId = 0;
 let selectedPortfolioAccountId = null;
 let analysisOwnershipRequestId = 0;
 let portfolioAccountsLoaded = false;
@@ -1794,8 +1798,9 @@ function renderPortfolioAccountSelector() {
     portfolioAccountStatusEl.textContent = PORTFOLIO_DATA_UNAVAILABLE_MESSAGE;
     portfolioAccountStatusEl.className = 'status warning';
   } else {
-    portfolioAccountStatusEl.textContent = '';
-    portfolioAccountStatusEl.className = 'status';
+    const selected = getSelectedPortfolioAccount();
+    portfolioAccountStatusEl.textContent = portfolioAccountSelector.getAccountConnectionSummary?.(selected) || '';
+    portfolioAccountStatusEl.className = selected?.connection_status === 'connected' ? 'status' : 'status warning';
   }
 }
 
@@ -1824,6 +1829,8 @@ async function loadPortfolioAccounts(options = {}) {
     const payload = await response.json();
     if (!response.ok) throw new Error(extractErrorMessage(payload, 'Unable to load portfolio accounts'));
     portfolioAccounts = Array.isArray(payload.accounts) ? payload.accounts : [];
+    portfolioConnections = Array.isArray(payload.connections) ? payload.connections : [];
+    renderIBConnectionStatus();
     portfolioAccountsLoaded = true;
 
     const savedAccountId = localStorage.getItem(PORTFOLIO_ACCOUNT_STORAGE_KEY);
@@ -5873,10 +5880,14 @@ async function rerunScenarios() {
 }
 
 async function loadPositions(options = {}) {
+  const requestId = ++positionsRequestId;
+  const requestAccountId = selectedPortfolioAccountId;
+  const stillCurrent = () => requestId === positionsRequestId && requestAccountId === selectedPortfolioAccountId;
   positionsStatusEl.textContent = options.refresh ? 'Refreshing positions from TWS…' : 'Loading saved positions…';
   positionsStatusEl.className = 'status';
   positionsTable.classList.add('hidden');
   if (options.refresh) refreshBtn.disabled = true;
+  else refreshBtn.disabled = false;
   if (isPortfolioAccountSelectionRequired()) {
     clearPositionsDisplay(PORTFOLIO_ACCOUNT_SELECTION_REQUIRED_MESSAGE);
     if (options.refresh) refreshBtn.disabled = false;
@@ -5886,13 +5897,17 @@ async function loadPositions(options = {}) {
   try {
     let positionsPayload = null;
     const maxAttempts = options.refresh ? 2 : 1;
+    const positionsUrl = withSelectedPortfolioAccount(options.refresh ? '/api/positions?refresh=1' : '/api/positions');
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-      const positionsResponse = await fetch(withSelectedPortfolioAccount(options.refresh ? '/api/positions?refresh=1' : '/api/positions'));
+      if (!stillCurrent()) return;
+      const positionsResponse = await fetch(positionsUrl);
       positionsPayload = await positionsResponse.json();
+      if (!stillCurrent()) return;
       if (!positionsResponse.ok) throw createPortfolioApiError(positionsPayload, 'Request failed');
       if (options.refresh && attempt === 0 && shouldRetryTwsPositionsRefresh(positionsPayload)) {
         positionsStatusEl.textContent = 'Connecting to TWS… retrying refresh once.';
         await delay(750);
+        if (!stillCurrent()) return;
         positionsStatusEl.textContent = 'Refreshing positions from TWS…';
         continue;
       }
@@ -5919,6 +5934,7 @@ async function loadPositions(options = {}) {
 
     saveCachedPositions(latestPositions);
     if (options.refresh) await loadPortfolioAccounts({ preserveCurrent: true });
+    if (!stillCurrent()) return;
 
     if (!latestPositions.length) {
       positionsTableBody.innerHTML = '';
@@ -5940,6 +5956,7 @@ async function loadPositions(options = {}) {
     positionsStatusEl.className = refreshWarning ? 'status warning' : 'status';
     positionsTable.classList.remove('hidden');
   } catch (error) {
+    if (!stillCurrent()) return;
     if (error.code === 'account_not_found') await handlePortfolioAccountNotFound();
     if (isPortfolioAccountBlockingError(error)) {
       clearPositionsDisplay(error.message);
@@ -5962,7 +5979,34 @@ async function loadPositions(options = {}) {
     positionsStatusEl.textContent = `Error: ${error.message}`;
     positionsStatusEl.className = 'status error';
   } finally {
-    if (options.refresh) refreshBtn.disabled = false;
+    if (options.refresh && requestId === positionsRequestId) refreshBtn.disabled = false;
+  }
+}
+
+function renderIBConnectionStatus() {
+  if (!ibConnectionsStatusEl) return;
+  ibConnectionsStatusEl.textContent = portfolioConnections.map(connection => {
+    const name = connection.profile_id === 'paper' ? 'Paper' : 'Live';
+    const status = portfolioAccountSelector.connectionLabel?.(connection.status) || connection.status;
+    return `${name}: ${status}${connection.message ? ` (${connection.message})` : ''}`;
+  }).join(' · ');
+  ibConnectionsStatusEl.className = portfolioConnections.some(c => c.status !== 'connected') ? 'status warning' : 'status';
+}
+
+async function discoverIBAccounts() {
+  ibDiscoverRefreshBtn.disabled = true;
+  ibConnectionsStatusEl.textContent = 'Checking live and paper connections…';
+  try {
+    const response = await fetch('/api/ib-connections/refresh', { method: 'POST' });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(extractErrorMessage(payload, 'Unable to refresh connections'));
+    await loadPortfolioAccounts({ preserveCurrent: true });
+    await reloadPortfolioScopedViews();
+  } catch (error) {
+    ibConnectionsStatusEl.textContent = error.message;
+    ibConnectionsStatusEl.className = 'status error';
+  } finally {
+    ibDiscoverRefreshBtn.disabled = false;
   }
 }
 
@@ -8126,6 +8170,7 @@ analysisSelectAllEl.addEventListener('change', () => {
 });
 
 refreshBtn.addEventListener('click', () => loadPositions({ refresh: true }));
+ibDiscoverRefreshBtn?.addEventListener('click', discoverIBAccounts);
 analysisAddBtn.addEventListener('click', addAnalysisSymbol);
 analysisImportBtn.addEventListener('click', importAnalysisFromPositions);
 analysisRefreshPricesBtn.addEventListener('click', refreshAnalysisPrices);

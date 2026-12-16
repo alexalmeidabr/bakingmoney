@@ -133,6 +133,8 @@ Do not manipulate confidence scores to force a preferred rating.
 
 ## 27. CURRENT BAKINGMONEY RATING SETTINGS
 
+December 16, 2026: tagged v2 analyses use the approved, separate model in [rating-v2.md](../rating-v2.md). It combines five-year expected-price CAGR, Base CAGR, Bear midpoint loss limits and additive Core support. Read that document for the exact rules and missing-data behavior. Allocation still uses each symbol's latest legacy version and its legacy rating settings; allocation calibration is a separate change.
+
 The thresholds below govern the legacy live score meaning. They have not been calibrated for the proposed preview and must not be applied to its support values.
 
 Current settings:
@@ -300,7 +302,7 @@ STEP 14 — APPLY OVERLAY SAFEGUARD
 Do not confuse new external value with old blended BakingMoney value.
 
 STEP 15 — DETERMINE RATING
-Apply current BakingMoney rating settings only to legacy versions. A saved v2 version shows **Pending calibration** while its support is observed across the full cohort. Until thresholds are recalibrated, the Action Plan explicitly bases decisions on each symbol's latest legacy version. Do not call that historical decision a rating derived from the new analysis.
+Apply the versioned v2 rating model to tagged v2 analyses and the legacy rating settings to legacy versions. V2 ratings use the effective saved valuation/scenario set and current price basis; invalid required data yields **Pending data**. The Action Plan still bases decisions on each symbol's latest legacy version until allocation is separately calibrated. Do not call that historical allocation-view rating a rating derived from the new analysis. See [rating-v2.md](../rating-v2.md).
 
 STEP 16 — KEEP RATING SEPARATE FROM ALLOCATION
 Do not infer the portfolio action solely from Buy/Hold/Sell.

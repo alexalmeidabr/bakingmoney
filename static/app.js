@@ -3184,7 +3184,7 @@ async function loadActionPlan(options = {}) {
     renderActionPlan();
     if (options.preserveDetail && latestActionPlanDetailPayload) renderSelectedActionPlanDetail(latestActionPlanDetailPayload);
     const pending = payload.summary?.pending_rating_calibration_symbols || [];
-    actionPlanStatusEl.textContent = `Loaded ${payload.linear_action_plan?.length || 0} Linear Allocation rows.${pending.length ? ` Rating and allocation for ${pending.join(', ')} use their last legacy analysis while the new rubric awaits calibration.` : ''}`;
+    actionPlanStatusEl.textContent = `Loaded ${payload.linear_action_plan?.length || 0} Linear Allocation rows.${pending.length ? ` Allocation and ratings in this view for ${pending.join(', ')} use their last legacy analysis. Calibrated v2 ratings are shown in Analysis; allocation migration is deferred.` : ''}`;
     actionPlanStatusEl.className = 'status';
     return true;
   } catch (error) {
@@ -5046,6 +5046,7 @@ function renderAnalysisDetail() {
   const isLatestVersion = item.id === analysisDetailState.versions[analysisDetailState.versions.length - 1]?.id;
   analysisSummary.innerHTML = `<div class="summary-grid"><div class="summary-item"><div class="label">Symbol</div><div class="value">${item.symbol}</div></div><div class="summary-item"><div class="label">Company Name</div><div class="value">${item.company_name || 'N/A'}</div></div>${renderAnalysisPriceCard(item, isLatestVersion)}<div class="summary-item"><div class="label">Expected Price</div><div class="value">${formatCurrencyValue(item.expected_price, 'USD')}</div></div><div class="summary-item"><div class="label">Expected CAGR</div><div class="value ${valueClass(item.expected_cagr)}">${formatPercent(item.expected_cagr)}</div></div><div class="summary-item"><div class="label">Upside</div><div class="value ${valueClass(item.upside)}">${formatPercent(item.upside)}</div></div><div class="summary-item"><div class="label" title="${item.score_methodology === 'five_year_outcome_v2_2026_12_07' ? 'Five-year outcome scores: 5 is neutral. Only scores above 5 add to Bull and Bear totals; the displayed Core and Potential values are net totals.' : 'Weighted Bullish and Bearish confidence by driver category.'}">Confidence Level</div><div class="value confidence-breakdown"><div>Core: ${formatCoreConfidenceDisplay(item)}</div><div>Potential: ${formatPotentialConfidenceDisplay(item)}</div></div></div>${releaseSummaryCard}<div class="summary-item"><div class="label">Rating</div><div class="value">${item.rating || 'Hold'}</div></div><div class="summary-item" title="Short-term technical momentum calculated from TWS historical price and volume data."><div class="label">Momentum</div><div class="value">${formatMomentumSummaryValue(item.momentum_score, item.momentum_label)}</div></div><div class="summary-item" title="Measures whether the stock appears technically extended based on price distance from trend, recent return, and volatility."><div class="label">Extension Risk</div><div class="value">${formatMomentumSummaryValue(item.extension_risk, item.extension_label)}</div></div></div>${businessModelSection}${businessSummarySection}${frontierOptionalitySection}<p><strong>Assumptions:</strong> ${safeAssumptions || 'N/A'}</p>`;
   analysisSummary.classList.remove('hidden');
+  if (typeof BakingMoneyRatingV2 !== 'undefined') BakingMoneyRatingV2.renderExplanation(analysisSummary, item.rating_details);
   wireAnalysisPriceCard();
 
   renderScenarioOverlayArea();
@@ -7620,6 +7621,10 @@ function getRatingSettingsFromForm() {
   };
 }
 
+function applyRatingV2SettingsToForm(settings) {
+  if (typeof BakingMoneyRatingV2 !== 'undefined') BakingMoneyRatingV2.renderSettings(document.getElementById('config-rating-v2-fields'), settings || {});
+}
+
 function applyRatingSettingsToForm(settings) {
   const effective = { ...DEFAULT_RATING_SETTINGS, ...(settings || {}) };
   configRatingMinConvictionHoldThresholdEl.value = effective.min_conviction_hold_threshold;
@@ -7762,6 +7767,7 @@ function cancelGeneralConfigurationEdits() {
   configScenarioPassCountEl.value = savedGeneralSettings.scenario_pass_count || 1;
   applyScenarioProbabilitySettingsToForm(savedGeneralSettings.scenario_probability_settings || DEFAULT_SCENARIO_PROBABILITY_SETTINGS);
   applyRatingSettingsToForm(savedGeneralSettings.rating_settings || DEFAULT_RATING_SETTINGS);
+  applyRatingV2SettingsToForm(savedGeneralSettings.rating_settings_v2);
   applyActionPlanSettingsToForm(savedGeneralSettings.action_plan_settings || DEFAULT_ACTION_PLAN_SETTINGS);
   configurationStatusEl.textContent = 'Unsaved changes reverted.';
   configurationStatusEl.className = 'status';
@@ -7786,6 +7792,7 @@ async function loadGeneralConfiguration() {
     configScenarioPassCountEl.value = settings.scenario_pass_count || 1;
     applyScenarioProbabilitySettingsToForm(settings.scenario_probability_settings || DEFAULT_SCENARIO_PROBABILITY_SETTINGS);
     applyRatingSettingsToForm(settings.rating_settings || DEFAULT_RATING_SETTINGS);
+    applyRatingV2SettingsToForm(settings.rating_settings_v2);
     applyActionPlanSettingsToForm(settings.action_plan_settings || DEFAULT_ACTION_PLAN_SETTINGS);
     configurationStatusEl.textContent = 'Configuration loaded.';
   } catch (error) { configurationStatusEl.textContent = `Error: ${error.message}`; configurationStatusEl.className = 'status error'; }
@@ -7820,6 +7827,15 @@ async function saveGeneralConfiguration() {
   }
 
   const ratingSettings = getRatingSettingsFromForm();
+  let ratingSettingsV2;
+  try {
+    ratingSettingsV2 = typeof BakingMoneyRatingV2 !== 'undefined'
+      ? BakingMoneyRatingV2.readSettings(document.getElementById('config-rating-v2-fields')) : undefined;
+  } catch (error) {
+    configurationStatusEl.textContent = `Error: ${error.message}`;
+    configurationStatusEl.className = 'status error';
+    return;
+  }
   const ratingValidationError = validateRatingSettings(ratingSettings);
   if (ratingValidationError) {
     configurationStatusEl.textContent = `Error: ${ratingValidationError}`;
@@ -7836,11 +7852,12 @@ async function saveGeneralConfiguration() {
   }
 
   configurationStatusEl.textContent = 'Saving configuration…'; configurationStatusEl.className = 'status';
-  try { const response = await fetch('/api/configuration/general', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ settings: { ib_price_wait_seconds: waitSeconds, ib_delayed_price_extra_wait_seconds: delayedPriceExtraWaitSeconds, scenario_multi_pass_enabled: configScenarioMultiPassEnabledEl.checked, scenario_pass_count: passCount, scenario_probability_settings: scenarioProbabilitySettings, rating_settings: ratingSettings, action_plan_settings: actionPlanSettings } }) });
+  try { const response = await fetch('/api/configuration/general', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ settings: { ib_price_wait_seconds: waitSeconds, ib_delayed_price_extra_wait_seconds: delayedPriceExtraWaitSeconds, scenario_multi_pass_enabled: configScenarioMultiPassEnabledEl.checked, scenario_pass_count: passCount, scenario_probability_settings: scenarioProbabilitySettings, rating_settings: ratingSettings, rating_settings_v2: ratingSettingsV2, action_plan_settings: actionPlanSettings } }) });
     const payload = await response.json(); if (!response.ok) throw new Error(extractErrorMessage(payload, 'Unable to save configuration')); savedGeneralSettings = payload.settings || null; configurationStatusEl.textContent = 'Configuration saved.';
     if (savedGeneralSettings) {
       applyScenarioProbabilitySettingsToForm(savedGeneralSettings.scenario_probability_settings || DEFAULT_SCENARIO_PROBABILITY_SETTINGS);
       applyRatingSettingsToForm(savedGeneralSettings.rating_settings || DEFAULT_RATING_SETTINGS);
+      applyRatingV2SettingsToForm(savedGeneralSettings.rating_settings_v2);
       applyActionPlanSettingsToForm(savedGeneralSettings.action_plan_settings || DEFAULT_ACTION_PLAN_SETTINGS);
     }
     await loadAnalysis();
@@ -8302,6 +8319,12 @@ earningsReviewDocumentUploadBtn.addEventListener('click', uploadEarningsReviewDo
 configSaveBtn.addEventListener('click', saveGeneralConfiguration);
 configCancelBtn.addEventListener('click', cancelGeneralConfigurationEdits);
 configRestoreDefaultsBtn.addEventListener('click', restoreDefaultRatingSettings);
+document.getElementById('config-rating-v2-restore-defaults')?.addEventListener('click', () => {
+  if (!savedGeneralSettings?.rating_settings_v2_defaults) return;
+  applyRatingV2SettingsToForm(savedGeneralSettings.rating_settings_v2_defaults);
+  configurationStatusEl.textContent = 'Default v2 ratings restored in form. Click Save to persist. Allocation settings are unchanged.';
+  configurationStatusEl.className = 'status';
+});
 actionPlanRefreshBtn.addEventListener('click', refreshActionPlanFromButton);
 actionPlanWithoutTriggersBtn?.addEventListener('click', () => setActionPlanExecutionMode('without'));
 actionPlanWithTriggersBtn?.addEventListener('click', () => setActionPlanExecutionMode('with'));

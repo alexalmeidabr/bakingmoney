@@ -314,7 +314,9 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         payload["dry_run"] = False
         result = web_server.submit_agent_scenarios(self.conn, "TEST", payload)
         version = result["analysis"]["version"]
-        self.assertEqual(version["rating"], "Pending calibration")
+        self.assertEqual(version["rating"], "Buy")
+        self.assertEqual(preview['scenario_set_rating_preview']['rating'], 'Buy')
+        self.assertEqual(preview['rating_status'], 'new_version_preview')
         self.assertIsNone(version["core_confidence_diff"])
         self.assertEqual(version["key_variables"][0]["confidence"], 6.3)
         self.assertEqual(version["key_variables"][0]["importance"], 8.5)
@@ -323,13 +325,13 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         self.assertEqual(version["evidence_provenance"], payload["evidence_provenance"])
         self.assertEqual(version["evidence_provenance_receipt"], preview["evidence_provenance_receipt"])
         self.assertEqual(version["review_provenance_receipt"]["scenario_run_count"], 5)
-        self.assertEqual(web_server.list_analysis_symbols(self.conn)[0]["rating"], "Pending calibration")
+        self.assertEqual(web_server.list_analysis_symbols(self.conn)[0]["rating"], "Buy")
         legacy_decision = web_server.list_analysis_symbols(self.conn, decision_only=True)[0]
         self.assertEqual(legacy_decision["analysis_version_id"], self.version_id)
         self.assertEqual(legacy_decision["score_methodology"], "legacy_directional_v1")
         plan = web_server.build_action_plan(self.conn)
         self.assertEqual(plan["summary"]["pending_rating_calibration_symbols"], ["TEST"])
-        self.assertEqual(plan["summary"]["decision_basis"], "latest_legacy_analysis_until_v2_calibration")
+        self.assertEqual(plan["summary"]["decision_basis"], "latest_legacy_analysis_until_allocation_calibration")
         self.assertEqual(web_server.submit_agent_scenarios(self.conn, "TEST", payload)["version_id"], result["version_id"])
 
     def test_versioned_rubric_requires_matching_preflight_and_reconciliation(self):
@@ -427,7 +429,7 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         second = web_server.submit_agent_scenarios(self.conn, "TEST", scenario_only)
         self.assertEqual(second["score_methodology"], FIVE_YEAR_OUTCOME_V2)
         self.assertEqual(second["probability_meta"]["probability_source_mode_used"], "ai")
-        self.assertEqual(second["analysis"]["version"]["rating"], "Pending calibration")
+        self.assertEqual(second["analysis"]["version"]["rating"], "Buy")
         self.assertEqual(second["analysis"]["version"]["key_variables"][0]["score_methodology"], FIVE_YEAR_OUTCOME_V2)
         with mock.patch.object(web_server, "generate_core_evidence_pack", side_effect=AssertionError("AI invoked")):
             with self.assertRaisesRegex(web_server.AnalysisValidationError, "Work-agent submission"):
@@ -465,7 +467,7 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(readback["analysis"]["version"]["id"], saved["version_id"])
         self.assertEqual(readback["analysis"]["version"]["key_variables"][0]["confidence"], 6.3)
-        self.assertEqual(readback["analysis"]["version"]["rating"], "Pending calibration")
+        self.assertEqual(readback["analysis"]["version"]["rating"], "Buy")
 
     def test_full_analysis_dry_run_and_new_version(self):
         payload = self.payload()

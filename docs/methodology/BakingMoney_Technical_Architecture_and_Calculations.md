@@ -47,6 +47,8 @@ The v2 backup export uses SQLite snapshots for the business and operations datab
 
 ### Confidence
 
+The weighted confidence arithmetic below describes legacy versions. Tagged five-year-outcome v2 versions instead sum `max(0, confidence - 5) * importance / 10` in each group and expose separate additive support points; their legacy confidence fields remain null. See [rating-v2.md](../rating-v2.md) for v2 rating inputs and validation.
+
 Key variables are Bullish or Bearish, Core Driver or Potential Driver. Confidence and Importance both accept 0.1 increments from 0 to 10. For any group with positive total importance:
 
 **Weighted confidence = Σ(confidence × importance) / Σimportance.**
@@ -82,6 +84,8 @@ The app records low/mid/high scenario CAGRs. The main expected CAGR is **CAGR(ex
 Each external scenario set has a weight 0–1, three named scenarios and probabilities summing to 1 or 100. On explicit overlay recalculation, total external weight must be ≤1 and internal residual weight is 1−Σexternal weights. For each name, independently blend low, high **and probability**: **final field = residual×internal field + Σ(external weight×external field)**. Normalize probabilities, recompute midpoints, expected price, expected CAGR and upside. Because prices and probabilities are both blended, the final expected price need not equal a simple weighted average of already computed expected prices. A stale overlay is ignored for effective valuation and allocation.
 
 ### Rating order and live thresholds
+
+**December 16, 2026:** v2 analysis ratings use the separate `rating_v2_2026_12_16` model and `rating_v2.*` settings described in [rating-v2.md](../rating-v2.md). Evaluation order is Strong Sell, either Sell route, Strong Buy, Buy, Speculative Buy, Hold. Effective valuation and scenario risk must describe one coherent five-year set. Invalid required data yields Pending data. The legacy rules below remain active for legacy versions and allocation only. Allocation still chooses the latest legacy version per company; it does not consume v2 support or ratings in this change.
 
 The evaluation order is Strong Buy → Buy → Strong Sell → Sell → Speculative Buy → Hold. The main gates use Core means/net; Speculative Buy has additional Potential gates. Upside is percent; confidence and net differences are on the 0–10 scale.
 

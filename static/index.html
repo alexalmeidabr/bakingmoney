@@ -679,7 +679,15 @@
             </div>
           </section>
           <section class="detail-card">
-            <h3>Rating Settings</h3>
+            <h3>V2 Rating Settings</h3>
+            <p class="form-help">Five-year price return, Base return, additive Core support and Bear midpoint loss limits. Potential Driver counts are not required. These settings affect analysis ratings; allocation continues to use legacy analyses and ratings.</p>
+            <p class="form-help">The Bear midpoint loss limit is measured from the current-price basis to the midpoint of the five-year Bear price range. It is not a maximum possible loss or an interim drawdown limit. Returns exclude interim dividends.</p>
+            <div id="config-rating-v2-fields" class="table-actions config-actions settings-grid"></div>
+            <button id="config-rating-v2-restore-defaults" type="button">Restore V2 Rating Defaults</button>
+          </section>
+          <section class="detail-card">
+            <h3>Legacy Rating Settings / Allocation</h3>
+            <p class="form-help">These thresholds continue to govern legacy versions and the allocation model. V2 analysis ratings use the separate settings above.</p>
             <div class="table-actions config-actions settings-grid">
               <label>Min conviction hold threshold <input id="config-rating-min-conviction-hold-threshold" type="number" min="0" max="10" step="0.1" value="5.0" /></label>
               <label>Strong Buy min upside <input id="config-rating-strong-buy-min-upside" type="number" step="0.1" value="50.0" /></label>
@@ -702,6 +710,7 @@
               <label>Sell min bearish confidence <input id="config-rating-sell-min-bearish-confidence" type="number" min="0" max="10" step="0.1" value="5.5" /></label>
             </div>
 
+          </section>
           <section class="detail-card" id="config-action-plan-panel">
             <h3>Action Plan Settings</h3>
             <p class="form-help">Shared execution settings used by Linear Allocation.</p>
@@ -1183,6 +1192,7 @@
     <script src="/static/navigation_history.js"></script>
     <script src="/static/review_progress.js"></script>
     <script src="/static/evaluation_archive.js"></script>
+    <script src="/static/rating_v2.js"></script>
     <script src="/static/app.js"></script>
     <script src="/static/database_health.js"></script>
   </body>

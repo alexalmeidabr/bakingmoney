@@ -40,6 +40,10 @@ from key_variable_scoring_preview import (
     SUPPORT_CALCULATION_V2,
     calculate_key_variable_support_preview,
 )
+from rating_model_v2 import (
+    RATING_MODEL_V2, DEFAULT_RATING_SETTINGS_V2,
+    evaluate_rating_v2, validate_rating_settings_v2,
+)
 from key_variable_review_drafts import (
     ReviewDraftConflict,
     create_review_draft,
@@ -3127,6 +3131,12 @@ def get_rating_settings(conn):
     return settings
 
 
+def get_rating_settings_v2(conn):
+    rows = conn.execute("SELECT key, value FROM app_settings WHERE key LIKE 'rating_v2.%'").fetchall()
+    stored = {row['key'][len('rating_v2.'):]: float(row['value']) for row in rows}
+    return validate_rating_settings_v2(stored)
+
+
 def normalize_probabilities(probabilities_by_name):
     required = ["Bear", "Base", "Bull"]
     values = {name: max(0.0, float(probabilities_by_name.get(name, 0.0))) for name in required}
@@ -3657,6 +3667,9 @@ def get_general_configuration(conn):
         "scenario_pass_count": scenario["scenario_pass_count"],
         "scenario_outlier_filter_enabled": scenario["scenario_outlier_filter_enabled"],
         "rating_settings": get_rating_settings(conn),
+        "rating_settings_v2": get_rating_settings_v2(conn),
+        "rating_model_version_v2": RATING_MODEL_V2,
+        "rating_settings_v2_defaults": dict(DEFAULT_RATING_SETTINGS_V2),
         "scenario_probability_settings": get_scenario_probability_settings(conn),
         "action_plan_settings": get_action_plan_settings(conn),
     }
@@ -3665,6 +3678,15 @@ def get_general_configuration(conn):
 def save_general_configuration(conn, settings):
     if not isinstance(settings, dict):
         raise ValueError("settings must be an object")
+
+    # Validate v2 before any writes in this mixed configuration request. The
+    # separate namespace leaves legacy ratings and allocation settings intact.
+    v2_settings = None
+    if 'rating_settings_v2' in settings:
+        payload_v2 = settings['rating_settings_v2']
+        if not isinstance(payload_v2, dict):
+            raise ValueError('rating_settings_v2 must be an object')
+        v2_settings = validate_rating_settings_v2({**get_rating_settings_v2(conn), **payload_v2})
 
     now = utc_now_iso()
     if "ib_price_wait_seconds" in settings:
@@ -3795,6 +3817,14 @@ def save_general_configuration(conn, settings):
                   updated_at = excluded.updated_at
                 """,
                 (key, str(value), now),
+            )
+
+    if v2_settings is not None:
+        for key, value in v2_settings.items():
+            conn.execute(
+                'INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?) '
+                'ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at',
+                ('rating_v2.' + key, str(value), now),
             )
 
     action_plan_settings_payload = settings.get("action_plan_settings")
@@ -7621,7 +7651,6 @@ def _confidence_sql(variable_type, driver_category=None):
 
 
 LEGACY_SCORE_METHODOLOGY = "legacy_directional_v1"
-PENDING_SCORE_RATING = "Pending calibration"
 
 
 def _score_methodology(version_row):
@@ -7635,9 +7664,24 @@ def _version_support_preview(key_variables):
     )
 
 
+def _display_support_preview(key_variables):
+    # Corrupt persisted scores must not take down read views. Keep the strict
+    # calculator above for submissions/preflights; this fallback is read-only.
+    try:
+        return _version_support_preview(key_variables)
+    except ValueError as exc:
+        return {'methodology_version': FIVE_YEAR_OUTCOME_V2,
+                'support_calculation_version': SUPPORT_CALCULATION_V2,
+                'status': 'invalid_data', 'validation_errors': [str(exc)],
+                'variables': [], 'groups': {},
+                'net_support': {'Core Driver': None, 'Potential Driver': None}}
+
+
 def list_analysis_symbols(conn, *, decision_only=False):
     started_at = time.perf_counter() if PERF_LOG_ENABLED else None
     rating_settings = get_rating_settings(conn)
+    # Allocation intentionally never loads or applies v2 rating settings.
+    rating_settings_v2 = None if decision_only else get_rating_settings_v2(conn)
     latest_release_dates = get_latest_earnings_release_dates_by_symbol(conn)
     next_releases = get_next_earnings_releases_by_symbol(conn)
     rows = conn.execute(
@@ -7702,7 +7746,7 @@ def list_analysis_symbols(conn, *, decision_only=False):
                 "SELECT variable_type, driver_category, confidence, importance FROM analysis_version_key_variables WHERE analysis_version_id = ?",
                 (item["analysis_version_id"],),
             )]
-            item["support_preview"] = _version_support_preview(variable_rows)
+            item["support_preview"] = _display_support_preview(variable_rows)
         if (item.get("scenario_pass_count") or 0) <= 0:
             item["scenario_pass_count"] = 1
         item["frontier_optionality_score"] = normalize_frontier_optionality_score(item.get("frontier_optionality_score"))
@@ -7725,7 +7769,15 @@ def list_analysis_symbols(conn, *, decision_only=False):
         item["effective_scenarios"] = effective_scenarios
         item["effective_scenario_source"] = effective_scenario_source
         if item["score_methodology"] == FIVE_YEAR_OUTCOME_V2:
-            rating, confidence_diff = PENDING_SCORE_RATING, None
+            rating_details = evaluate_rating_v2(
+                current_price=item.get('current_price'), expected_price=item.get('expected_price_effective'),
+                scenarios=effective_scenarios, support_preview=item['support_preview'],
+                final_scenario_stale=item.get('final_scenario_stale'), settings=rating_settings_v2,
+            )
+            item['rating_details'] = rating_details
+            item['rating_model_version'] = RATING_MODEL_V2
+            item['rating_status'] = rating_details['status']
+            rating, confidence_diff = rating_details['rating'], None
             for field in ("bullish_confidence", "bearish_confidence", "core_bullish_confidence",
                           "core_bearish_confidence", "potential_bullish_confidence",
                           "potential_bearish_confidence", "core_confidence_diff",
@@ -8671,7 +8723,7 @@ def _version_payload(conn, version_row):
     methodology = _score_methodology(version_row)
     support_preview = None
     if methodology == FIVE_YEAR_OUTCOME_V2:
-        support_preview = _version_support_preview(key_variables)
+        support_preview = _display_support_preview(key_variables)
         confidence_breakdown = {key: None for key in (
             "bullish_confidence", "bearish_confidence", "core_bullish_confidence",
             "core_bearish_confidence", "core_confidence_diff", "potential_bullish_confidence",
@@ -8714,8 +8766,18 @@ def _version_payload(conn, version_row):
         version_row["upside"],
     )
     rating_settings = get_rating_settings(conn)
+    rating_fields = {}
     if methodology == FIVE_YEAR_OUTCOME_V2:
-        rating, confidence_diff = PENDING_SCORE_RATING, None
+        effective_scenarios, scenario_source = get_effective_analysis_scenarios(conn, version_row['id'])
+        rating_details = evaluate_rating_v2(
+            current_price=version_row['current_price'], expected_price=effective_metrics['expected_price_effective'],
+            scenarios=effective_scenarios, support_preview=support_preview,
+            final_scenario_stale=effective_metrics['final_scenario_stale'], settings=get_rating_settings_v2(conn),
+        )
+        rating_fields = {'rating_details': rating_details, 'rating_model_version': RATING_MODEL_V2,
+                         'rating_status': rating_details['status'], 'effective_scenarios': effective_scenarios,
+                         'effective_scenario_source': scenario_source}
+        rating, confidence_diff = rating_details['rating'], None
     else:
         rating, confidence_diff = calculate_rating(
             effective_metrics["upside"], bullish_confidence, bearish_confidence,
@@ -8774,6 +8836,7 @@ def _version_payload(conn, version_row):
         "potential_confidence_diff": confidence_breakdown["potential_confidence_diff"],
         "bullish_potential_driver_count": confidence_breakdown["bullish_potential_driver_count"],
         "rating": rating,
+        **rating_fields,
         "assumptions": version_row["assumptions_text"],
         "business_model": version_row["business_model_text"],
         "business_summary": version_row["business_summary_text"],
@@ -9146,6 +9209,14 @@ def get_effective_analysis_scenarios(conn, version_id):
 def _serialize_final_overlay_row(row):
     if not row:
         return None
+    validation_error = None
+    try:
+        scenarios = json.loads(row['final_scenarios_json'] or '[]')
+        if not isinstance(scenarios, list):
+            raise ValueError('Expected a scenario list')
+    except (TypeError, ValueError):
+        scenarios = []
+        validation_error = 'Saved final scenario JSON is invalid; repair or recalculate the overlay'
     return {
         "id": row["id"],
         "analysis_version_id": row["analysis_version_id"],
@@ -9153,7 +9224,8 @@ def _serialize_final_overlay_row(row):
         "bakingmoney_weight_percent": row["bakingmoney_weight"] * 100.0,
         "external_total_weight": row["external_total_weight"],
         "external_total_weight_percent": row["external_total_weight"] * 100.0,
-        "scenarios": json.loads(row["final_scenarios_json"] or "[]"),
+        "scenarios": scenarios,
+        **({'validation_error': validation_error} if validation_error else {}),
         "expected_price": row["expected_price"],
         "expected_cagr": row["expected_cagr"],
         "upside": row["upside"],
@@ -10213,7 +10285,7 @@ def submit_agent_scenarios(conn, symbol, payload):
         "score_methodology": score_methodology,
         "support_calculation_version": SUPPORT_CALCULATION_V2 if support_preview else None,
         "support_preview": support_preview,
-        "rating_status": "pending_calibration" if support_preview else "legacy_rating_rules",
+        "rating_status": ("new_version_preview" if mode == "new_version" else "external_set_preview") if support_preview else "legacy_rating_rules",
         "key_variable_count": len(variables), "run_count": len(runs),
         "retained_run_count": len(retained),
         "outlier_pass_indices": [r["pass_index"] for r in runs if r["is_outlier"]],
@@ -10224,6 +10296,13 @@ def submit_agent_scenarios(conn, symbol, payload):
             calculate_expected_price(final_scenarios), current_price
         ),
     }
+    if support_preview:
+        preview['rating_model_version'] = RATING_MODEL_V2
+        # An external-only set must never masquerade as the blended overlay.
+        preview['scenario_set_rating_preview'] = evaluate_rating_v2(
+            current_price=current_price, expected_price=preview['scenario_set_expected_price'],
+            scenarios=final_scenarios, support_preview=support_preview, settings=get_rating_settings_v2(conn),
+        )
     if supplied_variables is not None and evidence is None:
         raise ValueError("core_evidence_pack is required when submitting revised key variables")
     if evidence is not None and evidence_receipt is None:
@@ -13821,8 +13900,8 @@ def build_action_plan(conn, account_id=None, include_manual_execution=False,
     settings = get_action_plan_settings(conn)
     dynamic_mode = bool(settings.get("action_use_dynamic_bucket_sizing", True))
     weighted_count_enabled = bool(settings.get("action_use_weighted_eligible_count", True))
-    # Until new-rubric decision thresholds are calibrated, keep the last
-    # legacy decision for each symbol. Never feed v2 support into allocation.
+    # Rating v2 is active in analysis views. Allocation migration is deliberately
+    # separate: preserve the last legacy decision and never consume v2 support.
     analysis_items = list_analysis_symbols(conn, decision_only=True)
     pending_rating_symbols = [row["symbol"] for row in conn.execute(
         """SELECT r.symbol FROM analysis_roots r JOIN analysis_versions v ON v.analysis_root_id = r.id
@@ -14340,8 +14419,9 @@ def build_action_plan(conn, account_id=None, include_manual_execution=False,
             "cash_equivalent_positions": cash_equivalent_positions,
             "bucket_summary": bucket_summary,
             "linear_summary": linear_payload["summary"],
-            "pending_rating_calibration_symbols": pending_rating_symbols,
-            "decision_basis": "latest_legacy_analysis_until_v2_calibration",
+            "pending_rating_calibration_symbols": pending_rating_symbols,  # compatibility alias
+            "pending_allocation_calibration_symbols": pending_rating_symbols,
+            "decision_basis": "latest_legacy_analysis_until_allocation_calibration",
         },
     }
     if include_manual_execution:
@@ -14404,7 +14484,8 @@ def build_linear_action_plan_detail(payload, symbol, variables=None):
     row["detail_source"] = "linear_action_plan"
     if normalized in payload.get("summary", {}).get("pending_rating_calibration_symbols", []):
         row["rating_calibration_note"] = (
-            "Rating and allocation use the last legacy analysis while the newer v2 review awaits calibration."
+            "This allocation view uses the last legacy analysis and its legacy rating. "
+            "The calibrated v2 analysis rating is shown in Analysis; allocation migration is deferred."
         )
     row["action_relevant_key_variables"] = sorted(
         variables or [],

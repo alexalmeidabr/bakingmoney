@@ -1,3 +1,4 @@
 ib_insync
 python-dotenv
 pypdf
+tzdata>=2024.1

@@ -8,6 +8,7 @@
   const MAIN_VIEWS = new Set([
     'analysis', 'positions', 'action-plan', 'action-plan-simulator',
     'earnings-review', 'alerts', 'prompt', 'configuration', 'backup', 'database-health',
+    'paper-trading',
   ]);
 
   function normalizedSymbol(value) {

@@ -1,0 +1,551 @@
+"""Dedicated, thread-owned IB paper execution boundary. No reader session is reused."""
+import asyncio
+import hashlib
+import json
+import math
+import os
+import re
+import threading
+from datetime import datetime, timezone
+from decimal import Decimal
+from zoneinfo import ZoneInfo
+
+import action_plan_prices
+from linear_model_v2 import LINEAR_MODEL_V2
+from paper_execution import OrderNotSubmitted
+
+
+def utcnow():
+    return datetime.now(timezone.utc)
+
+
+def number(value, *, positive=False):
+    if isinstance(value, bool):
+        raise ValueError('Boolean broker number')
+    result = float(value)
+    if not math.isfinite(result) or abs(result) >= 1e100 or (positive and result <= 0):
+        raise ValueError('Missing or invalid finite broker number')
+    return result
+
+
+def regular_hours(hours, zone, now=None):
+    """Interpret IB liquidHours with the contract's DST-aware exchange zone."""
+    now = (now or utcnow()).astimezone(ZoneInfo(zone))
+    for session in str(hours).split(';'):
+        day, _, periods = session.partition(':')
+        if not periods or periods == 'CLOSED':
+            continue
+        for period in periods.split(','):
+            start, end = period.split('-')
+            def parse(value):
+                value = value if ':' in value else day + ':' + value
+                return datetime.strptime(value, '%Y%m%d:%H%M').replace(tzinfo=ZoneInfo(zone))
+            if parse(start) <= now < parse(end):
+                return True
+    return False
+
+
+class PaperBroker:
+    def __init__(self, web):
+        self.web = web
+        self._owner = threading.get_ident()
+        self.account = os.getenv('IB_PAPER_ACCOUNT_ID', '').strip()
+        self.allowed = os.getenv('IB_PAPER_TRADING_ALLOWED', '').strip().lower() == 'true'
+        self.client_id = int(os.getenv('IB_PAPER_EXECUTION_CLIENT_ID', '21'))
+        self._contracts = {}
+        self._last_snapshot = None
+        self._closed = False
+        self._sent_refs = set()
+        self._quote_evidence = {}
+        profiles = web.get_ib_profiles()
+        self._profile = profiles.get('paper')
+        if not re.fullmatch(r'DU[0-9]+', self.account) or not self._profile or self._profile.error:
+            raise ValueError('A valid exact DU paper account/profile is required')
+        if tuple(self._profile.expected_accounts) != (self.account,):
+            raise ValueError('Paper profile expected account mismatch')
+        if self.client_id <= 0 or self.client_id == self._profile.client_id:
+            raise ValueError('Execution client must be dedicated and nonzero')
+        live = profiles.get('live')
+        if live:
+            aliases = {'localhost', '127.0.0.1', '::1'}
+            same = (live.host.lower() == self._profile.host.lower() or
+                    {live.host.lower(), self._profile.host.lower()} <= aliases)
+            if (same and live.port == self._profile.port) or self.client_id == live.client_id:
+                raise ValueError('Execution cannot use live endpoint/client')
+        self._binding()
+        try:
+            asyncio.get_event_loop()
+        except RuntimeError:
+            asyncio.set_event_loop(asyncio.new_event_loop())
+        from ib_insync import IB
+        self.ib = IB()
+        self.ib.RequestTimeout = 15
+        self.ib.RaiseRequestErrors = True
+        try:
+            self.ib.connect(self._profile.host, self._profile.port, clientId=self.client_id,
+                            timeout=15, readonly=not self.allowed, account=self.account)
+            self._identity()
+        except BaseException:
+            self.ib.disconnect()
+            raise
+
+    def _thread(self):
+        if threading.get_ident() != self._owner:
+            raise RuntimeError('Paper broker may only be used on its owner thread')
+        if self._closed:
+            raise RuntimeError('Paper broker is closed')
+
+    def _binding(self):
+        conn = self.web.get_db_connection()
+        try:
+            row = conn.execute('SELECT connection_profile FROM ib_accounts WHERE account_id=?', (self.account,)).fetchone()
+            if not row or row[0] != 'paper':
+                raise ValueError('Paper account must already be bound to persisted paper profile')
+        finally:
+            conn.close()
+
+    def _identity(self):
+        self._thread()
+        self._binding()
+        if not self.ib.isConnected() or set(self.ib.managedAccounts()) != {self.account}:
+            raise ValueError('Broker managed account does not match exact configured paper account')
+
+    def _permission(self):
+        self._identity()
+        if not self.allowed or os.getenv('IB_PAPER_TRADING_ALLOWED', '').strip().lower() != 'true':
+            raise ValueError('Paper trading is disabled; restart with explicit environment permission')
+
+    @staticmethod
+    def _contract(c):
+        conid = int(c.conId)
+        if conid <= 0:
+            raise ValueError('Broker contract has no conid')
+        return dict(conid=conid, symbol=c.symbol, currency=c.currency, sec_type=c.secType)
+
+    def _order(self, trade, *, completed=False):
+        o, s, c = trade.order, trade.orderStatus, trade.contract
+        if not o.account:
+            raise ValueError('Broker order account evidence missing')
+        if o.account != self.account:
+            return None
+        # Native status.filled is authoritative; trade.fills may repeat executions.
+        # completedOrder omits both API IDs; native Order defaults are zero.
+        # Zero remains a genuine identity on open-order callbacks (client 0).
+        return dict(ref=o.orderRef, account=o.account, client_id=None if completed and o.clientId == 0 else o.clientId,
+                    conid=int(c.conId), symbol=c.symbol, side=o.action,
+                    quantity=number(o.totalQuantity), filled=number(s.filled), status=s.status,
+                    perm_id=o.permId or s.permId, order_id=None if completed and o.orderId == 0 else o.orderId,
+                    identity_source='completed' if completed else 'api',
+                    limit_price=number(o.lmtPrice) if o.orderType == 'LMT' else None)
+
+    def snapshot(self):
+        self._identity()
+        self.ib.cancelPositions()
+        try:
+            positions = self.ib.reqPositions()  # waits for positionEnd, never cached positions()
+        finally:
+            self.ib.cancelPositions()
+        if positions is None:
+            raise ValueError('Position completion missing')
+        values = {}
+        foreign_cash = {}
+        def observe(v):
+            if v.account == self.account and v.currency == 'USD':
+                values[v.tag] = number(v.value)
+            elif v.account == self.account and v.tag in ('CashBalance', 'TotalCashBalance') and v.currency not in ('BASE', 'USD'):
+                foreign_cash[v.currency] = number(v.value)
+        self.ib.accountSummaryEvent += observe
+        request_id = self.ib.client.getReqId()
+        try:
+            future = self.ib.wrapper.startReq(request_id)
+            self.ib.client.reqAccountSummary(request_id, 'All',
+                'NetLiquidation,TotalCashValue,SettledCash,AvailableFunds,$LEDGER:ALL')
+            self.ib._run(future)  # waits for accountSummaryEnd
+        finally:
+            self.ib.client.cancelAccountSummary(request_id)
+            self.ib.accountSummaryEvent -= observe
+        required = ('NetLiquidation', 'CashBalance', 'SettledCash', 'AvailableFunds')
+        if not all(k in values for k in required) or values['NetLiquidation'] <= 0:
+            raise ValueError('Fresh USD NAV/cash/settled cash/available funds evidence is incomplete')
+        if any(abs(v) > 1e-8 for v in foreign_cash.values()):
+            raise ValueError('Foreign cash prevents certifying USD-only settled/available funds')
+        normalized = {}
+        for p in positions:
+            if p.account != self.account:
+                continue
+            c = p.contract
+            item = self._contract(c)
+            item['quantity'] = number(p.position)
+            item['avg_cost'] = number(p.avgCost)
+            if str(c.conId) in normalized:
+                raise ValueError('Ambiguous duplicate position contract')
+            normalized[str(c.conId)] = item
+            self._contracts[int(c.conId)] = c
+        orders = {}
+        # Completed callbacks also enter ib.trades(), including on connect. Use
+        # the completed response as their authoritative source so its omitted
+        # IDs cannot return disguised as an API client-0/order-0 observation.
+        terminal = {'Filled', 'Cancelled', 'ApiCancelled', 'Inactive'}
+        evidence = [(t, False) for t in self.ib.trades() if t.orderStatus.status not in terminal]
+        evidence += [(t, False) for t in self.ib.reqAllOpenOrders()]
+        evidence += [(t, True) for t in self.ib.reqCompletedOrders(False)]
+        for trade, completed in evidence:
+            item = self._order(trade, completed=completed)
+            if item:
+                key = ((item['account'], 'perm', item['perm_id'], item['ref']) if item['perm_id'] else
+                       (item['account'], 'api', item['client_id'], item['order_id'], item['ref']))
+                previous = orders.get(key)
+                if previous:
+                    for field in ('client_id', 'order_id', 'conid', 'side', 'quantity', 'limit_price'):
+                        if previous[field] is not None and item[field] is not None and previous[field] != item[field]:
+                            raise ValueError('Conflicting broker order identity or financial evidence')
+                    for field in ('client_id', 'order_id'):
+                        if item[field] is None: item[field] = previous[field]
+                    item['filled'] = max(previous['filled'], item['filled'])
+                orders[key] = item
+        fills = {}
+        from ib_insync import ExecutionFilter
+        for f in [*self.ib.reqExecutions(ExecutionFilter(acctCode=self.account)), *self.ib.fills()]:
+            e = f.execution
+            if e.acctNumber != self.account:
+                continue
+            if not e.execId:
+                raise ValueError('Execution identity is missing')
+            commission = None
+            report = f.commissionReport
+            if report and report.execId == e.execId and report.currency == 'USD':
+                try:
+                    commission = number(report.commission)
+                    if commission < 0: commission = None
+                except (ValueError, TypeError):
+                    pass
+            fills[e.execId] = dict(exec_id=e.execId, ref=e.orderRef, account=e.acctNumber,
+                client_id=e.clientId, perm_id=e.permId, conid=int(f.contract.conId), quantity=number(e.shares),
+                cum_qty=number(e.cumQty), price=number(e.price, positive=True), commission=commission,
+                time=(f.time.astimezone(timezone.utc).isoformat() if f.time and f.time.utcoffset() is not None else None))
+        # Completed-order callbacks omit orderStatus.filled in ib_insync. Recover
+        # cumulative execution evidence once by identity, never sum callback copies.
+        for item in orders.values():
+            matched = [f['cum_qty'] for f in fills.values() if f['ref'] and
+                       all(f[k] == item[k] for k in ('account', 'ref', 'conid')) and
+                       (f['client_id'] == item['client_id'] or
+                        item['client_id'] is None and item['identity_source'] == 'completed' and
+                        item['perm_id'] and f['perm_id'] == item['perm_id'])]
+            item['filled'] = max([item['filled'], *matched])
+            if item['status'] == 'Filled':
+                item['filled'] = max(item['filled'], item['quantity'])
+        self._identity()
+        self._last_snapshot = dict(account=self.account, nav=values['NetLiquidation'], cash=values['CashBalance'],
+            settled_cash=values['SettledCash'], available_funds=values['AvailableFunds'],
+            positions=normalized, orders=list(orders.values()), fills=list(fills.values()), observed_at=utcnow().isoformat())
+        return self._last_snapshot
+
+    def _fingerprint(self, conn):
+        # Caller holds one SQLite read transaction. The normal read selects the
+        # current version, including v2. decision_only=True selects legacy-only
+        # history, so cannot represent this executor's current allocation inputs.
+        decisions = self.web.list_analysis_symbols(conn)
+        data = {'decisions': decisions, 'settings': self.web.get_general_configuration(conn)}
+        ids = sorted({int(item['analysis_version_id']) for item in decisions})
+        if ids:
+            placeholders = ','.join('?' for _ in ids)
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            # Explicit small projections exclude raw responses, evidence packs,
+            # pass artifacts and all unselected history. Hash KV text as well as
+            # scores, and pending external weights even before overlay rebuild.
+            projections = {
+                'analysis_version_key_variables': ('id', 'analysis_version_id', 'variable_text',
+                    'variable_type', 'driver_category', 'confidence', 'importance'),
+                'analysis_external_scenarios': ('id', 'analysis_version_id', 'external_weight', 'scenarios_json'),
+                'analysis_final_scenario_overlays': ('analysis_version_id', 'bakingmoney_weight',
+                    'external_total_weight', 'final_scenarios_json', 'expected_price', 'expected_cagr', 'upside', 'is_stale'),
+            }
+            for table, wanted in projections.items():
+                if table not in tables:
+                    continue
+                columns = {r[1] for r in conn.execute('PRAGMA table_info("' + table + '")')}
+                projection = ','.join('"' + name + '"' for name in wanted if name in columns)
+                rows = [list(r) for r in conn.execute(
+                    'SELECT ' + projection + ' FROM "' + table + '" WHERE analysis_version_id IN (' + placeholders + ')', ids)]
+                data[table] = sorted(rows, key=lambda row: json.dumps(row, default=str))
+        return hashlib.sha256(json.dumps(data, sort_keys=True, default=str, separators=(',', ':')).encode()).hexdigest()
+
+    def fingerprint(self):
+        self._thread()
+        conn = self.web.get_db_connection()
+        try:
+            conn.execute('BEGIN')
+            return self._fingerprint(conn)
+        finally:
+            conn.close()
+
+    def _selected_contract(self, row, snapshot):
+        if snapshot.get('account') != self.account:
+            raise ValueError('Quote snapshot account mismatch')
+        symbol = row.get('symbol') or (row.get('execution_contract') or {}).get('symbol')
+        owned = [p for p in snapshot['positions'].values() if p['symbol'] == symbol and p['quantity'] != 0]
+        if len(owned) > 1:
+            raise ValueError('Multiple owned contracts for symbol')
+        supplied = row.get('execution_contract') or {}
+        if owned:
+            conid = int(owned[0]['conid'])
+            if supplied.get('conid') and int(supplied['conid']) != conid:
+                raise ValueError('Owned contract mismatch')
+        else:
+            conid = int(supplied.get('conid') or 0)
+        c = self._contracts.get(conid)
+        if not c or (symbol and c.symbol != symbol) or c.secType != 'STK' or c.currency != 'USD':
+            raise ValueError('Exact qualified USD stock contract unavailable')
+        return c
+
+    def _details(self, c):
+        details = self.ib.reqContractDetails(c)
+        if len(details) != 1 or int(details[0].contract.conId) != c.conId:
+            raise ValueError('Ambiguous/missing contract details')
+        return details[0]
+
+    def _tick(self, details, price):
+        exchanges = details.validExchanges.split(',')
+        rules = details.marketRuleIds.split(',')
+        if 'SMART' not in exchanges or len(exchanges) != len(rules):
+            raise ValueError('SMART market rule unavailable')
+        rule = rules[exchanges.index('SMART')]
+        if not rule or int(rule) <= 0:
+            raise ValueError('Market increment rule unavailable')
+        increments = self.ib.reqMarketRule(int(rule))
+        eligible = [r for r in increments if number(r.lowEdge) <= price]
+        if not eligible:
+            raise ValueError('Market increment unavailable at this price')
+        return number(max(eligible, key=lambda r: float(r.lowEdge)).increment, positive=True)
+
+    def quote(self, row, snapshot):
+        self._identity()
+        c = self._selected_contract(row, snapshot)
+        self._quote_evidence.pop(c.conId, None)
+        details = self._details(c)
+        sides = {}
+        ticker = None
+        def observe(tickers):
+            if ticker is None:
+                return
+            for t in tickers:
+                if t is not ticker or t.marketDataType != 1:
+                    continue
+                for tick in t.ticks:
+                    if tick.tickType not in (1, 2):
+                        continue
+                    time = tick.time
+                    if not time or time.utcoffset() is None or not 0 <= (utcnow()-time).total_seconds() <= 10:
+                        continue
+                    if number(tick.size) <= 0:
+                        continue
+                    sides['bid' if tick.tickType == 1 else 'ask'] = (number(tick.price, positive=True), time)
+        self.ib.pendingTickersEvent += observe
+        try:
+            self.ib.reqMarketDataType(1)
+            ticker = self.ib.reqMktData(c, '49', False, False)
+            # Always pump at least once; never infer receipt from a cached ticker field.
+            for _ in range(20):
+                self.ib.sleep(.25)
+                if len(sides) == 2:
+                    break
+            if len(sides) != 2 or ticker.marketDataType != 1:
+                raise ValueError('Fresh real-time bid/ask receipt evidence unavailable')
+            if getattr(ticker, 'halted', None) != 0:
+                raise ValueError('Halt status unknown or halted')
+            bid, ask = sides['bid'][0], sides['ask'][0]
+            observed = min(sides['bid'][1], sides['ask'][1])
+            if ask < bid or not 0 <= (utcnow()-observed).total_seconds() <= 10:
+                raise ValueError('Crossed/stale bid/ask')
+            result = self._contract(c)
+            result.update(bid=bid, ask=ask, observed_at=observed.astimezone(timezone.utc).isoformat(),
+                live=True, halted=False, regular_hours=regular_hours(details.liquidHours, details.timeZoneId),
+                min_tick=self._tick(details, max(bid, ask)))
+            self._quote_evidence[c.conId] = result.copy()
+            return result
+        finally:
+            self.ib.pendingTickersEvent -= observe
+            if ticker is not None:
+                self.ib.cancelMktData(c)
+
+    def plan(self, snapshot):
+        self._identity()
+        if snapshot.get('account') != self.account:
+            raise ValueError('Plan account mismatch')
+        when = datetime.fromisoformat(snapshot['observed_at'])
+        if not 0 <= (utcnow()-when).total_seconds() <= 15:
+            raise ValueError('Fresh snapshot required for plan')
+        conn = self.web.get_db_connection()
+        try:
+            conn.execute('BEGIN')
+            analyses = self.web.list_analysis_symbols(conn)
+            before = self._fingerprint(conn)
+            selections = action_plan_prices.load_contract_selections(conn, self.account)
+        finally:
+            conn.close()
+        symbols = sorted({a['symbol'] for a in analyses} | {p['symbol'] for p in snapshot['positions'].values()})
+        quotes, contracts, blocked = {}, {}, {}
+        from ib_insync import Stock, Contract
+        for symbol in symbols:
+            try:
+                owned = [p for p in snapshot['positions'].values() if p['symbol'] == symbol and p['quantity'] != 0]
+                if len(owned) > 1:
+                    raise ValueError('Multiple owned contracts for symbol')
+                if owned:
+                    requested = self._contracts.get(int(owned[0]['conid']))
+                    if requested is None:
+                        raise ValueError('Owned contract missing; no symbol fallback')
+                else:
+                    selection = selections.get(symbol) or {}
+                    key = selection.get('contract_key', '')
+                    requested = (Contract(conId=int(key.split(':')[1]), exchange='SMART')
+                                 if key.startswith('conid:') else Stock(symbol, 'SMART', 'USD'))
+                expected_conid = requested.conId
+                qualified = self.ib.qualifyContracts(requested)
+                if len(qualified) != 1:
+                    raise ValueError('Contract qualification ambiguous/unavailable')
+                c = qualified[0]
+                if c.symbol != symbol or c.secType != 'STK' or c.currency != 'USD' or (expected_conid and expected_conid != c.conId):
+                    raise ValueError('Qualified contract identity mismatch')
+                c.exchange = 'SMART'
+                self._contracts[c.conId] = c
+                contracts[symbol] = self._contract(c)
+                quotes[symbol] = self.quote({'symbol':symbol, 'execution_contract':contracts[symbol]}, snapshot)
+            except Exception as exc:
+                blocked[symbol] = str(exc)
+        positions = []
+        for p in snapshot['positions'].values():
+            if p['quantity'] == 0:
+                continue
+            q = quotes.get(p['symbol'])
+            price = (q['bid']+q['ask'])/2 if q else None
+            positions.append(dict(symbol=p['symbol'], position=p['quantity'], avgCost=p.get('avg_cost'),
+                currency=p['currency'], contract_key='conid:'+str(p['conid']), price=price,
+                marketValue=price*p['quantity'] if price else None, price_source='live_bid_ask' if q else None,
+                market_observed_at=q['observed_at'] if q else None, price_status='tws_received' if q else 'unavailable'))
+        if len({p['symbol'] for p in positions}) != len(positions):
+            raise ValueError('Cannot persist multiple owned contracts under one symbol')
+        conn = self.web.get_db_connection()
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            if self._fingerprint(conn) != before:
+                raise ValueError('Analysis/settings changed while refreshing paper plan')
+            self._binding()
+            self.web.save_positions_cache(conn, positions, account_id=self.account, commit=False, reconcile_legacy=False)
+            self.web.save_portfolio_summary_cache(conn, dict(account_id=self.account, base_currency='USD',
+                net_liquidation=snapshot['nav'], total_cash_value=snapshot['cash'], actual_cash=snapshot['cash'],
+                settled_cash=snapshot['settled_cash'], available_funds=snapshot['available_funds'],
+                ledger_cash_usd=snapshot['cash']), account_id=self.account, commit=False, reconcile_legacy=False)
+            for symbol, c in contracts.items():
+                action_plan_prices.save_contract_selection(conn,self.account,symbol,'conid:'+str(c['conid']),c['sec_type'],c['currency'],utcnow().isoformat())
+            for symbol, q in quotes.items():
+                proof = dict(q, contract_key='conid:'+str(q['conid']), price=(q['bid']+q['ask'])/2,
+                    market_observed_at=q['observed_at'], bid_tick_at=q['observed_at'], ask_tick_at=q['observed_at'],
+                    price_source='live_bid_ask', acquisition_kind='streaming_live', security_type=q['sec_type'])
+                action_plan_prices.persist_observation(conn,self.account,symbol,proof)
+            payload = self.web.build_action_plan(conn, account_id=self.account, include_manual_execution=False)
+            rows = payload['linear_action_plan']
+            for row in rows:
+                symbol = row['symbol']
+                row['execution_contract'] = contracts.get(symbol)
+                row['execution_quote'] = quotes.get(symbol)
+                if symbol in blocked:
+                    row['execution_blocked_reason'] = blocked[symbol]
+                if row.get('linear_model_version') != LINEAR_MODEL_V2:
+                    row['execution_blocked_reason'] = '; '.join(filter(None,
+                        [row.get('execution_blocked_reason'), 'Current Linear v2 allocation required']))
+            conn.commit()
+            return dict(account=self.account, fingerprint=before, rows=rows, summary=payload['summary'],
+                settings_min_trade_usd=number(payload['settings']['action_min_executable_trade_amount']),
+                observed_at=utcnow().isoformat())
+        finally:
+            conn.close()
+
+    def _intent(self, intent, *, submission=False):
+        self._identity()
+        if intent.get('account') != self.account or intent.get('client_id') != self.client_id:
+            raise ValueError('Order account/client mismatch')
+        ref = intent.get('ref', '')
+        if not re.fullmatch(r'bm-paper-[A-Za-z0-9_-]+', ref):
+            raise ValueError('Not an executor-owned order reference')
+        c = self._contracts.get(int(intent.get('conid') or 0))
+        if not c or c.symbol != intent.get('symbol') or c.secType != 'STK' or c.currency != 'USD':
+            raise ValueError('Exact qualified execution contract missing')
+        qty = number(intent['quantity'], positive=True)
+        price = number(intent['limit_price'], positive=True)
+        if qty != int(qty) or intent['side'] not in ('BUY','SELL'):
+            raise ValueError('Only whole-share BUY/SELL allowed')
+        details = self._details(c)
+        tick = self._tick(details, price)
+        if Decimal(str(price)) % Decimal(str(tick)) != 0:
+            raise ValueError('Limit price violates market increment')
+        if submission and not regular_hours(details.liquidHours, details.timeZoneId):
+            raise ValueError('Outside regular liquid session')
+        from ib_insync import LimitOrder
+        order = LimitOrder(intent['side'],int(qty),price,account=self.account,orderRef=ref,
+                           clientId=self.client_id,tif='DAY',outsideRth=False)
+        c.exchange = 'SMART'
+        return c,order
+
+    def preview_order(self, intent):
+        c, order = self._intent(intent)
+        state = self.ib.whatIfOrder(c, order)
+        commission = number(state.commission)
+        if commission < 0 or state.commissionCurrency != 'USD':
+            raise ValueError('Finite nonnegative USD what-if commission required')
+        return {'commission':commission}
+
+    def submit(self, intent):
+        ref = intent.get('ref')
+        # A previous invocation may have reached TWS even if this invocation is
+        # disabled or its quote expired. Never classify that reference as safe.
+        if isinstance(ref, str) and ref in self._sent_refs:
+            raise ValueError('Order reference already dispatched; reconcile instead of resending')
+        try:
+            self._permission()
+            c, order = self._intent(intent,submission=True)
+            evidence = self._quote_evidence.get(c.conId)
+            if (not evidence or not evidence['live'] or evidence['halted'] or
+                    not evidence['regular_hours'] or not 0 <= (utcnow()-datetime.fromisoformat(evidence['observed_at'])).total_seconds() <= 10):
+                raise ValueError('Fresh live regular-session quote expired before submission')
+            if ((intent['side'] == 'BUY' and order.lmtPrice < evidence['ask']) or
+                    (intent['side'] == 'SELL' and order.lmtPrice > evidence['bid'])):
+                raise ValueError('Limit is no longer marketable against verified quote')
+        except Exception as exc:
+            # This invocation has not entered placeOrder and this reference has
+            # never been sent. The journal may release its unsent reservation.
+            raise OrderNotSubmitted(str(exc)) from exc
+        # Record before entering the network boundary: an exception may still mean acceptance.
+        self._sent_refs.add(intent['ref'])
+        trade = self.ib.placeOrder(c,order)
+        self.ib.sleep(0)
+        return self._order(trade)
+
+    def cancel(self, record):
+        self._permission()
+        order_id = number(record.get('order_id')) if record.get('order_id') is not None else -1
+        if (record.get('account') != self.account or record.get('client_id') != self.client_id
+                or not re.fullmatch(r'bm-paper-[A-Za-z0-9_-]+', record.get('ref', ''))
+                or int(record.get('conid') or 0) <= 0 or order_id < 0 or order_id != int(order_id)):
+            raise ValueError('Cancel requires exact executor account/client/ref/conid/order identity')
+        for trade in self.ib.reqAllOpenOrders():
+            item = self._order(trade)
+            if item and all(item.get(k) == record.get(k) for k in ('account','client_id','ref','conid','order_id')):
+                if (trade.contract.symbol != record.get('symbol') or trade.contract.secType != 'STK'
+                        or trade.contract.currency != 'USD'):
+                    raise ValueError('Cancel contract identity mismatch')
+                if record.get('perm_id') and item['perm_id'] != record['perm_id']:
+                    raise ValueError('Cancel permanent identity mismatch')
+                self.ib.cancelOrder(trade.order)
+                self.ib.sleep(0)
+                return True  # request accepted, never means broker cancellation confirmation
+        return False
+
+    def pump(self, seconds):
+        self._thread()
+        self.ib.sleep(max(0,min(float(seconds),5)))
+
+    def close(self):
+        self._thread()
+        self.ib.disconnect()
+        self._closed = True

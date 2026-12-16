@@ -7,6 +7,7 @@ import json
 import logging
 import math
 import os
+import sys
 import re
 import shutil
 import sqlite3
@@ -67,6 +68,8 @@ from evaluation_api import dispatch as dispatch_evaluation_request
 from evaluation_archive import EvaluationArchive
 import evaluation_backup
 import database_monitoring as db_monitoring
+from paper_execution import PaperStore, PaperService
+import paper_trading_api
 
 from analysis_service import (
     AnalysisValidationError,
@@ -94,6 +97,29 @@ _activity_gate = ActivityGate()
 _tws_worker = None
 _paper_tws_worker = None
 _tws_worker_lock = threading.Lock()
+_paper_services = {}
+_paper_service_lock = threading.Lock()
+
+
+def get_paper_service():
+    key = str(DB_PATH)
+    with _paper_service_lock:
+        if key not in _paper_services:
+            from paper_broker import PaperBroker
+            _paper_services[key] = PaperService(PaperStore(DB_PATH), lambda: PaperBroker(sys.modules[__name__]), _activity_gate)
+        return _paper_services[key]
+
+
+def paper_restore_blocked():
+    conn = get_db_connection()
+    try:
+        exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='paper_control'").fetchone()
+    finally:
+        conn.close()
+    if not exists: return False
+    store = PaperStore(DB_PATH)
+    control = store.control()
+    return bool(control['state'] == 'running' or control.get('busy') or control.get('command') or store.orders(active=True))
 _ib_profile_status = {}
 _ib_profile_status_lock = threading.Lock()
 
@@ -16771,6 +16797,8 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
         parsed_url = urlparse(self.path)
         path = parsed_url.path
         query = parse_qs(parsed_url.query or "")
+        if paper_trading_api.dispatch(sys.modules[__name__], self, 'GET'):
+            return
         if path == '/api/admin/database-health':
             try:
                 hours = int((query.get('hours') or ['24'])[0])
@@ -16913,6 +16941,8 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
     @concurrent_request
     def do_POST(self):
         path = urlparse(self.path).path
+        if paper_trading_api.dispatch(sys.modules[__name__], self, 'POST'):
+            return
         if path == '/api/ib-connections/refresh':
             return self.handle_ib_connections_refresh()
         if dispatch_operational_request(self, 'POST', path, parse_qs(urlparse(self.path).query),
@@ -17702,6 +17732,8 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
 
     def handle_backup_import(self):
         try:
+            if paper_restore_blocked():
+                return self._send_json({'error': 'Pause paper execution and reconcile/cancel all owned orders before restoring.'}, 409)
             length = int(self.headers.get('Content-Length', '0'))
             if length <= 0 or length > BACKUP_IMPORT_MAX_BYTES:
                 return self._send_json({'error': 'Backup must be between 1 byte and 512 MiB'}, 413)
@@ -17722,6 +17754,8 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
             result = evaluation_backup.restore_package(BytesIO(body), DB_PATH, operational_db_path(),
                 evaluation_archive().root, BACKUP_DIR, ENV_PATH, MCP_TUNNEL_METADATA_PATH,
                 restore_env, _validate_backup_db_file, init_db, _validated_tunnel_identity)
+            PaperStore(DB_PATH).pause('Backup restored; broker reconciliation and explicit enabling required.')
+            PaperStore(DB_PATH).change(lambda v: v.update(busy=False, command=None))
             self._send_json(result)
         except (ValueError, KeyError, zipfile.BadZipFile) as exc:
             self._send_json({'error': str(exc)}, 400)
@@ -19135,11 +19169,14 @@ if __name__ == "__main__":
     init_db()
     db_monitoring.monitor.start_history(BASE_DIR / 'monitoring' / 'history.json')
     server = create_http_server()
+    get_paper_service().start()
     print(f"Server running at http://{HOST}:{PORT}")
     try:
         server.serve_forever()
     finally:
         server.server_close()
+        for service in list(_paper_services.values()):
+            service.close()
         for manager in list(_job_managers.values()):
             manager.close()
         if _tws_worker is not None:

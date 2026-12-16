@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>BakingMoney Dashboard</title>
     <link rel="stylesheet" href="/static/styles.css?v=linear-score-calculation-20261216" />
+    <link rel="stylesheet" href="/static/paper_trading.css?v=paper-executor-20261216" />
   </head>
   <body>
     <p id="review-job-status" class="status" role="status" hidden></p>
@@ -16,6 +17,7 @@
           <button class="menu-item" data-view="positions">My Positions</button>
           <button class="menu-item" data-view="action-plan">Action Plan</button>
           <button class="menu-item" data-view="action-plan-simulator">Action Plan Simulator</button>
+          <button class="menu-item" data-view="paper-trading">Paper Trading</button>
           <button class="menu-item" data-view="earnings-review">Earnings Review</button>
           <button class="menu-item" data-view="alerts">Alerts</button>
           <button class="menu-item" data-view="prompt">Prompt</button>
@@ -26,6 +28,41 @@
       </aside>
 
       <main class="content">
+        <section id="paper-trading" class="view" aria-labelledby="paper-title">
+          <h2 id="paper-title">Paper Trading</h2>
+          <p>Paper account executor for the current Linear v2 action plan. Monitoring continues on the server when this page closes. Status refreshes every 5 seconds while this view is visible.</p>
+          <p id="paper-message" class="status" role="status" aria-live="polite">Open this view to load status. Controls require a local browser token.</p>
+          <div id="paper-summary" class="paper-card" aria-live="polite"></div>
+          <div class="paper-controls">
+            <button type="button" id="paper-refresh">Refresh status</button>
+            <button type="button" id="paper-preview" disabled>Preview</button>
+            <button type="button" id="paper-reconcile" disabled>Reconcile</button>
+          </div>
+          <div class="paper-card">
+            <h3>Schedule and execution limits</h3>
+            <p>Regular sessions only. Daily starts within 30 minutes after the configured offset. Interval mode uses slots after that offset. Missed slots are not replayed. Saving settings pauses submissions and invalidates pending plans. The schedule never arms trading.</p>
+            <div id="paper-fields"></div>
+            <div class="paper-controls"><button type="button" id="paper-settings" disabled>Save settings and pause</button></div>
+          </div>
+          <div class="paper-card">
+            <h3>Explicit paper controls</h3>
+            <label for="paper-account-confirm">Type the exact configured DU paper account to enable or resume</label>
+            <input id="paper-account-confirm" type="text" autocomplete="off" spellcheck="false" placeholder="DU account" />
+            <div class="paper-controls">
+              <button type="button" id="paper-arm" disabled>Enable / Resume</button>
+              <button type="button" id="paper-run" disabled>Run once</button>
+              <button type="button" id="paper-pause" disabled>Pause</button>
+              <button type="button" id="paper-stop" class="paper-stop" disabled>Stop and cancel</button>
+            </div>
+            <p>Enable / Resume authorizes scheduled submissions. Run once requests one cycle subject to server gates. Pause prevents new orders. Stop also requests cancellation of this executor’s open orders; it does not liquidate positions. Cancellation remains pending until broker confirmation.</p>
+          </div>
+          <div class="paper-controls" aria-label="Paper history pages">
+            <button type="button" id="paper-prev" disabled>Previous 50</button>
+            <span id="paper-page"></span>
+            <button type="button" id="paper-next" disabled>Next 50</button>
+          </div>
+          <div id="paper-history"></div>
+        </section>
         <section id="database-health" class="view">
           <h2>Database Health</h2>
           <p>Request performance, database contention and background activity.</p>
@@ -1205,5 +1242,6 @@
     <script src="/static/linear_v2.js?v=linear-score-calculation-20261216"></script>
     <script src="/static/app.js?v=dual-ib-connections-20261216"></script>
     <script src="/static/database_health.js"></script>
+    <script src="/static/paper_trading.js?v=paper-executor-20261216"></script>
   </body>
 </html>

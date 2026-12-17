@@ -30,6 +30,11 @@ def quote(**changes):
 
 
 class PolicyTests(unittest.TestCase):
+    def test_manual_schedule_never_produces_an_automatic_slot(self):
+        from paper_execution import settings_patch
+        settings = settings_patch(DEFAULTS, {'schedule_mode': 'manual'})
+        self.assertIsNone(schedule_slot(NOW, settings))
+
     def test_schedule_is_configurable_and_dst_aware(self):
         self.assertIsNotNone(schedule_slot(NOW, DEFAULTS))
         self.assertIsNone(schedule_slot(NOW, {**DEFAULTS, 'minutes_after_open': 60}))
@@ -86,6 +91,25 @@ class FakeBroker:
 
 
 class EngineTests(unittest.TestCase):
+    def test_manual_schedule_disables_arming_but_keeps_one_off_execution(self):
+        self.store.configure({'schedule_mode': 'manual'})
+        with self.assertRaises(TradingBlocked): self.engine.command('arm', account=self.broker.account)
+        self.assertEqual(self.store.control()['state'], 'paused')
+        self.engine.command('run', account=self.broker.account)
+        self.engine.step()
+        self.assertEqual(len(self.broker.sent), 1)
+        self.assertEqual(self.store.control()['state'], 'manual')
+
+    def test_activity_summary_includes_orders_outside_the_visible_history_page(self):
+        self.arm_and_run()
+        with self.store.db() as c:
+            c.execute("UPDATE paper_orders SET created_at='2000-01-01T00:00:00+00:00'")
+            c.execute("INSERT INTO paper_orders(id,ref,state,created_at) VALUES ('old','old','FILLED','2026-12-17T00:00:00+00:00')")
+        status = self.store.status(limit=1)
+        self.assertEqual(status['orders'][0]['state'], 'FILLED')
+        self.assertEqual(status['activity']['pending_orders'], 1)
+        self.assertTrue(status['activity']['working'])
+
     def test_manual_cycle_runs_from_paused_and_returns_to_paused_after_fill(self):
         self.engine.command('run', account=self.broker.account)
         self.assertEqual(self.store.control()['state'], 'manual')
@@ -404,7 +428,7 @@ class EngineTests(unittest.TestCase):
         with mock.patch.object(PaperEngine, 'command', delayed):
             try:
                 service.start(); self.assertTrue(service.ready.wait(2))
-                service.request('arm', account=self.broker.account)
+                service.request('arm', account=self.broker.account, expected_revision=self.store.control()['revision'])
                 self.assertTrue(entered.wait(7))
                 service.request('stop'); release.set()
                 self.assertTrue(completed.wait(2))

@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>BakingMoney Dashboard</title>
     <link rel="stylesheet" href="/static/styles.css?v=linear-score-calculation-20261216" />
-    <link rel="stylesheet" href="/static/paper_trading.css?v=paper-executor-20261216" />
+    <link rel="stylesheet" href="/static/paper_trading.css?v=paper-dashboard-20261217" />
   </head>
   <body>
     <p id="review-job-status" class="status" role="status" hidden></p>
@@ -29,40 +29,27 @@
 
       <main class="content">
         <section id="paper-trading" class="view" aria-labelledby="paper-title">
-          <h2 id="paper-title">Paper Trading</h2>
-          <p>Paper account executor for the current Linear v2 action plan. Monitoring continues on the server when this page closes. Status refreshes every 5 seconds while this view is visible.</p>
-          <p id="paper-message" class="status" role="status" aria-live="polite">Open this view to load status. Controls require a local browser token.</p>
-          <div id="paper-summary" class="paper-card" aria-live="polite"></div>
-          <div class="paper-controls">
-            <button type="button" id="paper-refresh">Refresh status</button>
-            <button type="button" id="paper-preview" disabled>Preview</button>
-            <button type="button" id="paper-reconcile" disabled>Reconcile</button>
+          <header class="paper-header">
+            <div><p class="paper-eyebrow">Portfolio execution</p><h2 id="paper-title">Paper Trading</h2><span id="paper-mode-status" class="paper-mode-status">Loading status</span></div>
+            <div class="paper-account-badge"><span class="paper-sandbox-dot"></span><div><strong id="paper-account">Paper account</strong><small id="paper-account-state">Checking setup</small></div></div>
+          </header>
+          <div id="paper-summary" class="paper-kpis" aria-live="polite"></div>
+          <div class="paper-toolbar">
+            <div class="paper-controls"><button type="button" id="paper-run" class="paper-primary" disabled>Execute action plan</button><button type="button" id="paper-preview" disabled>Preview plan</button><button type="button" id="paper-arm" disabled>Enable schedule</button><button type="button" id="paper-pause" disabled>Pause</button><button type="button" id="paper-stop" class="paper-stop" disabled>Stop &amp; cancel</button></div>
+            <div class="paper-controls"><button type="button" id="paper-reconcile" disabled>Sync broker</button><button type="button" id="paper-refresh">Refresh</button></div>
           </div>
-          <div class="paper-card">
-            <h3>Schedule and execution limits</h3>
-            <p>Regular sessions only. Daily starts within 30 minutes after the configured offset. Interval mode uses slots after that offset. Missed slots are not replayed. Saving settings pauses submissions and invalidates pending plans. The schedule never arms trading.</p>
-            <div id="paper-fields"></div>
-            <div class="paper-controls"><button type="button" id="paper-settings" disabled>Save settings and pause</button></div>
+          <p id="paper-readiness" class="paper-notice" role="status" hidden></p>
+          <div class="paper-freshness"><span id="paper-observed"></span><span id="paper-updated"></span></div>
+          <div class="paper-settings-layout">
+            <section class="paper-card paper-mode-card" aria-labelledby="paper-mode-title"><div class="paper-card-heading"><h3 id="paper-mode-title">Execution mode</h3><span class="paper-tag">Regular market hours</span></div><div id="paper-mode-fields"></div><div id="paper-schedule-fields" class="paper-fields"></div><p class="paper-hint">Manual mode keeps the schedule off. Use Execute action plan for a single cycle.</p></section>
+            <section class="paper-card" aria-labelledby="paper-sizing-title"><h3 id="paper-sizing-title">Trade size &amp; cash</h3><div id="paper-sizing-fields" class="paper-fields"></div></section>
           </div>
-          <div class="paper-card">
-            <h3>Explicit paper controls</h3>
-            <p id="paper-readiness" class="status" role="status" aria-live="polite"></p>
-            <label for="paper-account-confirm">Type the exact configured paper account to execute once or enable automatic trading</label>
-            <input id="paper-account-confirm" type="text" autocomplete="off" spellcheck="false" placeholder="Paper account ID" />
-            <div class="paper-controls">
-              <button type="button" id="paper-run" disabled>Execute action plan now</button>
-              <button type="button" id="paper-arm" disabled>Enable / Resume automatic trading</button>
-              <button type="button" id="paper-pause" disabled>Pause</button>
-              <button type="button" id="paper-stop" class="paper-stop" disabled>Stop and cancel</button>
-            </div>
-            <p>Execute action plan now runs one fresh paper plan during regular market hours, using all configured limits. From paused, it returns to paused when the cycle finishes; automatic trading stays off. If automatic trading is already enabled, it stays enabled. Enable / Resume automatic trading authorizes scheduled submissions. Pause prevents new orders. Stop also requests cancellation of this executor's open orders; it does not liquidate positions. Cancellation remains pending until broker confirmation.</p>
-          </div>
-          <div class="paper-controls" aria-label="Paper history pages">
-            <button type="button" id="paper-prev" disabled>Previous 50</button>
-            <span id="paper-page"></span>
-            <button type="button" id="paper-next" disabled>Next 50</button>
-          </div>
-          <div id="paper-history"></div>
+          <details class="paper-card paper-advanced"><summary>Market protection &amp; first deployment</summary><div class="paper-settings-layout"><div><h3>Execution safeguards</h3><div id="paper-market-fields" class="paper-fields"></div></div><div><h3>First deployment</h3><div id="paper-initial-fields" class="paper-fields"></div></div></div></details>
+          <div class="paper-settings-footer"><span id="paper-unsaved" class="paper-hint" hidden>Unsaved changes · saving pauses execution.</span><button type="button" id="paper-settings" disabled>Save mode &amp; limits</button></div>
+          <details class="paper-card paper-connection-detail"><summary>Connection setup</summary><div id="paper-connection"></div></details>
+          <section class="paper-card" aria-label="Paper activity"><div id="paper-history"></div><div class="paper-pagination"><button type="button" id="paper-prev" disabled>Previous</button><span id="paper-page"></span><button type="button" id="paper-next" disabled>Next</button></div></section>
+          <dialog id="paper-confirm-dialog" class="paper-confirm" aria-labelledby="paper-confirm-title" aria-describedby="paper-confirm-description"><span class="paper-tag">Paper account only</span><h3 id="paper-confirm-title"></h3><p id="paper-confirm-description"></p><div class="paper-controls"><button type="button" id="paper-confirm-cancel" autofocus>Cancel</button><button type="button" id="paper-confirm-submit" class="paper-primary">Confirm</button></div></dialog>
+          <div id="paper-toast" class="paper-toast" hidden><span id="paper-message" role="status" aria-live="polite"></span><button type="button" id="paper-toast-dismiss" aria-label="Dismiss notification">×</button></div>
         </section>
         <section id="database-health" class="view">
           <h2>Database Health</h2>
@@ -1243,6 +1230,6 @@
     <script src="/static/linear_v2.js?v=linear-score-calculation-20261216"></script>
     <script src="/static/app.js?v=dual-ib-connections-20261216"></script>
     <script src="/static/database_health.js"></script>
-    <script src="/static/paper_trading.js?v=paper-manual-20261216"></script>
+    <script src="/static/paper_trading.js?v=paper-dashboard-20261217"></script>
   </body>
 </html>

@@ -3,43 +3,114 @@ const assert = require('node:assert/strict');
 const {createPaperDashboard} = require('./static/paper_trading.js');
 
 class Element {
-  constructor() { this.children = []; this.events = {}; this.value = ''; this.disabled = false; this.checked = false; this.active = true; this.classList = {contains: () => this.active}; }
+  constructor(elements) { this.elements=elements; this.children = []; this.events = {}; this.attrs={}; this.value = ''; this.disabled = false; this.checked = false; this.hidden=false; this.open=false; this.active = true; this.classList = {contains: () => this.active}; }
+  set id(v) {this._id=v;if(this.elements)this.elements.set(v,this);} get id(){return this._id;}
   appendChild(e) { this.children.push(e); return e; }
   replaceChildren() { this.children = []; }
   addEventListener(name, fn) { this.events[name] = fn; }
-  setAttribute() {}
+  setAttribute(k,v) {this.attrs[k]=v;}
+  showModal(){this.open=true;} close(){this.open=false;}
 }
 const response = data => ({ok: true, json: async () => data});
-const status = (patch = {}) => ({control: {state: 'paused', account: 'DU123', settings: {schedule_mode: 'daily', interval_minutes: 30}, last_snapshot: {nav: 10000, observed_at: '2026-12-16T12:00:00Z'}}, permission: {allowed: true, configured: true, account: 'DU123', client_id: 21}, csrf_token: 'secret', cycles: [], orders: [], fills: [], events: [], total_orders: 0, ...patch});
+const status = (patch = {}) => ({control: {state: 'paused', revision:1, account: 'DU123', settings: {schedule_mode: 'daily', interval_minutes: 30}, last_snapshot: {nav: 10000, observed_at: '2026-12-16T12:00:00Z'}}, permission: {allowed: true, configured: true, account: 'DU123', client_id: 21}, csrf_token: 'secret', cycles: [], orders: [], fills: [], events: [], total_orders: 0, ...patch});
 function harness(fetcher) {
   const elements = new Map(), timers = new Map(); let timerId = 0;
-  const document = {hidden: false, getElementById(id) { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); }, createElement: () => new Element(), addEventListener() {}};
+  const document = {hidden: false, getElementById(id) { if (!elements.has(id)) elements.set(id, new Element(elements)); return elements.get(id); }, createElement: () => new Element(elements), addEventListener() {}};
   const calls = [];
   const app = createPaperDashboard({document, fetch: async (...args) => { calls.push(args); return fetcher ? fetcher(...args) : response(status()); }, setTimeout(fn, ms) { timers.set(++timerId, {fn, ms}); return timerId; }, clearTimeout(id) { timers.delete(id); }, AbortController});
   return {app, document, elements, calls, timers, el: id => document.getElementById(id)};
 }
 const texts = e => [e.textContent || '', ...e.children.flatMap(texts)].join(' ');
 
-test('manual run is available while paused only after exact confirmation and sends account', async () => {
+test('idle paused view has no recurring poll; global pending work uses five seconds then stops', async () => {
+  let data=status(); const h=harness(()=>response(data)); await h.app.refresh();
+  assert.equal(h.timers.size,0);
+  data=status({activity:{pending_orders:2,active_cycles:0,working:true},orders:[{state:'FILLED'}]});
+  await h.app.refresh();
+  assert.deepEqual([...h.timers.values()].map(t=>t.ms),[5000]);
+  data=status(); await h.app.refresh(); assert.equal(h.timers.size,0);
+});
+
+test('an armed idle schedule refreshes once per minute instead of five seconds', async () => {
+  const data=status();data.control.state='running';const h=harness(()=>response(data));await h.app.refresh();
+  assert.deepEqual([...h.timers.values()].map(t=>t.ms),[60000]);
+});
+
+test('manual selection hides schedule parameters and save submits manual mode', async () => {
+  const h=harness();await h.app.refresh(); const mode=h.el('paper-setting-schedule_mode');
+  mode.value='manual';mode.events.change();
+  assert.equal(h.el('paper-schedule-fields').hidden,true);
+  assert.equal(h.el('paper-run').disabled,true);
+  assert.equal(h.el('paper-unsaved').hidden,false);
+  await h.app.mutate('settings');
+  const post=h.calls.find(([,o])=>o.method==='POST');
+  assert.deepEqual(JSON.parse(post[1].body),{settings:{schedule_mode:'manual'}});
+});
+
+test('saved Manual mode keeps schedule control hidden and permits confirmed one-off runs', async () => {
+  const data=status();data.control.settings.schedule_mode='manual';const h=harness(()=>response(data));await h.app.refresh();
+  assert.equal(h.el('paper-arm').hidden,true);assert.equal(h.el('paper-arm').disabled,true);
+  await h.app.mutate('run');assert.equal(h.el('paper-confirm-dialog').open,true);
+  await h.el('paper-confirm-cancel').events.click();assert.equal(h.el('paper-confirm-dialog').open,false);
+  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+});
+
+test('confirmation becomes invalid when the execution revision changes', async () => {
+  let data=status();data.control.revision=1;const h=harness(()=>response(data));await h.app.refresh();await h.app.mutate('run');
+  data=status();data.control.revision=2;await h.app.refresh();await h.el('paper-confirm-submit').events.click();
+  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+  assert.match(h.el('paper-message').textContent,/state changed/);
+});
+
+test('confirmation carries its original revision even if another tab changes unseen server state', async () => {
+  let serverRevision=1;
+  const h=harness((url,opts)=>{
+    if(opts.method==='POST'){
+      assert.equal(JSON.parse(opts.body).expected_revision,1);
+      return {ok:false,status:409,json:async()=>({error:'This confirmation is stale.'})};
+    }
+    const data=status();data.control.revision=serverRevision;return response(data);
+  });
+  await h.app.refresh();await h.app.mutate('run');serverRevision=3;
+  await h.el('paper-confirm-submit').events.click();
+  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,1);
+  assert.match(h.el('paper-message').textContent,/confirmation is stale/);
+});
+
+test('every parameter has keyboard-accessible explanatory help', async () => {
+  const h=harness();await h.app.refresh();
+  const helpButtons=[]; for(const parent of ['mode','schedule','sizing','market','initial']){
+    for(const field of h.el(`paper-${parent}-fields`).children){
+      const info=field.children[0].children.find(n=>n.attrs['aria-controls']);
+      assert.ok(info);helpButtons.push(info);
+      const target=h.el(info.attrs['aria-controls']);assert.ok(target.textContent.length>40);assert.equal(target.hidden,true);
+      info.events.click();assert.equal(target.hidden,false);assert.equal(info.attrs['aria-expanded'],'true');
+      info.events.keydown({key:'Escape'});assert.equal(target.hidden,true);
+    }
+  }
+  assert.equal(helpButtons.length,15);
+});
+
+test('manual run confirms identified account without typing and posts only after approval', async () => {
   const h = harness(); await h.app.refresh();
-  assert.equal(h.el('paper-run').disabled, true);
-  await h.app.mutate('run');
-  assert.equal(h.calls.filter(([, o]) => o.method === 'POST').length, 0);
-  h.el('paper-account-confirm').value = 'DU123'; h.el('paper-account-confirm').events.input();
   assert.equal(h.el('paper-run').disabled, false);
   await h.app.mutate('run');
+  assert.equal(h.calls.filter(([, o]) => o.method === 'POST').length, 0);
+  assert.equal(h.el('paper-confirm-dialog').open,true);
+  assert.match(h.el('paper-confirm-description').textContent,/DU123/);
+  await h.el('paper-confirm-submit').events.click();
   const post = h.calls.find(([, o]) => o.method === 'POST');
   assert.equal(post[0], '/api/paper-trading/run');
-  assert.deepEqual(JSON.parse(post[1].body), {account: 'DU123'});
-  assert.equal(h.el('paper-account-confirm').value, '');
+  assert.deepEqual(JSON.parse(post[1].body), {account: 'DU123',expected_revision:1});
+  assert.equal(h.el('paper-confirm-dialog').open,false);
 });
 
 test('disabled execution explains environment permission without authorizing automatic trading', async () => {
   const data = status(); data.permission.allowed = false;
   const h = harness(() => response(data)); await h.app.refresh();
   assert.equal(h.el('paper-run').disabled, true);
-  assert.match(h.el('paper-readiness').textContent, /IB_PAPER_TRADING_ALLOWED=true/);
-  assert.match(h.el('paper-readiness').textContent, /Automatic paper trading is off/);
+  assert.match(h.el('paper-readiness').textContent, /Connection setup/);
+  assert.match(texts(h.el('paper-connection')), /IB_PAPER_TRADING_ALLOWED=true/);
   assert.equal(h.calls.filter(([, o]) => o.method === 'POST').length, 0);
 });
 
@@ -47,40 +118,35 @@ test('active one-off cycle disables starting another plan', async () => {
   const data = status(); data.control.state = 'manual'; data.control.last_cycle_id = 'cycle1';
   data.cycles = [{id: 'cycle1', state: 'active'}];
   const h = harness(() => response(data)); await h.app.refresh();
-  h.el('paper-account-confirm').value = 'DU123'; h.el('paper-account-confirm').events.input();
   assert.equal(h.el('paper-run').disabled, true);
   assert.equal(h.el('paper-arm').disabled, true);
   await h.app.mutate('run');
   assert.equal(h.calls.filter(([, o]) => o.method === 'POST').length, 0);
 });
 
-test('verified DUR paper account format supports exact local confirmation', async () => {
+test('verified DUR account appears in the header and can be confirmed', async () => {
   const data = status(); data.control.account = data.permission.account = 'DUR12345';
   const h = harness(() => response(data)); await h.app.refresh();
-  h.el('paper-account-confirm').value = 'DUR12345'; h.el('paper-account-confirm').events.input();
   assert.equal(h.el('paper-arm').disabled, false);
+  assert.equal(h.el('paper-account').textContent,'DUR12345');
+  await h.app.mutate('run'); assert.match(h.el('paper-confirm-description').textContent,/DUR12345/);
 });
 
-test('requires a current status token and exact account plus environment permission to arm', async () => {
+test('requires a current token and verified binding before confirming a schedule', async () => {
   const h = harness();
   assert.equal(h.el('paper-arm').disabled, true);
   await h.app.refresh();
-  assert.equal(h.el('paper-arm').disabled, true);
-  h.el('paper-account-confirm').value = 'DU123 ';
-  h.el('paper-account-confirm').events.input();
-  assert.equal(h.el('paper-arm').disabled, true);
-  h.el('paper-account-confirm').value = 'DU123';
-  h.el('paper-account-confirm').events.input();
   assert.equal(h.el('paper-arm').disabled, false);
   await h.app.mutate('arm');
+  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+  await h.el('paper-confirm-submit').events.click();
   const post = h.calls.find(([, o]) => o.method === 'POST');
   assert.equal(post[1].headers['X-Paper-Token'], 'secret');
-  assert.deepEqual(JSON.parse(post[1].body), {account: 'DU123'});
+  assert.deepEqual(JSON.parse(post[1].body), {account: 'DU123',expected_revision:1});
 });
 test('missing token or disabled environment blocks every write including direct calls', async () => {
   for (const data of [status({csrf_token: undefined}), status({permission: {allowed: false, account: 'DU123'}})]) {
     const h = harness(() => response(data)); await h.app.refresh();
-    h.el('paper-account-confirm').value = 'DU123';
     await h.app.mutate('arm'); await h.app.mutate('run');
     assert.equal(h.calls.filter(([, o]) => o.method === 'POST').length, 0);
   }
@@ -122,12 +188,15 @@ test('settings preserve dirty edits across polls and submit typed patch', async 
   const post = h.calls.find(([, o]) => o.method === 'POST');
   assert.equal(JSON.parse(post[1].body).settings.interval_minutes, 60);
 });
-test('account changes clear confirmation; failures disable writes and back off', async () => {
+test('account changes cancel confirmation; failures disable writes and back off', async () => {
   let data = status(), fail = false;
   const h = harness(() => { if (fail) throw new Error('offline'); return response(data); });
-  await h.app.refresh(); h.el('paper-account-confirm').value = 'DU123';
+  await h.app.refresh(); await h.app.mutate('run');
+  assert.equal(h.el('paper-confirm-dialog').open,true);
   data = status({permission: {allowed: true, account: 'DU456'}, control: {account: 'DU456', settings: {}}});
-  await h.app.refresh(); assert.equal(h.el('paper-account-confirm').value, '');
+  await h.app.refresh(); assert.equal(h.el('paper-confirm-dialog').open, false);
+  await h.el('paper-confirm-submit').events.click();
+  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
   fail = true; await h.app.refresh();
   assert.equal(h.el('paper-preview').disabled, true);
   assert.ok([...h.timers.values()].some(t => t.ms >= 10000));
@@ -182,7 +251,7 @@ test('mutation deadline gives unknown outcome and refreshes without retrying', a
   assert.match(h.el('paper-message').textContent, /unknown|uncertain/i);
   assert.equal(h.calls.filter(([, o]) => o.method === 'POST').length, 1);
   assert.equal(h.calls.filter(([, o]) => o.method === 'GET').length, 2);
-  assert.deepEqual([...h.timers.values()].map(t => t.ms), [5000]);
+  assert.deepEqual([...h.timers.values()].map(t => t.ms), []);
 });
 test('settle and hide clean deadlines; stale callbacks cannot abort a newer request', async () => {
   let finish;
@@ -198,14 +267,14 @@ test('settle and hide clean deadlines; stale callbacks cannot abort a newer requ
   oldDeadline.fn();
   assert.equal(newerSignal.aborted, false);
   finish(response(status())); await second;
-  assert.deepEqual([...h.timers.values()].map(t => t.ms), [5000]);
+  assert.deepEqual([...h.timers.values()].map(t => t.ms), []);
 });
 test('server monitor status distinguishes running, stopped and unavailable', async () => {
   let monitor = true;
   const h = harness(() => response(status({monitor_running: monitor})));
-  await h.app.refresh(); assert.match(texts(h.el('paper-summary')), /Server monitor: Running/);
-  monitor = false; await h.app.refresh(); assert.match(texts(h.el('paper-summary')), /Server monitor: Stopped/);
-  monitor = undefined; await h.app.refresh(); assert.match(texts(h.el('paper-summary')), /Server monitor: Unavailable/);
+  await h.app.refresh(); assert.match(texts(h.el('paper-summary')), /Order monitor Running/);
+  monitor = false; await h.app.refresh(); assert.match(texts(h.el('paper-summary')), /Order monitor Stopped/);
+  monitor = undefined; await h.app.refresh(); assert.match(texts(h.el('paper-summary')), /Order monitor Unavailable/);
 });
 test('deadline also bounds hung response JSON parsing and ignores late old data', async () => {
   let resolveBody, first = true;

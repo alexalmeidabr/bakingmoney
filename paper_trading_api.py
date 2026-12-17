@@ -77,12 +77,17 @@ def dispatch(web, handler, method):
             handler._send_json({'control': store.control()}); return True
         if command not in {'preview', 'arm', 'run', 'reconcile', 'pause', 'stop'}:
             handler._send_json({'error': 'Unknown paper execution command.'}, 404); return True
-        if set(body) != ({'account'} if command in {'arm', 'run'} else set()): raise ValueError('Unexpected paper control arguments.')
+        if set(body) != ({'account', 'expected_revision'} if command in {'arm', 'run'} else set()): raise ValueError('Unexpected paper control arguments.')
+        if command in {'arm', 'run'} and (isinstance(body['expected_revision'], bool)
+                or not isinstance(body['expected_revision'], int) or body['expected_revision'] < 0):
+            raise ValueError('A current confirmation revision is required.')
         if command not in {'pause', 'stop'} and not permitted['configured']:
             handler._send_json({'error': 'Configure and verify the exact DU paper account first.'}, 403); return True
         if command in {'arm', 'run'} and (not permitted['allowed'] or body.get('account') != permitted['account']):
             handler._send_json({'error': 'Paper permission and exact account confirmation are required.'}, 403); return True
-        service.request(command, account=body.get('account'))
+        if command in {'arm', 'run'}:
+            service.request(command, account=body['account'], expected_revision=body['expected_revision'])
+        else: service.request(command, account=body.get('account'))
         handler._send_json({'control': store.control(), 'message': 'Paper command queued; inspect monitor results.'}, 200 if command == 'pause' else 202)
         return True
     except TradingBlocked as exc: handler._send_json({'error': str(exc)}, 409); return True

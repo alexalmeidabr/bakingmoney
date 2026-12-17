@@ -86,3 +86,17 @@ test('pending data explains the missing input without inventing zero', () => {
   assert.match(collect(root).join(' '), /Missing Core Bear/);
   assert(!collect(root).includes('0.00'));
 });
+
+test('rating context and each API input use compact cards while preserving the gate table', () => {
+  const root = new Element();
+  moduleUnderTest().renderExplanation(root, { rating:'Buy', reason:'Buy criteria met', model_version:'rating_v2',
+    inputs:{current_price:100, expected_cagr_pct:11.5},
+    candidates:[{rating:'Buy',passed:true,gates:[{metric:'expected_cagr_pct',value:11.5,threshold:10,margin:1.5,operator:'>=',passed:true}]}] });
+  const all = element => [element, ...element.children.flatMap(all)];
+  const nodes=all(root);
+  assert.equal(nodes.filter(n=>n.className==='rating-info-card').length,3);
+  assert.equal(nodes.filter(n=>n.className==='rating-input-card').length,2);
+  assert.equal(nodes.filter(n=>n.tagName==='table').length,1);
+  assert.match(collect(root).join(' '),/Current-price basis.*100/);
+  assert.match(collect(root).join(' '),/Buy: Pass/);
+});

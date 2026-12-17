@@ -14,7 +14,10 @@ import paper_broker
 
 class FakeIB:
     def __init__(self):
-        self.client = self
+        self.client = N(cancelPositions=lambda: self.calls.append(('cancelPositions',)),
+                        getReqId=lambda: self.getReqId(),
+                        reqAccountSummary=lambda *args: self.reqAccountSummary(*args),
+                        cancelAccountSummary=lambda *args: self.cancelAccountSummary(*args))
         self.wrapper = self
         self.accountSummaryEvent = Event()
         self.pendingTickersEvent = Event()
@@ -34,7 +37,6 @@ class FakeIB:
     def isConnected(self): return True
     def managedAccounts(self): return self.accounts
     def reqPositions(self): return self.pos
-    def cancelPositions(self): self.calls.append(('cancelPositions',))
     def getReqId(self): return 42
     def startReq(self, request_id): return None
     def reqAccountSummary(self, *args):
@@ -86,6 +88,40 @@ class BrokerFixture(unittest.TestCase):
 
 
 class BrokerTests(BrokerFixture):
+    def test_snapshot_with_native_ib_position_and_account_callbacks(self):
+        # Keep the real IB/Client/Wrapper boundary; replace socket operations only.
+        # A wrapper-level cancelPositions call must fail this regression.
+        from contextlib import ExitStack
+        native = NativeIB()
+        native.RequestTimeout = 1
+        b = self.broker()
+        b.ib = native
+        def positions():
+            native.wrapper.position('DU123', self.ib.contract, 4, 90)
+            native.wrapper.positionEnd()
+        def summary(request_id, group, tags):
+            for tag, value in self.ib.tags.items():
+                native.wrapper.accountSummary(request_id, 'DU123', tag, str(value), 'USD')
+            native.wrapper.accountSummaryEnd(request_id)
+        with ExitStack() as stack:
+            for obj, name, options in [
+                (native, 'isConnected', {'return_value': True}),
+                (native, 'managedAccounts', {'return_value': ['DU123']}),
+                (native.client, 'isReady', {'return_value': True}),
+                (native.client, 'cancelPositions', {}),
+                (native.client, 'reqPositions', {'side_effect': positions}),
+                (native.client, 'reqAccountSummary', {'side_effect': summary}),
+                (native.client, 'cancelAccountSummary', {}),
+                (native, 'reqAllOpenOrders', {'return_value': []}),
+                (native, 'reqCompletedOrders', {'return_value': []}),
+                (native, 'reqExecutions', {'return_value': []}),
+            ]:
+                stack.enter_context(patch.object(obj, name, **options))
+            snapshot = b.snapshot()
+        self.assertEqual(snapshot['nav'], 100000)
+        self.assertEqual(snapshot['available_funds'], 48000)
+        self.assertEqual(snapshot['positions']['123']['quantity'], 4)
+
     def test_verified_dur_paper_account_is_accepted(self):
         account = 'DUR12345'
         os.environ['IB_PAPER_ACCOUNT_ID'] = account

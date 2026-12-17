@@ -13,14 +13,60 @@ class Element {
 }
 const response = data => ({ok: true, json: async () => data});
 const status = (patch = {}) => ({control: {state: 'paused', revision:1, account: 'DU123', settings: {schedule_mode: 'daily', interval_minutes: 30}, last_snapshot: {nav: 10000, observed_at: '2026-12-16T12:00:00Z'}}, permission: {allowed: true, configured: true, account: 'DU123', client_id: 21}, csrf_token: 'secret', cycles: [], orders: [], fills: [], events: [], total_orders: 0, ...patch});
-function harness(fetcher) {
+function harness(fetcher, options = {}) {
   const elements = new Map(), timers = new Map(); let timerId = 0;
   const document = {hidden: false, getElementById(id) { if (!elements.has(id)) elements.set(id, new Element(elements)); return elements.get(id); }, createElement: () => new Element(elements), addEventListener() {}};
   const calls = [];
-  const app = createPaperDashboard({document, fetch: async (...args) => { calls.push(args); return fetcher ? fetcher(...args) : response(status()); }, setTimeout(fn, ms) { timers.set(++timerId, {fn, ms}); return timerId; }, clearTimeout(id) { timers.delete(id); }, AbortController});
+  const app = createPaperDashboard({document, now: options.now, fetch: async (...args) => { calls.push(args); return fetcher ? fetcher(...args) : response(status()); }, setTimeout(fn, ms) { timers.set(++timerId, {fn, ms}); return timerId; }, clearTimeout(id) { timers.delete(id); }, AbortController});
   return {app, document, elements, calls, timers, el: id => document.getElementById(id)};
 }
 const texts = e => [e.textContent || '', ...e.children.flatMap(texts)].join(' ');
+
+test('polling preserves the open approval until status finishes and the user confirms again', async () => {
+  for(const action of ['run','arm']) {
+    let hold=false,resolve;
+    const data=status();data.control.state='running';
+    const h=harness((url,opts)=>opts.method==='GET' && hold ? new Promise(done=>{resolve=done;}) : response(data));
+    await h.app.refresh();await h.app.mutate(action);
+    assert.equal(h.el('paper-confirm-dialog').open,true);
+    const [id,poll]=[...h.timers.entries()].find(([,t])=>t.ms===60000);
+    h.timers.delete(id);hold=true;poll.fn();
+    assert.equal(h.el('paper-confirm-submit').disabled,true);
+    assert.match(h.el('paper-confirm-submit').textContent,/Refreshing status/);
+    await h.el('paper-confirm-submit').events.click();
+    assert.equal(h.el('paper-confirm-dialog').open,true);
+    assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+    hold=false;resolve(response(data));
+    for(let i=0;i<12;i++)await Promise.resolve();
+    assert.equal(h.el('paper-confirm-submit').disabled,false);
+    assert.doesNotMatch(h.el('paper-confirm-submit').textContent,/Refreshing status/);
+    assert.equal(h.el('paper-confirm-dialog').open,true);
+    assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+    await h.el('paper-confirm-submit').events.click();
+    assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,1);
+    assert.equal(h.el('paper-confirm-dialog').open,false);
+  }
+});
+
+test('failed refreshes retain last successful status time until recovery', async () => {
+  let time=Date.UTC(2026,11,17,13),fail=false;
+  const h=harness(()=>{if(fail)throw Error('offline');return response(status());},{now:()=>time});
+  await h.app.refresh();const successful=new Date(time).toLocaleTimeString();
+  assert.ok(h.el('paper-updated').textContent.includes(successful));
+  fail=true;time+=60000;await h.app.refresh();
+  assert.ok(h.el('paper-updated').textContent.includes(successful));
+  assert.ok(!h.el('paper-updated').textContent.includes(new Date(time).toLocaleTimeString()));
+  assert.match(h.el('paper-updated').textContent,/Reconnecting/);
+  time+=60000;await h.app.refresh();assert.ok(h.el('paper-updated').textContent.includes(successful));
+  fail=false;time+=60000;await h.app.refresh();
+  assert.ok(h.el('paper-updated').textContent.includes(new Date(time).toLocaleTimeString()));
+});
+
+test('an initial failed read does not invent a successful update timestamp', async () => {
+  const h=harness(()=>{throw Error('offline');});await h.app.refresh();
+  assert.match(h.el('paper-updated').textContent,/Not updated yet/);
+  assert.match(h.el('paper-updated').textContent,/Reconnecting/);
+});
 
 test('idle paused view has no recurring poll; global pending work uses five seconds then stops', async () => {
   let data=status(); const h=harness(()=>response(data)); await h.app.refresh();

@@ -26,7 +26,7 @@
     ];
     let data = null, valid = false, busy = false, read = null, write = null, timer = null;
     let generation = 0, failures = 0, offset = 0, accountKey = '', dirty = new Set(), active = false;
-    let statusFailed = false, expandedCycles = new Set(), confirmation = null, confirming = false, toastTimer = null;
+    let statusFailed = false, expandedCycles = new Set(), confirmation = null, confirming = false, toastTimer = null, lastSuccessfulRefresh = null;
     const terminal = new Set(['FILLED','CANCELLED','REJECTED']);
     const visible = () => !doc.hidden && root.classList.contains('active');
     const node = (tag, text, parent) => {
@@ -55,6 +55,8 @@
     }
     function controls() {
       actions.forEach(a => { el(`paper-${a}`).disabled = !permitted(a); });
+      el('paper-confirm-submit').disabled = !confirmation || !permitted(confirmation.action);
+      if (confirmation) el('paper-confirm-submit').textContent = read ? 'Refreshing status…' : confirmation.action === 'run' ? 'Execute on paper account' : 'Enable schedule';
       const mode = el('paper-setting-schedule_mode').value || data?.control?.settings?.schedule_mode || 'manual';
       el('paper-schedule-fields').hidden = mode === 'manual';
       el('paper-field-interval_minutes').hidden = mode !== 'interval';
@@ -129,7 +131,8 @@
     function schedule() {
       if(timer)env.clearTimeout(timer); timer=null;
       const delay = failures ? Math.min(60000,5000*(2**failures)) : working() ? 5000 : data?.control?.state==='running' ? 60000 : null;
-      el('paper-updated').textContent=`Updated ${new Date().toLocaleTimeString()} · ${delay===5000?'Live updates':delay===60000?'Idle schedule · checks each minute':delay?'Reconnecting':'Idle · refresh on demand'}`;
+      const updated = lastSuccessfulRefresh ? `Updated ${lastSuccessfulRefresh.toLocaleTimeString()}` : 'Not updated yet';
+      el('paper-updated').textContent=`${updated} · ${delay===5000?'Live updates':delay===60000?'Idle schedule · checks each minute':delay?'Reconnecting':'Idle · refresh on demand'}`;
       if(visible() && delay)timer=env.setTimeout(()=>{timer=null;refresh();},delay);
     }
     function startRequest(milliseconds, seq) {
@@ -172,6 +175,7 @@
         const nextKey = `${payload.control.account}|${payload.permission.account}|${payload.csrf_token || ''}`;
         if (accountKey && accountKey !== nextKey) { closeConfirmation(); dirty.clear(); }
         accountKey = nextKey; data = payload; valid = true; failures = 0; render();
+        lastSuccessfulRefresh = new Date((env.now || Date.now)());
         if (statusFailed) message('Status refreshed.'); statusFailed = false;
       } catch (error) {
         if (seq !== generation || (request.signal.aborted && !request.timedOut)) return;
@@ -183,7 +187,12 @@
       }
     }
     async function mutate(action, approval = null) {
-      if (!actions.includes(action) || !permitted(action)) return;
+      if (!actions.includes(action)) return;
+      if (!permitted(action)) {
+        if (approval && read) message('Status is refreshing. Please wait, then confirm again.');
+        else if (approval) { closeConfirmation(); message('This action is no longer available. Review current status before confirming again.', 'error'); }
+        return;
+      }
       if (['arm', 'run'].includes(action)) {
         if (!approval) {
           confirming = true; controls();
@@ -197,11 +206,14 @@
             : `Allow the saved schedule to submit paper orders on ${permission().account}, using your saved limits.`;
           el('paper-confirm-submit').textContent = action === 'run' ? 'Execute on paper account' : 'Enable schedule';
           el('paper-confirm-dialog').showModal();
+          controls();
           return;
         }
         if (approval.key !== accountKey || approval.revision !== data.control.revision || approval.action !== action) {
+          closeConfirmation();
           message('The account or execution state changed. Review current status and try again.', 'error'); return;
         }
+        closeConfirmation();
       }
       let body = {};
       if (['arm', 'run'].includes(action)) body = {account: permission().account, expected_revision: approval.revision};
@@ -266,7 +278,7 @@
       const changed=()=>{dirty.add(key);controls();}; input.addEventListener('input',changed);input.addEventListener('change',changed);
     });
     actions.forEach(action=>el(`paper-${action}`).addEventListener('click',()=>mutate(action)));
-    el('paper-confirm-submit').addEventListener('click',()=>{const approval=confirmation;closeConfirmation();if(approval)return mutate(approval.action,approval);});
+    el('paper-confirm-submit').addEventListener('click',()=>{if(confirmation)return mutate(confirmation.action,confirmation);});
     el('paper-confirm-cancel').addEventListener('click',closeConfirmation);
     el('paper-confirm-dialog').addEventListener('cancel',()=>{confirmation=null;});
     el('paper-toast-dismiss').addEventListener('click',()=>message(''));

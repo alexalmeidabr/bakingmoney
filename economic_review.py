@@ -211,8 +211,10 @@ def _model(model, raw_run, path, diagnostic=False):
         basis, level = valuation.get("basis"), valuation.get("level")
         require(basis in ("profit", "owner_cash", "book_value"), sp, "unsupported valuation basis")
         require(level in ("enterprise", "equity"), sp, "enterprise or equity level required")
-        require(level != "enterprise" or kind == "operating" and basis == "profit", sp, "enterprise valuation requires operating profit basis")
-        require(basis != "book_value" or kind == "financial", sp, "book value requires financial capital model")
+        allowed = {"operating": {("profit", "enterprise"), ("owner_cash", "equity")},
+                   "financial": {("profit", "equity"), ("owner_cash", "equity"), ("book_value", "equity")}}
+        require((basis, level) in allowed[kind], sp,
+                "incompatible valuation: operating profit requires enterprise; operating owner_cash and financial profit/owner_cash/book_value require equity")
         for key in ("multiple_low", "multiple_high", "other_claims", "fx_rate", "shares_per_traded_unit"):
             number(valuation.get(key), sp + ".valuation." + key, True)
         require(0 < valuation["multiple_low"] <= valuation["multiple_high"] and valuation["fx_rate"] > 0 and valuation["shares_per_traded_unit"] > 0, sp, "positive ordered multiples, FX and traded-unit ratio required")

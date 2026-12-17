@@ -182,6 +182,8 @@ converts ordinary-share value to the ADR or other traded unit.
 
 Enterprise valuation is operating-profit based. Common value subtracts net
 debt, remaining preferred principal and other claims from enterprise value.
+Operating profit cannot use an equity-level multiple: the validator rejects
+that combination rather than allowing operating earnings to bypass net debt.
 Equity-level operating owner cash subtracts remaining preferred and other claims.
 Financial equity valuation uses common book value, or profit/owner cash after
 preferred dividends, and does not subtract ordinary bank funding debt again.
@@ -275,9 +277,26 @@ provide `economic_review_legacy_run_id` and `economic_review_legacy_reason`
 instead of `economic_review`. The server verifies the real operations journal,
 matching company/Base, nonterminal/noncancelled status, completed scenario
 validation, no pending restore reconciliation, and save authorization recorded
-on the run. Newly created/fictitious runs cannot use this continuation path.
+on the run. Scenario validation must have completed **before deployment** and
+match its original persisted completion event and lease. The immutable managed
+archive must predate deployment, have exactly the original journal pins, and
+contain the full original submission (`.json` or `.json.gz`) and successful
+dry-run receipt listed in that accepted validation event. Archive digests/sizes
+are checked against the event, and both documents must bind to the exact
+original submission fingerprint. Only `dry_run` and the two explicit legacy
+selector/reason fields are excluded when comparing the continuation request.
+All evidence, variables, scenarios and other analysis fields must match.
+
+The server checks persisted event history, not just GET's last 100 events.
+Changed/revalidated analysis inputs after the accepted checkpoint revoke
+eligibility; stage status or age alone is never sufficient. Checkpoint JSON
+and gzip inflation are bounded to 16 MiB per artifact. Missing, mismatched,
+unverifiable or unsuccessful historical proof requires the new full economic
+contract instead of an inferred exemption. Newly created/fictitious runs
+cannot use this continuation path.
 The receipt says `grandfathered_original_pins`, preserves actual run hashes
-and reason, and expressly does not claim new economic validation. This is
+and reason, the original submission hash, completion event and verified artifact
+references, and expressly does not claim new economic validation. This is
 an explicit historical continuation, not a way to label old research newly audited.
 
 No live model or IB call is needed for this validator. Tests use synthetic

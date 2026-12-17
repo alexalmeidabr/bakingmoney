@@ -38,6 +38,7 @@ from agentic_review_provenance import (
 )
 from evidence_provenance import validate_evidence_provenance
 from economic_review import EconomicReviewError, review_context, validate_economic_review
+from legacy_economic_review import verify_original_checkpoint
 from key_variable_scoring_preview import (
     FIVE_YEAR_OUTCOME_V2,
     SUPPORT_CALCULATION_V2,
@@ -10297,8 +10298,9 @@ def _legacy_economic_review_receipt(conn, symbol, payload):
     boundary = conn.execute("SELECT value FROM app_settings WHERE key='economic_review_rollout_at'").fetchone()
     if boundary is None or not operational_db_path().exists():
         raise AnalysisValidationError("economic_review legacy continuation has no deployment boundary or tracked run")
+    store = ReviewRunStore(operational_db_path())
     try:
-        run = ReviewRunStore(operational_db_path()).get(run_id)
+        run = store.get(run_id)
     except (KeyError, ValueError, sqlite3.Error) as exc:
         raise AnalysisValidationError("economic_review legacy run could not be verified") from exc
     if (run["symbol"] != symbol or run["base_version_id"] != payload["base_version_id"]
@@ -10307,8 +10309,13 @@ def _legacy_economic_review_receipt(conn, symbol, payload):
             or run["stages"]["scenario_validation"]["status"] != "completed"
             or payload.get("dry_run") is not True and not run["save_required"]):
         raise AnalysisValidationError("economic_review legacy run must match original Base and completed pre-existing validation")
+    try:
+        binding = verify_original_checkpoint(store, evaluation_archive(), run,
+                                             float(boundary["value"]), payload, _agent_submission_hash)
+    except (KeyError, ValueError, OSError, sqlite3.Error) as exc:
+        raise AnalysisValidationError("economic_review original validated checkpoint could not be verified: " + str(exc)) from exc
     return {"status": "grandfathered_original_pins", "run_id": run_id,
-            "input_hashes": run["input_hashes"], "reason": reason,
+            **binding, "reason": reason,
             "scope": "Original tracked review contract; no economic identities or review certified by this exception."}
 
 

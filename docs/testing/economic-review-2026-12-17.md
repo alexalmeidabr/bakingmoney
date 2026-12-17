@@ -32,3 +32,25 @@ The backend receipt certifies supplied identities and recorded review work.
 It cannot establish that the facts, independence attestations, terminal
 multiples, forecast plausibility or probabilities are correct. Independent
 economic judgment and evidence checks remain required.
+
+## Independent-review fixes
+
+The two reported defects were reproduced as failing regressions against PR
+head `3703da1`: changed forecasts could reuse a grandfathered journal, and
+operating profit could be valued directly as equity without deducting debt.
+
+Legacy continuation now verifies the original predeployment completion event,
+matching immutable archive pins/artifacts, the original full submission and
+its successful dry-run receipt. It compares the exact original payload
+fingerprint and reads complete event history. Missing proof, changed evidence
+or scenarios, altered pins, postdeployment revalidation, tampered files and
+failed receipts reject. Valid gzip checkpoints and exact save retries/readback
+remain covered. The valuation compatibility matrix now requires operating
+profit to use enterprise value while preserving valid owner-cash and financial
+equity valuation bases.
+
+After the fixes the same regression command above passed **168 tests**.
+An independent re-review reran all **27 focused economic-review tests**,
+including both original reproductions for preview/save, and found no new
+concrete defects within the fixes' scope. Python compilation and
+`git diff --check` also passed. All fixtures remained isolated and synthetic.

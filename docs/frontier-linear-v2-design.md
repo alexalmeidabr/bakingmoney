@@ -33,6 +33,6 @@ The retained legacy allocation power is 1.9. For example, with S=0.60, T=0.30 an
 
 ## Approved integration, 17 December 2026
 
-Alex chose the full Linear Score multiplier with a 10% default and the existing 15% parameter retained. Existing manually entered symbol scores remain in use. Implementation and diagnostics are documented in [Linear v2 policy](linear-v2.md#frontier-score-multiplier-17-december-2026). All original eligibility gates are evaluated before Frontier; the multiplier cannot rescue an ineligible company. Internal scenario fallback remains supported.
+Alex chose the full Linear Score multiplier with a 10% default and the existing 15% parameter retained. Existing manually entered symbol scores remain in use. Implementation and diagnostics are documented in [Linear v2 policy](linear-v2.md#frontier-score-multiplier-17-december-2026). All original allocation gates are evaluated before Frontier and cannot be rescued by the boost. The minimum score, Base return and Bear loss gates do not block the Frontier multiplier; the return-above-reserve and rating/ownership checks still apply. Internal scenario fallback remains supported.
 
 No assessment rubric or score reconfirmation is required: the 0–5 score remains Alex's manual judgment. The existing parameter is shared rather than duplicated or migrated into another setting. Both Action Plan and Simulator use the same model implementation.

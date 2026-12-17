@@ -24,6 +24,29 @@ class Handler:
 
 
 class ApiTests(unittest.TestCase):
+    def test_manual_run_requires_exact_confirmation_and_queues_from_paused(self):
+        with mock.patch.dict('os.environ', {'IB_PAPER_TRADING_ALLOWED': 'true'}):
+            for body, expected in [({}, 400), ({'account': 'U12345'}, 403), ({'account': 'DU12345'}, 202)]:
+                h = Handler('/api/paper-trading/run', body, {'X-Paper-Token': api.CONTROL_TOKEN})
+                api.dispatch(web, h, 'POST')
+                self.assertEqual(h.response[0], expected)
+            self.service.request.assert_called_once_with('run', account='DU12345')
+
+    def test_restore_guard_blocks_manual_cycle_before_any_order_is_submitted(self):
+        from paper_execution import PaperStore
+        store = PaperStore(web.DB_PATH)
+        store.change(lambda v: v.update(state='manual'))
+        self.assertTrue(web.paper_restore_blocked())
+
+    def test_verified_dur_account_is_configured_but_not_automatically_allowed(self):
+        with mock.patch.dict('os.environ', {'IB_PAPER_ACCOUNT_ID': 'DUR12345'}):
+            with closing(web.get_db_connection()) as c, c:
+                web.upsert_ib_account(c, 'DUR12345')
+                c.execute("UPDATE ib_accounts SET connection_profile='paper' WHERE account_id='DUR12345'")
+            value = api.permission(web)
+            self.assertTrue(value['configured'])
+            self.assertFalse(value['allowed'])
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
         self.patches = [mock.patch.object(web, 'DB_PATH', Path(self.tmp.name) / 'test.db'),

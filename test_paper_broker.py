@@ -86,6 +86,15 @@ class BrokerFixture(unittest.TestCase):
 
 
 class BrokerTests(BrokerFixture):
+    def test_verified_dur_paper_account_is_accepted(self):
+        account = 'DUR12345'
+        os.environ['IB_PAPER_ACCOUNT_ID'] = account
+        c = self.conn(); c.execute("UPDATE ib_accounts SET account_id=?", (account,)); c.commit(); c.close()
+        profiles = self.web.get_ib_profiles(); profiles['paper'].expected_accounts = (account,)
+        self.web.get_ib_profiles = lambda: profiles
+        self.ib.accounts = [account]
+        self.assertEqual(self.broker().account, account)
+
     def native_completed(self, ref, status, quantity=7, perm_id=123):
         native = NativeIB()
         native.wrapper.startReq('completedOrders')

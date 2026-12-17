@@ -20,6 +20,47 @@ function harness(fetcher) {
 }
 const texts = e => [e.textContent || '', ...e.children.flatMap(texts)].join(' ');
 
+test('manual run is available while paused only after exact confirmation and sends account', async () => {
+  const h = harness(); await h.app.refresh();
+  assert.equal(h.el('paper-run').disabled, true);
+  await h.app.mutate('run');
+  assert.equal(h.calls.filter(([, o]) => o.method === 'POST').length, 0);
+  h.el('paper-account-confirm').value = 'DU123'; h.el('paper-account-confirm').events.input();
+  assert.equal(h.el('paper-run').disabled, false);
+  await h.app.mutate('run');
+  const post = h.calls.find(([, o]) => o.method === 'POST');
+  assert.equal(post[0], '/api/paper-trading/run');
+  assert.deepEqual(JSON.parse(post[1].body), {account: 'DU123'});
+  assert.equal(h.el('paper-account-confirm').value, '');
+});
+
+test('disabled execution explains environment permission without authorizing automatic trading', async () => {
+  const data = status(); data.permission.allowed = false;
+  const h = harness(() => response(data)); await h.app.refresh();
+  assert.equal(h.el('paper-run').disabled, true);
+  assert.match(h.el('paper-readiness').textContent, /IB_PAPER_TRADING_ALLOWED=true/);
+  assert.match(h.el('paper-readiness').textContent, /Automatic paper trading is off/);
+  assert.equal(h.calls.filter(([, o]) => o.method === 'POST').length, 0);
+});
+
+test('active one-off cycle disables starting another plan', async () => {
+  const data = status(); data.control.state = 'manual'; data.control.last_cycle_id = 'cycle1';
+  data.cycles = [{id: 'cycle1', state: 'active'}];
+  const h = harness(() => response(data)); await h.app.refresh();
+  h.el('paper-account-confirm').value = 'DU123'; h.el('paper-account-confirm').events.input();
+  assert.equal(h.el('paper-run').disabled, true);
+  assert.equal(h.el('paper-arm').disabled, true);
+  await h.app.mutate('run');
+  assert.equal(h.calls.filter(([, o]) => o.method === 'POST').length, 0);
+});
+
+test('verified DUR paper account format supports exact local confirmation', async () => {
+  const data = status(); data.control.account = data.permission.account = 'DUR12345';
+  const h = harness(() => response(data)); await h.app.refresh();
+  h.el('paper-account-confirm').value = 'DUR12345'; h.el('paper-account-confirm').events.input();
+  assert.equal(h.el('paper-arm').disabled, false);
+});
+
 test('requires a current status token and exact account plus environment permission to arm', async () => {
   const h = harness();
   assert.equal(h.el('paper-arm').disabled, true);

@@ -28,16 +28,31 @@
     const value = v => v == null ? 'Unavailable' : typeof v === 'object' ? JSON.stringify(v) : String(v);
     const message = text => { el('paper-message').textContent = text; };
     const permission = () => data?.permission || {};
-    const exactAccount = () => permission().account && /^DU[0-9]+$/.test(permission().account)
+    const exactAccount = () => permission().account && /^DUR?[0-9]+$/.test(permission().account)
       && permission().account === data?.control?.account;
     function permitted(action) {
       if (!visible() || !valid || !data?.csrf_token || busy) return false;
       if (['arm', 'run'].includes(action) && (!permission().allowed || !exactAccount() || permission().configured === false)) return false;
-      if (action === 'arm' && el('paper-account-confirm').value !== permission().account) return false;
+      if (['arm', 'run'].includes(action) && el('paper-account-confirm').value !== permission().account) return false;
+      if (['arm', 'run', 'preview'].includes(action) && (data.control.busy || data.control.command ||
+          (data.cycles || []).some(c => c.id === data.control.last_cycle_id && c.state === 'active'))) return false;
       return true;
     }
     function controls() {
       actions.forEach(a => { el(`paper-${a}`).disabled = !permitted(a); });
+      const needs = [];
+      if (!valid) needs.push('Load current status before executing.');
+      else {
+        if (!permission().configured || !exactAccount()) needs.push('Configure and verify the exact paper account first.');
+        if (!permission().allowed) needs.push('Paper orders are disabled. Set IB_PAPER_TRADING_ALLOWED=true and restart BakingMoney to permit local paper execution.');
+        if (!data.csrf_token) needs.push('Open BakingMoney in its local browser address to use trading controls.');
+        if (data.control.busy || data.control.command) needs.push('A paper operation is already in progress.');
+        if (data.control.state === 'manual') needs.push('One paper action-plan cycle is executing. Automatic trading is off.');
+        else if (data.control.state === 'running') needs.push('Automatic paper trading is enabled.');
+        else needs.push('Automatic paper trading is off. Execute action plan now runs just one cycle.');
+        if (el('paper-account-confirm').value !== permission().account) needs.push('Type the exact configured paper account to authorize execution.');
+      }
+      el('paper-readiness').textContent = needs.join(' ');
       el('paper-refresh').disabled = !!read || busy || !visible();
       el('paper-prev').disabled = !!read || busy || offset === 0;
       const counts = [data?.total_orders, data?.total_fills, data?.total_events, data?.total_cycles].filter(Number.isFinite);
@@ -149,7 +164,7 @@
     async function mutate(action) {
       if (!actions.includes(action) || !permitted(action)) return;
       let body = {};
-      if (action === 'arm') body = {account: el('paper-account-confirm').value};
+      if (['arm', 'run'].includes(action)) body = {account: el('paper-account-confirm').value};
       if (action === 'settings') {
         const patch = {};
         for (const [key, , type] of fields) {
@@ -176,7 +191,7 @@
         if (seq !== generation || request.signal.aborted || !visible()) return;
         if (!res.ok) throw new Error(payload.error || payload.message || `HTTP ${res.status}`);
         if (action === 'settings') dirty.clear();
-        if (action === 'arm') el('paper-account-confirm').value = '';
+        if (['arm', 'run'].includes(action)) el('paper-account-confirm').value = '';
         message(`${action}: ${res.status === 202 ? 'queued; check status and audit below' : 'accepted'}.`);
       } catch (error) {
         if (seq === generation && visible()) message(`${action} ${request.timedOut ? 'outcome unknown' : 'outcome uncertain or rejected'}: ${error.message}. Read status and reconcile before another command. No automatic retry.`);

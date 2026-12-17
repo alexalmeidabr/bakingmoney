@@ -86,6 +86,78 @@ class FakeBroker:
 
 
 class EngineTests(unittest.TestCase):
+    def test_manual_cycle_runs_from_paused_and_returns_to_paused_after_fill(self):
+        self.engine.command('run', account=self.broker.account)
+        self.assertEqual(self.store.control()['state'], 'manual')
+        self.engine.step()
+        self.assertEqual(len(self.broker.sent), 1)
+        order = self.broker.data['orders'][0]
+        qty = order['quantity']; order.update(status='Filled', filled=qty)
+        self.broker.data['fills'] = [dict(exec_id='manual-fill', ref=order['ref'], account=order['account'],
+            client_id=21, conid=1, quantity=qty, cum_qty=qty, price=100, commission=1, time=NOW.isoformat())]
+        self.broker.data['positions'] = {'1': dict(conid=1, symbol='AAA', quantity=qty)}
+        self.engine.step()
+        self.assertEqual(self.store.control()['state'], 'paused')
+        self.assertEqual(self.store.cycle(self.store.control()['last_cycle_id'])['state'], 'completed')
+        self.engine.step()
+        self.assertEqual(len(self.store.status()['cycles']), 1)
+        self.assertEqual(len(self.broker.sent), 1)
+
+    def test_manual_run_requires_permission_and_exact_account_confirmation(self):
+        for account, allowed in [(None, True), ('U12345', True), (self.broker.account, False)]:
+            with self.subTest(account=account, allowed=allowed):
+                self.broker.allowed = allowed
+                with self.assertRaises(TradingBlocked): self.engine.command('run', account=account)
+                self.assertEqual(self.store.control()['state'], 'paused')
+                self.assertEqual(self.store.status()['cycles'], [])
+                self.assertEqual(self.broker.sent, [])
+
+    def test_stop_during_manual_plan_preparation_cannot_enable_execution(self):
+        original = self.broker.plan
+        def delayed(data):
+            self.engine.command('stop')
+            return original(data)
+        self.broker.plan = delayed
+        with self.assertRaises(TradingBlocked): self.engine.command('run', account=self.broker.account)
+        self.assertEqual(self.store.control()['state'], 'paused')
+        self.assertTrue(self.store.control()['cancel_requested'])
+        self.engine.step()
+        self.assertEqual(self.broker.sent, [])
+
+    def test_manual_run_outside_regular_hours_completes_without_orders(self):
+        self.broker.quote = lambda *a: quote(regular_hours=False)
+        self.engine.command('run', account=self.broker.account)
+        self.engine.step()
+        self.assertEqual(self.store.control()['state'], 'paused')
+        cycle = self.store.cycle(self.store.control()['last_cycle_id'])
+        self.assertEqual(cycle['state'], 'completed')
+        self.assertTrue(cycle['blocked'])
+        self.assertEqual(self.broker.sent, [])
+
+    def test_restart_abandons_manual_authorization_without_submitting(self):
+        self.engine.command('run', account=self.broker.account)
+        self.engine.startup()
+        self.engine.step()
+        self.assertEqual(self.store.control()['state'], 'paused')
+        self.assertEqual(self.store.cycle(self.store.control()['last_cycle_id'])['state'], 'abandoned')
+        self.assertEqual(self.broker.sent, [])
+
+    def test_run_now_preserves_already_enabled_automatic_mode(self):
+        self.broker.plan = lambda d: dict(account=self.broker.account, fingerprint='frozen',
+            observed_at=NOW.isoformat(), rows=[], summary={})
+        self.engine.command('arm', account=self.broker.account)
+        self.engine.command('run', account=self.broker.account)
+        self.engine.step()
+        self.assertEqual(self.store.control()['state'], 'running')
+        self.assertEqual(self.store.cycle(self.store.control()['last_cycle_id'])['state'], 'completed')
+
+    def test_verified_dur_account_can_execute_the_paper_plan(self):
+        self.broker.account = 'DUR12345'
+        self.broker.data['account'] = self.broker.account
+        self.arm_and_run()
+        self.assertEqual(len(self.broker.sent), 1)
+        self.assertEqual(self.broker.sent[0]['account'], 'DUR12345')
+
     def test_maintenance_error_inside_admitted_engine_work_still_pauses(self):
         from request_concurrency import ActivityGate, MaintenanceBusy
         gate = ActivityGate()
@@ -156,7 +228,7 @@ class EngineTests(unittest.TestCase):
         self.engine.startup()
     def arm_and_run(self):
         self.engine.command('arm', account=self.broker.account)
-        self.engine.command('run')
+        self.engine.command('run', account=self.broker.account)
         self.engine.step()
 
     def test_disabled_default_preview_never_submits(self):
@@ -213,7 +285,7 @@ class EngineTests(unittest.TestCase):
 
     def test_fingerprint_change_blocks_pending_plan(self):
         self.engine.command('arm', account=self.broker.account)
-        self.engine.command('run')
+        self.engine.command('run', account=self.broker.account)
         self.broker.hash = 'changed'
         self.engine.step()
         self.assertEqual(self.broker.sent, [])
@@ -264,7 +336,7 @@ class EngineTests(unittest.TestCase):
 
     def test_preview_cannot_orphan_an_active_execution_cycle(self):
         self.engine.command('arm', account=self.broker.account)
-        self.engine.command('run')
+        self.engine.command('run', account=self.broker.account)
         identity = self.store.control()['last_cycle_id']
         with self.assertRaises(TradingBlocked): self.engine.command('preview')
         self.assertEqual(self.store.control()['last_cycle_id'], identity)

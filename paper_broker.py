@@ -140,11 +140,11 @@ class PaperBroker:
 
     def snapshot(self):
         self._identity()
-        self.ib.cancelPositions()
+        self.ib.client.cancelPositions()
         try:
             positions = self.ib.reqPositions()  # waits for positionEnd, never cached positions()
         finally:
-            self.ib.cancelPositions()
+            self.ib.client.cancelPositions()
         if positions is None:
             raise ValueError('Position completion missing')
         values = {}

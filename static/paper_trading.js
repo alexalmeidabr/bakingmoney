@@ -70,6 +70,9 @@
       else if (dirty.size) readiness = 'Save your changes before executing. Saving pauses the schedule.';
       else if (working()) readiness = 'A paper operation is in progress. Follow its orders below.';
       el('paper-readiness').textContent = readiness; el('paper-readiness').hidden = !readiness;
+      const pauseReason = valid && data?.control?.state === 'paused' && !working() ? data.control.reason : '';
+      el('paper-execution-message').textContent = pauseReason ? `Last pause reason: ${pauseReason}` : '';
+      el('paper-execution-message').hidden = !pauseReason;
       el('paper-unsaved').hidden = !dirty.size;
       el('paper-refresh').disabled = !!read || busy || !visible();
       el('paper-prev').disabled = !!read || busy || offset === 0;

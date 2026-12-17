@@ -22,6 +22,20 @@ function harness(fetcher, options = {}) {
 }
 const texts = e => [e.textContent || '', ...e.children.flatMap(texts)].join(' ');
 
+test('pause reasons remain visible while order permission is disabled and clear when execution resumes', async () => {
+  let data=status(); data.permission.allowed=false;
+  data.control.reason="'IB' object has no attribute 'cancelPositions'";
+  const h=harness(()=>response(data)); await h.app.refresh();
+  assert.equal(h.el('paper-execution-message').hidden,false);
+  assert.match(h.el('paper-execution-message').textContent,/Last pause reason/);
+  assert.match(h.el('paper-execution-message').textContent,/cancelPositions/);
+  assert.match(h.el('paper-readiness').textContent,/disabled/);
+  await h.app.refresh();
+  assert.equal(h.el('paper-execution-message').hidden,false);
+  data=status(); data.control.state='manual'; await h.app.refresh();
+  assert.equal(h.el('paper-execution-message').hidden,true);
+});
+
 test('polling preserves the open approval until status finishes and the user confirms again', async () => {
   for(const action of ['run','arm']) {
     let hold=false,resolve;

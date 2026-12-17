@@ -838,7 +838,7 @@
             </template>
 
             <h4>Legacy Linear / Shared Execution Settings</h4>
-            <p class="form-help">Legacy score weights, ranges, bonuses, confidence caps and reserve controls below apply only to legacy-only portfolios. Linear v2 uses its separate settings above. Band tolerances, release warnings, the high-extension guardrail and the shared funding controls remain active for both models.</p>
+            <p class="form-help">Legacy score weights, ranges, bonuses, confidence caps and reserve controls below apply only to legacy-only portfolios. Linear v2 uses its separate settings above. The Frontier Score multiplier, band tolerances, release warnings, the high-extension guardrail and the shared funding controls remain active for both models.</p>
             <div class="table-actions config-actions settings-grid">
               <label>Linear allocated target total % <input data-action-plan-setting="linear_allocated_target_total_pct" type="number" min="0" max="100" step="0.1" value="100" /></label>
               <label>Linear reserve benchmark yield % <input data-action-plan-setting="linear_reserve_benchmark_yield_pct" type="number" step="0.1" value="4" /></label>
@@ -885,7 +885,7 @@
               <label><input data-action-plan-setting="linear_rating_bonus_enabled" type="checkbox" /> Enable linear rating bonus</label>
               <label>Strong Buy rating bonus <input data-action-plan-setting="linear_strong_buy_rating_bonus" type="number" min="0" max="1" step="0.01" value="0.05" /></label>
               <label>Buy rating bonus <input data-action-plan-setting="linear_buy_rating_bonus" type="number" min="0" max="1" step="0.01" value="0.02" /></label>
-              <label>Maximum Frontier Optionality Boost % <input data-action-plan-setting="linear_frontier_optionality_max_boost_pct" type="number" min="0" max="20" step="0.1" value="10" /></label>
+              <label>Maximum Frontier Score Boost % (both models) <input data-action-plan-setting="linear_frontier_optionality_max_boost_pct" type="number" min="0" max="20" step="0.1" value="10" /></label>
               <label><input data-action-plan-setting="linear_block_buy_actions_for_hold_rating" type="checkbox" /> Block buy actions for Hold-rated stocks</label>
               <label><input data-action-plan-setting="linear_high_extension_guardrail_enabled" type="checkbox" /> Linear high extension guardrail enabled</label>
               <label>Linear high extension risk threshold <input data-action-plan-setting="linear_high_extension_risk_threshold" type="number" min="0" max="5" step="0.1" value="4" /></label>

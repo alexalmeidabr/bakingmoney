@@ -7,6 +7,7 @@ from key_variable_scoring_preview import FIVE_YEAR_OUTCOME_V2, SUPPORT_CALCULATI
 from rating_model_v2 import evaluate_rating_v2
 
 LINEAR_MODEL_V2 = 'linear_v2_2026_12_16'
+FRONTIER_POLICY_VERSION = 'linear_v2_frontier_2026_12_17'
 DEFAULT_LINEAR_SETTINGS_V2 = {
     'expected_weight': .40, 'base_weight': .20, 'core_weight': .25,
     'downside_weight': .10, 'potential_weight': .05,
@@ -84,13 +85,25 @@ def validate_linear_settings_v2(settings=None):
     return result
 
 
-def evaluate_linear_v2(item, *, settings=None, rating_settings=None):
+def evaluate_linear_v2(item, *, settings=None, rating_settings=None, frontier_max_boost_pct=10.0):
     settings = validate_linear_settings_v2(settings)
+    maximum = number(frontier_max_boost_pct)
+    if maximum is None or not 0 <= maximum <= 20:
+        raise ValueError('Frontier maximum boost must be between 0 and 20')
+    raw_frontier = item.get('frontier_optionality_score')
+    frontier = 0.0 if raw_frontier is None or raw_frontier == '' else number(raw_frontier)
+    if frontier is None or not 0 <= frontier <= 5:
+        raise ValueError('Frontier Score must be between 0 and 5')
     result = {'symbol': item.get('symbol'), 'model_version': LINEAR_MODEL_V2,
               'version_id': item.get('analysis_version_id'), 'price_basis': item.get('current_price'),
               'status': 'pending_data', 'score': None, 'cap': None, 'eligible': False,
               'buy_allowed': False, 'rating': 'Pending data', 'components': {},
               'inputs': {}, 'gates': [], 'missing_data': [], 'potential_status': 'unavailable'}
+    result.update(frontier_policy_version=FRONTIER_POLICY_VERSION,
+                  frontier_optionality_score=frontier, frontier_max_boost_pct=maximum,
+                  linear_score_before_frontier_boost=None,
+                  frontier_optionality_boost_factor=1.0, frontier_optionality_applied=False,
+                  frontier_optionality_applied_reason='Pending allocation data')
     internal_fallback = item.get('effective_scenario_source') == 'internal_scenarios'
     details = evaluate_rating_v2(
         current_price=item.get('current_price'),
@@ -161,8 +174,23 @@ def evaluate_linear_v2(item, *, settings=None, rating_settings=None):
     cap_reason = 'Bear-low loss budget' if loss_cap < settings['max_single_stock_pct'] else 'Maximum single-stock weight'
     if rating == 'Speculative Buy' and settings['speculative_stock_cap_pct'] < cap:
         cap, cap_reason = settings['speculative_stock_cap_pct'], 'Speculative Buy individual limit'
+    before_frontier = score
+    eligible = all(g['passed'] for g in gates)
+    reason = ('Allocation eligibility gate failed' if not eligible else
+              'No Frontier Score' if frontier == 0 else
+              'Configured max boost is zero' if maximum == 0 else 'Applied')
+    factor = 1.0
+    if eligible and frontier > 0 and maximum > 0:
+        factor = 1 + maximum / 100 * frontier / 5
+        score = clip(score * factor)
+        if score == before_frontier:
+            reason = 'Clamped at maximum Linear Score'
+    result.update(linear_score_before_frontier_boost=before_frontier,
+                  frontier_optionality_boost_factor=factor,
+                  frontier_optionality_applied=score > before_frontier,
+                  frontier_optionality_applied_reason=reason)
     result.update(status='ready', score=score, cap=cap, cap_reason=cap_reason, rating=rating,
-                  buy_allowed=rating in BUY_RATINGS, eligible=all(g['passed'] for g in gates),
+                  buy_allowed=rating in BUY_RATINGS, eligible=eligible,
                   components=components, contributions=contributions, inputs=values, gates=gates,
                   settings=settings, stale_overlay_internal_fallback=bool(item.get('final_scenario_stale')) and internal_fallback)
     result['reason'] = '; '.join(g['name'] for g in gates if not g['passed']) or 'Eligible for Linear v2 sizing'
@@ -208,3 +236,4 @@ def allocate_linear_v2(evaluations, *, settings=None, target_total=100.0):
             row['group_cap_applied'] = row['allocation_weight'] > 0
         distribute([r for r in rows if r.get('rating') != 'Speculative Buy'], target_total - group_cap)
     return rows
+

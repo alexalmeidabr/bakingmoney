@@ -120,7 +120,7 @@ For CAGR, upside, Core net and Potential net, **range(x, minimum, full)=clamp((x
 
 with unavailable component confidence treated as zero. Normalize the five setting weights by their sum. **Raw Linear score = weighted sum of the five components.** Live weights in CAGR/upside/Core/Potential/quality order are **10/40/45/4/1**. Live minimum→full ranges are **5.5→20% CAGR**, **25→120% upside**, **0→1.5 Core net**, **−0.2→1.5 Potential net**.
 
-Apply independent multiplicative penalties, factor Π(1−penalty), when Core net, upside or Potential net falls below its configured threshold, for Hold if enabled, and for Speculative Buy. Apply a Strong Buy/Buy bonus if enabled, factor 1+bonus. Negative expected CAGR or upside can zero the score under their enabled guardrails. A score **strictly below live 0.30** becomes zero. At exactly 0.30 the next allocation step subtracts 0.30 and gives zero allocation weight. Frontier Optionality 0–5 can subsequently multiply a positive post-threshold score by **1+(max boost%/100)×score/5**, capped at one; it requires positive expected CAGR/upside, nonstale overlay and a non-Sell rating.
+Apply independent multiplicative penalties, factor Π(1−penalty), when Core net, upside or Potential net falls below its configured threshold, for Hold if enabled, and for Speculative Buy. Apply a Strong Buy/Buy bonus if enabled, factor 1+bonus. Negative expected CAGR or upside can zero the score under their enabled guardrails. A score **strictly below live 0.30** becomes zero. Without a Frontier boost, exactly 0.30 gives zero allocation weight; a legacy Frontier boost can raise that boundary score before sizing. Frontier Optionality 0–5 can subsequently multiply a positive post-threshold score by **1+(max boost%/100)×score/5**, capped at one; it requires positive expected CAGR/upside, nonstale overlay and a non-Sell rating.
 
 ### Step 2: relative targets and caps
 
@@ -431,3 +431,5 @@ Code defaults are used when saved settings are missing/invalid. The live minimum
 | Momentum | [momentum_service.py](https://github.com/alexalmeidabr/bakingmoney/blob/main/momentum_service.py) |
 
 This is a source review plus a read-only live settings check, not a test against a particular private portfolio. No analysis, settings, positions or orders were modified.
+
+**December 17, 2026 Frontier integration:** Linear v2 applies the manually entered 0–5 Frontier Score as a multiplier after all original eligibility gates pass: `min(1,S*(1+max_boost_pct/100*F/5))`. The existing shared `linear_frontier_optionality_max_boost_pct` retains its saved value (15% when read on December 17), with source default 10%. Missing scores are neutral. Action Plan and Simulator share this policy; diagnostics identify it as `linear_v2_frontier_2026_12_17`. See [Linear v2](../linear-v2.md) for sizing effects and guards.

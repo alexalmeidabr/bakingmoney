@@ -28,6 +28,83 @@ def number(value, *, positive=False):
     return result
 
 
+def _settlement_schedule(value):
+    """IBKR SettledCashByDate entries are cumulative balances, not increments."""
+    result = {}
+    for entry in str(value).split(';'):
+        day, separator, amount = entry.partition(':')
+        if not separator or not re.fullmatch(r'\d{8}', day):
+            raise ValueError('Malformed SettledCashByDate evidence')
+        day = datetime.strptime(day, '%Y%m%d').date()
+        if day in result:
+            raise ValueError('Duplicate SettledCashByDate date')
+        result[day] = number(amount)
+    return result
+
+
+def _fresh_usd_balances(ib, account):
+    """Collect a completed, fresh account download, never cached accountValues()."""
+    rows = []
+    def observe(value):
+        if value.account == account and not getattr(value, 'modelCode', ''):
+            rows.append((value.tag, value.currency, value.value))
+    ib.accountValueEvent += observe
+    try:
+        # This dedicated client may already have the connect-time subscription.
+        # Restart it so reqAccountUpdates waits for a new accountDownloadEnd.
+        ib.client.reqAccountUpdates(False, account)
+        ib.reqAccountUpdates(account)
+    finally:
+        try:
+            ib.client.reqAccountUpdates(False, account)
+        finally:
+            ib.accountValueEvent -= observe
+
+    values, dated = {}, None
+    foreign_cash = False
+    received = set()
+    relevant = {'NetLiquidation', 'CashBalance', 'TotalCashBalance', 'SettledCash',
+                'SettledCashByDate', 'AvailableFunds'}
+    for original_tag, currency, value in rows:
+        tag = original_tag.removeprefix('$LEDGER-')
+        if tag.lower() == 'accountready' and str(value).lower() in {'false', '0'}:
+            raise ValueError('Paper account is not ready; fresh balances cannot be certified')
+        if tag not in relevant:
+            continue
+        received.add(f'{original_tag}:{currency}')
+        if tag == 'SettledCashByDate':
+            schedule = _settlement_schedule(value)
+            if currency == 'USD':
+                dated = schedule
+            elif currency != 'BASE' and any(abs(v) > 1e-8 for v in schedule.values()):
+                foreign_cash = True
+        elif currency == 'USD':
+            values[tag] = number(value)
+        elif currency != 'BASE' and tag in {'CashBalance', 'TotalCashBalance', 'SettledCash'}:
+            foreign_cash = foreign_cash or abs(number(value)) > 1e-8
+    if foreign_cash:
+        raise ValueError('Foreign cash prevents certifying USD-only settled/available funds')
+    if dated is not None:
+        today = utcnow().astimezone(ZoneInfo('America/New_York')).date()
+        settled_dates = [day for day in dated if day <= today]
+        if not settled_dates:
+            raise ValueError('SettledCashByDate has no balance settled by the current New York date')
+        settled = dated[max(settled_dates)]
+        if 'SettledCash' in values and abs(values['SettledCash'] - settled) > .01:
+            raise ValueError('Conflicting USD settled cash evidence')
+        values['SettledCash'] = settled
+    if 'CashBalance' not in values and 'TotalCashBalance' in values:
+        values['CashBalance'] = values['TotalCashBalance']
+    required = ('NetLiquidation', 'CashBalance', 'SettledCash', 'AvailableFunds')
+    missing = [key for key in required if key not in values]
+    if missing:
+        raise ValueError('Fresh USD balance evidence is incomplete; missing: ' + ', '.join(missing)
+                         + '; received: ' + (', '.join(sorted(received)) or 'no required account values'))
+    if values['NetLiquidation'] <= 0:
+        raise ValueError('Positive fresh USD NetLiquidation is required')
+    return values
+
+
 def regular_hours(hours, zone, now=None):
     """Interpret IB liquidHours with the contract's DST-aware exchange zone."""
     now = (now or utcnow()).astimezone(ZoneInfo(zone))
@@ -147,28 +224,7 @@ class PaperBroker:
             self.ib.client.cancelPositions()
         if positions is None:
             raise ValueError('Position completion missing')
-        values = {}
-        foreign_cash = {}
-        def observe(v):
-            if v.account == self.account and v.currency == 'USD':
-                values[v.tag] = number(v.value)
-            elif v.account == self.account and v.tag in ('CashBalance', 'TotalCashBalance') and v.currency not in ('BASE', 'USD'):
-                foreign_cash[v.currency] = number(v.value)
-        self.ib.accountSummaryEvent += observe
-        request_id = self.ib.client.getReqId()
-        try:
-            future = self.ib.wrapper.startReq(request_id)
-            self.ib.client.reqAccountSummary(request_id, 'All',
-                'NetLiquidation,TotalCashValue,SettledCash,AvailableFunds,$LEDGER:ALL')
-            self.ib._run(future)  # waits for accountSummaryEnd
-        finally:
-            self.ib.client.cancelAccountSummary(request_id)
-            self.ib.accountSummaryEvent -= observe
-        required = ('NetLiquidation', 'CashBalance', 'SettledCash', 'AvailableFunds')
-        if not all(k in values for k in required) or values['NetLiquidation'] <= 0:
-            raise ValueError('Fresh USD NAV/cash/settled cash/available funds evidence is incomplete')
-        if any(abs(v) > 1e-8 for v in foreign_cash.values()):
-            raise ValueError('Foreign cash prevents certifying USD-only settled/available funds')
+        values = _fresh_usd_balances(self.ib, self.account)
         normalized = {}
         for p in positions:
             if p.account != self.account:

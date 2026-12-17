@@ -17,9 +17,11 @@ class FakeIB:
         self.client = N(cancelPositions=lambda: self.calls.append(('cancelPositions',)),
                         getReqId=lambda: self.getReqId(),
                         reqAccountSummary=lambda *args: self.reqAccountSummary(*args),
-                        cancelAccountSummary=lambda *args: self.cancelAccountSummary(*args))
+                        cancelAccountSummary=lambda *args: self.cancelAccountSummary(*args),
+                        reqAccountUpdates=lambda subscribe, account: self.calls.append(('accountUpdates', subscribe, account)))
         self.wrapper = self
         self.accountSummaryEvent = Event()
+        self.accountValueEvent = Event()
         self.pendingTickersEvent = Event()
         self.calls = []
         self.open = []
@@ -42,6 +44,10 @@ class FakeIB:
     def reqAccountSummary(self, *args):
         for tag, value in self.tags.items(): self.accountSummaryEvent.emit(N(account='DU123', tag=tag, value=str(value), currency='USD'))
     def cancelAccountSummary(self, req_id): self.calls.append(('cancelSummary',req_id))
+    def reqAccountUpdates(self, account):
+        self.calls.append(('accountUpdates', True, account))
+        for tag, value in self.tags.items():
+            self.accountValueEvent.emit(N(account=account, tag=tag, value=str(value), currency='USD'))
     def _run(self, value): return value
     def reqAllOpenOrders(self): return self.open
     def reqCompletedOrders(self, apiOnly): return self.completed
@@ -101,8 +107,17 @@ class BrokerTests(BrokerFixture):
             native.wrapper.positionEnd()
         def summary(request_id, group, tags):
             for tag, value in self.ib.tags.items():
-                native.wrapper.accountSummary(request_id, 'DU123', tag, str(value), 'USD')
+                if tag not in {'CashBalance', 'SettledCash'}:
+                    native.wrapper.accountSummary(request_id, 'DU123', tag, str(value), 'USD')
             native.wrapper.accountSummaryEnd(request_id)
+        def updates(subscribe, account):
+            if not subscribe: return
+            for tag, value in self.ib.tags.items():
+                if tag == 'CashBalance': tag = '$LEDGER-CashBalance'
+                if tag == 'SettledCash':
+                    tag, value = 'SettledCashByDate', '20261217:49000;20261218:50000'
+                native.wrapper.updateAccountValue(tag, str(value), 'USD', account)
+            native.wrapper.accountDownloadEnd(account)
         with ExitStack() as stack:
             for obj, name, options in [
                 (native, 'isConnected', {'return_value': True}),
@@ -112,15 +127,84 @@ class BrokerTests(BrokerFixture):
                 (native.client, 'reqPositions', {'side_effect': positions}),
                 (native.client, 'reqAccountSummary', {'side_effect': summary}),
                 (native.client, 'cancelAccountSummary', {}),
+                (native.client, 'reqAccountUpdates', {'side_effect': updates}),
                 (native, 'reqAllOpenOrders', {'return_value': []}),
                 (native, 'reqCompletedOrders', {'return_value': []}),
                 (native, 'reqExecutions', {'return_value': []}),
             ]:
                 stack.enter_context(patch.object(obj, name, **options))
-            snapshot = b.snapshot()
+            with patch.object(paper_broker, 'utcnow', return_value=datetime(2026, 12, 17, 18, tzinfo=timezone.utc)):
+                snapshot = b.snapshot()
         self.assertEqual(snapshot['nav'], 100000)
         self.assertEqual(snapshot['available_funds'], 48000)
+        self.assertEqual(snapshot['cash'], 50000)
+        self.assertEqual(snapshot['settled_cash'], 49000)
         self.assertEqual(snapshot['positions']['123']['quantity'], 4)
+
+    def test_dated_settlement_is_cumulative_and_excludes_future_cash_at_new_york_cutoff(self):
+        self.ib.tags.pop('SettledCash')
+        self.ib.tags['$LEDGER-CashBalance'] = self.ib.tags.pop('CashBalance')
+        self.ib.tags['SettledCashByDate'] = '20261216:41000;20261217:45000;20261218:50000'
+        with patch.object(paper_broker, 'utcnow', return_value=datetime(2026, 12, 18, 0, 30, tzinfo=timezone.utc)):
+            self.assertEqual(self.broker().snapshot()['settled_cash'], 45000)
+
+    def test_invalid_or_future_only_settlement_never_becomes_spendable(self):
+        self.ib.tags.pop('SettledCash')
+        cases = ['20261218:50000', '20261217:NaN', '20260230:50000',
+                 '20261217:10;20261217:20', '20261217:10;', 'not-a-date:50000']
+        with patch.object(paper_broker, 'utcnow', return_value=datetime(2026, 12, 17, 18, tzinfo=timezone.utc)):
+            for value in cases:
+                with self.subTest(value=value):
+                    self.ib.tags['SettledCashByDate'] = value
+                    with self.assertRaises(ValueError): self.broker().snapshot()
+
+    def test_account_download_timeout_does_not_use_cached_balances(self):
+        b = self.broker()
+        def fail(account): raise TimeoutError('No accountDownloadEnd')
+        self.ib.reqAccountUpdates = fail
+        with self.assertRaises(TimeoutError): b.snapshot()
+        self.assertIsNone(b._last_snapshot)
+        self.assertEqual(sum(call[:2] == ('accountUpdates', False) for call in self.ib.calls), 2)
+
+    def test_missing_balance_diagnostics_identify_field_and_received_currency(self):
+        self.ib.tags.pop('CashBalance')
+        with self.assertRaisesRegex(ValueError, 'missing.*CashBalance.*received.*USD'):
+            self.broker().snapshot()
+
+    def test_native_account_download_must_finish_even_if_balance_callbacks_arrive(self):
+        native = NativeIB()
+        native.RequestTimeout = .01
+        def updates(subscribe, account):
+            if subscribe:
+                for tag, value in self.ib.tags.items():
+                    native.wrapper.updateAccountValue(tag, str(value), 'USD', account)
+                # Deliberately omit accountDownloadEnd; these values are incomplete.
+        with patch.object(native.client, 'reqAccountUpdates', side_effect=updates):
+            with self.assertRaises(TimeoutError):
+                paper_broker._fresh_usd_balances(native, 'DU123')
+        self.assertEqual(len(native.accountValueEvent), 0)
+
+    def test_each_balance_download_requires_new_values(self):
+        b = self.broker()
+        self.assertEqual(b.snapshot()['cash'], 50000)
+        self.ib.tags.clear()
+        with self.assertRaisesRegex(ValueError, 'missing.*CashBalance'):
+            b.snapshot()
+
+    def test_conflicting_settlement_and_account_reset_block_snapshots(self):
+        with patch.object(paper_broker, 'utcnow', return_value=datetime(2026, 12, 17, 18, tzinfo=timezone.utc)):
+            self.ib.tags['SettledCashByDate'] = '20261217:48000'
+            with self.assertRaisesRegex(ValueError, 'Conflicting USD settled cash'):
+                self.broker().snapshot()
+        self.ib.tags.pop('SettledCashByDate')
+        self.ib.tags['AccountReady'] = 'false'
+        with self.assertRaisesRegex(ValueError, 'account is not ready'):
+            self.broker().snapshot()
+
+    def test_usd_total_cash_ledger_alias_is_supported_without_aggregate_cash_fallback(self):
+        self.ib.tags['$LEDGER-TotalCashBalance'] = self.ib.tags.pop('CashBalance')
+        self.assertEqual(self.broker().snapshot()['cash'], 50000)
+
 
     def test_verified_dur_paper_account_is_accepted(self):
         account = 'DUR12345'
@@ -351,16 +435,16 @@ class DispatchTests(BrokerFixture):
         b._contracts.clear(); self.assertTrue(b.cancel(record))
     def test_fresh_cash_request_subscriptions_are_closed(self):
         b=self.broker(); b.snapshot(); b.snapshot()
-        self.assertEqual(sum(c[0]=='cancelSummary' for c in self.ib.calls),2)
+        self.assertEqual(sum(c[:2]==('accountUpdates',False) for c in self.ib.calls),4)
         self.assertEqual(sum(c[0]=='cancelPositions' for c in self.ib.calls),4)
     def test_requires_usd_ledger_cash(self):
         del self.ib.tags['CashBalance']
         with self.assertRaisesRegex(ValueError,'incomplete'): self.broker().snapshot()
     def test_foreign_cash_blocks_aggregate_settled_funds(self):
-        original=self.ib.reqAccountSummary
+        original=self.ib.reqAccountUpdates
         def request(*args):
-            original(*args); self.ib.accountSummaryEvent.emit(N(account='DU123',tag='CashBalance',value='1000',currency='EUR'))
-        self.ib.reqAccountSummary=request
+            original(*args); self.ib.accountValueEvent.emit(N(account='DU123',tag='$LEDGER-CashBalance',value='1000',currency='EUR'))
+        self.ib.reqAccountUpdates=request
         with self.assertRaisesRegex(ValueError,'Foreign cash'): self.broker().snapshot()
     def test_actual_linear_v2_web_plan_uses_isolated_paper_cache(self):
         # Import with environment/restore side effects disabled, then use a disposable DB.

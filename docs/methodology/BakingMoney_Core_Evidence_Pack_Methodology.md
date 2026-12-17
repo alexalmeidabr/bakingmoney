@@ -1,5 +1,26 @@
 # BakingMoney Core Evidence Pack methodology
 
+**Economic safeguards update: 17 December 2026 — `economic_safeguards_2026_12_17`.** These are mandatory analytical requirements for reviews using this revision. They do not change score rubrics, scenario aggregation, rating/Linear formulas or save authorization. Server enforcement of the new economic artifacts requires a separate code change; until deployed, the coordinator must enforce and archive the checks. Historical calibration/implementation statements below remain dated context; verify the live model and settings rather than treating an old snapshot as current.
+
+**Server contract:** after deployment, new full v2 Work submissions must include the versioned `economic_review` contract in [../economic-review.md](../economic-review.md). The pre-contract coordinator-only language retained below is dated context; the deployed server additionally enforces typed models and bound review receipts.
+
+## Required growth and cash trajectory — 17 December 2026
+
+The assembler must prepare `growth_trajectory.json` and `cash_reconciliation.json` alongside the compact pack. These are review-artifact filenames, not new top-level API fields. Material factual conclusions must also appear in the existing pack fields/claim ledger, with primary anchors and derived calculations; a companion file cannot hide unsupported facts outside verification.
+
+Normally collect eight comparable quarters and available annual history for each material business engine, latest guidance, and guidance revisions where relevant. Use the reliable available history when fewer comparable periods exist. Record period, units, metric definition, source/locator, reported versus derived status and missing/recast data. Distinguish:
+
+- Activity/volume, price or take rate, gross revenue and economically retained revenue.
+- Organic versus acquired/divested growth, currency, changing perimeter and mix.
+- Margins, operating profit/EBITDA, operating cash, required investment and cash conversion.
+- Reported outcomes, guidance and other forecasts; annual, year-to-date and standalone-quarter periods.
+
+Classify trajectory as accelerating, stable, decelerating, declining or indeterminate, with comparable periods and counterevidence. Declining growth is distinct from declining revenue/profit. Seasonality, acquisitions entering the comparison period and a single weak quarter cannot alone establish durable deterioration. Do not label reported volume as organic when the issuer provides no comparable organic series. If necessary use a documented qualitative assessment rather than invented precision.
+
+Reconcile operating cash to unadjusted FCF, adjusted FCF and a separately labeled owner-cash estimate for matching periods. List each material adjustment, cash/noncash classification, economic recurrence and basis for normalization. Repeated integration/acquisition costs require assessment, not automatic exclusion or automatic identical treatment. Include software/equipment investment, customer acquisition, working-capital timing, cash interest/taxes, minority cash, prepayments and SBC as relevant. Show ranges where normalized cash is uncertain; assumptions are not verified reported facts.
+
+The omission auditor independently challenges missing periods, perimeter/currency explanations, margin/cash divergence and claimed nonrecurrence. Use the existing eight coverage topics: trajectory belongs within reporting/operations, and cash reconciliation within cash/funding/capital topics. Do not invent a ninth API topic. The verifier checks supporting factual claims, source periods, denominators and calculations. The lead records gaps and downstream modeling effects. Hypothesized recovery and target valuations belong in the provisional Base, not in the factual pack.
+
 Apply this stage to full v2 Work reviews. One evidence assembler and one omission auditor take independent first passes. A third agent verifies the reconciled candidate against the sources. The lead reviews the sources, closes material findings, and freezes one common pack.
 
 ## Coordinator and agent prompts

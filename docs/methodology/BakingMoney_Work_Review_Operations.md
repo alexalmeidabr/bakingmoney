@@ -1,5 +1,9 @@
 # BakingMoney Work review operations
 
+**Economic safeguards update: 17 December 2026 — `economic_safeguards_2026_12_17`.** These are mandatory analytical requirements for reviews using this revision. They do not change score rubrics, scenario aggregation, rating/Linear formulas or save authorization. Server enforcement of the new economic artifacts requires a separate code change; until deployed, the coordinator must enforce and archive the checks. Historical calibration/implementation statements below remain dated context; verify the live model and settings rather than treating an old snapshot as current.
+
+**Server contract:** after deployment, new full v2 Work submissions must include the versioned `economic_review` contract in [../economic-review.md](../economic-review.md). The pre-contract coordinator-only language retained below is dated context; the deployed server additionally enforces typed models and bound review receipts.
+
 Operational protocol, 8 December 2026. Apply alongside the analytical methodology. This protocol changes execution and recovery, not scoring, evidence standards, required independent roles, scenario probabilities, rating or allocation rules.
 
 ## Begin and checkpoint a full review
@@ -103,3 +107,26 @@ Pre-existing reviews can continue under their original journal contract. Restore
 runs have `restore_reconciliation_required`; verify the version, original pins, artifacts
 and host-confirmed stopped workers, then record `reconcile_restore` with a reason and
 `worker_stopped: true` before retrying stages. Closing is still allowed and does not cancel agents.
+
+## Required economic artifacts — 17 December 2026
+
+Pin `economic_safeguards_2026_12_17` and the actual updated methodology hashes for new full reviews using this revision. Do not retroactively label older reviews compliant. A resumed run retains its original pins unless changed through the existing full invalidation/recovery protocol; an upload of new instructions alone does not alter an in-flight run's accepted inputs.
+
+Use the existing stages; this policy does not create unsupported API stage names. Preserve these portable flat files, or a manifest explicitly mapping equivalent names:
+
+| Artifact | Stage and minimum content |
+| --- | --- |
+| `growth_trajectory.json` | Evidence: comparable periods, operating/revenue/profit/cash metrics, source locators, adjustments and limitations |
+| `cash_reconciliation.json` | Evidence: reported/unadjusted/adjusted cash bridge, recurrence, investment/SBC treatment and normalization uncertainty |
+| `base_recovery_review.json` | Lead: provisional annual Base, forecast-versus-trajectory gaps, recovery evidence/timing/funding, delayed-recovery calculations and falsifiers |
+| `scenario_a_financials.json` through `scenario_e_financials.json` | Corresponding scenario stage: agent-owned annual Bear/Base/Bull operations, cash, debt/liquidity, claims, shares, valuation, equations and assumptions |
+| `economic_challenge.json` | Scenario validation: independent challenger ID and input hashes; per-run and aggregate findings, persistence/delay tests, terminal cash/concentration and outlier review |
+| `economic_gate_receipt.json` | Scenario validation: artifact manifest, scoped arithmetic results/tolerances, lead resolutions, final Base reconciliation and unresolved material count zero |
+
+These are analytical companion artifacts; they are not new top-level submission fields or new server schema requirements. Send only supported API fields. Cross-reference the immutable financial companions in existing assumptions/reconciliation text and journal/archive artifact references without changing raw agent output after the fact. Include the financial-output contract in agent inputs from the start.
+
+Before completing a stage, verify artifact syntax, real agent identity, source/model linkage, input hashes, byte size and SHA256, plus its substantive checks. Upload finished outputs through the supported managed evaluation archive and verify receipts where archive-enabled; read-only pilots retain files but cannot publish an accepted saved-version baseline. Persist original/corrected outputs separately. These files supplement the existing accepted component documents and do not introduce a fifth acceptance component.
+
+If the economic gate identifies a changed input, invalidate the earliest affected stage using existing semantics and rerun affected work; preserve independent unaffected artifacts. A finding is not closed by rewriting an original agent response, removing a lower-valued run, or changing the target in submission JSON. Missing/failed role work must be reported, not relabeled as independent review.
+
+The coordinator must not complete `scenario_validation` or advance to authorized `save` while required economic artifacts or material resolutions are missing. Until a code change enforces this, it is an analyst/coordinator obligation and must be described as such. Dry run may be used diagnostically to inspect aggregation, but its success never closes an economic finding. Freeze the final resolved payload, validate it, then save the identical payload changing only `dry_run` when authorized; independently read back and finish archive acceptance. Archive failure after save is recovered without a second valuation save.

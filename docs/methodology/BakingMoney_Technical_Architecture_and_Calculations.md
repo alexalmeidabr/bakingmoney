@@ -1,5 +1,15 @@
 # BakingMoney technical architecture, functionality and calculations
 
+**Economic safeguards update: 17 December 2026 — `economic_safeguards_2026_12_17`.** These are mandatory analytical requirements for reviews using this revision. They do not change score rubrics, scenario aggregation, rating/Linear formulas or save authorization. Server enforcement of the new economic artifacts requires a separate code change; until deployed, the coordinator must enforce and archive the checks. Historical calibration/implementation statements below remain dated context; verify the live model and settings rather than treating an old snapshot as current.
+
+**Server contract:** after deployment, new full v2 Work submissions must include the versioned `economic_review` contract in [../economic-review.md](../economic-review.md). The pre-contract coordinator-only language retained below is dated context; the deployed server additionally enforces typed models and bound review receipts.
+
+## Economic safeguards implementation boundary — 17 December 2026
+
+`economic_safeguards_2026_12_17` requires annual operating/owner-cash/financing models, trajectory/recovery and downside tests, terminal cash cross-checks and a resolved independent economic challenge. These analytical requirements do not alter any expected-value arithmetic, confidence support, probability aggregation, rating, Linear score, allocation or Frontier optionality formula/settings. Treat dated implementation/calibration snapshots below as historical and verify the live deployment.
+
+Current structural provenance and a boolean final Base reconciliation do not compute annual cash/debt/share identities. Typed economic-model validation, durable version-bound gate receipts, dry-run/save enforcement, readback/backup integration and compatibility tests require a separately reviewed code change. Before deployment the coordinator must enforce/archive the checks through existing supported routes and label structural validation separately from economic review. Mathematical consistency never establishes the truth of a forecast.
+
 **Reviewed:** 3 December 2026
 
 **Initial source revision:** [alexalmeidabr/bakingmoney, 3538ec1](https://github.com/alexalmeidabr/bakingmoney/tree/3538ec1d829e0e39edb3c1b1d50413dc95bc3567); subsequent updates through the key-variable calibration PR are documented below.

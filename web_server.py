@@ -37,6 +37,7 @@ from agentic_review_provenance import (
     validate_full_review_provenance,
 )
 from evidence_provenance import validate_evidence_provenance
+from economic_review import EconomicReviewError, review_context, validate_economic_review
 from key_variable_scoring_preview import (
     FIVE_YEAR_OUTCOME_V2,
     SUPPORT_CALCULATION_V2,
@@ -229,7 +230,7 @@ def request_resources(handler, method, path):
     # Journals and archives have their own revisions/transactions. Preflights
     # only validate data. Work dry runs never acquire a business write lease.
     if (path.startswith(('/api/review-runs', '/api/jobs', '/api/evaluations'))
-            or path.endswith(('/preflight', '/scoring-preview'))
+            or path.endswith(('/preflight', '/scoring-preview', '/economic-review/context'))
             or path == '/api/configuration/prompts/preview'):
         return ()
     if method == 'GET':
@@ -917,6 +918,10 @@ SCORING MODE AND MIGRATION SAFETY
 This template supports two explicitly different score definitions. When the request does not explicitly specify five_year_outcome_v2_2026_12_07, use the LEGACY current-direction rubric below (0-10). Ordinary in-app generation remains legacy until the new-rubric Work-agent submission workflow is used. Never reinterpret a saved legacy score as a v2 score.
 
 If the request explicitly specifies five_year_outcome_v2_2026_12_07, replace the legacy Confidence and Importance rules below with these v2 rules, and include "score_methodology": "five_year_outcome_v2_2026_12_07" on EACH key variable. Write one distinct, financially material, observable five-year economic trajectory relative to a documented Base per variable; keep the causal wording clear. Use an exact numerical threshold in variable text only when essential to identify the outcome. Record Base values, materiality thresholds, operating-to-owner-cash sensitivity, funding and dilution separately in the review packet. Do not combine independent mechanisms solely to reach one cash or revenue target. For both Bullish and Bearish claims, Confidence judges evidence for or against that complete economically stated five-year trajectory, including an essential threshold, timing and duration. Weigh current trajectory, management guidance, customer spending plans, capacity, industry forecasts, analyst estimates, competitive changes, and funded economics. Scrutinize forecasts for assumptions, horizon, freshness and shared source dependence; compare expected growth with what Base already includes. Direct observation of the future endpoint is not required today. Do not default to neutral merely because an exact 2031 split is unavailable; if unsupported precision causes repeated neutral scores, revise the wording without inflating the score. A high Bearish score supports the adverse claim; a low Bearish score is not evidence for the paired Bull. The scale is 1-10 in justified 0.1 increments: 1 strong against, 2 very good against, 3 good against, 4 some against, 5 neutral (state no usable evidence or balanced evidence after assessing the trajectory), 6 weak supporting, 7 some supporting, 8 good supporting, 9 very good supporting, 10 strong supporting. It is neither an event probability nor a scenario probability. Importance is the CONDITIONAL absolute magnitude of five-year per-share value change versus a common economic Base if the stated outcome occurs: 1-3 small (generally exclude unless material in combination), 4-5 modest or noticeable, 6-7 material, 8-9 major, 10 thesis defining in either direction. It does not require a 10x return. Score funded owner cash, capital requirements, debt and fully diluted shares once. Verify that each Bull or Bear changes Base economics rather than restating them; remove duplicate mechanisms and mechanical pairs. Do not infer confidence from importance or set inverse scores for paired outcomes. Never emit a new-rubric 0. Record the Base anchor, evidence on both sides, impact bridge and score rationale in the separate review packet before a v2 save. This explicit v2 mode is for the versioned Work-agent workflow, with rating and allocation pending calibration.
+
+FULL WORK REVIEW ECONOMIC SAFEGUARDS (V2 ONLY)
+
+For new full v2 Work reviews follow economic_safeguards_2026_12_17 and docs/economic-review.md. Reconcile sourced growth/cash trajectory and an annual funded Base before variable scoring. The coordinator must preserve five original annual financial models and an independent final economic challenge, obtain the noncommitting economic-review/context binding, and supply economic_review in the final Work dry run/save. Keep these companion records out of the key-variable JSON below. No score, rating or price target overrides evidence. This does not reset user-saved prompts or change the legacy in-app output schema.
 
 LEGACY RUBRIC FOR ORDINARY IN-APP GENERATION
 
@@ -5796,6 +5801,10 @@ def init_db():
             """
         )
         _create_ib_accounts_table(conn)
+        # Stable deployment boundary for explicitly tracked pre-existing reviews.
+        # This internal setting is copied with normal SQLite backups/restores.
+        conn.execute("INSERT OR IGNORE INTO app_settings(key,value,updated_at) VALUES (?,?,?)",
+                     ("economic_review_rollout_at", str(time.time()), utc_now_iso()))
         action_plan_prices.init_schema(conn)
         conn.execute("""
             CREATE TABLE IF NOT EXISTS action_plan_simulations (
@@ -9643,6 +9652,12 @@ def get_analysis_detail(conn, symbol, version_id=None):
         version_payload["review_provenance_receipt"] = raw_review.get("review_provenance_receipt")
         version_payload["evidence_provenance"] = raw_review.get("evidence_provenance")
         version_payload["evidence_provenance_receipt"] = raw_review.get("evidence_provenance_receipt")
+        version_payload["economic_review"] = raw_review.get("economic_review")
+        version_payload["economic_review_receipt"] = raw_review.get("economic_review_receipt")
+        version_payload["economic_review_status"] = (
+            raw_review["economic_review_receipt"]["status"] if raw_review.get("economic_review_receipt")
+            else "not_reviewed_under_contract"
+        )
         version_payload["evidence_provenance_status"] = (
             "structurally_validated" if raw_review.get("evidence_provenance_receipt")
             else "unverified"
@@ -10271,10 +10286,39 @@ def delete_analysis_version(conn, symbol, version_id):
     return {"deleted_version_id": version_id, "analysis": get_analysis_detail(conn, normalized)}
 
 
-def submit_agent_scenarios(conn, symbol, payload):
+def _legacy_economic_review_receipt(conn, symbol, payload):
+    """Explicit, disclosed continuation of a server-tracked pre-deployment run."""
+    run_id = payload.get("economic_review_legacy_run_id")
+    reason = payload.get("economic_review_legacy_reason")
+    if not isinstance(run_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", run_id):
+        raise AnalysisValidationError("economic_review legacy continuation requires a tracked run ID")
+    if not isinstance(reason, str) or len(reason.strip()) < 20:
+        raise AnalysisValidationError("economic_review legacy continuation requires an explicit reason")
+    boundary = conn.execute("SELECT value FROM app_settings WHERE key='economic_review_rollout_at'").fetchone()
+    if boundary is None or not operational_db_path().exists():
+        raise AnalysisValidationError("economic_review legacy continuation has no deployment boundary or tracked run")
+    try:
+        run = ReviewRunStore(operational_db_path()).get(run_id)
+    except (KeyError, ValueError, sqlite3.Error) as exc:
+        raise AnalysisValidationError("economic_review legacy run could not be verified") from exc
+    if (run["symbol"] != symbol or run["base_version_id"] != payload["base_version_id"]
+            or run["created_at"] >= float(boundary["value"]) or run["status"] in ("cancelled", "completed")
+            or run.get("restore_reconciliation_required")
+            or run["stages"]["scenario_validation"]["status"] != "completed"
+            or payload.get("dry_run") is not True and not run["save_required"]):
+        raise AnalysisValidationError("economic_review legacy run must match original Base and completed pre-existing validation")
+    return {"status": "grandfathered_original_pins", "run_id": run_id,
+            "input_hashes": run["input_hashes"], "reason": reason,
+            "scope": "Original tracked review contract; no economic identities or review certified by this exception."}
+
+
+def submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=False):
     """Import Work-agent passes using the existing scenario and probability calculations."""
     if not isinstance(payload, dict):
         raise ValueError("JSON object is required")
+    if economic_context_only:
+        # Internal preflight mode is never accepted from an untrusted JSON flag.
+        payload = {**payload, "dry_run": True}
     _reject_corrupted_analysis_text(payload)
     mode = payload.get("mode")
     if mode not in ("new_version", "add_to_existing"):
@@ -10509,6 +10553,7 @@ def submit_agent_scenarios(conn, symbol, payload):
     if evidence is not None and evidence_receipt is None:
         evidence = validate_core_evidence_pack(evidence, symbol)
     provenance_receipt = None
+    economic_receipt = None
     if supplied_variables is not None and score_methodology == FIVE_YEAR_OUTCOME_V2:
         saved_rows = conn.execute(
             """SELECT id, variable_text, variable_type, driver_category
@@ -10524,6 +10569,27 @@ def submit_agent_scenarios(conn, symbol, payload):
             raise AnalysisValidationError(str(exc)) from exc
         preview["review_provenance_receipt"] = provenance_receipt
         preview["evidence_provenance_receipt"] = evidence_receipt
+        retained_indices = [r["pass_index"] for r in retained]
+        if economic_context_only:
+            return {"dry_run": True, "save_permitted": False,
+                    "status": "economic_context_only",
+                    "economic_review_context": review_context(payload, final_scenarios, retained_indices)}
+        if "economic_review_legacy_run_id" in payload:
+            if payload.get("economic_review") is not None:
+                raise AnalysisValidationError("economic_review and legacy continuation are mutually exclusive")
+            economic_receipt = _legacy_economic_review_receipt(conn, symbol, payload)
+        else:
+            if "economic_review_legacy_reason" in payload:
+                raise AnalysisValidationError("economic_review legacy reason requires a tracked run ID")
+            try:
+                economic_receipt = validate_economic_review(payload, final_scenarios, retained_indices)
+            except EconomicReviewError as exc:
+                raise AnalysisValidationError(str(exc)) from exc
+        preview["economic_review_receipt"] = economic_receipt
+    elif economic_context_only:
+        raise AnalysisValidationError("Economic context requires a full v2 Work-agent review")
+    elif payload.get("economic_review") is not None:
+        raise AnalysisValidationError("economic_review requires a full v2 Work-agent review")
     evidence_generated_at = payload.get("core_evidence_generated_at")
     if "core_evidence_generated_at" in payload:
         if mode != "new_version" or evidence is None:
@@ -10608,7 +10674,9 @@ def submit_agent_scenarios(conn, symbol, payload):
                             "evidence_provenance": evidence_proof if evidence_receipt else None,
                             "evidence_provenance_receipt": evidence_receipt,
                             "review_provenance": payload.get("review_provenance"),
-                            "review_provenance_receipt": provenance_receipt}, ensure_ascii=False),
+                            "review_provenance_receipt": provenance_receipt,
+                            "economic_review": payload.get("economic_review"),
+                            "economic_review_receipt": economic_receipt}, ensure_ascii=False),
                 "work_agents_full_analysis" if supplied_variables is not None else "work_agents_scenarios",
                 scenario_passes=runs, core_evidence_pack=evidence,
                 core_evidence_generated_at=evidence_generated_at,
@@ -16982,6 +17050,9 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
             if not symbol:
                 return self._send_json({"error": "Invalid symbol"}, status=400)
             return self.handle_key_variable_review_draft_write(symbol)
+        economic_match = re.fullmatch(r"/api/analysis/([A-Za-z0-9._-]+)/economic-review/context", path)
+        if economic_match:
+            return self.handle_economic_review_context(normalize_symbol(economic_match.group(1)))
         if path.startswith("/api/analysis/") and path.endswith("/core-evidence/preflight"):
             symbol = normalize_symbol(path[len("/api/analysis/") : -len("/core-evidence/preflight")])
             if not symbol:
@@ -18338,6 +18409,19 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
         except Exception as exc:
             logger.exception("Unable to save Frontier Optionality for symbol %s", symbol)
             self._send_json({"error": "Unable to save Frontier Optionality.", "details": str(exc)}, status=500)
+        finally:
+            conn.close()
+
+    def handle_economic_review_context(self, symbol):
+        payload = self._read_json_body()
+        conn = get_db_connection()
+        try:
+            result = submit_agent_scenarios(conn, symbol, payload, economic_context_only=True)
+            self._send_json({"ok": True, **result})
+        except AnalysisConflictError as exc:
+            self._send_json({"error": str(exc)}, status=409)
+        except (AnalysisValidationError, ValueError) as exc:
+            self._send_json({"error": str(exc)}, status=400)
         finally:
             conn.close()
 

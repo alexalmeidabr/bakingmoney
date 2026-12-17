@@ -1,4 +1,9 @@
 # BAKINGMONEY — SHARED ANALYSIS METHODOLOGY
+
+**Economic safeguards update: 17 December 2026 — `economic_safeguards_2026_12_17`.** These are mandatory analytical requirements for reviews using this revision. They do not change score rubrics, scenario aggregation, rating/Linear formulas or save authorization. Server enforcement of the new economic artifacts requires a separate code change; until deployed, the coordinator must enforce and archive the checks. Historical calibration/implementation statements below remain dated context; verify the live model and settings rather than treating an old snapshot as current.
+
+**Server contract:** after deployment, new full v2 Work submissions must include the versioned `economic_review` contract in [../economic-review.md](../economic-review.md). The pre-contract coordinator-only language retained below is dated context; the deployed server additionally enforces typed models and bound review receipts.
+
 Version: September 2026
 Reorganized: November 29, 2026 (sections preserved; see index for reading order)
 Confidence definition clarified: December 4, 2026
@@ -354,3 +359,14 @@ The purpose of BakingMoney is not to produce a desired portfolio.
 The purpose is to create a consistent analytical framework in which:
 EVIDENCE → KEY VARIABLES → CONFIDENCE → SCENARIOS → VALUATION → RATING → ALLOCATION.
 
+## 32A. MANDATORY ECONOMIC CHALLENGE BEFORE SAVE — 17 DECEMBER 2026
+
+Complete the trajectory, recovery, owner-cash, annual financing, downside-coverage, terminal cash and aggregate/outlier checks in the stage methodologies. These replace unsupported checklist assertions with inspectable model/evidence artifacts. An analyst independent of the scenario-model authors must challenge actual outputs after scenario construction; the existing challenger may perform this targeted second pass. The lead must not substitute self-attestation for that review or simulate a missing reviewer.
+
+Create an economic findings ledger. For each material finding retain the affected source/model/run/assumption, financial effect or sensitivity, reviewer identity, evidence, lead resolution, corrected-artifact hashes and any required rerun/reconciliation. Close issues as corrected, dismissed with evidence, or quantified and justified uncertainty. A disclosed uncertainty must have modeled consequences and explain why it is not an unresolved contradiction. Missing mandatory work, unfunded cash/share identities, unsupported material recovery, or unresolved source/model contradictions block save. Forecast uncertainty itself does not prohibit a defensible estimate.
+
+Report separately (1) structural/arithmetic validation, and (2) economic challenge disposition, with unresolved material count. A successful preflight/dry run, five-agent agreement, registered journal stage or receipt is not evidence that a forecast is economically correct. No methodology guarantees investment outcomes.
+
+Inspect expected-value concentration and the relationship between support, Base, Bear and price before downstream rating/allocation. Explain the assumption causing an apparent mismatch. Never lower a score, probability or target merely to obtain a preferred rating/ranking. Calculate ratings/allocations only using the appropriate current deployed model and verified settings; this safeguards update changes no formula, probability aggregation, thresholds or historical score meaning.
+
+For reporting include the growth table, sourced/normalized cash reconciliation, annual funded scenarios, material recovery requirements, persistent/delayed-weakness tests, terminal cash cross-check, contribution to expected value, outlier dispositions and material economic findings. Preserve required before/after variables, support, price bases, expected value and probabilities. For focused read-only diagnostics label sensitivities clearly and do not claim a new full independent evaluation.

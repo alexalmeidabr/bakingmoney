@@ -1,5 +1,19 @@
 # Work-agent scenario submission
 
+**Economic safeguards update: 17 December 2026 — `economic_safeguards_2026_12_17`.** These are mandatory analytical requirements for reviews using this revision. They do not change score rubrics, scenario aggregation, rating/Linear formulas or save authorization. Server enforcement of the new economic artifacts requires a separate code change; until deployed, the coordinator must enforce and archive the checks. Historical calibration/implementation statements below remain dated context; verify the live model and settings rather than treating an old snapshot as current.
+
+**Server contract:** after deployment, new full v2 Work submissions must include the versioned `economic_review` contract in [economic-review.md](economic-review.md). The pre-contract coordinator-only language retained below is dated context; the deployed server additionally enforces typed models and bound review receipts.
+
+## Economic safeguards: analyst obligations versus current API enforcement
+
+For reviews using `economic_safeguards_2026_12_17`, require the companion financial artifacts and economic gate described in the methodology and Work Review Operations. The current API does not gain new request fields merely because those documents are updated. Do not insert unsupported `economic_review` fields, invented stages, altered scenario JSON, or changed probabilities to simulate compliance.
+
+Current `review_provenance` validation checks shared hashes, roles, predecessor coverage, raw-output equivalence and supplied lead assertions. `final_base_reconciliation.consistent` and its explanation are not an annual financial-model validator. A successful dry run is structural/calculation validation, not an independent economic approval.
+
+Before the final resolved dry run/save, archive growth/cash history, annual models, recovery/downside/terminal checks, the independent economic challenge and lead resolutions under existing supported artifact routes. Bind their references/hashes through existing journal/archive records and supported assumption/reconciliation text. Continue exact dry-run-to-save equivalence, optimistic lineage checks and independent readback. A code PR is required to require, validate, persist and expose typed economic-model/gate data at the submission boundary; old versions must remain readable and retain their original validation meaning.
+
+This policy preserves five independent runs by default, median aggregation/outlier configuration and versioned probability rules. Any change to those algorithms, zero-equity scenario representation or rating/Linear formulas is a separate explicit code decision. Do not change them through documentation claims. The dated calibration transition text below is historical; inspect the deployed model/settings for present rating/allocation behavior.
+
 ## Operational tracking and response size
 
 Follow [Work review operations](methodology/BakingMoney_Work_Review_Operations.md) to create a pinned `/api/review-runs` journal, report stage/agent progress and resume verified artifacts. These records do not replace the evidence/provenance checks or authorize a save. `/api/jobs` tracks separate in-app AI actions; it does not generate Work-agent reviews.

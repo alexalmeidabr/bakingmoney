@@ -78,12 +78,17 @@ const analysisListView = document.getElementById('analysis-list-view');
 const analysisDetailView = document.getElementById('analysis-detail-view');
 const analysisBackBtn = document.getElementById('analysis-back-btn');
 const analysisDetailTitle = document.getElementById('analysis-detail-title');
+const analysisRatingBadgeEl = document.getElementById('analysis-rating-badge');
+const analysisRatingPanelEl = document.getElementById('analysis-rating-panel');
+const analysisRatingVersionEl = document.getElementById('analysis-rating-version');
+const analysisRatingCriteriaContentEl = document.getElementById('analysis-rating-criteria-content');
 const analysisDetailStatus = document.getElementById('analysis-detail-status');
 const analysisContentPanelEl = document.getElementById('analysis-content-panel');
 const analysisActionPanelEl = document.getElementById('analysis-action-panel');
 const analysisActionDetailHostEl = document.getElementById('analysis-action-detail-host');
 const analysisDetailAnalysisTabEl = document.getElementById('analysis-detail-analysis-tab');
 const analysisDetailActionTabEl = document.getElementById('analysis-detail-action-tab');
+const analysisDetailRatingTabEl = document.getElementById('analysis-detail-rating-tab');
 const analysisActionRefreshBtn = document.getElementById('analysis-action-refresh-btn');
 const analysisActionWithTriggersBtn = document.getElementById('analysis-action-with-triggers-btn');
 const analysisActionWithoutTriggersBtn = document.getElementById('analysis-action-without-triggers-btn');
@@ -332,6 +337,7 @@ let selectedAnalysisSymbols = new Set();
 let analysisDetailState = null;
 let analysisDetailOrigin = 'analysis';
 let analysisActionTabActive = false;
+let analysisRatingTabActive = false;
 let analysisActionTabRequestId = 0;
 let isEditingVariables = false;
 let activeAnalysisVariableCategory = 'Core Driver';
@@ -2447,14 +2453,32 @@ function showActionPlanDetailView() {
 }
 
 function updateAnalysisDetailTabs() {
-  analysisContentPanelEl.classList.toggle('hidden', analysisActionTabActive);
+  const analysisActive = !analysisActionTabActive && !analysisRatingTabActive;
+  analysisContentPanelEl.classList.toggle('hidden', !analysisActive);
   analysisActionPanelEl.classList.toggle('hidden', !analysisActionTabActive);
-  analysisDetailAnalysisTabEl.classList.toggle('active', !analysisActionTabActive);
+  analysisRatingPanelEl.classList.toggle('hidden', !analysisRatingTabActive);
+  analysisDetailAnalysisTabEl.classList.toggle('active', analysisActive);
   analysisDetailActionTabEl.classList.toggle('active', analysisActionTabActive);
-  analysisDetailAnalysisTabEl.setAttribute('aria-selected', String(!analysisActionTabActive));
+  analysisDetailRatingTabEl.classList.toggle('active', analysisRatingTabActive);
+  analysisDetailAnalysisTabEl.setAttribute('aria-selected', String(analysisActive));
   analysisDetailActionTabEl.setAttribute('aria-selected', String(analysisActionTabActive));
+  analysisDetailRatingTabEl.setAttribute('aria-selected', String(analysisRatingTabActive));
   analysisActionWithTriggersBtn.setAttribute('aria-pressed', String(actionPlanExecutionMode === 'with'));
   analysisActionWithoutTriggersBtn.setAttribute('aria-pressed', String(actionPlanExecutionMode === 'without'));
+}
+
+function openAnalysisContentTab() {
+  if (closeAnalysisActionTab() === false) return false;
+  analysisRatingTabActive = false;
+  updateAnalysisDetailTabs();
+  return true;
+}
+
+function openAnalysisRatingTab() {
+  if (analysisDetailRatingTabEl.disabled || !analysisDetailState?.symbol || closeAnalysisActionTab() === false) return false;
+  analysisRatingTabActive = true;
+  updateAnalysisDetailTabs();
+  return true;
 }
 
 function confirmDiscardAnalysisTriggerEdits() {
@@ -2482,6 +2506,7 @@ async function openAnalysisActionTab() {
   if (analysisActionTabActive && !actionPlanDetailViewEl.classList.contains('hidden')) return;
   if (simulatorActive && simulationTriggerDirty() && !discardSimulationEdits()) return;
   showActionPlanList();
+  analysisRatingTabActive = false;
   analysisActionTabActive = true;
   const requestId = ++analysisActionTabRequestId;
   const requestAccount = selectedPortfolioAccountId;
@@ -5133,9 +5158,39 @@ function wireAnalysisPriceCard() {
   analysisSummary.querySelector('#analysis-clear-price-btn')?.addEventListener('click', () => setAnalysisManualPrice(true));
 }
 
+function renderAnalysisCompanyHeading(symbol, item = null) {
+  analysisDetailTitle.textContent = `Analysis: ${symbol}`;
+  analysisRatingBadgeEl.hidden = !item;
+  const rating = item?.rating || 'Pending data';
+  analysisRatingBadgeEl.textContent = item ? rating : '';
+  analysisRatingBadgeEl.dataset.rating = rating.toLowerCase().replace(/[^a-z]+/g, '-');
+  analysisRatingBadgeEl.setAttribute('aria-label', item ? `Rating: ${rating}` : 'Rating loading');
+}
+
+function prepareAnalysisRatingLoad(symbol) {
+  analysisDetailRatingTabEl.disabled = true;
+  analysisRatingCriteriaContentEl.replaceChildren();
+  analysisRatingVersionEl.textContent = `Loading ${symbol} rating criteria…`;
+}
+
+function renderAnalysisRatingCriteria(item) {
+  analysisRatingCriteriaContentEl.replaceChildren();
+  analysisDetailRatingTabEl.disabled = false;
+  const version = item.version_number ?? analysisDetailState.versions?.find(v => v.id === item.id)?.version_number;
+  analysisRatingVersionEl.textContent = `${analysisDetailState.symbol} · Version ${version ?? 'N/A'} · Rating criteria for the displayed analysis version`;
+  if (item.rating_details && typeof BakingMoneyRatingV2 !== 'undefined') {
+    BakingMoneyRatingV2.renderExplanation(analysisRatingCriteriaContentEl, item.rating_details);
+  } else {
+    const message = document.createElement('p');
+    message.className = 'status';
+    message.textContent = 'Rating criteria are unavailable for this saved version.';
+    analysisRatingCriteriaContentEl.appendChild(message);
+  }
+}
+
 function renderAnalysisDetail() {
   const item = analysisDetailState.version;
-  analysisDetailTitle.textContent = `Analysis: ${analysisDetailState.symbol}`;
+  renderAnalysisCompanyHeading(analysisDetailState.symbol, item);
   window.EvaluationArchive?.showCompany(analysisDetailState.symbol, item.id);
   const effectiveBusinessModel = getEffectiveBusinessModel();
   const effectiveBusinessSummary = getEffectiveBusinessSummary();
@@ -5151,15 +5206,16 @@ function renderAnalysisDetail() {
   const frontierOptionalitySection = renderFrontierOptionalitySection();
   const releaseSummaryCard = renderAnalysisReleaseSummaryCard();
   const isLatestVersion = item.id === analysisDetailState.versions[analysisDetailState.versions.length - 1]?.id;
-  analysisSummary.innerHTML = `<div class="summary-grid"><div class="summary-item"><div class="label">Symbol</div><div class="value">${item.symbol}</div></div><div class="summary-item"><div class="label">Company Name</div><div class="value">${item.company_name || 'N/A'}</div></div>${renderAnalysisPriceCard(item, isLatestVersion)}<div class="summary-item"><div class="label">Expected Price</div><div class="value">${formatCurrencyValue(item.expected_price, 'USD')}</div></div><div class="summary-item"><div class="label">Expected CAGR</div><div class="value ${valueClass(item.expected_cagr)}">${formatPercent(item.expected_cagr)}</div></div><div class="summary-item"><div class="label">Upside</div><div class="value ${valueClass(item.upside)}">${formatPercent(item.upside)}</div></div><div class="summary-item"><div class="label" title="${item.score_methodology === 'five_year_outcome_v2_2026_12_07' ? 'Five-year outcome scores: 5 is neutral. Only scores above 5 add to Bull and Bear totals; the displayed Core and Potential values are net totals.' : 'Weighted Bullish and Bearish confidence by driver category.'}">Confidence Level</div><div class="value confidence-breakdown"><div>Core: ${formatCoreConfidenceDisplay(item)}</div><div>Potential: ${formatPotentialConfidenceDisplay(item)}</div></div></div>${releaseSummaryCard}<div class="summary-item"><div class="label">Rating</div><div class="value">${item.rating || 'Hold'}</div></div><div class="summary-item" title="Short-term technical momentum calculated from TWS historical price and volume data."><div class="label">Momentum</div><div class="value">${formatMomentumSummaryValue(item.momentum_score, item.momentum_label)}</div></div><div class="summary-item" title="Measures whether the stock appears technically extended based on price distance from trend, recent return, and volatility."><div class="label">Extension Risk</div><div class="value">${formatMomentumSummaryValue(item.extension_risk, item.extension_label)}</div></div></div>${businessModelSection}${businessSummarySection}${frontierOptionalitySection}<details class="company-text-details analysis-assumptions"><summary>Assumptions</summary><p>${safeAssumptions || 'N/A'}</p></details>`;
+  analysisSummary.innerHTML = `<div class="summary-grid"><div class="summary-item"><div class="label">Symbol</div><div class="value">${item.symbol}</div></div><div class="summary-item"><div class="label">Company Name</div><div class="value">${item.company_name || 'N/A'}</div></div>${renderAnalysisPriceCard(item, isLatestVersion)}<div class="summary-item"><div class="label">Expected Price</div><div class="value">${formatCurrencyValue(item.expected_price, 'USD')}</div></div><div class="summary-item"><div class="label">Expected CAGR</div><div class="value ${valueClass(item.expected_cagr)}">${formatPercent(item.expected_cagr)}</div></div><div class="summary-item"><div class="label">Upside</div><div class="value ${valueClass(item.upside)}">${formatPercent(item.upside)}</div></div><div class="summary-item"><div class="label" title="${item.score_methodology === 'five_year_outcome_v2_2026_12_07' ? 'Five-year outcome scores: 5 is neutral. Only scores above 5 add to Bull and Bear totals; the displayed Core and Potential values are net totals.' : 'Weighted Bullish and Bearish confidence by driver category.'}">Confidence Level</div><div class="value confidence-breakdown"><div>Core: ${formatCoreConfidenceDisplay(item)}</div><div>Potential: ${formatPotentialConfidenceDisplay(item)}</div></div></div>${releaseSummaryCard}<div class="summary-item" title="Short-term technical momentum calculated from TWS historical price and volume data."><div class="label">Momentum</div><div class="value">${formatMomentumSummaryValue(item.momentum_score, item.momentum_label)}</div></div><div class="summary-item" title="Measures whether the stock appears technically extended based on price distance from trend, recent return, and volatility."><div class="label">Extension Risk</div><div class="value">${formatMomentumSummaryValue(item.extension_risk, item.extension_label)}</div></div></div>${businessModelSection}${businessSummarySection}${frontierOptionalitySection}<details class="company-text-details analysis-assumptions"><summary>Assumptions</summary><p>${safeAssumptions || 'N/A'}</p></details>`;
   analysisSummary.classList.remove('hidden');
-  if (typeof BakingMoneyRatingV2 !== 'undefined') BakingMoneyRatingV2.renderExplanation(analysisSummary, item.rating_details);
+  renderAnalysisRatingCriteria(item);
   wireAnalysisPriceCard();
 
   renderScenarioOverlayArea();
 
   renderVariablesTable();
   renderVersionControls();
+  updateAnalysisDetailTabs();
   analysisRerunBtn.disabled = item.score_methodology === 'five_year_outcome_v2_2026_12_07';
   analysisRerunBtn.title = analysisRerunBtn.disabled ? 'Use the Work-agent submission workflow for v2 scenario changes.' : '';
 
@@ -5620,6 +5676,12 @@ async function openAnalysisDetailFromPositions(symbol) {
 
 async function loadAnalysisDetail(symbol, versionId = null, options = {}) {
   if (!options.preserveAnalysisDetail && closeAnalysisActionTab() === false) return false;
+  if (!options.preserveAnalysisDetail) {
+    analysisRatingTabActive = false;
+    updateAnalysisDetailTabs();
+    renderAnalysisCompanyHeading(symbol);
+    prepareAnalysisRatingLoad(symbol);
+  }
   if (typeof window !== 'undefined') window.ReviewProgress?.hideCompany?.();
   analysisDetailStatus.textContent = `Loading ${symbol} detail…`;
   analysisDetailStatus.className = 'status';
@@ -8477,8 +8539,9 @@ analysisVariablesVersionPrevBtn.addEventListener('click', navigateToPreviousAnal
 analysisVersionNextBtn.addEventListener('click', navigateToNextAnalysisVersion);
 analysisVariablesVersionNextBtn.addEventListener('click', navigateToNextAnalysisVersion);
 analysisVersionSelect.addEventListener('change', () => navigateAnalysisVersion(analysisVersionSelect.value));
-analysisDetailAnalysisTabEl.addEventListener('click', closeAnalysisActionTab);
+analysisDetailAnalysisTabEl.addEventListener('click', openAnalysisContentTab);
 analysisDetailActionTabEl.addEventListener('click', openAnalysisActionTab);
+analysisDetailRatingTabEl.addEventListener('click', openAnalysisRatingTab);
 analysisActionRefreshBtn.addEventListener('click', refreshActionPlanFromButton);
 analysisActionWithTriggersBtn.addEventListener('click', () => setActionPlanExecutionMode('with'));
 analysisActionWithoutTriggersBtn.addEventListener('click', () => setActionPlanExecutionMode('without'));

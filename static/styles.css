@@ -247,6 +247,63 @@ body {
   flex-wrap: wrap;
 }
 
+.analysis-company-heading {
+  display: none;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 16px;
+  text-align: right;
+}
+
+.content:has(#analysis.active #analysis-detail-view:not(.hidden)) > .analysis-company-heading {
+  display: flex;
+}
+
+.analysis-company-heading h2 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.company-rating-badge {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #d0d5dd;
+  border-radius: 999px;
+  padding: 6px 12px;
+  background: #f2f4f7;
+  color: #344054;
+  font-size: 0.875rem;
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgb(16 24 40 / 8%);
+}
+
+.company-rating-badge[hidden] {
+  display: none;
+}
+
+.company-rating-badge[data-rating='strong-buy'],
+.company-rating-badge[data-rating='buy'] {
+  background: #ecfdf3;
+  border-color: #abefc6;
+  color: #067647;
+}
+
+.company-rating-badge[data-rating='speculative-buy'],
+.company-rating-badge[data-rating='spec-buy'] {
+  background: #fffaeb;
+  border-color: #fedf89;
+  color: #93370d;
+}
+
+.company-rating-badge[data-rating='sell'],
+.company-rating-badge[data-rating='strong-sell'] {
+  background: #fef3f2;
+  border-color: #fecdca;
+  color: #b42318;
+}
+
 .portfolio-account-control {
   display: inline-flex;
   align-items: center;

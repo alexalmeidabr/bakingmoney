@@ -1,6 +1,6 @@
 # Admin database health dashboard
 
-Open **Admin · Database Health** after starting the new backend. Collection is automatic; `BAKINGMONEY_PERF_LOG` is not required. The view and its JSON endpoint use the same local-only application access boundary as the existing configuration and backup screens. This change does not add authentication or remote access.
+Open **Database Health** after starting the new backend. Collection is automatic; `BAKINGMONEY_PERF_LOG` is not required. The view and its JSON endpoint use the same local-only application access boundary as the existing configuration and backup screens. This change does not add authentication or remote access.
 
 The dashboard includes 1-hour, 24-hour and 7-day windows; request timings by normalized endpoint and status; database calls by main/operations and statement category; busy/locked error counts; transaction duration; open connections; active HTTP requests; AI and TWS queue/execution timings and current worker activity; file and WAL sizes, journal mode, page/free-page counts; backup export/import timings and results; and the restore-recovery marker. HTTP and database trends use five-minute buckets. Tables and JSON export provide the values behind the charts. Percentiles are estimates from fixed histogram buckets.
 

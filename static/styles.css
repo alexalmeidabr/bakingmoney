@@ -250,11 +250,11 @@ body {
 .analysis-company-heading {
   display: none;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: flex-start;
   flex-wrap: wrap;
   gap: 12px;
   margin-bottom: 16px;
-  text-align: right;
+  text-align: left;
 }
 
 .content:has(#analysis.active #analysis-detail-view:not(.hidden)) > .analysis-company-heading {

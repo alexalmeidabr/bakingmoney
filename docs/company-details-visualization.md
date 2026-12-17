@@ -10,6 +10,8 @@ Key Variables support Bullish/Bearish filtering within either driver category an
 
 ## Validation
 
-`node --test test*.js`: 340 passing tests. Coverage includes five-run display, outlier/rejection labels, fractional and percentage probabilities including one percent, safe rendering, unavailable historical detail, selected-version changes, card structure, stable numeric sorting, hidden draft rows, review disclosure lifecycle and navigation regressions.
+`node --test test*.js`: 342 passing tests. Coverage includes five-run display, preserved external rejection/outlier status, historical external runs without a saved status, fractional, percentage and mixed-unit probabilities including one percent, invalid probability totals, safe rendering, unavailable historical detail, selected-version changes, card structure, stable numeric sorting, hidden draft rows, review disclosure lifecycle and navigation regressions.
+
+Run probabilities follow the same scale detection and per-entry conversion as backend validation before normalizing. External runs retain their explicit saved validation status; the older Work submission format, which omitted that field after validating every submitted run, defaults to valid.
 
 `git diff --check` passes. The browser could not reach the isolated local fixture, so rendered layout and browser interactions remain unverified. No live database, broker or model calls were used for validation.

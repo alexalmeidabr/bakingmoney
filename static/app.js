@@ -4647,14 +4647,21 @@ function buildScenarioRunTable(payload) {
   const scenarios = Array.isArray(payload.scenarios) ? payload.scenarios.filter(s => s && typeof s === 'object') : [];
   if (!scenarios.length) return '<p class="status">No structured scenario prices saved for this run.</p>';
   const numeric = value => value !== null && value !== '' && value !== undefined && Number.isFinite(Number(value));
-  const probabilityTotal = scenarios.reduce((total, s) => total + (numeric(s.probability) ? Number(s.probability) : 0), 0);
-  const probabilitiesUsable = probabilityTotal > 0 && scenarios.every(s => numeric(s.probability) && Number(s.probability) >= 0);
-  const rows = scenarios.map(s => {
+  const rawProbabilities = scenarios.map(s => numeric(s.probability) ? Number(s.probability) : NaN);
+  const rawTotal = rawProbabilities.reduce((total, value) => total + value, 0);
+  // Match validate_scenario_output: percentage sets include entries of exactly 1;
+  // other accepted sets convert values above 1 individually before normalization.
+  const percentageInput = rawTotal >= 90 && rawTotal <= 110;
+  const probabilities = rawProbabilities.map(value => percentageInput || value > 1 ? value / 100 : value);
+  const probabilityTotal = probabilities.reduce((total, value) => total + value, 0);
+  const probabilitiesUsable = probabilityTotal >= 0.9 && probabilityTotal <= 1.1
+    && probabilities.every(value => Number.isFinite(value) && value >= 0 && value <= 1);
+  const rows = scenarios.map((s, index) => {
     const low = numeric(s.price_low) ? Number(s.price_low) : null;
     const high = numeric(s.price_high) ? Number(s.price_high) : null;
     const mid = low !== null && high !== null ? (low + high) / 2 : null;
     const price = value => value === null ? 'N/A' : formatCurrencyValue(value, 'USD');
-    const probability = probabilitiesUsable ? formatPercent(Number(s.probability) / probabilityTotal * 100) : 'N/A';
+    const probability = probabilitiesUsable ? formatPercent(probabilities[index] / probabilityTotal * 100) : 'N/A';
     return `<tr><td>${escapeHtml(s.scenario_name || s.name || '')}</td><td>${price(low)}</td><td>${price(mid)}</td><td>${price(high)}</td><td>${probability}</td></tr>`;
   }).join('');
   return `<div class="table-wrap"><table class="scenario-overlay-table"><thead><tr><th>Scenario</th><th>Five-year Price Low</th><th>Price Mid</th><th>Price High</th><th>Run Probability</th></tr></thead><tbody>${rows}</tbody></table></div>`;
@@ -4679,7 +4686,7 @@ function renderScenarioComponents() {
   const version = analysisDetailState?.version || {};
   const groups = [buildScenarioRunGroup(version.scenario_passes, 'BakingMoney scenario runs')];
   getCurrentExternalScenarios().forEach(item => {
-    const passes = (item.agent_runs || []).map(pass => ({ ...pass, parsed_json: pass.scenario, validation_status: 'valid' }));
+    const passes = (item.agent_runs || []).map(pass => ({ ...pass, parsed_json: pass.scenario, validation_status: pass.validation_status ?? 'valid' }));
     groups.push(buildScenarioRunGroup(passes, `External set: ${item.title}`));
   });
   container.innerHTML = `<details class="scenario-components"><summary>View underlying five-year scenario runs</summary><p class="status">Saved run prices and normalized input probabilities. The summary above shows the final result; legacy probabilities may also include backend weighting. Only retained runs contribute to each set.</p>${groups.join('')}</details>`;

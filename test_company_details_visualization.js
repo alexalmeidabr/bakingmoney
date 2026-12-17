@@ -91,6 +91,44 @@ test('fractional and percentage probabilities including one percent display iden
   assert.equal(api.scenarioPassPayload({parsed_json:JSON.stringify(runPayload())}).scenarios.length,3);
 });
 
+test('mixed probability units match backend interpretation before normalization', () => {
+  const api=helpers();
+  const expected=api.buildScenarioRunTable(runPayload([50,40,10]));
+  for (const probabilities of [[.5,.4,10],[50,.4,.1],[.5,40,.1],[.5,.4,.1]]) {
+    assert.equal(api.buildScenarioRunTable(runPayload(probabilities)),expected);
+  }
+  assert.match(expected,/>50.00%</);
+  assert.match(expected,/>40.00%</);
+  assert.match(expected,/>10.00%</);
+  assert.equal(api.buildScenarioRunTable(runPayload([1,49,50])),api.buildScenarioRunTable(runPayload([.01,.49,.5])));
+  assert.equal(api.buildScenarioRunTable(runPayload([1,0,0])),api.buildScenarioRunTable(runPayload([100,0,0])));
+  assert.match(api.buildScenarioRunTable(runPayload([20,30,40])),/>22.22%</);
+  for (const probabilities of [[.1,.1,.1],[200,0,0],[-10,60,50],[null,50,50]]) {
+    const output=api.buildScenarioRunTable(runPayload(probabilities));
+    assert.equal((output.match(/<td>N\/A<\/td>/g)||[]).length,3);
+    assert(!/>[\d.]+%<\/td>/.test(output));
+  }
+});
+
+test('external detail preserves saved rejected status, outliers, and historical status fallback', () => {
+  const container={innerHTML:''};
+  const passes=Array.from({length:5}, (_,i)=>({pass_index:i+1,validation_status:i===4?'rejected':'valid',
+    scenario:i===4?null:runPayload(),is_outlier:false,rejection_reason:i===4?'request_failed:timeout':null}));
+  const api=helpers({document:{getElementById:()=>container},analysisDetailState:{version:{scenario_passes:[]}},
+    getCurrentExternalScenarios:()=>[{title:'Saved external',agent_runs:passes}]});
+  api.renderScenarioComponents();
+  assert.match(container.innerHTML,/4 \/ 5 retained/);
+  assert.equal((container.innerHTML.match(/>Retained<\//g)||[]).length,4);
+  assert.equal((container.innerHTML.match(/>Rejected<\//g)||[]).length,1);
+  assert.match(container.innerHTML,/request_failed:timeout/);
+  passes[3].is_outlier=true; api.renderScenarioComponents();
+  assert.match(container.innerHTML,/3 \/ 5 retained/);
+  assert.equal((container.innerHTML.match(/>Excluded: outlier<\//g)||[]).length,1);
+  delete passes[0].validation_status; api.renderScenarioComponents();
+  assert.match(container.innerHTML,/3 \/ 5 retained/);
+  assert.equal((container.innerHTML.match(/>Retained<\//g)||[]).length,3);
+});
+
 test('optional detail uses selected version and includes saved external runs without inventing historical runs', () => {
   const container={innerHTML:''}; const state={version:{id:42,scenario_passes:[{pass_index:7,validation_status:'valid',parsed_json:runPayload()}]}};
   const api=helpers({document:{getElementById:()=>container},analysisDetailState:state,

@@ -48,13 +48,14 @@ test('Rating Criteria content is version-specific and never retains the previous
   assert.match(content.children[0].textContent,/unavailable for this saved version/);
 });
 
-test('Rating Criteria is a sibling tab and company title is at the top-right above the account toolbar',()=>{
+test('Rating Criteria is a sibling tab and company title is at the top-left above the account toolbar',()=>{
   assert.match(html,/id="analysis-detail-rating-tab"[^>]*role="tab"[^>]*aria-controls="analysis-rating-panel"/);
   assert.match(html,/id="analysis-rating-panel"[^>]*role="tabpanel"[^>]*aria-labelledby="analysis-detail-rating-tab"/);
   assert.equal((html.match(/id="analysis-detail-title"/g)||[]).length,1);
   assert(html.indexOf('class="analysis-company-heading"')<html.indexOf('class="global-toolbar"'));
   assert.match(css,/\.content:has\(#analysis\.active #analysis-detail-view:not\(\.hidden\)\) > \.analysis-company-heading\s*\{\s*display: flex;/);
-  assert.match(css,/\.analysis-company-heading\s*\{[^}]*justify-content: flex-end/);
+  assert.match(css,/\.analysis-company-heading\s*\{[^}]*justify-content: flex-start/);
+  assert.match(css,/\.analysis-company-heading\s*\{[^}]*text-align: left/);
   assert(!source.includes('renderExplanation(analysisSummary'));
   assert(!source.includes('<div class="label">Rating</div><div class="value">${item.rating'));
 });

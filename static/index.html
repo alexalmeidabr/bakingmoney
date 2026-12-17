@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>BakingMoney Dashboard</title>
-    <link rel="stylesheet" href="/static/styles.css?v=key-variable-header-sorting-20261217" />
+    <link rel="stylesheet" href="/static/styles.css?v=company-rating-tab-20261217" />
     <link rel="stylesheet" href="/static/paper_trading.css?v=paper-dashboard-20261217" />
   </head>
   <body>
@@ -28,6 +28,10 @@
       </aside>
 
       <main class="content">
+        <header class="analysis-company-heading" aria-label="Company analysis">
+          <h2 id="analysis-detail-title">Analysis Detail</h2>
+          <span id="analysis-rating-badge" class="company-rating-badge" role="status" hidden></span>
+        </header>
         <section id="paper-trading" class="view" aria-labelledby="paper-title">
           <header class="paper-header">
             <div><p class="paper-eyebrow">Portfolio execution</p><h2 id="paper-title">Paper Trading</h2><span id="paper-mode-status" class="paper-mode-status">Loading status</span></div>
@@ -145,7 +149,6 @@
           <div id="analysis-detail-view" class="analysis-screen hidden">
             <div class="view-header">
               <button id="analysis-back-btn">← Back to Analysis</button>
-              <h2 id="analysis-detail-title">Analysis Detail</h2>
             </div>
 
             <p id="analysis-detail-status" class="status">Loading analysis detail…</p>
@@ -157,6 +160,7 @@
             <div class="analysis-detail-tabs" role="tablist" aria-label="Company detail tabs">
               <button id="analysis-detail-analysis-tab" type="button" role="tab" aria-selected="true" aria-controls="analysis-content-panel" class="active">Analysis</button>
               <button id="analysis-detail-action-tab" type="button" role="tab" aria-selected="false" aria-controls="analysis-action-panel">Action Plan</button>
+              <button id="analysis-detail-rating-tab" type="button" role="tab" aria-selected="false" aria-controls="analysis-rating-panel">Rating Criteria</button>
             </div>
 
             <div id="analysis-content-panel" role="tabpanel" aria-labelledby="analysis-detail-analysis-tab">
@@ -324,6 +328,11 @@
                 <pre id="analysis-scenario-info-text" class="config-preview"></pre>
               </div>
             </div>
+            </div>
+
+            <div id="analysis-rating-panel" class="hidden" role="tabpanel" aria-labelledby="analysis-detail-rating-tab">
+              <p id="analysis-rating-version" class="status"></p>
+              <div id="analysis-rating-criteria-content"></div>
             </div>
 
             <div id="analysis-action-panel" class="hidden" role="tabpanel" aria-labelledby="analysis-detail-action-tab">
@@ -1239,9 +1248,9 @@
     <script src="/static/navigation_history.js"></script>
     <script src="/static/review_progress.js?v=company-details-20261217"></script>
     <script src="/static/evaluation_archive.js"></script>
-    <script src="/static/rating_v2.js?v=company-details-20261217"></script>
+    <script src="/static/rating_v2.js?v=company-rating-tab-20261217"></script>
     <script src="/static/linear_v2.js?v=linear-score-calculation-20261216"></script>
-    <script src="/static/app.js?v=key-variable-header-sorting-20261217"></script>
+    <script src="/static/app.js?v=company-rating-tab-20261217"></script>
     <script src="/static/database_health.js"></script>
     <script src="/static/paper_trading.js?v=paper-dashboard-20261217"></script>
   </body>

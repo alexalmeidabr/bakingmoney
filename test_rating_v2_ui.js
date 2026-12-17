@@ -97,6 +97,8 @@ test('rating context and each API input use compact cards while preserving the g
   assert.equal(nodes.filter(n=>n.className==='rating-info-card').length,3);
   assert.equal(nodes.filter(n=>n.className==='rating-input-card').length,2);
   assert.equal(nodes.filter(n=>n.tagName==='table').length,1);
+  assert.equal(nodes.filter(n=>n.tagName==='details').length,0);
+  assert.equal(nodes.filter(n=>n.tagName==='section').length,1);
   assert.match(collect(root).join(' '),/Current-price basis.*100/);
   assert.match(collect(root).join(' '),/Buy: Pass/);
 });

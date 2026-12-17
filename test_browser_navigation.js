@@ -764,6 +764,7 @@ test('an older Analysis detail response cannot overwrite a newer navigation gene
     analysisDetailStatus: fakeElement(), analysisSummary: fakeElement(),
     analysisListView: fakeElement(), analysisDetailView: fakeElement(),
     closeAnalysisActionTab: () => true,
+    updateAnalysisDetailTabs() {}, renderAnalysisCompanyHeading() {}, prepareAnalysisRatingLoad() {},
     analysisDetailOrigin: 'analysis', analysisDetailState: null,
     showAnalysisDetailFromPositionsOrigin() {}, showAnalysisDetailFromActionPlanOrigin() {},
     showAnalysisDetailFromEarningsReviewOrigin() {}, updateAnalysisBackButton() {},

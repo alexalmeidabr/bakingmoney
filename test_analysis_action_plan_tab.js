@@ -49,6 +49,7 @@ function makeHarness() {
   let allowDiscard = true;
   const context = {
     analysisActionTabActive: false,
+    analysisRatingTabActive: false,
     analysisActionTabRequestId: 0,
     analysisDetailState: { symbol: 'RBDT' },
     selectedPortfolioAccountId: 'ACCOUNT-1',
@@ -61,8 +62,10 @@ function makeHarness() {
     window: { confirm: () => allowDiscard },
     analysisContentPanelEl: element(),
     analysisActionPanelEl: element(true),
+    analysisRatingPanelEl: element(true),
     analysisDetailAnalysisTabEl: element(),
     analysisDetailActionTabEl: element(),
+    analysisDetailRatingTabEl: element(),
     analysisActionWithTriggersBtn: element(),
     analysisActionWithoutTriggersBtn: element(),
     actionPlanExecutionMode: 'with',
@@ -77,9 +80,9 @@ function makeHarness() {
     loadActionPlan: async () => plan,
     openActionPlanDetail: async (symbol, options) => opened.push({ symbol, options }),
   };
-  const functions = ['updateAnalysisDetailTabs', 'confirmDiscardAnalysisTriggerEdits', 'closeAnalysisActionTab', 'openAnalysisActionTab']
+  const functions = ['updateAnalysisDetailTabs', 'confirmDiscardAnalysisTriggerEdits', 'closeAnalysisActionTab', 'openAnalysisActionTab', 'openAnalysisContentTab', 'openAnalysisRatingTab', 'prepareAnalysisRatingLoad']
     .map(functionSource).join('\n');
-  const api = vm.runInNewContext(`${functions}\n({ updateAnalysisDetailTabs, closeAnalysisActionTab, openAnalysisActionTab })`, context);
+  const api = vm.runInNewContext(`${functions}\n({ updateAnalysisDetailTabs, closeAnalysisActionTab, openAnalysisActionTab, openAnalysisContentTab, openAnalysisRatingTab, prepareAnalysisRatingLoad })`, context);
   return { context, api, detail, originalParent, opened, resolvePlan,
     setDirty(value) { triggerDirty = value; }, setDiscardAllowed(value) { allowDiscard = value; },
     get triggerDirty() { return triggerDirty; }, get listShows() { return listShows; } };
@@ -171,4 +174,62 @@ test('Analysis and Action Plan tabs share one Action Detail and trigger editor',
   assert.equal((html.match(/id="manual-trigger-detail"/g) || []).length, 1);
   assert.match(html, /id="analysis-action-panel"[\s\S]*id="analysis-action-detail-host"/);
   assert.match(app, /analysisActionDetailHostEl\.appendChild\(actionPlanDetailViewEl\)/);
+});
+
+test('Rating Criteria is a mutually exclusive tab and returning to Analysis restores its content', () => {
+  const h=makeHarness();
+  assert.equal(h.api.openAnalysisRatingTab(),true);
+  assert.equal(h.context.analysisRatingPanelEl.classList.contains('hidden'),false);
+  assert.equal(h.context.analysisContentPanelEl.classList.contains('hidden'),true);
+  assert.equal(h.context.analysisActionPanelEl.classList.contains('hidden'),true);
+  assert.equal(h.context.analysisDetailRatingTabEl.attributes['aria-selected'],'true');
+  assert.equal(h.context.analysisDetailAnalysisTabEl.attributes['aria-selected'],'false');
+  assert.equal(h.api.openAnalysisContentTab(),true);
+  assert.equal(h.context.analysisRatingTabActive,false);
+  assert.equal(h.context.analysisRatingPanelEl.classList.contains('hidden'),true);
+  assert.equal(h.context.analysisContentPanelEl.classList.contains('hidden'),false);
+});
+
+test('switching a pending Action Plan request to Rating Criteria prevents its late completion reopening Action Plan', async () => {
+  const h=makeHarness();
+  h.api.openAnalysisRatingTab();
+  const pending=h.api.openAnalysisActionTab();
+  assert.equal(h.context.analysisRatingTabActive,false);
+  assert.equal(h.context.analysisRatingPanelEl.classList.contains('hidden'),true);
+  h.api.openAnalysisRatingTab();
+  h.resolvePlan(true); await pending;
+  assert.equal(h.opened.length,0);
+  assert.equal(h.context.analysisRatingTabActive,true);
+  assert.equal(h.context.analysisActionTabActive,false);
+  assert.equal(h.detail.parentElement,h.originalParent);
+});
+
+test('unsaved Action Plan trigger guard also protects switching to Rating Criteria', async () => {
+  const h=makeHarness();
+  const pending=h.api.openAnalysisActionTab(); h.resolvePlan(true); await pending;
+  h.setDirty(true); h.setDiscardAllowed(false);
+  assert.equal(h.api.openAnalysisRatingTab(),false);
+  assert.equal(h.context.analysisActionTabActive,true);
+  assert.equal(h.context.analysisRatingTabActive,false);
+  assert.equal(h.triggerDirty,true);
+  h.setDiscardAllowed(true);
+  assert.equal(h.api.openAnalysisRatingTab(),true);
+  assert.equal(h.triggerDirty,false);
+  assert.equal(h.context.analysisRatingTabActive,true);
+});
+
+test('loading another company clears old criteria and blocks access to old company state', () => {
+  const h=makeHarness();
+  h.context.analysisDetailState={symbol:'OLD'};
+  const content={children:[{textContent:'OLD criteria'}],replaceChildren(){this.children=[];}};
+  h.context.analysisRatingCriteriaContentEl=content;
+  h.context.analysisRatingVersionEl={textContent:'OLD · Version 1'};
+  h.api.prepareAnalysisRatingLoad('NEW');
+  assert.equal(content.children.length,0);
+  assert.equal(h.context.analysisDetailRatingTabEl.disabled,true);
+  assert.equal(h.api.openAnalysisRatingTab(),false);
+  assert.equal(h.context.analysisRatingTabActive,false);
+  assert.match(h.context.analysisRatingVersionEl.textContent,/NEW/);
+  assert.match(app,/renderAnalysisCompanyHeading\(symbol\);\s+prepareAnalysisRatingLoad\(symbol\);/);
+  assert.match(functionSource('renderAnalysisRatingCriteria'),/analysisDetailRatingTabEl\.disabled = false/);
 });

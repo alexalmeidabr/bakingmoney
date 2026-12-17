@@ -67,9 +67,9 @@
   }
   function renderExplanation(container, details) {
     if (!container || !details) return;
-    const panel = node('details', undefined, container);
+    const panel = node('section', undefined, container);
     panel.className = 'detail-card rating-v2-explanation';
-    node('summary', `Rating criteria: ${details.rating}`, panel);
+    node('h3', `Rating criteria: ${details.rating}`, panel);
     const verdict = node('p', details.reason || '', panel);
     verdict.className = 'rating-verdict';
     const info = node('div', undefined, panel);

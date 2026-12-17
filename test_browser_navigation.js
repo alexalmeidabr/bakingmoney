@@ -759,6 +759,7 @@ test('an older Analysis detail response cannot overwrite a newer navigation gene
   const deferred = deferredJsonResponse({ analysis: { symbol: 'OLD' } });
   let renders = 0;
   const context = vm.createContext({
+    document: { getElementById: () => null },
     navigationRenderGeneration: 1,
     analysisDetailStatus: fakeElement(), analysisSummary: fakeElement(),
     analysisListView: fakeElement(), analysisDetailView: fakeElement(),

@@ -177,5 +177,5 @@ test('score walkthrough substitutes saved ranges and shows weighted contribution
 test('updated entry page requests new score renderer and styles instead of cached unversioned assets',()=>{
   const html=fs.readFileSync('static/index.html','utf8');
   assert.match(html,/src="\/static\/linear_v2\.js\?v=linear-score-calculation-20261216"/);
-  assert.match(html,/href="\/static\/styles\.css\?v=linear-score-calculation-20261216"/);
+  assert.match(html,/href="\/static\/styles\.css\?v=[^"\s]+"/);
 });

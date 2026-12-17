@@ -70,13 +70,23 @@
     const panel = node('details', undefined, container);
     panel.className = 'detail-card rating-v2-explanation';
     node('summary', `Rating criteria: ${details.rating}`, panel);
-    node('p', details.reason || '', panel);
-    node('p', 'Five-year price returns exclude interim dividends. The Bear midpoint loss limit is not a maximum possible loss or an interim drawdown limit; actual losses can be greater.', panel);
-    node('p', 'Linear v2 uses the latest analysis, with ratings and returns recalculated on its sizing-price basis. Legacy-only portfolios retain the legacy evaluator.', panel);
-    node('p', `Rating model: ${details.model_version || 'N/A'}`, panel);
+    const verdict = node('p', details.reason || '', panel);
+    verdict.className = 'rating-verdict';
+    const info = node('div', undefined, panel);
+    info.className = 'rating-info-grid';
+    [
+      ['Five-year returns', 'Price returns exclude interim dividends. The Bear midpoint loss limit is not a maximum possible loss or an interim drawdown limit; actual losses can be greater.'],
+      ['Allocation price basis', 'Linear v2 uses the latest analysis, with ratings and returns recalculated on its sizing-price basis. Legacy-only portfolios retain the legacy evaluator.'],
+      ['Rating model', details.model_version || 'N/A'],
+    ].forEach(([title, text]) => {
+      const card = node('div', undefined, info); card.className = 'rating-info-card';
+      node('h4', title, card); node('p', text, card);
+    });
     const inputs = node('dl', undefined, panel);
+    inputs.className = 'rating-input-grid';
     Object.entries(details.inputs || {}).forEach(([key, value]) => {
-      node('dt', metrics[key] || key, inputs); node('dd', number(value, key), inputs);
+      const card = node('div', undefined, inputs); card.className = 'rating-input-card';
+      node('dt', metrics[key] || key, card); node('dd', number(value, key), card);
     });
     (details.missing_data || []).forEach(message => node('p', message, panel));
     (details.candidates || []).forEach(candidate => {

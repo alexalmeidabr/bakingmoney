@@ -9,8 +9,9 @@ function harness(fetcher=async()=>reply([run('running')])) {
  const timers=new Map(), listeners={}, calls=[];
  let next=0, active=true, detailHidden=false;
  const panel={hidden:true,textContent:''};
+ const details={hidden:true,open:false}, summary={textContent:''};
  const document={hidden:false,visibilityState:'visible',
-  getElementById:id=>id==='work-review-progress'?panel:id==='analysis'?{classList:{contains:()=>active}}:
+  getElementById:id=>id==='work-review-details'?details:id==='work-review-summary'?summary:id==='work-review-progress'?panel:id==='analysis'?{classList:{contains:()=>active}}:
    id==='analysis-detail-view'?{classList:{contains:()=>detailHidden}}:null,
   addEventListener:(name,fn)=>listeners[name]=fn};
  const win={document,fetch:async(url,init)=>{calls.push({url,init});return fetcher(url,init);},
@@ -18,7 +19,7 @@ function harness(fetcher=async()=>reply([run('running')])) {
   setTimeout:(fn,delay)=>{const id=++next;timers.set(id,{fn,delay});return id;},
   clearTimeout:id=>timers.delete(id),addEventListener:(name,fn)=>listeners[name]=fn};
  const controller=install(win);
- return {controller,document,panel,calls,timers,
+ return {controller,document,panel,details,summary,calls,timers,
   setActive:value=>active=value,setDetailHidden:value=>detailHidden=value,
   async tick(){assert.equal(timers.size,1);const [id,timer]=timers.entries().next().value;timers.delete(id);timer.fn();await settle();},
   async visibility(hidden){document.hidden=hidden;document.visibilityState=hidden?'hidden':'visible';listeners.visibilitychange();await settle();},
@@ -42,6 +43,24 @@ test('running reviews refresh after five seconds and stop when completed',async(
  await h.tick();assert.equal(h.calls.length,2);assert.equal(h.timers.size,0);
  assert.match(h.panel.textContent,/completed/);
  assert(h.calls.every(c=>c.url==='/api/review-runs?symbol=NU'&&!c.init.method));
+});
+
+test('review text starts collapsed, stays expanded during refresh and resets for another company',async()=>{
+ let calls=0; const h=harness(async()=>reply([run(++calls===1?'running':'completed')]));
+ await h.controller.showCompany('MU');
+ assert.equal(h.details.hidden,false); assert.equal(h.details.open,false);
+ assert.equal(h.summary.textContent,'Work review: running');
+ h.details.open=true; await h.tick();
+ assert.equal(h.details.open,true); assert.equal(h.summary.textContent,'Work review: completed');
+ assert.match(h.panel.textContent,/Research/);
+ await h.controller.showCompany('TEST');
+ assert.equal(h.details.open,false);
+ h.controller.hideCompany(); assert.equal(h.details.hidden,true);
+ const empty=harness(async()=>reply([])); await empty.controller.showCompany('TEST');
+ assert.equal(empty.details.hidden,true);
+ const failed=harness(async()=>{throw Error('Offline');}); await failed.controller.showCompany('TEST');
+ assert.equal(failed.details.hidden,false); assert.equal(failed.details.open,false);
+ assert.match(failed.summary.textContent,/unavailable/);
 });
 
 test('blocked and failed resumable reviews use a slower refresh and prefer an ongoing journal',async()=>{

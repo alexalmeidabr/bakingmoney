@@ -4626,11 +4626,63 @@ function renderScenarioOverlayArea() {
   });
 
   renderScenarioRows(analysisDetailState?.version?.scenarios || []);
+  renderScenarioComponents();
   if (hasExternal) {
     renderFinalScenarioPanel();
     renderExternalScenariosPanel();
   }
   updateAnalysisScenarioInfoText();
+}
+
+function scenarioPassPayload(pass) {
+  const saved = pass.parsed_json || pass.scenario || pass.raw_response_text;
+  if (saved && typeof saved === 'object' && !Array.isArray(saved)) return saved;
+  try {
+    const parsed = JSON.parse(saved);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch (_) { return {}; }
+}
+
+function buildScenarioRunTable(payload) {
+  const scenarios = Array.isArray(payload.scenarios) ? payload.scenarios.filter(s => s && typeof s === 'object') : [];
+  if (!scenarios.length) return '<p class="status">No structured scenario prices saved for this run.</p>';
+  const numeric = value => value !== null && value !== '' && value !== undefined && Number.isFinite(Number(value));
+  const probabilityTotal = scenarios.reduce((total, s) => total + (numeric(s.probability) ? Number(s.probability) : 0), 0);
+  const probabilitiesUsable = probabilityTotal > 0 && scenarios.every(s => numeric(s.probability) && Number(s.probability) >= 0);
+  const rows = scenarios.map(s => {
+    const low = numeric(s.price_low) ? Number(s.price_low) : null;
+    const high = numeric(s.price_high) ? Number(s.price_high) : null;
+    const mid = low !== null && high !== null ? (low + high) / 2 : null;
+    const price = value => value === null ? 'N/A' : formatCurrencyValue(value, 'USD');
+    const probability = probabilitiesUsable ? formatPercent(Number(s.probability) / probabilityTotal * 100) : 'N/A';
+    return `<tr><td>${escapeHtml(s.scenario_name || s.name || '')}</td><td>${price(low)}</td><td>${price(mid)}</td><td>${price(high)}</td><td>${probability}</td></tr>`;
+  }).join('');
+  return `<div class="table-wrap"><table class="scenario-overlay-table"><thead><tr><th>Scenario</th><th>Five-year Price Low</th><th>Price Mid</th><th>Price High</th><th>Run Probability</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
+function buildScenarioRunGroup(passes, title) {
+  const runs = Array.isArray(passes) ? passes : [];
+  const retained = runs.filter(p => p.validation_status === 'valid' && !p.is_outlier).length;
+  const cards = runs.map((pass, index) => {
+    const payload = scenarioPassPayload(pass);
+    const status = pass.is_outlier ? 'Excluded: outlier' : pass.validation_status === 'valid' ? 'Retained' : pass.validation_status === 'rejected' ? 'Rejected' : 'Recorded';
+    const notes = payload.assumptions ? `<details class="company-text-details"><summary>Run assumptions</summary><p>${escapeHtml(String(payload.assumptions))}</p></details>` : '';
+    const savedOutput = Object.keys(payload).length ? JSON.stringify(payload, null, 2) : pass.raw_response_text || '';
+    return `<section class="scenario-run-card"><div class="view-header"><h5>Run ${escapeHtml(String(pass.pass_index ?? index + 1))}</h5><span class="scenario-run-status ${status === 'Retained' ? 'retained' : 'excluded'}">${status}</span></div>${pass.rejection_reason ? `<p class="status">${escapeHtml(pass.rejection_reason)}</p>` : ''}${buildScenarioRunTable(payload)}${notes}${savedOutput ? `<details class="company-text-details"><summary>Saved run output</summary><pre class="config-preview">${escapeHtml(savedOutput)}</pre></details>` : ''}</section>`;
+  }).join('');
+  return `<section class="scenario-run-group"><h4>${escapeHtml(title)} <span class="status">${retained} / ${runs.length} retained</span></h4>${cards || '<p class="status">Individual scenario runs are not available for this saved set.</p>'}</section>`;
+}
+
+function renderScenarioComponents() {
+  const container = document.getElementById('analysis-scenario-components');
+  if (!container) return;
+  const version = analysisDetailState?.version || {};
+  const groups = [buildScenarioRunGroup(version.scenario_passes, 'BakingMoney scenario runs')];
+  getCurrentExternalScenarios().forEach(item => {
+    const passes = (item.agent_runs || []).map(pass => ({ ...pass, parsed_json: pass.scenario, validation_status: 'valid' }));
+    groups.push(buildScenarioRunGroup(passes, `External set: ${item.title}`));
+  });
+  container.innerHTML = `<details class="scenario-components"><summary>View underlying five-year scenario runs</summary><p class="status">Saved run prices and normalized input probabilities. The summary above shows the final result; legacy probabilities may also include backend weighting. Only retained runs contribute to each set.</p>${groups.join('')}</details>`;
 }
 
 function renderFinalScenarioPanel() {
@@ -5091,7 +5143,7 @@ function renderAnalysisDetail() {
   const frontierOptionalitySection = renderFrontierOptionalitySection();
   const releaseSummaryCard = renderAnalysisReleaseSummaryCard();
   const isLatestVersion = item.id === analysisDetailState.versions[analysisDetailState.versions.length - 1]?.id;
-  analysisSummary.innerHTML = `<div class="summary-grid"><div class="summary-item"><div class="label">Symbol</div><div class="value">${item.symbol}</div></div><div class="summary-item"><div class="label">Company Name</div><div class="value">${item.company_name || 'N/A'}</div></div>${renderAnalysisPriceCard(item, isLatestVersion)}<div class="summary-item"><div class="label">Expected Price</div><div class="value">${formatCurrencyValue(item.expected_price, 'USD')}</div></div><div class="summary-item"><div class="label">Expected CAGR</div><div class="value ${valueClass(item.expected_cagr)}">${formatPercent(item.expected_cagr)}</div></div><div class="summary-item"><div class="label">Upside</div><div class="value ${valueClass(item.upside)}">${formatPercent(item.upside)}</div></div><div class="summary-item"><div class="label" title="${item.score_methodology === 'five_year_outcome_v2_2026_12_07' ? 'Five-year outcome scores: 5 is neutral. Only scores above 5 add to Bull and Bear totals; the displayed Core and Potential values are net totals.' : 'Weighted Bullish and Bearish confidence by driver category.'}">Confidence Level</div><div class="value confidence-breakdown"><div>Core: ${formatCoreConfidenceDisplay(item)}</div><div>Potential: ${formatPotentialConfidenceDisplay(item)}</div></div></div>${releaseSummaryCard}<div class="summary-item"><div class="label">Rating</div><div class="value">${item.rating || 'Hold'}</div></div><div class="summary-item" title="Short-term technical momentum calculated from TWS historical price and volume data."><div class="label">Momentum</div><div class="value">${formatMomentumSummaryValue(item.momentum_score, item.momentum_label)}</div></div><div class="summary-item" title="Measures whether the stock appears technically extended based on price distance from trend, recent return, and volatility."><div class="label">Extension Risk</div><div class="value">${formatMomentumSummaryValue(item.extension_risk, item.extension_label)}</div></div></div>${businessModelSection}${businessSummarySection}${frontierOptionalitySection}<p><strong>Assumptions:</strong> ${safeAssumptions || 'N/A'}</p>`;
+  analysisSummary.innerHTML = `<div class="summary-grid"><div class="summary-item"><div class="label">Symbol</div><div class="value">${item.symbol}</div></div><div class="summary-item"><div class="label">Company Name</div><div class="value">${item.company_name || 'N/A'}</div></div>${renderAnalysisPriceCard(item, isLatestVersion)}<div class="summary-item"><div class="label">Expected Price</div><div class="value">${formatCurrencyValue(item.expected_price, 'USD')}</div></div><div class="summary-item"><div class="label">Expected CAGR</div><div class="value ${valueClass(item.expected_cagr)}">${formatPercent(item.expected_cagr)}</div></div><div class="summary-item"><div class="label">Upside</div><div class="value ${valueClass(item.upside)}">${formatPercent(item.upside)}</div></div><div class="summary-item"><div class="label" title="${item.score_methodology === 'five_year_outcome_v2_2026_12_07' ? 'Five-year outcome scores: 5 is neutral. Only scores above 5 add to Bull and Bear totals; the displayed Core and Potential values are net totals.' : 'Weighted Bullish and Bearish confidence by driver category.'}">Confidence Level</div><div class="value confidence-breakdown"><div>Core: ${formatCoreConfidenceDisplay(item)}</div><div>Potential: ${formatPotentialConfidenceDisplay(item)}</div></div></div>${releaseSummaryCard}<div class="summary-item"><div class="label">Rating</div><div class="value">${item.rating || 'Hold'}</div></div><div class="summary-item" title="Short-term technical momentum calculated from TWS historical price and volume data."><div class="label">Momentum</div><div class="value">${formatMomentumSummaryValue(item.momentum_score, item.momentum_label)}</div></div><div class="summary-item" title="Measures whether the stock appears technically extended based on price distance from trend, recent return, and volatility."><div class="label">Extension Risk</div><div class="value">${formatMomentumSummaryValue(item.extension_risk, item.extension_label)}</div></div></div>${businessModelSection}${businessSummarySection}${frontierOptionalitySection}<details class="company-text-details analysis-assumptions"><summary>Assumptions</summary><p>${safeAssumptions || 'N/A'}</p></details>`;
   analysisSummary.classList.remove('hidden');
   if (typeof BakingMoneyRatingV2 !== 'undefined') BakingMoneyRatingV2.renderExplanation(analysisSummary, item.rating_details);
   wireAnalysisPriceCard();
@@ -5414,15 +5466,31 @@ function autoSizeAnalysisVariableTextarea(textarea) {
   textarea.style.height = `${textarea.scrollHeight + borderHeight}px`;
 }
 
+function selectAnalysisVariableRows(variables, category, type, sort) {
+  const rows = variables.map((variable, index) => ({ variable: normalizeAnalysisVariableForUi(variable), index }))
+    .filter(({ variable }) => normalizeDriverCategory(variable.driver_category) === category)
+    .filter(({ variable }) => !['Bullish', 'Bearish'].includes(type) || variable.variable_type === type);
+  const [field, direction] = String(sort).split('-');
+  if (['confidence', 'importance'].includes(field) && ['asc', 'desc'].includes(direction)) {
+    rows.sort((a, b) => {
+      const left = a.variable[field];
+      const right = b.variable[field];
+      if (left === '' || right === '') return left === right ? a.index - b.index : left === '' ? 1 : -1;
+      return (direction === 'asc' ? left - right : right - left) || a.index - b.index;
+    });
+  }
+  return rows;
+}
+
 function renderVariablesTable() {
   const variables = isEditingVariables
     ? getAnalysisVariableEditDraft()
     : getCurrentAnalysisKeyVariables().map(normalizeAnalysisVariableForUi);
   const activeCategory = normalizeDriverCategory(activeAnalysisVariableCategory);
   activeAnalysisVariableCategory = activeCategory;
-  const visibleVariables = variables
-    .map((variable, index) => ({ variable: normalizeAnalysisVariableForUi(variable), index }))
-    .filter(({ variable }) => normalizeDriverCategory(variable.driver_category) === activeCategory);
+  const typeFilter = document.getElementById('analysis-variable-type-filter')?.value || 'all';
+  const sortOrder = document.getElementById('analysis-variable-sort')?.value || 'saved';
+  const visibleVariables = selectAnalysisVariableRows(variables, activeCategory, typeFilter, sortOrder);
 
   updateAnalysisVariableTabs(variables);
   analysisVariablesBody.innerHTML = '';
@@ -5439,7 +5507,7 @@ function renderVariablesTable() {
 
   if (analysisVariablesEmptyEl) {
     const emptyLabel = activeCategory === 'Potential Driver' ? 'Potential Driver' : 'Core Driver';
-    analysisVariablesEmptyEl.textContent = `No ${emptyLabel} variables.`;
+    analysisVariablesEmptyEl.textContent = `No ${emptyLabel} variables${['Bullish', 'Bearish'].includes(typeFilter) ? ` matching ${typeFilter}` : ''}.`;
     analysisVariablesEmptyEl.classList.toggle('hidden', visibleVariables.length > 0);
   }
 
@@ -5530,7 +5598,13 @@ async function loadAnalysisDetail(symbol, versionId = null, options = {}) {
   if (analysisDetailOrigin === 'earnings_review') showAnalysisDetailFromEarningsReviewOrigin();
   updateAnalysisBackButton();
   isEditingVariables = false;
-  if (!options.preserveAnalysisDetail) activeAnalysisVariableCategory = 'Core Driver';
+  if (!options.preserveAnalysisDetail) {
+    activeAnalysisVariableCategory = 'Core Driver';
+    const typeFilter = document.getElementById('analysis-variable-type-filter');
+    const sortOrder = document.getElementById('analysis-variable-sort');
+    if (typeFilter) typeFilter.value = 'all';
+    if (sortOrder) sortOrder.value = 'saved';
+  }
   editableAnalysisVariables = null;
   editableRemovedVariables = null;
   isEditingBusinessModel = false;
@@ -8302,6 +8376,12 @@ analysisVariableTabButtons.forEach((button) => {
     renderVariablesTable();
   });
 });
+['analysis-variable-type-filter', 'analysis-variable-sort'].forEach(id => {
+  document.getElementById(id)?.addEventListener('change', () => {
+    syncActiveAnalysisVariableRowsFromDom();
+    renderVariablesTable();
+  });
+});
 analysisCopyKeyVarsBtn.addEventListener('click', copyAnalysisKeyVariablesJson);
 analysisCopyReviewPromptBtn.addEventListener('click', copyAnalysisReviewPrompt);
 function formatRemovedVariableReview(item) {
@@ -8336,7 +8416,7 @@ analysisAddVariableBtn.addEventListener('click', () => {
   const draft = getAnalysisVariableEditDraft();
   const newIndex = draft.push({
     variable_text: '',
-    variable_type: 'Bullish',
+    variable_type: document.getElementById('analysis-variable-type-filter')?.value === 'Bearish' ? 'Bearish' : 'Bullish',
     driver_category: normalizeDriverCategory(activeAnalysisVariableCategory),
     confidence: 5,
     importance: 5,

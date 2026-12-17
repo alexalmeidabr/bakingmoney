@@ -127,6 +127,8 @@
    pauseCompany(); company = null; polling = false; failures = 0;
    const panel = win.document.getElementById('work-review-progress');
    if (panel) { panel.hidden = true; panel.textContent = ''; }
+   const details = win.document.getElementById('work-review-details');
+   if (details) { details.hidden = true; details.open = false; }
   }
   async function refreshCompany() {
    if (!company || !polling || !visible() || request) return;
@@ -145,6 +147,10 @@
     const ongoing = run => ['running', 'blocked', 'failed'].includes(run.status);
     const run = runs.find(ongoing) || runs[0];
     panel.hidden = !run;
+    const details = win.document.getElementById('work-review-details');
+    const summary = win.document.getElementById('work-review-summary');
+    if (details) details.hidden = !run;
+    if (summary) summary.textContent = run ? `Work review: ${run.status}` : 'Work review status';
     panel.textContent = '';
     if (run) {
      const stages = Object.entries(run.stages || {}).filter(([,s]) => s.status !== 'pending');
@@ -155,6 +161,10 @@
    } catch (error) {
     if (current !== generation || !visible()) return;
     panel.hidden = false;
+    const details = win.document.getElementById('work-review-details');
+    const summary = win.document.getElementById('work-review-summary');
+    if (details) details.hidden = false;
+    if (summary) summary.textContent = 'Work review: status unavailable';
     panel.textContent = 'Review status unavailable; this does not mean the review stopped. Reopen company details to retry.';
     polling = ++failures < 3;
     delay = 5000 * (2 ** failures);

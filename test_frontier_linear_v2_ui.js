@@ -21,7 +21,7 @@ test('v2 explanation shows component sum, Frontier multiplier and final score', 
     const text = container.text();
     for (const phrase of ['Linear Score Before Frontier Boost 0.6000', 'Frontier Score 5.0 / 5',
       'Maximum Frontier Boost 15.00%', 'Frontier Boost Factor 1.1500',
-      '× 1.1500, 0, 1) = 0.6900', 'Eligibility uses the score before Frontier']) {
+      '× 1.1500, 0, 1) = 0.6900', 'Allocation eligibility uses the score before Frontier']) {
       assert.ok(text.includes(phrase), phrase);
     }
   } finally { delete global.document; }

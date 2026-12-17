@@ -7,7 +7,7 @@ from key_variable_scoring_preview import FIVE_YEAR_OUTCOME_V2, SUPPORT_CALCULATI
 from rating_model_v2 import evaluate_rating_v2
 
 LINEAR_MODEL_V2 = 'linear_v2_2026_12_16'
-FRONTIER_POLICY_VERSION = 'linear_v2_frontier_2026_12_17'
+FRONTIER_POLICY_VERSION = 'linear_v2_frontier_allocation_independent_2026_12_17'
 DEFAULT_LINEAR_SETTINGS_V2 = {
     'expected_weight': .40, 'base_weight': .20, 'core_weight': .25,
     'downside_weight': .10, 'potential_weight': .05,
@@ -176,11 +176,16 @@ def evaluate_linear_v2(item, *, settings=None, rating_settings=None, frontier_ma
         cap, cap_reason = settings['speculative_stock_cap_pct'], 'Speculative Buy individual limit'
     before_frontier = score
     eligible = all(g['passed'] for g in gates)
-    reason = ('Allocation eligibility gate failed' if not eligible else
+    # These three gates constrain allocation only. Frontier cannot change their
+    # original values or rescue allocation eligibility after boosting the score.
+    allocation_only_gates = {'Base return', 'Bear midpoint loss limit', 'Score above threshold'}
+    frontier_allowed = all(g['passed'] for g in gates if g['name'] not in allocation_only_gates)
+    reason = ('; '.join(g['name'] for g in gates
+                        if g['name'] not in allocation_only_gates and not g['passed']) if not frontier_allowed else
               'No Frontier Score' if frontier == 0 else
               'Configured max boost is zero' if maximum == 0 else 'Applied')
     factor = 1.0
-    if eligible and frontier > 0 and maximum > 0:
+    if frontier_allowed and frontier > 0 and maximum > 0:
         factor = 1 + maximum / 100 * frontier / 5
         score = clip(score * factor)
         if score == before_frontier:

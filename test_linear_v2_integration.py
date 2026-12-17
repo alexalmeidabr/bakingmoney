@@ -73,6 +73,34 @@ class LinearV2IntegrationTests(unittest.TestCase):
             self.assertAlmostEqual(row['frontier_optionality_boost_factor'], 1.15)
             self.assertAlmostEqual(row['linear_allocation_score'], min(1, row['linear_score_before_frontier_boost'] * 1.15))
 
+    def test_nbis_frontier_applies_with_all_three_allocation_blocks(self):
+        item = candidate(current_price=88.78, expected_price=163.11173953274573,
+                         owned_share_quantity=1, current_position_weight=.1,
+                         current_position_market_value=88.78, frontier_optionality_score=5)
+        item['effective_scenarios'] = [
+            {'scenario_name': 'Bear', 'price_low': 6.580377630308976, 'price_high': 15.506261111521496, 'probability': .3125},
+            {'scenario_name': 'Base', 'price_low': 64.3202368938898, 'price_high': 112.97395804783774, 'probability': .4875},
+            {'scenario_name': 'Bull', 'price_low': 502.6379325027625, 'price_high': 661.8144896201236, 'probability': .2}]
+        preview = item['support_preview']
+        for category, bull, bear in [('Core Driver', .772, 8.201), ('Potential Driver', .734, 1.157)]:
+            for sign, value in [('Bullish', bull), ('Bearish', bear)]:
+                preview['groups'][category+' '+sign] = {'count': 1, 'support_points': value}
+            preview['net_support'][category] = bull - bear
+        settings = self.settings()
+        settings['linear_frontier_optionality_max_boost_pct'] = 15
+        result = app.compute_linear_action_plan([item], 100000, 100000, settings, manual_triggers={})
+        for row in (result['rows'][0], result['manual_execution']['rows'][0]):
+            detail = row['allocation_details']
+            failed = {g['name'] for g in detail['gates'] if not g['passed']}
+            self.assertEqual(failed, {'Base return', 'Bear midpoint loss limit', 'Score above threshold'})
+            self.assertTrue(row['frontier_optionality_applied'])
+            self.assertAlmostEqual(row['frontier_optionality_boost_factor'], 1.15)
+            self.assertAlmostEqual(row['linear_score_before_frontier_boost'], .13940261077990188)
+            self.assertAlmostEqual(row['linear_allocation_score'], .16031300239688714)
+            self.assertEqual(row['linear_allocation_weight'], 0)
+            self.assertEqual(row['target_weight_mid'], 0)
+            self.assertFalse(detail['eligible'])
+
     def test_configuration_separate_namespace_and_validation_before_writes(self):
         before = app.get_general_configuration(self.conn)
         self.assertIn('linear_settings_v2', before)

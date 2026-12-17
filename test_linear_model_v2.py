@@ -88,19 +88,35 @@ class LinearV2ModelTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 model.evaluate_linear_v2(candidate(), frontier_max_boost_pct=invalid)
 
-    def test_frontier_cannot_rescue_threshold_or_other_failed_gates(self):
+    def test_frontier_boosts_below_threshold_without_rescuing_allocation(self):
         baseline = self.evaluate()['score']
         for threshold in (baseline, baseline + .01):
             result = self.evaluate(candidate(frontier_optionality_score=5), {'score_threshold': threshold})
             self.assertFalse(result['eligible'])
-            self.assertEqual(result['score'], baseline)
-            self.assertFalse(result['frontier_optionality_applied'])
+            self.assertAlmostEqual(result['score'], baseline * 1.10)
+            self.assertTrue(result['frontier_optionality_applied'])
+            self.assertEqual(result['gates'][3]['value'], baseline)
             self.assertEqual(model.allocate_linear_v2([result], settings={'score_threshold': threshold})[0]['allocation_weight'], 0)
         for changes in (dict(current_price=200), dict(score_methodology='legacy_directional_v1'),
                         dict(effective_scenarios=[])):
             result = self.evaluate(candidate(frontier_optionality_score=5, **changes))
             self.assertFalse(result['eligible'])
             self.assertFalse(result['frontier_optionality_applied'])
+
+    def test_base_and_bear_failures_do_not_block_frontier(self):
+        for overrides in ({'base': 90}, {'bear': 10}):
+            data = inputs(**overrides)
+            item = candidate(owned_share_quantity=1)
+            item.update(data)
+            item['effective_scenarios'] = item.pop('scenarios')
+            before = self.evaluate(item)
+            item['frontier_optionality_score'] = 5
+            after = self.evaluate(item)
+            self.assertFalse(after['eligible'])
+            self.assertTrue(after['frontier_optionality_applied'])
+            self.assertAlmostEqual(after['score'], before['score'] * 1.10)
+            self.assertEqual(after['gates'], before['gates'])
+            self.assertEqual(model.allocate_linear_v2([after])[0]['allocation_weight'], 0)
 
     def test_frontier_saturation_and_valid_internal_fallback(self):
         result = self.evaluate(candidate(frontier_optionality_score=5, current_price=20))

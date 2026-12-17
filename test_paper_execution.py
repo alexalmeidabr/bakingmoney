@@ -91,6 +91,28 @@ class FakeBroker:
 
 
 class EngineTests(unittest.TestCase):
+    def test_successful_read_commands_replace_old_pause_error_without_enabling_execution(self):
+        for command in ('reconcile', 'preview'):
+            with self.subTest(command=command):
+                self.store.pause('Old missing balance error')
+                revision = self.store.control()['revision']
+                self.engine.command(command)
+                control = self.store.control()
+                self.assertEqual(control['state'], 'paused')
+                self.assertEqual(control['revision'], revision)
+                self.assertNotIn('Old missing balance error', control['reason'])
+                self.assertEqual(control['last_snapshot']['nav'], 117000)
+                self.assertEqual(self.broker.sent, [])
+
+    def test_sync_success_does_not_replace_a_newer_pause_reason(self):
+        original = self.broker.snapshot
+        def snapshot_and_pause():
+            self.store.pause('Newer Pause')
+            return original()
+        self.broker.snapshot = snapshot_and_pause
+        self.engine.command('reconcile')
+        self.assertEqual(self.store.control()['reason'], 'Newer Pause')
+
     def test_manual_schedule_disables_arming_but_keeps_one_off_execution(self):
         self.store.configure({'schedule_mode': 'manual'})
         with self.assertRaises(TradingBlocked): self.engine.command('arm', account=self.broker.account)

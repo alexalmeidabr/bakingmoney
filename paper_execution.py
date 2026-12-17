@@ -416,7 +416,11 @@ class PaperEngine:
         if expected_revision is not None and revision != expected_revision:
             raise TradingBlocked('A newer Pause, Stop or settings change superseded this command.')
         data = self.reconcile()
-        if name == 'reconcile': return data
+        if name == 'reconcile':
+            with self.action_lock:
+                self.store.change(lambda v: v.update(reason='Broker sync completed; execution remains paused.')
+                    if v['state'] == 'paused' and v['revision'] == revision else None)
+            return data
         if name == 'arm':
             if self.store.control()['settings']['schedule_mode'] == 'manual':
                 raise TradingBlocked('Manual mode disables the schedule. Choose daily or interval before enabling automatic trading.')
@@ -479,6 +483,9 @@ class PaperEngine:
                         cycle['next_index'] = rows.index(item)
                         self.store.skip_row(cycle, exc)
                         cycle = self.store.cycle(identity)
+                with self.action_lock:
+                    self.store.change(lambda v: v.update(reason='Preview ready; execution remains paused.')
+                        if v['state'] == 'paused' and v['revision'] == control['revision'] else None)
             return identity
     def _intent(self, cycle, item, data):
         settings = cycle['plan']['settings']

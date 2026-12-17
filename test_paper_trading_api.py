@@ -24,13 +24,48 @@ class Handler:
 
 
 class ApiTests(unittest.TestCase):
+    def test_repeated_stop_or_pause_revokes_a_dialog_opened_after_the_previous_stop(self):
+        from paper_execution import PaperStore, PaperService
+        store=PaperStore(web.DB_PATH);service=PaperService(store,lambda:None)
+        service.thread=SimpleNamespace(is_alive=lambda:True);service.owns_process=True
+        self.service_patch.stop()
+        with mock.patch.object(web,'get_paper_service',return_value=service), mock.patch.dict('os.environ',{'IB_PAPER_TRADING_ALLOWED':'true'}):
+            for action in ('stop','pause'):
+                service.request(action);revision=store.control()['revision']
+                service.request(action)
+                h=Handler('/api/paper-trading/run',{'account':'DU12345','expected_revision':revision},{'X-Paper-Token':api.CONTROL_TOKEN})
+                api.dispatch(web,h,'POST');self.assertEqual(h.response[0],409)
+                self.assertIsNone(store.control()['command'])
+
+    def test_confirmation_revision_rejects_missing_or_invalid_values(self):
+        with mock.patch.dict('os.environ',{'IB_PAPER_TRADING_ALLOWED':'true'}):
+            for body in ({'account':'DU12345'}, *({'account':'DU12345','expected_revision':v} for v in (None,True,-1,'0',.5))):
+                h=Handler('/api/paper-trading/run',body,{'X-Paper-Token':api.CONTROL_TOKEN})
+                api.dispatch(web,h,'POST');self.assertEqual(h.response[0],400)
+        self.service.request.assert_not_called()
+
+    def test_another_tab_cannot_replay_an_old_confirmation_after_pause_or_settings(self):
+        from paper_execution import PaperStore, PaperService
+        store = PaperStore(web.DB_PATH)
+        service = PaperService(store, lambda: None)
+        service.thread = SimpleNamespace(is_alive=lambda: True); service.owns_process = True
+        self.service_patch.stop()
+        with mock.patch.object(web, 'get_paper_service', return_value=service), mock.patch.dict('os.environ', {'IB_PAPER_TRADING_ALLOWED':'true'}):
+            revision = store.control()['revision']
+            store.configure({'schedule_mode':'manual'})
+            for command in ('run','arm'):
+                h = Handler('/api/paper-trading/'+command, {'account':'DU12345','expected_revision':revision}, {'X-Paper-Token':api.CONTROL_TOKEN})
+                api.dispatch(web,h,'POST')
+                self.assertEqual(h.response[0],409)
+                self.assertIsNone(store.control()['command'])
+
     def test_manual_run_requires_exact_confirmation_and_queues_from_paused(self):
         with mock.patch.dict('os.environ', {'IB_PAPER_TRADING_ALLOWED': 'true'}):
-            for body, expected in [({}, 400), ({'account': 'U12345'}, 403), ({'account': 'DU12345'}, 202)]:
+            for body, expected in [({}, 400), ({'account': 'U12345','expected_revision':0}, 403), ({'account': 'DU12345','expected_revision':0}, 202)]:
                 h = Handler('/api/paper-trading/run', body, {'X-Paper-Token': api.CONTROL_TOKEN})
                 api.dispatch(web, h, 'POST')
                 self.assertEqual(h.response[0], expected)
-            self.service.request.assert_called_once_with('run', account='DU12345')
+            self.service.request.assert_called_once_with('run', account='DU12345', expected_revision=0)
 
     def test_restore_guard_blocks_manual_cycle_before_any_order_is_submitted(self):
         from paper_execution import PaperStore
@@ -71,9 +106,9 @@ class ApiTests(unittest.TestCase):
 
     def test_mutation_requires_origin_token_and_paper_permission(self):
         for headers in ({}, {'X-Paper-Token': api.CONTROL_TOKEN, 'Origin': 'https://evil.example'}):
-            h = Handler('/api/paper-trading/arm', {'account': 'DU12345'}, headers)
+            h = Handler('/api/paper-trading/arm', {'account': 'DU12345','expected_revision':0}, headers)
             api.dispatch(web, h, 'POST'); self.assertEqual(h.response[0], 403)
-        h = Handler('/api/paper-trading/arm', {'account': 'DU12345'}, {'X-Paper-Token': api.CONTROL_TOKEN})
+        h = Handler('/api/paper-trading/arm', {'account': 'DU12345','expected_revision':0}, {'X-Paper-Token': api.CONTROL_TOKEN})
         api.dispatch(web, h, 'POST'); self.assertEqual(h.response[0], 403)
         self.service.request.assert_not_called()
 

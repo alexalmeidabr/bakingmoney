@@ -65,7 +65,7 @@ def date(value):
 def settings_patch(current, patch):
     if not isinstance(patch, dict) or set(patch) - set(DEFAULTS): raise TradingBlocked('Unknown execution settings.')
     result = {**current, **patch}
-    if result['schedule_mode'] not in {'daily', 'interval'}: raise TradingBlocked('Choose daily or interval evaluation.')
+    if result['schedule_mode'] not in {'manual', 'daily', 'interval'}: raise TradingBlocked('Choose manual, daily or interval evaluation.')
     if not isinstance(result['initial_deployment_enabled'], bool): raise TradingBlocked('Initial deployment must be a boolean.')
     for key, (low, high) in BOUNDS.items():
         value = number(result[key])
@@ -77,6 +77,7 @@ def settings_patch(current, patch):
 
 
 def schedule_slot(now, settings):
+    if settings['schedule_mode'] == 'manual': return None
     local = now.astimezone(ZoneInfo('America/New_York'))
     minute = local.hour * 60 + local.minute
     start = 570 + int(settings['minutes_after_open'])
@@ -202,9 +203,9 @@ class PaperStore:
             return value
     def event(self, kind, message):
         with self.db() as c: c.execute('INSERT INTO paper_events(time,kind,message) VALUES (?,?,?)', (stamp(), kind, str(message)[:2000]))
-    def pause(self, reason):
+    def pause(self, reason, force=False):
         current = self.control()
-        if current['state'] == 'paused' and current['reason'] == reason and current.get('command') is None: return
+        if not force and current['state'] == 'paused' and current['reason'] == reason and current.get('command') is None: return
         self.change(lambda v: v.update(state='paused', reason=reason, command=None), bump=True)
         with self.db() as c: c.execute("UPDATE paper_cycles SET state='abandoned' WHERE state='active'")
         self.event('pause', reason)
@@ -217,6 +218,9 @@ class PaperStore:
             return [dict(r) for r in c.execute("SELECT * FROM paper_orders" + (" WHERE state NOT IN ('FILLED','CANCELLED','REJECTED')" if active else '') + ' ORDER BY created_at,id')]
     def status(self, offset=0, limit=50):
         with self.db() as c:
+            control = self.control()
+            pending = c.execute("SELECT count(*) FROM paper_orders WHERE state NOT IN ('FILLED','CANCELLED','REJECTED')").fetchone()[0]
+            active_cycles = c.execute("SELECT count(*) FROM paper_cycles WHERE state='active'").fetchone()[0]
             cycles = []
             for r in c.execute('SELECT * FROM paper_cycles ORDER BY created_at DESC,rowid DESC LIMIT ? OFFSET ?', (limit, offset)):
                 r = dict(r); plan = json.loads(r['plan']); r['blocked'] = json.loads(r['blocked'])
@@ -224,7 +228,9 @@ class PaperStore:
                 r['plan']['rows'] = [{k: row.get(k) for k in ('symbol', 'action', 'current_price', 'target_weight_mid',
                                      'analysis_version_id', 'execution_blocked_reason', 'execution_contract')} for row in plan.get('rows', [])]
                 cycles.append(r)
-            return dict(control=self.control(), cycles=cycles,
+            return dict(control=control, cycles=cycles,
+                        activity=dict(pending_orders=pending, active_cycles=active_cycles,
+                                      working=bool(pending or active_cycles or control.get('busy') or control.get('command'))),
                         orders=[dict(r) for r in c.execute('SELECT * FROM paper_orders ORDER BY created_at DESC,rowid DESC LIMIT ? OFFSET ?', (limit, offset))],
                         fills=[dict(r) for r in c.execute('SELECT * FROM paper_fills ORDER BY time DESC,exec_id DESC LIMIT ? OFFSET ?', (limit, offset))],
                         events=[dict(r) for r in c.execute('SELECT * FROM paper_events ORDER BY id DESC LIMIT ? OFFSET ?', (limit, offset))],
@@ -399,11 +405,11 @@ class PaperEngine:
         return data
     def command(self, name, account=None, expected_revision=None):
         if name == 'pause':
-            with self.action_lock: self.store.pause('Paused locally; open orders continue to be monitored.')
+            with self.action_lock: self.store.pause('Paused locally; open orders continue to be monitored.', force=True)
             return
         if name == 'stop':
             with self.action_lock:
-                self.store.pause('Stopped locally; cancellation of owned paper orders requested.')
+                self.store.pause('Stopped locally; cancellation of owned paper orders requested.', force=True)
                 self.store.change(lambda v: v.update(cancel_requested=True))
             return
         revision = self.store.control()['revision']
@@ -412,6 +418,8 @@ class PaperEngine:
         data = self.reconcile()
         if name == 'reconcile': return data
         if name == 'arm':
+            if self.store.control()['settings']['schedule_mode'] == 'manual':
+                raise TradingBlocked('Manual mode disables the schedule. Choose daily or interval before enabling automatic trading.')
             if not self.broker.allowed or account != self.broker.account:
                 raise TradingBlocked('Local paper permission and exact account confirmation are required.')
             if self.store.orders(active=True): raise TradingBlocked('Resolve or cancel outstanding orders before enabling.')
@@ -587,18 +595,21 @@ class PaperService:
         if not self.owns_process: return
         self.thread = threading.Thread(target=self._run, name='BakingMoney-Paper-Execution', daemon=True)
         self.thread.start()
-    def request(self, name, account=None):
+    def request(self, name, account=None, expected_revision=None):
         if not self.thread or not self.thread.is_alive() or not self.owns_process:
             raise TradingBlocked('The paper monitor is not available in this app process.')
         with self.actions:
             if name in {'pause', 'stop'}:
-                self.store.pause('Paused locally.' if name == 'pause' else 'Stopped locally; cancellation requested.')
+                self.store.pause('Paused locally.' if name == 'pause' else 'Stopped locally; cancellation requested.', force=True)
                 if name == 'stop': self.store.change(lambda v: v.update(cancel_requested=True))
                 return
             active = self.store.cycle(self.store.control().get('last_cycle_id'))
             if name in {'arm', 'run', 'preview'} and active and active['state'] == 'active':
                 raise TradingBlocked('A paper cycle is already active; wait or pause it first.')
             def enqueue(value):
+                if name in {'arm', 'run'} and (isinstance(expected_revision, bool) or not isinstance(expected_revision, int)
+                        or value['revision'] != expected_revision):
+                    raise TradingBlocked('This confirmation is stale. Refresh status and confirm the current paper action.')
                 if value.get('busy') or value.get('command'): raise TradingBlocked('A paper operation is already in progress.')
                 value['command'] = dict(name=name, account=account, revision=value['revision'], request_id=uuid.uuid4().hex)
             self.store.change(enqueue)

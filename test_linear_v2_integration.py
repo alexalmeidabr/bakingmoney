@@ -38,6 +38,41 @@ class LinearV2IntegrationTests(unittest.TestCase):
         s['action_min_executable_trade_amount'] = 0
         return s
 
+    def test_shared_frontier_setting_retained_and_used_in_v2(self):
+        app.save_general_configuration(self.conn, {'action_plan_settings': {'linear_frontier_optionality_max_boost_pct': 15}})
+        app.init_db()
+        settings = self.settings()
+        settings.update(app.get_general_configuration(self.conn)['action_plan_settings'])
+        data = candidate(frontier_optionality_score=2.5)
+        row = app.compute_linear_action_plan([data], 100_000, 100_000, settings)['rows'][0]
+        baseline = app.evaluate_linear_v2(candidate())['score']
+        self.assertEqual(settings['linear_frontier_optionality_max_boost_pct'], 15)
+        self.assertEqual(app.ACTION_PLAN_DEFAULT_SETTINGS['linear_frontier_optionality_max_boost_pct'], 10)
+        self.assertAlmostEqual(row['linear_allocation_score'], baseline * 1.075)
+        self.assertAlmostEqual(row['linear_allocation_weight'], baseline * 1.075 - .30)
+        self.assertLessEqual(row['target_weight_mid'], row['linear_effective_cap'])
+        detail = row['linear_score_breakdown']
+        self.assertEqual(detail['frontier_optionality_score'], 2.5)
+        self.assertEqual(detail['frontier_max_boost_pct'], 15)
+        self.assertAlmostEqual(detail['linear_score_before_frontier_boost'], baseline)
+        self.assertEqual(detail['linear_score'], row['linear_allocation_score'])
+
+    def test_saved_frontier_action_plan_and_simulator_parity(self):
+        from test_multi_account_action_plan import MultiAccountActionPlanIsolationTests
+        self.create_version()
+        fixture = MultiAccountActionPlanIsolationTests()
+        fixture.save_state(self.conn, 'A', positions=[], portfolio_value=100000, actual_cash=100000)
+        app.save_frontier_optionality(self.conn, 'TEST', 5)
+        app.save_general_configuration(self.conn, {'action_plan_settings': {'linear_frontier_optionality_max_boost_pct': 15}})
+        simulation = app.create_action_plan_simulation(self.conn, 'A', {'name': 'Frontier parity'})
+        plan = app.build_action_plan(self.conn, account_id='A', include_manual_execution=True)
+        simulated = app.build_simulation_action_plan(self.conn, 'A', simulation['id'])
+        self.assertEqual(plan['linear_action_plan'], simulated['linear_action_plan'])
+        for row in (plan['linear_action_plan'][0], simulated['manual_execution']['linear_action_plan'][0]):
+            self.assertTrue(row['frontier_optionality_applied'])
+            self.assertAlmostEqual(row['frontier_optionality_boost_factor'], 1.15)
+            self.assertAlmostEqual(row['linear_allocation_score'], min(1, row['linear_score_before_frontier_boost'] * 1.15))
+
     def test_configuration_separate_namespace_and_validation_before_writes(self):
         before = app.get_general_configuration(self.conn)
         self.assertIn('linear_settings_v2', before)

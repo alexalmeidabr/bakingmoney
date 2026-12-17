@@ -69,7 +69,46 @@ class LinearV2ModelTests(unittest.TestCase):
         self.assertEqual(result['rating'], 'Hold')
         self.assertLess(result['inputs']['expected_cagr_pct'], 5.7)
         self.assertFalse(result['eligible'])
-        self.assertEqual(self.evaluate(candidate(frontier_optionality_score=5))['score'], self.evaluate()['score'])
+        self.assertAlmostEqual(self.evaluate(candidate(frontier_optionality_score=5))['score'], self.evaluate()['score'] * 1.10)
+
+    def test_frontier_multiplier_defaults_current_parameter_and_diagnostics(self):
+        baseline = self.evaluate()['score']
+        for maximum in (0, 10, 15, 20):
+            for frontier in (0, 0.5, 2.5, 5):
+                result = model.evaluate_linear_v2(candidate(frontier_optionality_score=frontier),
+                                                  frontier_max_boost_pct=maximum)
+                self.assertAlmostEqual(result['score'], min(1, baseline * (1 + maximum/100*frontier/5)))
+                self.assertEqual(result['linear_score_before_frontier_boost'], baseline)
+                self.assertEqual(result['gates'][3]['value'], baseline)
+        self.assertEqual(self.evaluate(candidate(frontier_optionality_score=None))['score'], baseline)
+        for invalid in (-1, 5.1, math.inf, math.nan, True, 'invalid'):
+            with self.assertRaises(ValueError):
+                self.evaluate(candidate(frontier_optionality_score=invalid))
+        for invalid in (-1, 20.1, math.nan, True):
+            with self.assertRaises(ValueError):
+                model.evaluate_linear_v2(candidate(), frontier_max_boost_pct=invalid)
+
+    def test_frontier_cannot_rescue_threshold_or_other_failed_gates(self):
+        baseline = self.evaluate()['score']
+        for threshold in (baseline, baseline + .01):
+            result = self.evaluate(candidate(frontier_optionality_score=5), {'score_threshold': threshold})
+            self.assertFalse(result['eligible'])
+            self.assertEqual(result['score'], baseline)
+            self.assertFalse(result['frontier_optionality_applied'])
+            self.assertEqual(model.allocate_linear_v2([result], settings={'score_threshold': threshold})[0]['allocation_weight'], 0)
+        for changes in (dict(current_price=200), dict(score_methodology='legacy_directional_v1'),
+                        dict(effective_scenarios=[])):
+            result = self.evaluate(candidate(frontier_optionality_score=5, **changes))
+            self.assertFalse(result['eligible'])
+            self.assertFalse(result['frontier_optionality_applied'])
+
+    def test_frontier_saturation_and_valid_internal_fallback(self):
+        result = self.evaluate(candidate(frontier_optionality_score=5, current_price=20))
+        self.assertEqual(result['score'], 1)
+        result = self.evaluate(candidate(frontier_optionality_score=5, final_scenario_stale=True,
+                                         effective_scenario_source='internal_scenarios'))
+        self.assertTrue(result['stale_overlay_internal_fallback'])
+        self.assertTrue(result['frontier_optionality_applied'])
 
     def test_hold_retention_requires_ownership_and_never_grants_purchase(self):
         item = candidate()

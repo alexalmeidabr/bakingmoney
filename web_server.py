@@ -13563,6 +13563,10 @@ def _linear_detail_diagnostics(row):
     }
     if row.get('linear_model_version') == LINEAR_MODEL_V2:
         result['linear_score_breakdown'] = {
+            **{key: row.get(key) for key in ('frontier_policy_version', 'frontier_optionality_score',
+                'frontier_max_boost_pct', 'linear_score_before_frontier_boost',
+                'frontier_optionality_boost_factor', 'frontier_optionality_applied',
+                'frontier_optionality_applied_reason')},
             'model_version': LINEAR_MODEL_V2, 'linear_score': row.get('linear_allocation_score'),
             'price_basis': row.get('allocation_price_basis'),
             'analysis_version_id': row.get('analysis_version_id'),
@@ -13769,7 +13773,8 @@ def _compute_linear_action_plan_v2(candidates, total_portfolio_value, cash_like_
                'linear_full_attractiveness_equity_excess_cagr_pct': config['full_equity_excess_cagr_pct'],
                'linear_max_reserve_pct': config['max_reserve_pct'],
                'linear_block_buy_actions_for_hold_rating': True}
-    evaluations = [evaluate_linear_v2(item, settings=config, rating_settings=settings.get('rating_settings_v2'))
+    evaluations = [evaluate_linear_v2(item, settings=config, rating_settings=settings.get('rating_settings_v2'),
+                                      frontier_max_boost_pct=settings.get('linear_frontier_optionality_max_boost_pct', 10.0))
                    for item in candidates]
     protected = 0.0
     account_blocked = False
@@ -13801,6 +13806,10 @@ def _compute_linear_action_plan_v2(candidates, total_portfolio_value, cash_like_
                'expected_cagr': values.get('expected_cagr_pct'),
                'upside': ((item.get('expected_price_effective', item.get('expected_price')) / item['current_price'] - 1) * 100)
                          if values else None,
+               **{key: evaluation[key] for key in ('frontier_policy_version', 'frontier_optionality_score',
+                   'frontier_max_boost_pct', 'linear_score_before_frontier_boost',
+                   'frontier_optionality_boost_factor', 'frontier_optionality_applied',
+                   'frontier_optionality_applied_reason')},
                'linear_allocation_score': score, 'final_linear_score': score,
                'linear_expected_cagr_score': evaluation['components'].get('expected_price_cagr'),
                'linear_core_net_score': evaluation['components'].get('core_net_support'),
@@ -14337,7 +14346,8 @@ def build_action_plan(conn, account_id=None, include_manual_execution=False,
                              'retrieved_at', 'persisted_at', 'price_timestamp_kind', 'acquisition_kind',
                              'price_warning', 'price_sizing_source', 'manual_quote_proof')}}
             evaluation = evaluate_linear_v2(candidate, settings=settings['linear_settings_v2'],
-                                            rating_settings=settings['rating_settings_v2'])
+                                            rating_settings=settings['rating_settings_v2'],
+                                            frontier_max_boost_pct=settings.get('linear_frontier_optionality_max_boost_pct', 10.0))
             candidate['rating'] = evaluation['rating']
             candidate['rating_details'] = evaluation['rating_details']
             if _is_action_plan_eligible(candidate, owned, settings) or evaluation['status'] == 'pending_data':

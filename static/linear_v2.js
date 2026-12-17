@@ -90,6 +90,12 @@
   function renderScoreCalculation(container,item,detail,inputs,settings) {
     const card=section(container,'Linear Score Calculation');card.className+=' linear-v2-score';
     metrics(card,[['Linear Score',number(item.linear_allocation_score,4)],
+      ['Linear Score Before Frontier Boost',number(detail.linear_score_before_frontier_boost,4)],
+      ['Frontier Score',`${number(detail.frontier_optionality_score,1)} / 5`],
+      ['Maximum Frontier Boost',percent(detail.frontier_max_boost_pct)],
+      ['Frontier Boost Factor',number(detail.frontier_optionality_boost_factor,4)],
+      ['Frontier Boost Applied',yesNo(detail.frontier_optionality_applied)],
+      ['Frontier Boost Status',detail.frontier_optionality_applied_reason],
       ['Minimum Score',number(item.linear_min_score_threshold??settings.score_threshold,4)],
       ['Eligible for Sizing',yesNo(detail.eligible)]]);
     const table=node('table',undefined,card);table.className='linear-v2-score-table';
@@ -122,8 +128,8 @@
     node('strong','Final Linear Score',sum);
     const contributions=definitions.map(([key])=>detail.contributions?.[key]);
     const terms=contributions.every(Number.isFinite)?contributions.map((x,i)=>`${i?(x<0?' − ':' + '):x<0?'−':''}${number(Math.abs(x),4)}`).join(''):null;
-    node('span',terms===null?'Contribution breakdown unavailable':`limit(${terms}, 0, 1) = ${number(item.linear_allocation_score,4)}`,sum);
-    node('p','Contribution = normalized score × weight. Normalized scores are limited to 0–1; Potential is limited to −1–+1. The final sum is limited to 0–1. Displayed values are rounded; the final score uses the full-precision API calculation.',card).className='muted';
+    node('span',terms===null?'Contribution breakdown unavailable':`limit(limit(${terms}, 0, 1) × ${number(detail.frontier_optionality_boost_factor ?? 1,4)}, 0, 1) = ${number(item.linear_allocation_score,4)}`,sum);
+    node('p','Contribution = normalized score × weight. Normalized scores are limited to 0–1; Potential is limited to −1–+1. The component sum is limited to 0–1, then multiplied by the Frontier factor for eligible companies and capped at 1. Eligibility uses the score before Frontier. The manual score is 0–5; its factor is 1 + maximum boost × score / 5. The maximum boost limits the score increase; allocation weight can rise by more near the threshold. Displayed values are rounded; the final score uses the full-precision API calculation.',card).className='muted';
     const detailBox=node('details',undefined,card);node('summary','Normalization ranges and allocation input',detailBox);
     metrics(detailBox,[['Expected CAGR Floor',Number.isFinite(settings.reserve_benchmark_yield_pct)&&Number.isFinite(settings.min_equity_excess_cagr_pct)?percent(settings.reserve_benchmark_yield_pct+settings.min_equity_excess_cagr_pct):'N/A'],
       ['Expected CAGR Full Score',percent(settings.expected_full_cagr)],['Base CAGR Floor',percent(settings.base_min_cagr)],

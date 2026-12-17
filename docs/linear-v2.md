@@ -14,7 +14,7 @@ Let N(x;a,b) clamp (x-a)/(b-a) to 0..1. S is the clamped sum below. Raw confiden
 | Bear midpoint resilience | 0.10 | 1-clamp(midpoint loss/80,0,1) |
 | Signed Potential adjustment | 0.05 | clamp(Potential Net/2,-1,+1) |
 
-Missing Potential contributes zero adjustment, with an explicit unavailable status; the Net stays null and weights are not renormalized. Neutral Core contributes half its component. Neither raw upside, legacy confidence quality, rating score multipliers nor the manual Frontier assessment modifies S. Each variable contributes `max(0,confidence-5)*importance/10` to its group, using a fixed divisor of 10.
+Missing Potential contributes zero adjustment, with an explicit unavailable status; the Net stays null and weights are not renormalized. Neutral Core contributes half its component. Raw upside, legacy confidence quality and rating score multipliers do not modify the component sum. The manual Frontier assessment multiplies the score after eligibility checks, as described below. Each variable contributes `max(0,confidence-5)*importance/10` to its group, using a fixed divisor of 10.
 
 Settings live in `linear_v2.*`, separately from legacy Action Plan and rating settings. General Configuration exposes `linear_settings_v2`, `linear_settings_v2_defaults` and `linear_model_version_v2`. Partial updates merge and validate before any other writes in the request. Weights must sum to 1; endpoints must increase; caps, reserve and numerical values are checked. The return floor is derived, never separately persisted.
 
@@ -43,3 +43,11 @@ Price returns exclude interim dividends. The model does not estimate realized po
 After merging and pulling this branch, v2 decisions become active when the latest analysis universe contains a v2 version. No research or historical settings are rewritten, no live app writes or broker orders are performed by this development change. Version-bound evidence and scenario probabilities remain intact. General Configuration separates v2 weights/ranges/caps from legacy controls and shared execution controls.
 
 Action detail reports normalized components, signed contributions, eligibility gates, price/version basis, caps, group limit, reserve scale, final band and funding. Pending-data explanations never describe a null target as zero. Action Plan and Simulator tables show v2 support rather than empty legacy confidence means. Outdated manual calculations do not show executable amounts as current.
+
+## Frontier Score multiplier (17 December 2026)
+
+Policy identity: `linear_v2_frontier_2026_12_17`. Manual company scores remain 0–5 (UI increments 0.5). Existing symbol scores apply immediately after deployment. Missing scores are neutral. After all eligibility gates pass on the original component score S, apply `S_final = min(1, S * (1 + b/100 * F/5))`. Below or exactly at the score threshold, Frontier cannot create eligibility. Pending data, failed return/Base/Bear/rating/ownership gates receive no boost. An owned Hold can retain a boosted target but additions remain blocked. Coherent internal fallback remains valid when an external overlay is stale.
+
+Use the existing shared `linear_frontier_optionality_max_boost_pct` setting: default 10%, allowed 0–20%; retain existing saved values, including the current 15%. No migration overwrites it. This shared setting remains in General Configuration under Legacy Linear / Shared Execution Settings and applies to Action Plan and Simulator through the same calculation.
+
+The five component weights do not change. Relative sizing uses the final score above 0.30; individual/group/loss-budget caps and reserve still apply. A 15% score increase can produce a greater allocation-weight increase: 0.60 becomes 0.69, so raw weight rises from 0.30 to 0.39 (30%). Final targets also depend on normalization, caps and reserve. API and UI diagnostics show the original score, manual Frontier value, maximum, factor, status and final score, with the original eligibility gate value. Valuations, support and ratings retain their existing calculation.

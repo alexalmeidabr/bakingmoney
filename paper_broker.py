@@ -381,6 +381,11 @@ class PaperBroker:
         details = self._details(c)
         sides = {}
         ticker = None
+        request_id = None
+        failures = []
+        def rejected(req_id, code, message, contract):
+            if request_id is not None and req_id == request_id and code in {321, 354}:
+                failures.append((code, str(message)))
         def observe(tickers):
             if ticker is None:
                 return
@@ -397,13 +402,20 @@ class PaperBroker:
                         continue
                     sides['bid' if tick.tickType == 1 else 'ask'] = (number(tick.price, positive=True), time)
         self.ib.pendingTickersEvent += observe
+        self.ib.errorEvent += rejected
         try:
             self.ib.reqMarketDataType(1)
-            ticker = self.ib.reqMktData(c, '49', False, False)
+            # Halted is returned as tick ID 49 in the default stream; it is not
+            # a valid genericTickList value (TWS rejects that request with 321).
+            ticker = self.ib.reqMktData(c, '', False, False)
+            request_id = self.ib.wrapper.ticker2ReqId['mktData'][ticker]
             # Always pump at least once; never infer receipt from a cached ticker field.
             for _ in range(20):
                 self.ib.sleep(.25)
-                if len(sides) == 2:
+                if failures:
+                    code, message = failures[0]
+                    raise ValueError(f'IBKR market data error {code}: {message}')
+                if len(sides) == 2 and getattr(ticker, 'halted', None) in (0, 1, 2):
                     break
             if len(sides) != 2 or ticker.marketDataType != 1:
                 raise ValueError('Fresh real-time bid/ask receipt evidence unavailable')
@@ -421,6 +433,7 @@ class PaperBroker:
             return result
         finally:
             self.ib.pendingTickersEvent -= observe
+            self.ib.errorEvent -= rejected
             if ticker is not None:
                 self.ib.cancelMktData(c)
 

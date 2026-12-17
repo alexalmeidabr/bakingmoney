@@ -6,7 +6,7 @@ import unittest
 from datetime import datetime, timezone
 from types import SimpleNamespace as N
 from unittest.mock import patch
-from ib_insync import IB as NativeIB, Stock, Order, OrderState, OrderStatus, Trade, Execution, Fill, CommissionReport, Position
+from ib_insync import IB as NativeIB, Stock, Order, OrderState, OrderStatus, Trade, Execution, Fill, CommissionReport, Position, Ticker
 from eventkit import Event
 
 import paper_broker
@@ -23,6 +23,8 @@ class FakeIB:
         self.accountSummaryEvent = Event()
         self.accountValueEvent = Event()
         self.pendingTickersEvent = Event()
+        self.errorEvent = Event()
+        self.ticker2ReqId = {'mktData': {}}
         self.calls = []
         self.open = []
         self.completed = []
@@ -59,11 +61,16 @@ class FakeIB:
     def reqMarketRule(self, r): return [N(lowEdge=0, increment=.01), N(lowEdge=100, increment=.05)]
     def reqMarketDataType(self, v): pass
     def reqMktData(self, c, *args):
-        self.ticker = N(contract=c, marketDataType=self.data_type, halted=0, bid=100, ask=100.1, ticks=[])
+        self.ticker = Ticker(contract=c, marketDataType=self.data_type, halted=0, bid=100, ask=100.1)
+        self.ticker2ReqId['mktData'][self.ticker] = 42
+        self.invalid_ticks = '49' in args[0].split(',')
         return self.ticker
-    def cancelMktData(self, c): pass
+    def cancelMktData(self, c): self.calls.append(('cancelMktData', c.conId))
     def sleep(self, seconds):
         if hasattr(self, 'ticker'):
+            if self.invalid_ticks:
+                self.errorEvent.emit(42, 321, 'Incorrect generic tick list of 49', self.ticker.contract)
+                return
             now = datetime.now(timezone.utc)
             self.ticker.ticks = [N(tickType=1, price=100, size=1, time=now), N(tickType=2, price=100.1, size=1, time=now)]
             self.pendingTickersEvent.emit([self.ticker])
@@ -94,6 +101,44 @@ class BrokerFixture(unittest.TestCase):
 
 
 class BrokerTests(BrokerFixture):
+    def test_quote_returns_scoped_broker_error_without_waiting_for_missing_ticks(self):
+        b = self.broker(); b._contracts[123] = self.ib.contract
+        polls = []
+        def rejected(seconds):
+            polls.append(seconds)
+            self.ib.errorEvent.emit(42, 354, 'Required market data not subscribed', self.ib.contract)
+        self.ib.sleep = rejected
+        with self.assertRaisesRegex(ValueError, '354.*not subscribed'):
+            b.quote({'symbol': 'ABC', 'execution_contract': {'conid': 123}}, {'account': 'DU123', 'positions': {}})
+        self.assertEqual(len(polls), 1)
+        self.assertEqual(len(self.ib.errorEvent), 0)
+        self.assertIn(('cancelMktData', 123), self.ib.calls)
+
+    def test_quote_waits_for_halt_status_after_bid_ask_arrives(self):
+        b = self.broker(); b._contracts[123] = self.ib.contract
+        original = self.ib.sleep
+        polls = []
+        def delayed_halt(seconds):
+            polls.append(seconds)
+            self.ib.ticker.halted = float('nan') if len(polls) == 1 else 0
+            original(seconds)
+        self.ib.sleep = delayed_halt
+        result = b.quote({'symbol': 'ABC', 'execution_contract': {'conid': 123}}, {'account': 'DU123', 'positions': {}})
+        self.assertTrue(result['live'])
+        self.assertFalse(result['halted'])
+        self.assertEqual(len(polls), 2)
+
+    def test_unrelated_broker_error_does_not_reject_current_quote(self):
+        b = self.broker(); b._contracts[123] = self.ib.contract
+        original = self.ib.sleep
+        def unrelated(seconds):
+            self.ib.errorEvent.emit(99, 354, 'Other request lacks data', self.ib.contract)
+            original(seconds)
+        self.ib.sleep = unrelated
+        result = b.quote({'symbol': 'ABC', 'execution_contract': {'conid': 123}}, {'account': 'DU123', 'positions': {}})
+        self.assertTrue(result['live'])
+        self.assertEqual(len(self.ib.errorEvent), 0)
+
     def test_snapshot_with_native_ib_position_and_account_callbacks(self):
         # Keep the real IB/Client/Wrapper boundary; replace socket operations only.
         # A wrapper-level cancelPositions call must fail this regression.

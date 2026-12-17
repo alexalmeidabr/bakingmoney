@@ -50,6 +50,7 @@
       if (!visible() || !valid || !data?.csrf_token || busy || confirming) return false;
       if (['arm','run'].includes(action) && (read || !permission().allowed || !exactAccount() || permission().configured === false || dirty.size)) return false;
       if (action === 'arm' && data?.control?.settings?.schedule_mode === 'manual') return false;
+      if (action === 'reconcile' && (data?.control?.busy || data?.control?.command)) return false;
       if (['arm','run','preview'].includes(action) && working()) return false;
       return true;
     }

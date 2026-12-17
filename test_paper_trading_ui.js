@@ -22,6 +22,18 @@ function harness(fetcher, options = {}) {
 }
 const texts = e => [e.textContent || '', ...e.children.flatMap(texts)].join(' ');
 
+test('broker sync waits for current commands but remains available for unresolved orders', async () => {
+  let data=status(); const h=harness(()=>response(data));
+  for(const control of [{busy:true},{command:{name:'preview'}}]) {
+    data=status();Object.assign(data.control,control);await h.app.refresh();
+    assert.equal(h.el('paper-reconcile').disabled,true);
+    await h.app.mutate('reconcile');
+    assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+  }
+  data=status({activity:{pending_orders:1,working:true},orders:[{state:'UNCERTAIN'}]});
+  await h.app.refresh();assert.equal(h.el('paper-reconcile').disabled,false);
+});
+
 test('pause reasons remain visible while order permission is disabled and clear when execution resumes', async () => {
   let data=status(); data.permission.allowed=false;
   data.control.reason="'IB' object has no attribute 'cancelPositions'";

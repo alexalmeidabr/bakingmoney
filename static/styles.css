@@ -108,6 +108,39 @@
   max-width: 100%;
 }
 
+#analysis-variables-table .analysis-variable-sort-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+#analysis-variables-table .analysis-variable-sort-label:hover {
+  text-decoration: underline;
+}
+
+#analysis-variables-table .analysis-variable-sort-label:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+}
+
+.analysis-variable-sort-indicator {
+  color: var(--muted);
+  font-size: 0.85em;
+}
+
+#analysis-variables-table th[aria-sort='ascending'] .analysis-variable-sort-indicator,
+#analysis-variables-table th[aria-sort='descending'] .analysis-variable-sort-indicator {
+  color: var(--accent);
+}
+
 .scenario-run-card {
   border: 1px solid var(--border);
   border-radius: 10px;

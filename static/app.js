@@ -335,6 +335,7 @@ let analysisActionTabActive = false;
 let analysisActionTabRequestId = 0;
 let isEditingVariables = false;
 let activeAnalysisVariableCategory = 'Core Driver';
+let activeAnalysisVariableSort = 'saved';
 let editableAnalysisVariables = null;
 let editableRemovedVariables = null;
 let activeScenarioOverlayTab = 'bakingmoney';
@@ -5473,6 +5474,31 @@ function autoSizeAnalysisVariableTextarea(textarea) {
   textarea.style.height = `${textarea.scrollHeight + borderHeight}px`;
 }
 
+function setAnalysisVariableSort(field) {
+  if (!['confidence', 'importance'].includes(field)) return;
+  syncActiveAnalysisVariableRowsFromDom();
+  activeAnalysisVariableSort = activeAnalysisVariableSort === `${field}-desc` ? `${field}-asc` : `${field}-desc`;
+  renderVariablesTable();
+}
+
+function updateAnalysisVariableSortHeaders() {
+  document.querySelectorAll('#analysis-variables-table [data-variable-sort]').forEach(header => {
+    const field = header.dataset.variableSort;
+    const descending = activeAnalysisVariableSort === `${field}-desc`;
+    const ascending = activeAnalysisVariableSort === `${field}-asc`;
+    header.setAttribute('aria-sort', descending ? 'descending' : ascending ? 'ascending' : 'none');
+    header.querySelector('.analysis-variable-sort-indicator').textContent = descending ? '▼' : ascending ? '▲' : '↕';
+    const label = field === 'confidence' ? 'Confidence' : 'Importance';
+    header.querySelector('button').setAttribute('aria-label', `${label}: sort ${descending ? 'low to high' : 'high to low'}`);
+  });
+}
+
+function wireAnalysisVariableSortHeaders() {
+  document.querySelectorAll('#analysis-variables-table [data-variable-sort]').forEach(header => {
+    header.querySelector('button').addEventListener('click', () => setAnalysisVariableSort(header.dataset.variableSort));
+  });
+}
+
 function selectAnalysisVariableRows(variables, category, type, sort) {
   const rows = variables.map((variable, index) => ({ variable: normalizeAnalysisVariableForUi(variable), index }))
     .filter(({ variable }) => normalizeDriverCategory(variable.driver_category) === category)
@@ -5496,9 +5522,9 @@ function renderVariablesTable() {
   const activeCategory = normalizeDriverCategory(activeAnalysisVariableCategory);
   activeAnalysisVariableCategory = activeCategory;
   const typeFilter = document.getElementById('analysis-variable-type-filter')?.value || 'all';
-  const sortOrder = document.getElementById('analysis-variable-sort')?.value || 'saved';
-  const visibleVariables = selectAnalysisVariableRows(variables, activeCategory, typeFilter, sortOrder);
+  const visibleVariables = selectAnalysisVariableRows(variables, activeCategory, typeFilter, activeAnalysisVariableSort);
 
+  updateAnalysisVariableSortHeaders();
   updateAnalysisVariableTabs(variables);
   analysisVariablesBody.innerHTML = '';
   visibleVariables.forEach(({ variable, index }) => {
@@ -5607,10 +5633,9 @@ async function loadAnalysisDetail(symbol, versionId = null, options = {}) {
   isEditingVariables = false;
   if (!options.preserveAnalysisDetail) {
     activeAnalysisVariableCategory = 'Core Driver';
+    activeAnalysisVariableSort = 'saved';
     const typeFilter = document.getElementById('analysis-variable-type-filter');
-    const sortOrder = document.getElementById('analysis-variable-sort');
     if (typeFilter) typeFilter.value = 'all';
-    if (sortOrder) sortOrder.value = 'saved';
   }
   editableAnalysisVariables = null;
   editableRemovedVariables = null;
@@ -8383,12 +8408,11 @@ analysisVariableTabButtons.forEach((button) => {
     renderVariablesTable();
   });
 });
-['analysis-variable-type-filter', 'analysis-variable-sort'].forEach(id => {
-  document.getElementById(id)?.addEventListener('change', () => {
-    syncActiveAnalysisVariableRowsFromDom();
-    renderVariablesTable();
-  });
+document.getElementById('analysis-variable-type-filter')?.addEventListener('change', () => {
+  syncActiveAnalysisVariableRowsFromDom();
+  renderVariablesTable();
 });
+wireAnalysisVariableSortHeaders();
 analysisCopyKeyVarsBtn.addEventListener('click', copyAnalysisKeyVariablesJson);
 analysisCopyReviewPromptBtn.addEventListener('click', copyAnalysisReviewPrompt);
 function formatRemovedVariableReview(item) {

@@ -22,7 +22,8 @@ function helpers(extra = {}) {
     ...extra,
   });
   vm.runInContext(['normalizeAnalysisVariableForUi', 'selectAnalysisVariableRows', 'scenarioPassPayload',
-    'buildScenarioRunTable', 'buildScenarioRunGroup', 'renderScenarioComponents', 'syncActiveAnalysisVariableRowsFromDom']
+    'buildScenarioRunTable', 'buildScenarioRunGroup', 'renderScenarioComponents', 'syncActiveAnalysisVariableRowsFromDom',
+    'setAnalysisVariableSort', 'updateAnalysisVariableSortHeaders', 'wireAnalysisVariableSortHeaders']
     .map(functionSource).join('\n'), context);
   return context;
 }
@@ -35,6 +36,66 @@ const variables = [
   {id: 6, variable_text:'Missing', variable_type:'Bullish', confidence:null, importance:''},
 ];
 const ids = rows => Array.from(rows, r => r.variable.id);
+
+function sortHeaders() {
+  return ['confidence','importance'].map(field => {
+    const indicator={textContent:'↕'};
+    const button={attributes:{},handlers:{},setAttribute(name,value){this.attributes[name]=value;},addEventListener(name,fn){this.handlers[name]=fn;}};
+    return {dataset:{variableSort:field},attributes:{},indicator,button,
+      setAttribute(name,value){this.attributes[name]=value;},
+      querySelector:selector=>selector==='button'?button:indicator};
+  });
+}
+
+test('column label clicks toggle numeric order and update accessible direction indicators', () => {
+  const headers=sortHeaders(); const rendered=[];
+  const api=helpers({activeAnalysisVariableSort:'saved',isEditingVariables:false,
+    document:{querySelectorAll:()=>headers},
+    renderVariablesTable(){
+      api.updateAnalysisVariableSortHeaders();
+      rendered.push(ids(api.selectAnalysisVariableRows(variables,'Core Driver','all',api.activeAnalysisVariableSort)));
+    },
+  });
+  api.wireAnalysisVariableSortHeaders(); api.updateAnalysisVariableSortHeaders();
+  assert(headers.every(h=>h.attributes['aria-sort']==='none'));
+  headers[0].button.handlers.click();
+  assert.equal(api.activeAnalysisVariableSort,'confidence-desc');
+  assert.deepEqual(rendered.at(-1),[2,3,4,1,6]);
+  assert.equal(headers[0].attributes['aria-sort'],'descending');
+  assert.equal(headers[0].indicator.textContent,'▼');
+  assert.equal(headers[0].button.attributes['aria-label'],'Confidence: sort low to high');
+  headers[0].button.handlers.click();
+  assert.deepEqual(rendered.at(-1),[1,3,4,2,6]);
+  assert.equal(headers[0].attributes['aria-sort'],'ascending');
+  assert.equal(headers[0].indicator.textContent,'▲');
+  headers[1].button.handlers.click();
+  assert.equal(api.activeAnalysisVariableSort,'importance-desc');
+  assert.deepEqual(rendered.at(-1),[1,3,4,2,6]);
+  assert.equal(headers[0].attributes['aria-sort'],'none');
+  assert.equal(headers[0].indicator.textContent,'↕');
+  assert.equal(headers[1].attributes['aria-sort'],'descending');
+  headers[1].button.handlers.click();
+  assert.deepEqual(rendered.at(-1),[2,3,4,1,6]);
+  assert.equal(headers[1].attributes['aria-sort'],'ascending');
+  api.setAnalysisVariableSort('unrecognized'); assert.equal(rendered.length,4);
+  assert.match(functionSource('loadAnalysisDetail'),/if \(!options\.preserveAnalysisDetail\) \{\s+activeAnalysisVariableCategory = 'Core Driver';\s+activeAnalysisVariableSort = 'saved';/);
+});
+
+test('header sorting synchronizes visible draft edits before ordering and retains hidden variables', () => {
+  const headers=sortHeaders(); const draft=structuredClone(variables); let visible;
+  const fields={'.var-text':{value:'Revised bullish'},'.var-type':{value:'Bullish'},'.var-driver-category':{value:'Core Driver'},
+    '.var-confidence':{value:'9.4'},'.var-importance':{value:'8.2'},'.var-justification':{value:'Evidence'}};
+  const api=helpers({activeAnalysisVariableSort:'saved',isEditingVariables:true,editableAnalysisVariables:draft,
+    document:{querySelectorAll:()=>headers},readEditedVariableScore:input=>Number(input?.value),
+    analysisVariablesBody:{querySelectorAll:()=>[{dataset:{variableIndex:'0'},querySelector:selector=>fields[selector]}]},
+    renderVariablesTable(){visible=ids(api.selectAnalysisVariableRows(draft,'Core Driver','Bullish',api.activeAnalysisVariableSort));},
+  });
+  api.wireAnalysisVariableSortHeaders(); headers[0].button.handlers.click();
+  assert.deepEqual(visible,[1,3,4,6]); assert.equal(draft[0].confidence,9.4);
+  assert.equal(draft[0].variable_text,'Revised bullish');
+  assert.equal(draft[1].variable_text,'Second'); assert.equal(draft[4].variable_text,'Potential');
+  assert.equal(draft.length,6);
+});
 
 test('type filtering combines with category and numeric score sorts without changing saved order', () => {
   const api = helpers(); const original = JSON.stringify(variables);
@@ -147,5 +208,8 @@ test('assumptions and work review are native collapsed disclosures and new contr
   assert.match(html,/<details id="work-review-details"[^>]*hidden>/);
   assert(!/<details id="work-review-details"[^>]*\bopen\b/.test(html));
   assert.match(html,/<label for="analysis-variable-type-filter">/);
-  assert.match(html,/<label for="analysis-variable-sort">/);
+  assert(!html.includes('id="analysis-variable-sort"'));
+  for (const field of ['confidence','importance']) {
+    assert.match(html,new RegExp(`<th scope="col" data-variable-sort="${field}" aria-sort="none"><button type="button"`));
+  }
 });

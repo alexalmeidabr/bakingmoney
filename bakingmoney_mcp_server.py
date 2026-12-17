@@ -22,6 +22,7 @@ ROUTES = {
 }
 ROUTES['GET'] += [r'/api/review-runs(?:/[A-Za-z0-9_-]+)?', r'/api/jobs(?:/[A-Za-z0-9_-]+)?']
 ROUTES['POST'] += [r'/api/review-runs(?:/[A-Za-z0-9_-]+/events)?']
+ROUTES['POST'] += [rf'/api/analysis/{S}/economic-review/context']
 ROUTES['GET'] += [r'/api/ib-connections']
 ROUTES['GET'] += [r'/api/paper-trading', r'/api/paper-trading/cycles/[a-f0-9]{32}']
 ROUTES['POST'] += [r'/api/ib-connections/refresh']
@@ -62,6 +63,7 @@ ENDPOINTS = [
     ("update_analysis_momentum", "POST", "/api/analysis/momentum/update"),
     ("import_analysis_key_variables", "POST", "/api/analysis/{symbol}/key-variables/import"),
     ("preflight_analysis_core_evidence", "POST", "/api/analysis/{symbol}/core-evidence/preflight"),
+    ("get_economic_review_context", "POST", "/api/analysis/{symbol}/economic-review/context"),
     ("preflight_analysis_key_variables", "POST", "/api/analysis/{symbol}/key-variables/preflight"),
     ("list_key_variable_review_drafts", "GET", "/api/analysis/{symbol}/key-variables/review-drafts"),
     ("get_key_variable_review_draft", "GET", "/api/analysis/{symbol}/key-variables/review-drafts/{draft_id}"),

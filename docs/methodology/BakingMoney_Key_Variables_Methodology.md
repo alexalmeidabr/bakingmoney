@@ -1,4 +1,9 @@
 # BAKINGMONEY — KEY VARIABLE METHODOLOGY
+
+**Economic safeguards update: 17 December 2026 — `economic_safeguards_2026_12_17`.** These are mandatory analytical requirements for reviews using this revision. They do not change score rubrics, scenario aggregation, rating/Linear formulas or save authorization. Server enforcement of the new economic artifacts requires a separate code change; until deployed, the coordinator must enforce and archive the checks. Historical calibration/implementation statements below remain dated context; verify the live model and settings rather than treating an old snapshot as current.
+
+**Server contract:** after deployment, new full v2 Work submissions must include the versioned `economic_review` contract in [../economic-review.md](../economic-review.md). The pre-contract coordinator-only language retained below is dated context; the deployed server additionally enforces typed models and bound review receipts.
+
 Version: September 2026
 Reorganized: November 29, 2026 (sections preserved; see index for reading order)
 Confidence definition clarified: December 4, 2026
@@ -7,7 +12,7 @@ Additive support calculation and versioned migration: December 7, 2026
 Base-relative preflight clarification: December 7, 2026
 Five-year trajectory and variable wording clarification: December 8, 2026
 
-Read the [shared methodology](https://chatgpt.com/library?file_id=libfile_9e215657823c8191ad85b6cae05ac59e&account_id=personal) first. This stage produces a finalized, evidence-grounded variable set for the scenario analysts. Section 24 defines the key-variable exchange format.
+Read the [shared methodology](BakingMoney_Analysis_Common_Methodology.md) first. This stage produces a finalized, evidence-grounded variable set for the scenario analysts. Section 24 defines the key-variable exchange format.
 
 ## 3. KEY VARIABLE DEFINITION
 
@@ -129,6 +134,16 @@ Before assigning a five-year outcome Confidence, record the saved Base version I
 For each Bullish or Bearish claim, identify (a) one material, observable economic outcome over approximately five years, with its relevant timing and duration; and (b) how that outcome differs economically from Base and reaches funded per-share value. State the causal mechanism clearly in the variable text. Record numerical Base assumptions, materiality thresholds, operating-to-owner-cash sensitivity, funding and dilution in the review packet. Put a number in the variable text when it is essential to distinguish or monitor the claim, not merely to make every variable numerically precise. Do not require an exact terminal business-line forecast when the evidence does not support one; use a qualitative but testable deviation from a documented Base and specify the observable evidence that would confirm or refute it. If the saved Base already meets the claim, rewrite the claim to an incremental outcome or treat it as a Base assumption rather than awarding Bull/Bear support. A forecast, ordinary execution or current growth already in Base is not incremental evidence merely because it is favorable in isolation. Avoid combining leadership, supply, customer adoption and other independent mechanisms solely to produce one valuation threshold; consolidate only genuinely overlapping owner-value effects.
 
 Do not automatically classify evidence against a Bullish claim as support for a Bearish claim, or vice versa. Score separately the exact complete outcome on each side. A paired opposite direction may share an economic topic but must have its own hurdle and financial bridge.
+
+### TRAJECTORY, RECOVERY AND THE COMMON BASE — 17 DECEMBER 2026
+
+The provisional Base must contain annual operating and funding assumptions consistent with the sourced growth/cash trajectory. Saved numerical Base values are the predecessor comparison, not a requirement to retain that forecast. Reconcile any revised provisional Base explicitly with the selected version before reviewing variables.
+
+For every material Base assumption that improves on recent comparable results or current guidance, document the recovery mechanism, timing, required growth/margin/cash improvement, financing, contrary evidence and an observable falsifier. Calculate the remaining required growth after one and two delayed-recovery years when relevant. A five-year average must not conceal an unsupported near-term rebound. Growth already in Base is not incremental Bull support.
+
+Give all three existing score-blind reviewers the same trajectory, cash reconciliation and annual provisional Base, with artifact hashes included in the common input manifest. The evidence reviewer assesses support and persistence; the challenger independently tests deterioration, delayed recovery and contrary evidence; the impact reviewer traces conditional owner cash, debt and diluted-share consequences. Keep one lead-finalized variable set. Explain each materially changed hurdle and reconcile it again against final scenarios; rerun affected reviews/preflight/scenarios when needed.
+
+Do not lower confidence merely because valuation falls or a high ranking looks uncomfortable. A lower Base can change an outcome's hurdle or conditional Importance in either direction. Do not award extra support to summary owner-cash or multiple effects already caused by scored variables. Assess Bull/Bear claims separately; weak current growth does not make every adverse five-year outcome likely. Missing evidence is disclosed rather than converted to invented precision.
 
 ## 6. AVOID OVERLAPPING VARIABLES
 
@@ -533,5 +548,3 @@ re-runs copy the saved variables unchanged and do not create fresh justification
 For an initial analysis without a base version, use `source_variable_ids: []`, justify
 each new variable, and use `removed_variables: []`. Historical versions created before
 this format remain readable without fabricated change explanations.
-
-

@@ -182,7 +182,12 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         packet = {
             "symbol": "TEST", "base_version_id": self.version_id,
             "methodology_version": FIVE_YEAR_OUTCOME_V2,
-            "base_case": {"as_of": "2026-12-07", "metrics": {"owner_cash": {"value": 100, "unit": "USD million"}}},
+            "base_case": {"as_of": "2026-12-07", "metrics": {
+                "revenue": {"value": 1000, "unit": "USD million"},
+                "profit": {"value": 100, "unit": "USD million"},
+                "owner_cash": {"value": 30, "unit": "USD million"},
+                "net_debt": {"value": -70, "unit": "USD million"},
+                "shares": {"value": 10, "unit": "million shares"}}},
             "key_variables": packet_variables,
         }
         payload = self.payload()
@@ -247,12 +252,14 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
                 for index, item in enumerate(payload["scenario_runs"], start=1)
             ],
         }
+        from economic_review_test_support import build_review
+        payload["economic_review"] = build_review(payload)
         return payload
 
     def test_v2_input_hash_survives_integral_float_transport(self):
         payload = self.v2_payload()
         base = payload["key_variable_review_packet"]["base_case"]
-        base["metrics"]["owner_cash"]["value"] = 290.0
+        base["metrics"]["owner_cash"]["value"] = 30.0
         saved_rows = self.conn.execute(
             """SELECT id, variable_text, variable_type, driver_category
                FROM analysis_version_key_variables
@@ -265,7 +272,7 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         payload["review_provenance"]["input_hash"] = stable_hash
         for reviewer in payload["review_provenance"]["reviewers"]:
             reviewer["input_hash"] = stable_hash
-        transported = json.loads(json.dumps(payload).replace('"value": 290.0', '"value": 290'))
+        transported = json.loads(json.dumps(payload).replace('"value": 30.0', '"value": 30'))
         transported["dry_run"] = True
         preview = web_server.submit_agent_scenarios(self.conn, "TEST", transported)
         self.assertEqual(preview["review_provenance_receipt"]["input_hash"], stable_hash)
@@ -278,7 +285,7 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
     def test_v2_legacy_hash_still_accepts_unchanged_float_payload(self):
         payload = self.v2_payload()
         base = payload["key_variable_review_packet"]["base_case"]
-        base["metrics"]["owner_cash"]["value"] = 290.0
+        base["metrics"]["owner_cash"]["value"] = 30.0
         saved_rows = self.conn.execute(
             """SELECT id, variable_text, variable_type, driver_category
                FROM analysis_version_key_variables
@@ -456,6 +463,10 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
                 connection.close()
 
         payload = self.v2_payload()
+        status, context = request("POST", "/api/analysis/TEST/economic-review/context", {**payload, "dry_run": False})
+        self.assertEqual(status, 200)
+        self.assertFalse(context["save_permitted"])
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM analysis_versions").fetchone()[0], 1)
         payload["dry_run"] = True
         status, preview = request("POST", "/api/analysis/TEST/agent-scenarios", payload)
         self.assertEqual(status, 200)
@@ -469,6 +480,8 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         self.assertEqual(readback["analysis"]["version"]["id"], saved["version_id"])
         self.assertEqual(readback["analysis"]["version"]["key_variables"][0]["confidence"], 6.3)
         self.assertEqual(readback["analysis"]["version"]["rating"], "Buy")
+        self.assertEqual(readback["analysis"]["version"]["economic_review"], payload["economic_review"])
+        self.assertEqual(readback["analysis"]["version"]["economic_review_status"], "identities_validated_review_recorded")
 
     def test_full_analysis_dry_run_and_new_version(self):
         payload = self.payload()

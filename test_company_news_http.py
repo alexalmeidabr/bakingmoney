@@ -11,6 +11,43 @@ class CompanyNewsHTTPTests(fixtures.unittest.TestCase):
     tearDown = fixtures.ArchiveHTTPTests.tearDown
     request = fixtures.ArchiveHTTPTests.request
 
+    def test_followed_symbols_with_spaces_remain_visible_and_filterable(self):
+        with fixtures.closing(fixtures.web.get_db_connection()) as conn, conn:
+            conn.execute("INSERT INTO analysis_roots(id,symbol,created_at,updated_at) VALUES(2,'BRK B','test','test')")
+        status,data=self.request('/api/company-news')
+        self.assertEqual(status,200)
+        company=next(c for c in data['companies'] if c['symbol']=='BRK B')
+        self.assertFalse(company['news_supported'])
+        self.assertEqual(self.request('/api/company-news?symbol=BRK%20B')[0],200)
+
+    def test_global_monitor_reads_current_followed_companies_without_writes(self):
+        status, empty = self.request('/api/company-news')
+        self.assertEqual(status, 200)
+        self.assertEqual(empty['summary']['followed_companies'], 1)
+        self.assertEqual(empty['summary']['never_successfully_scanned'], 1)
+        self.assertFalse((self.root/'bakingmoney.operations.db').exists())
+        self.request('/api/company-news/NVDA/stories/event',dict(story(base_version_id=1),event_id='first'))
+        self.request('/api/company-news/NVDA/stories/event',dict(story(1,base_version_id=1),title='Latest GPU disclosure',event_id='second'))
+        with fixtures.closing(fixtures.web.get_db_connection()) as conn, conn:
+            conn.execute("INSERT INTO analysis_roots(id,symbol,created_at,updated_at) VALUES(2,'MU','test','test')")
+        status, data = self.request('/api/company-news?symbol=NVDA&status=no_change&development=developing&q=GPU&limit=1')
+        self.assertEqual(status,200)
+        self.assertEqual([c['symbol'] for c in data['companies']],['MU','NVDA'])
+        self.assertEqual(data['total'],1)
+        self.assertEqual(data['stories'][0]['revision'],2)
+        self.assertNotIn('agents',data['stories'][0])
+        for query in ('status=invalid','development=invalid','offset=-1','limit=101','limit=bad'):
+            self.assertEqual(self.request('/api/company-news?'+query)[0],400)
+        self.assertEqual(self.request('/api/company-news',{})[0],404)
+        with fixtures.closing(fixtures.web.get_db_connection()) as conn, conn:
+            conn.execute('DELETE FROM analysis_versions WHERE id=1')
+            conn.execute('DELETE FROM analysis_roots WHERE id=1')
+        data = self.request('/api/company-news')[1]
+        self.assertEqual(data['summary']['followed_companies'],1)
+        self.assertEqual(data['stories'],[])
+        # Retained News records remain available through their original scoped route.
+        self.assertEqual(self.request('/api/company-news/NVDA/stories/event')[1]['story']['revision'],2)
+
     def test_scoped_news_routes_and_backup_restore(self):
         route = '/api/company-news/NVDA'
         self.assertEqual(self.request(route)[1]['stories'], [])
@@ -53,6 +90,9 @@ class CompanyNewsHTTPTests(fixtures.unittest.TestCase):
 
 
     def test_news_mcp_tools_are_narrow(self):
+        self.assertEqual(mcp.ENDPOINT_BY_NAME['get_news_monitor'],('GET','/api/company-news'))
+        self.assertTrue(any(p.fullmatch('/api/company-news') for p in mcp.ROUTES['GET']))
+        self.assertFalse(any(p.fullmatch('/api/company-news') for p in mcp.ROUTES['POST']))
         self.assertEqual(mcp.ENDPOINT_BY_NAME['record_company_news_scan'],('POST','/api/company-news/{symbol}/scan/{scan_id}'))
         self.assertEqual(mcp.ENDPOINT_BY_NAME['read_company_news_artifact'][0],'GET')
         self.assertFalse(any(p.fullmatch('/api/company-news/NVDA/stories/event') for p in mcp.ROUTES['DELETE']))

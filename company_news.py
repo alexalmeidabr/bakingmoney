@@ -378,8 +378,8 @@ class NewsStore:
 ROUTE = re.compile(r'/api/company-news/([^/]+)(?:/(scan|stories)/([^/]+)(?:/artifacts/([^/]+)/([^/]+))?)?')
 
 
-def dispatch(handler, method, path, query, path_factory, validate_lineage):
-    if not path.startswith('/api/company-news/'):
+def dispatch(handler, method, path, query, path_factory, validate_lineage, followed_companies=None):
+    if path != '/api/company-news' and not path.startswith('/api/company-news/'):
         return False
 
     def number(key, default, low, high):
@@ -389,6 +389,16 @@ def dispatch(handler, method, path, query, path_factory, validate_lineage):
         return value
 
     try:
+        if path == '/api/company-news':
+            if method != 'GET' or followed_companies is None:
+                raise KeyError('Unknown company News route')
+            from news_monitor import dashboard
+            response = dashboard(NewsStore(path_factory()), followed_companies(),
+                symbol=(query.get('symbol') or [None])[0], status=(query.get('status') or [None])[0],
+                development=(query.get('development') or [None])[0], q=(query.get('q') or [''])[0],
+                offset=number('offset',0,0,1000000), limit=number('limit',30,1,100))
+            handler._send_json(response)
+            return True
         match = ROUTE.fullmatch(path)
         if not match:
             raise KeyError('Unknown company News route')

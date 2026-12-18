@@ -344,6 +344,15 @@ def operational_db_path():
     return path.with_name(path.stem + '.operations.db')
 
 
+def news_followed_companies():
+    with closing(get_db_connection()) as conn:
+        return [dict(row) for row in conn.execute("""SELECT r.symbol,
+            COALESCE(v.company_name,r.symbol) AS company_name FROM analysis_roots r
+            LEFT JOIN analysis_versions v ON v.id=(SELECT id FROM analysis_versions
+            WHERE analysis_root_id=r.id ORDER BY version_number DESC LIMIT 1)
+            ORDER BY r.symbol""").fetchall()]
+
+
 def validate_news_lineage(symbol, body):
     # Historical observations may legitimately refer to a superseded Base.
     with closing(get_db_connection()) as conn:
@@ -16932,7 +16941,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
         if paper_trading_api.dispatch(sys.modules[__name__], self, 'GET'):
             return
         if company_news.dispatch(self, 'GET', path, query,
-                                 operational_db_path, validate_news_lineage):
+                                 operational_db_path, validate_news_lineage, news_followed_companies):
             return
         if path == '/api/admin/database-health':
             try:
@@ -17079,7 +17088,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
         if paper_trading_api.dispatch(sys.modules[__name__], self, 'POST'):
             return
         if company_news.dispatch(self, 'POST', path, parse_qs(urlparse(self.path).query),
-                                 operational_db_path, validate_news_lineage):
+                                 operational_db_path, validate_news_lineage, news_followed_companies):
             return
         if path == '/api/ib-connections/refresh':
             return self.handle_ib_connections_refresh()

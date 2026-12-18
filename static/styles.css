@@ -2050,6 +2050,11 @@ th.sortable[data-sort-direction='desc']::after {
 /* Company News is a read-only view over saved monitoring records. */
 .news-view { margin-block: 1rem; min-width: 0; }
 .news-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; margin-block: .6rem; }
+.news-toolbar select, .monitor-filter select, .monitor-filter input { min-height: 36px; border: 1px solid #d5dce5; border-radius: 8px; padding: 8px 12px; background: var(--surface); color: #344054; font: inherit; font-size: 12px; }
+.news-toolbar select { min-width: 190px; max-width: 100%; }
+.news-toolbar button { min-height: 36px; color: #344054; font-size: 12px; font-weight: 600; }
+.news-toolbar select:hover, .monitor-filter select:hover { border-color: #9cafe0; }
+.news-toolbar select:focus-visible, .monitor-filter select:focus-visible, .monitor-filter input:focus-visible { outline: 3px solid #99b5e9; outline-offset: 3px; }
 .news-badge { display: inline-block; border: 0; border-radius: 999px; background: #f2f4f7; color: #475467;
   padding: 4px 8px; margin: 2px 0; font-size: 11px; font-weight: 650; white-space: nowrap; }
 .news-badge + .news-badge { margin-left: 6px; }
@@ -2058,18 +2063,23 @@ th.sortable[data-sort-direction='desc']::after {
 .news-badge[data-status="reviewing"], .news-badge[data-status="new"], .news-badge[data-status="watching"] { color: #315d9a; background: #edf3ff; }
 .news-badge[data-status="updated"], .news-badge[data-status="resolved"], .news-badge[data-status="no_change"] { color: #147d78; background: #eaf6f3; }
 .news-table-wrap { width: 100%; min-width: 0; overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
-.news-table { min-width: 760px; table-layout: fixed; border: 0; font-size: 12px; }
-.monitor-news-table { min-width: 1120px; }
+.news-table { min-width: 820px; table-layout: fixed; border: 0; font-size: 12px; }
+.monitor-news-table { min-width: 1180px; }
 .news-table caption { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .news-table th { background: #f8fafc; font-size: 10px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); font-weight: 650; }
 .news-table th, .news-table td { padding: 14px 12px; white-space: normal; vertical-align: top; overflow-wrap: anywhere; }
-.news-table th:first-child { width: 48%; }
-.news-table th:last-child { width: 20%; }
+.news-table th:first-child { width: 44%; }
+.news-table th:nth-last-child(2) { width: 20%; }
 .monitor-news-table th:first-child { width: 12%; }
 .monitor-news-table th:nth-child(2) { width: 34%; }
-.monitor-news-table th:last-child { width: 14%; }
-.news-table .news-title-link { display: inline; border: 0; border-radius: 0; background: transparent; padding: 0; color: #233044; font: inherit; font-weight: 600; text-align: left; line-height: 1.5; }
+.monitor-news-table th:nth-last-child(2) { width: 14%; }
+.news-table .news-title-link { display: inline; border: 0; border-radius: 0; background: transparent; padding: 0; color: #174ca1; font: inherit; font-weight: 600; text-align: left; line-height: 1.5; }
 .news-table .news-title-link:hover { color: #174ca1; text-decoration: underline; }
+.news-table th.news-actions { width: 80px; white-space: nowrap; }
+.news-table .news-actions { text-align: right; vertical-align: middle; }
+.news-details-button { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; border: 1px solid #d5dce5; border-radius: 8px; background: var(--surface); color: #315d9a; }
+.news-details-button::before { content: ''; width: 18px; height: 18px; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23315d9a' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E") center / contain no-repeat; }
+.news-details-button:hover { border-color: #9cafe0; background: #edf3ff; }
 .news-table .news-row-summary { margin: 6px 0 0; color: var(--muted); line-height: 1.6; }
 .news-table .news-company small, .news-table .news-source small { display: block; margin-top: 6px; color: var(--muted); line-height: 1.5; }
 .news-table .news-date { color: var(--muted); line-height: 1.6; font-variant-numeric: tabular-nums; }

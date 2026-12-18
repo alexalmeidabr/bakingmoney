@@ -77,8 +77,8 @@
    rows.setAttribute('tabindex','0');rows.setAttribute('role','region');rows.setAttribute('aria-label','Latest news updates');
    const table=el('table',undefined,'news-table monitor-news-table'),head=el('thead'),header=el('tr'),body=el('tbody');
    table.append(el('caption','Latest news across followed companies'));
-   for(const label of ['Company','News','Decision','Development','Last update','Source']){
-    const th=el('th',label);th.setAttribute('scope','col');header.append(th);
+   for(const label of ['Company','News','Decision','Development','Last update','Source','Details']){
+    const th=el('th',label);th.setAttribute('scope','col');if(label==='Details')th.className='news-actions';header.append(th);
    }
    head.append(header);table.append(head,body);
    if(!data.stories.length)rows.append(el('p',data.summary.stories?'No news matches these filters.':'No news findings recorded yet. Scan coverage below shows which companies have a successful scan on record.','status'));
@@ -93,7 +93,10 @@
     if(href){const link=el('a',source.label);link.href=href;link.target='_blank';link.rel='noopener noreferrer';
      sourceCell.append(link,el('small',source.evidence));}
     else sourceCell.append(el('span','Not recorded','status'));
-    row.append(company,headline,decision,development,el('td',fmt(story.updated_at),'news-date'),sourceCell);body.append(row);
+    const action=el('td',undefined,'news-actions');
+    const show=button('',()=>navigation.openStory?.(story.symbol,story.id));show.className='news-details-button';
+    show.setAttribute('aria-label','View details: '+story.title);show.title='View details';action.append(show);
+    row.append(company,headline,decision,development,el('td',fmt(story.updated_at),'news-date'),sourceCell,action);body.append(row);
    }
    if(data.stories.length)rows.append(table);
    screen.append(rows);

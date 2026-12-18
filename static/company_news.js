@@ -41,6 +41,7 @@ const CompanyNews = (() => {
   let panel = companyPanel, monitorBack = null, monitorCompany = null;
   let active = false, symbol = null, view, dialog = null, layoutCleanup = null;
   let generation = 0, page = 0, filter = '';
+  let graphSequence = 0;
 
   function el(tag, value, className) {
     const node = document.createElement(tag);
@@ -249,6 +250,7 @@ const CompanyNews = (() => {
 
   const svgNS = 'http://www.w3.org/2000/svg';
   function renderGraph(screen, agents, storyURL, revision) {
+    const markerId = 'news-arrow-' + (++graphSequence);
     const levels = graphLevels(agents);
     const graph = el('div',undefined,'news-graph');
     const svg = document.createElementNS(svgNS,'svg');
@@ -304,7 +306,7 @@ const CompanyNews = (() => {
       svg.setAttribute('viewBox','0 0 '+root.width+' '+root.height);
       const defs=document.createElementNS(svgNS,'defs');
       const marker=document.createElementNS(svgNS,'marker');
-      for (const [key,val] of Object.entries({id:'news-arrow',viewBox:'0 0 10 10',refX:'9',refY:'5',markerWidth:'6',markerHeight:'6',orient:'auto'})) marker.setAttribute(key,val);
+      for (const [key,val] of Object.entries({id:markerId,viewBox:'0 0 10 10',refX:'9',refY:'5',markerWidth:'6',markerHeight:'6',orient:'auto'})) marker.setAttribute(key,val);
       const tip=document.createElementNS(svgNS,'path');
       tip.setAttribute('d','M 0 0 L 10 5 L 0 10 Z');
       marker.append(tip); defs.append(marker);
@@ -323,7 +325,7 @@ const CompanyNews = (() => {
         seen.add(key);
         const middle=(y1+y2)/2, path=document.createElementNS(svgNS,'path');
         path.setAttribute('d','M '+x1+' '+y1+' C '+x1+' '+middle+', '+x2+' '+middle+', '+x2+' '+y2);
-        path.setAttribute('marker-end','url(#news-arrow)');
+        path.setAttribute('marker-end','url(#'+markerId+')');
         svg.append(path);
       }
     }

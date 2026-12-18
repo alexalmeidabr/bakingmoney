@@ -14,6 +14,26 @@ test('paper trading is a supported main navigation view', () => {
   assert.deepEqual(normalizeScreen({view: 'paper-trading'}), {view: 'paper-trading'});
 });
 
+test('News Monitor supports scoped story history and keeps legacy Alerts navigation', async () => {
+  const feed={view:'news-monitor'};
+  const detail={view:'news-monitor',detail:{kind:'news-story',symbol:'mu',storyId:'_disclosure.1'}};
+  assert.deepEqual(normalizeScreen(detail),{...detail,detail:{...detail.detail,symbol:'MU'}});
+  assert.equal(normalizeScreen({...detail,view:'alerts'}),null);
+  assert.equal(normalizeScreen({...detail,detail:{...detail.detail,storyId:'../escape'}}),null);
+  const h=harness();
+  await h.controller.initialize();
+  await h.controller.navigate(feed);
+  await h.controller.navigate(detail);
+  h.history.go(-1);await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(h.controller.currentScreen(),feed);
+  h.history.go(1);await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(h.controller.currentScreen(),normalizeScreen(detail));
+  const restored=harness({entries:[applicationEntry(2,detail)]});
+  await restored.controller.initialize();
+  assert.deepEqual(restored.controller.currentScreen(),normalizeScreen(detail));
+  assert.deepEqual(normalizeScreen({view:'alerts'}),{view:'alerts'});
+});
+
 function functionSource(name) {
   const marker = `function ${name}(`;
   const start = appSource.indexOf(marker);
@@ -34,6 +54,7 @@ function appNavigationHarness() {
   const context = vm.createContext({
     navigationRenderGeneration: 0,
     browserNavigationController: null,
+    window: { NewsMonitor: { async showStory(symbol, storyId) { calls.push(['news-story', symbol, storyId]); return true; } } },
     selectedSimulation: { id: 1 },
     setView(view, options) { calls.push(['view', view, options]); return true; },
     setEarningsReviewTab(tab) { calls.push(['earnings-tab', tab]); },
@@ -47,6 +68,12 @@ function appNavigationHarness() {
   vm.runInContext(`${functionSource('renderNavigationScreen')}; this.renderNavigationScreen = renderNavigationScreen;`, context);
   return { calls, render: context.renderNavigationScreen };
 }
+
+test('application adapter restores a scoped News Monitor detail through its shared reader',async()=>{
+  const h=appNavigationHarness();
+  assert.equal(await h.render({view:'news-monitor',detail:{kind:'news-story',symbol:'MU',storyId:'event'}}),true);
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls.map(row=>row.slice(0,3)))),[['view','news-monitor',{skipDiscard:true,skipLoad:true}],['news-story','MU','event']]);
+});
 
 function fakeElement() {
   return {

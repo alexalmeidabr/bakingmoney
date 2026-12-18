@@ -8,7 +8,7 @@
   const MAIN_VIEWS = new Set([
     'analysis', 'positions', 'action-plan', 'action-plan-simulator',
     'earnings-review', 'alerts', 'prompt', 'configuration', 'backup', 'database-health',
-    'paper-trading',
+    'paper-trading', 'news-monitor',
   ]);
 
   function normalizedSymbol(value) {
@@ -45,6 +45,13 @@
       const symbol = normalizedSymbol(detail.symbol);
       if (!symbol) return null;
       screen.detail = { kind: 'action', symbol };
+      return screen;
+    }
+    if (detail.kind === 'news-story') {
+      const symbol = normalizedSymbol(detail.symbol);
+      const storyId = typeof detail.storyId === 'string' ? detail.storyId.trim() : '';
+      if (value.view !== 'news-monitor' || !symbol || !/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/.test(storyId)) return null;
+      screen.detail = { kind: 'news-story', symbol, storyId };
       return screen;
     }
     if (detail.kind === 'alert') {

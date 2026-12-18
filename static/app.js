@@ -4396,6 +4396,7 @@ function setView(targetView, options = {}) {
   else if (enteringSimulator && !options.skipLoad && selectedSimulation) rememberPlanPreferences();
   if (enteringSimulator && !options.skipLoad) loadSimulations();
   const skipLoad = options.skipLoad === true;
+  window.NewsMonitor?.close();
   if (typeof CompanyNews !== "undefined") CompanyNews.setCompany(null);
   if (typeof window !== 'undefined') window.ReviewProgress?.hideCompany?.();
   menuItems.forEach((item) => item.classList.toggle('active', item.dataset.view === targetView));
@@ -4404,6 +4405,7 @@ function setView(targetView, options = {}) {
   if (targetView === 'positions' && !skipLoad) loadPositions();
   if (targetView === 'action-plan' && !skipLoad) loadActionPlan();
   if (targetView === 'alerts' && !skipLoad) loadAlerts();
+  if (targetView === 'news-monitor' && !skipLoad) window.NewsMonitor?.open();
   if (targetView === 'prompt') loadPromptConfiguration();
   if (targetView === 'configuration') loadGeneralConfiguration();
   if (targetView === 'backup') loadBackupView();
@@ -4460,6 +4462,9 @@ async function renderNavigationScreen(screen) {
     await openActionPlanDetail(detail.symbol, restoreOptions);
   } else if (detail.kind === 'alert') {
     await openAlertDetail(detail.alertId, restoreOptions);
+  } else if (detail.kind === 'news-story') {
+    const loaded = await window.NewsMonitor.showStory(detail.symbol, detail.storyId);
+    if (loaded === false) return false;
   } else if (detail.kind === 'earnings-symbol') {
     await openEarningsReviewSymbolHistory(detail.symbol, restoreOptions);
   } else if (detail.kind === 'earnings-review') {
@@ -8550,6 +8555,11 @@ analysisVersionSelect.addEventListener('change', () => navigateAnalysisVersion(a
 analysisDetailAnalysisTabEl.addEventListener('click', openAnalysisContentTab);
 analysisDetailActionTabEl.addEventListener('click', openAnalysisActionTab);
 analysisDetailRatingTabEl.addEventListener('click', openAnalysisRatingTab);
+window.NewsMonitor?.configure({
+  openStory: (symbol, storyId) => navigateToScreen({ view: 'news-monitor', detail: { kind: 'news-story', symbol, storyId } }),
+  back: () => navigateBack({ view: 'news-monitor' }),
+  openCompany: symbol => navigateToScreen({ view: 'analysis', detail: { kind: 'analysis', symbol } }),
+});
 if (typeof CompanyNews !== "undefined") {
   CompanyNews.tab?.addEventListener('click', () => {
     if (!analysisDetailState?.symbol || closeAnalysisActionTab() === false) return;

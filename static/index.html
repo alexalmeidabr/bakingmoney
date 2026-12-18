@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>BakingMoney Dashboard</title>
-    <link rel="stylesheet" href="/static/styles.css?v=work-graph-20261218" />
+    <link rel="stylesheet" href="/static/styles.css?v=news-monitor-20261218" />
     <link rel="stylesheet" href="/static/paper_trading.css?v=paper-dashboard-20261217" />
   </head>
   <body>
@@ -19,7 +19,8 @@
           <button class="menu-item" data-view="action-plan-simulator">Action Plan Simulator</button>
           <button class="menu-item" data-view="paper-trading">Paper Trading</button>
           <button class="menu-item" data-view="earnings-review">Earnings Review</button>
-          <button class="menu-item" data-view="alerts">Alerts</button>
+          <button class="menu-item" data-view="news-monitor">News Monitor</button>
+          <button class="menu-item" data-view="alerts" hidden>Alerts</button>
           <button class="menu-item" data-view="prompt">Prompt</button>
           <button class="menu-item" data-view="configuration">Configuration</button>
           <button class="menu-item" data-view="backup">Backup &amp; Restore</button>
@@ -55,6 +56,10 @@
           <section class="paper-card" aria-label="Paper activity"><div id="paper-history"></div><div class="paper-pagination"><button type="button" id="paper-prev" disabled>Previous</button><span id="paper-page"></span><button type="button" id="paper-next" disabled>Next</button></div></section>
           <dialog id="paper-confirm-dialog" class="paper-confirm" aria-labelledby="paper-confirm-title" aria-describedby="paper-confirm-description"><span class="paper-tag">Paper account only</span><h3 id="paper-confirm-title"></h3><p id="paper-confirm-description"></p><div class="paper-controls"><button type="button" id="paper-confirm-cancel" autofocus>Cancel</button><button type="button" id="paper-confirm-submit" class="paper-primary">Confirm</button></div></dialog>
           <div id="paper-toast" class="paper-toast" hidden><span id="paper-message" role="status" aria-live="polite"></span><button type="button" id="paper-toast-dismiss" aria-label="Dismiss notification">×</button></div>
+        </section>
+        <section id="news-monitor" class="view" aria-labelledby="news-monitor-title">
+          <h2 id="news-monitor-title">News Monitor</h2>
+          <div id="news-monitor-content"></div>
         </section>
         <section id="database-health" class="view">
           <h2>Database Health</h2>
@@ -1249,14 +1254,15 @@
     <script src="/static/earnings_calendar_date_filters.js"></script>
     <script src="/static/action_plan_sorting.js"></script>
     <script src="/static/portfolio_account_selector.js?v=dual-ib-connections-20261216"></script>
-    <script src="/static/navigation_history.js"></script>
+    <script src="/static/navigation_history.js?v=news-monitor-20261218"></script>
     <script src="/static/work_review_graph.js?v=20261218"></script>
     <script src="/static/review_progress.js?v=work-graph-20261218"></script>
     <script src="/static/evaluation_archive.js"></script>
-    <script src="/static/company_news.js"></script>
+    <script src="/static/company_news.js?v=news-monitor-20261218"></script>
+    <script src="/static/news_monitor.js?v=news-monitor-20261218"></script>
     <script src="/static/rating_v2.js?v=company-rating-tab-20261217"></script>
     <script src="/static/linear_v2.js?v=frontier-allocation-independent-20261217"></script>
-    <script src="/static/app.js?v=work-graph-20261218"></script>
+    <script src="/static/app.js?v=news-monitor-20261218"></script>
     <script src="/static/database_health.js"></script>
     <script src="/static/paper_trading.js?v=paper-market-data-20261217"></script>
   </body>

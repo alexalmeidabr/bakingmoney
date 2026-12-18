@@ -35,9 +35,10 @@ const CompanyNews = (() => {
     }
   }
 
-  if (typeof document === 'undefined') return { graphLevels, sourceURL };
+  if (typeof document === 'undefined') return { graphLevels, sourceURL, labels };
   const tab = document.getElementById('analysis-detail-news-tab');
-  const panel = document.getElementById('analysis-news-panel');
+  const companyPanel = document.getElementById('analysis-news-panel');
+  let panel = companyPanel, monitorBack = null, monitorCompany = null;
   let active = false, symbol = null, view, dialog = null, layoutCleanup = null;
   let generation = 0, page = 0, filter = '';
 
@@ -65,7 +66,7 @@ const CompanyNews = (() => {
     return '/api/company-news/' + encodeURIComponent(symbol);
   }
   async function get(url) {
-    const response = await fetch(url,{cache:'no-store'});
+    const response = await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(15000)});
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || 'News data is unavailable.');
     return data;
@@ -83,10 +84,11 @@ const CompanyNews = (() => {
     return view;
   }
   function syncTabs() {
-    if (!tab || !panel) return;
-    tab.classList.toggle('active',active);
-    tab.setAttribute('aria-selected',String(active));
-    panel.classList.toggle('hidden',!active);
+    if (!tab || !companyPanel) return;
+    const selected = active && panel === companyPanel;
+    tab.classList.toggle('active',selected);
+    tab.setAttribute('aria-selected',String(selected));
+    companyPanel.classList.toggle('hidden',!selected);
   }
   function close() {
     if (active) {
@@ -97,8 +99,9 @@ const CompanyNews = (() => {
     active = false;
   }
   function setCompany(next) {
-    if (next === symbol) return;
+    if (next === symbol && panel === companyPanel) return;
     close();
+    panel=companyPanel;monitorBack=null;monitorCompany=null;
     symbol = next;
     page = 0;
     filter = '';
@@ -109,6 +112,17 @@ const CompanyNews = (() => {
     active = true;
     syncTabs();
     list();
+  }
+  function closeMonitorStory() {
+    if (panel === companyPanel) return;
+    close();panel=companyPanel;symbol=null;monitorBack=null;monitorCompany=null;
+    if (tab) tab.disabled = true;
+    syncTabs();
+  }
+  async function openMonitorStory(host, nextSymbol, id, onBack, onCompany) {
+    close();panel=host;symbol=nextSymbol;monitorBack=onBack;monitorCompany=onCompany;
+    active=true;syncTabs();
+    await details(id);
   }
 
   async function list(focus = false) {
@@ -162,8 +176,9 @@ const CompanyNews = (() => {
   async function details(id, revision = null, historyOffset = 0) {
     const request = ++generation;
     const screen = setView(symbol + ' News');
-    const back = button('← All news',() => list(true));
+    const back = button(monitorBack ? '← News Monitor' : '← All news',monitorBack || (() => list(true)));
     screen.append(back);
+    if (monitorCompany) screen.append(button('Open company analysis',() => monitorCompany(symbol)));
     back.focus();
     const status = el('p','Loading story…','status');
     status.setAttribute('role','status');
@@ -406,6 +421,7 @@ const CompanyNews = (() => {
     read();
   }
 
-  return { tab, get active(){ return active; }, syncTabs, setCompany, open, close };
+  return { tab, get active(){ return active; }, syncTabs, setCompany, open, close,
+           openMonitorStory, closeMonitorStory, sourceURL, labels };
 })();
 if (typeof module !== 'undefined') module.exports = CompanyNews;

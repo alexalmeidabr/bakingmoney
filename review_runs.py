@@ -162,9 +162,6 @@ class ReviewRunStore:
         message = e.get('message', '')
         if not isinstance(message, str) or len(message) > 2000:
             raise ValueError('Invalid progress message')
-        if action == 'activity':
-            record_activity(r, e, now, STAGES)
-            return
         if action == 'reconcile_restore':
             if not r.get('restore_reconciliation_required') or not e.get('reason') or e.get('worker_stopped') is not True:
                 raise ValueError('Restore reconciliation needs verified artifacts, stopped workers and a reason')
@@ -172,6 +169,9 @@ class ReviewRunStore:
             return
         if r.get('restore_reconciliation_required') and action != 'cancel':
             raise RunConflict('Reconcile restored run and artifacts before continuing')
+        if action == 'activity':
+            record_activity(r, e, now, STAGES)
+            return
         if action == 'cancel':
             if not e.get('reason'):
                 raise ValueError('Closing needs a reason; this does not cancel external workers')

@@ -138,6 +138,43 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('workflow', rows[0])
         self.assertNotIn('workflow', self.store.list('MU')[0])
 
+    def test_restore_blocks_activity_publication_and_handoffs_until_reconciled(self):
+        from evaluation_backup import reconcile_operations
+        self.activity('finished', label='Verified source', kind='agent', agent_id='source',
+                      input_hash='b' * 64, status='completed', artifacts=[FILE])
+        self.activity('worker', label='Interrupted research', kind='agent', agent_id='worker',
+                      input_hash='d' * 64, status='running', artifacts=[FILE])
+        reconcile_operations(self.store.db_path)
+        self.run = self.store.get('graph')
+        revision = self.run['revision']
+        self.assertTrue(self.run['restore_reconciliation_required'])
+        self.assertEqual(self.run['activities']['worker']['status'], 'blocked')
+        self.assertEqual(self.run['activities']['finished']['status'], 'completed')
+        self.assertEqual(self.run['activities']['worker']['artifacts'], [FILE])
+        with self.assertRaises(RunConflict):
+            self.activity('worker', status='completed', artifacts=[FILE])
+        with self.assertRaises(RunConflict):
+            self.activity('consumer', label='Read source', kind='agent', agent_id='reader', input_hash='e' * 64,
+                          status='running', inputs=[dict(node_id='finished', artifacts=[FILE])])
+        self.assertEqual(self.store.get('graph')['revision'], revision)
+        self.event(action='reconcile_restore', reason='Verified artifacts and host-confirmed stopped workers', worker_stopped=True)
+        self.activity('consumer', label='Read source', kind='agent', agent_id='reader', input_hash='e' * 64,
+                      status='running', inputs=[dict(node_id='finished', artifacts=[FILE])])
+        self.assertEqual(self.run['activities']['consumer']['status'], 'running')
+        self.assertEqual(self.run['activities']['worker']['status'], 'blocked')
+
+    def test_restore_preserves_exact_event_replay_without_publishing_new_progress(self):
+        from evaluation_backup import reconcile_operations
+        event = dict(expected_revision=0, event_id='before-restore', action='activity',
+                     activity=dict(id='worker', label='Research', kind='agent', agent_id='worker',
+                                   input_hash='b' * 64, status='running'))
+        self.store.update('graph', event)
+        reconcile_operations(self.store.db_path)
+        result = self.store.update('graph', event)
+        self.assertEqual(result['revision'], 1)
+        self.assertTrue(result['restore_reconciliation_required'])
+        self.assertEqual(result['activities']['worker']['status'], 'blocked')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -57,6 +57,10 @@ def reconcile_operations(path):
                         if stage.get('status') == 'running':
                             stage['status'] = 'blocked'
                             stage['message'] = 'Restored backup; verify artifacts and stopped workers before retrying'
+                    for activity in run.get('activities', {}).values():
+                        if activity.get('status') == 'running' and not activity.get('historical'):
+                            activity['status'] = 'blocked'
+                            activity['message'] = 'Restored backup; verify artifacts and stopped workers before continuing'
                     c.execute('UPDATE work_review_runs SET data=? WHERE id=?', (json.dumps(run), run_id))
 
 

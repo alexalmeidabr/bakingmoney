@@ -107,8 +107,10 @@ def record_activity(run, event, now, stages):
             raise ValueError('Handoff source must be a recorded current invocation')
         if not isinstance(ref['artifacts'], list) or not ref['artifacts']:
             raise ValueError('Handoff must name actual files')
+        source_files = [{key: output.get(key) for key in ('path', 'sha256', 'bytes')}
+                        for output in source.get('artifacts', [])]
         for file in ref['artifacts']:
-            if receipt(file) not in source.get('artifacts', []):
+            if receipt(file) not in source_files:
                 raise ValueError('Handoff file is not a recorded source output')
     node['inputs'] = copy.deepcopy(inputs)
     node.setdefault('created_at', now)

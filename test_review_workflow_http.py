@@ -74,3 +74,34 @@ class WorkflowHTTPTests(unittest.TestCase):
         self.assertEqual((node['kind'],node['status']), ('system','completed'))
         web.record_archive_acceptance(manifest)
         self.assertEqual(store.get(run['id'])['revision'], snapshot['revision'])
+
+    def test_metadata_rich_stage_receipt_supplies_canonical_handoff(self):
+        run = 'rich-receipt'
+        self.assertEqual(self.request('/api/review-runs', dict(symbol='NVDA', base_version_id=1,
+            input_hashes={'method': 'a' * 64}, run_id=run))[0], 201)
+        archive_route = '/api/evaluations/NVDA/' + run
+        self.assertEqual(self.request(archive_route, dict(base_version_id=1, research_cutoff='2026-12-18T08:00:00Z'))[0], 201)
+        data = b'# Original evidence\n'
+        pin = dict(path='evidence.md', sha256=hashlib.sha256(data).hexdigest(), bytes=len(data))
+        self.assertEqual(self.request(archive_route + '/files', dict(path=pin['path'], sha256=pin['sha256'],
+            total_bytes=len(data), offset=0, content_base64=base64.b64encode(data).decode(), role='core_evidence'))[0], 200)
+        published = self.request(archive_route)[1]['evaluation']['files'][pin['path']]
+        self.assertEqual(published['role'], 'core_evidence')
+        route = '/api/review-runs/' + run + '/events'
+        status, response = self.request(route, dict(expected_revision=0, action='start', stage='evidence_assembler',
+            agent_id='author', input_hash='b' * 64))
+        self.assertEqual(status, 200)
+        lease = response['run']['stages']['evidence_assembler']['lease_id']
+        status, response = self.request(route, dict(expected_revision=1, action='complete', stage='evidence_assembler',
+            lease_id=lease, artifacts=[published]))
+        self.assertEqual(status, 200)
+        source = next(n['id'] for n in response['run']['workflow']['nodes'] if n.get('stage') == 'evidence_assembler')
+        activity = dict(id='reader', label='Read published evidence', kind='agent', agent_id='reader',
+                        input_hash='d' * 64, status='running', inputs=[dict(node_id=source, artifacts=[pin])])
+        for field, wrong in [('sha256', 'e' * 64), ('bytes', len(data) + 1), ('path', 'other.md')]:
+            invalid = dict(activity, inputs=[dict(node_id=source, artifacts=[dict(pin, **{field: wrong})])])
+            self.assertEqual(self.request(route, dict(expected_revision=2, action='activity', activity=invalid))[0], 400)
+        status, response = self.request(route, dict(expected_revision=2, action='activity', activity=activity))
+        self.assertEqual(status, 200)
+        self.assertIn(dict(source=source, target='reader', kind='handoff', artifacts=[pin]), response['run']['workflow']['edges'])
+        self.assertEqual(response['run']['stages']['evidence_assembler']['artifacts'], [published])

@@ -158,15 +158,27 @@ const CompanyNews = (() => {
       }
       if (!data.stories.length) screen.append(el('p',filter ? 'No stories match this decision.' :
         data.last_success ? 'No stories recorded.' : 'No stories recorded. Coverage has not been confirmed.','status'));
-      const results = el('ul',undefined,'news-list');
-      for (const story of data.stories) {
-        const row = el('li',undefined,'detail-card news-story');
-        row.append(button(story.title,() => details(story.id)), badge(story.status));
-        if (story.development === 'developing') row.append(badge('developing'));
-        row.append(el('p',story.summary),el('small','Latest material update: '+fmt(story.material_at)));
-        results.append(row);
+      const results = el('div',undefined,'news-table-wrap');
+      results.setAttribute('tabindex','0');
+      results.setAttribute('role','region');
+      results.setAttribute('aria-label',symbol+' news list');
+      const table = el('table',undefined,'news-table');
+      const caption = el('caption',symbol+' news');
+      const head = el('thead'), headings = el('tr'), body = el('tbody');
+      for (const label of ['News','Decision','Development','Latest material update']) {
+        const th = el('th',label); th.setAttribute('scope','col'); headings.append(th);
       }
-      screen.append(results);
+      head.append(headings); table.append(caption,head,body);
+      for (const story of data.stories) {
+        const row = el('tr'), headline = el('td'), decision = el('td'), development = el('td');
+        const link = button(story.title,() => details(story.id)); link.className='news-title-link';
+        headline.append(link,el('p',story.summary,'news-row-summary'));
+        decision.append(badge(story.status)); development.append(badge(story.development));
+        row.append(headline,decision,development,el('td',fmt(story.material_at),'news-date'));
+        body.append(row);
+      }
+      results.append(table);
+      if (data.stories.length) screen.append(results);
       if (page) actions.append(button('Previous page',() => { page--; list(true); }));
       if (data.has_more) actions.append(button('Next page',() => { page++; list(true); }));
     } catch (e) {
@@ -252,6 +264,22 @@ const CompanyNews = (() => {
   function renderGraph(screen, agents, storyURL, revision) {
     const markerId = 'news-arrow-' + (++graphSequence);
     const levels = graphLevels(agents);
+    const section = el('div',undefined,'news-flow');
+    const toolbar = el('div',undefined,'news-toolbar');
+    const expand = button('Expand graph',() => {
+      const expanded = section.classList.toggle('wr-expanded');
+      expand.textContent = expanded ? 'Exit expanded view' : 'Expand graph';
+      expand.setAttribute('aria-pressed',String(expanded));
+      draw();
+    });
+    expand.setAttribute('aria-pressed','false');
+    toolbar.append(el('span',agents.filter(n=>n.state==='running').length+' running · '+
+      agents.filter(n=>n.state==='completed').length+' completed · '+agents.length+' recorded steps','wr-summary'),expand);
+    section.append(toolbar,el('p','Solid arrows: recorded file handoffs. Dashed arrows: workflow dependencies. Select ⓘ for step details and files.','wr-legend'));
+    const viewport = el('div',undefined,'wr-viewport news-viewport');
+    viewport.setAttribute('tabindex','0');
+    viewport.setAttribute('role','region');
+    viewport.setAttribute('aria-label','News agent flow');
     const graph = el('div',undefined,'news-graph');
     const svg = document.createElementNS(svgNS,'svg');
     svg.classList.add('news-edges');
@@ -260,45 +288,23 @@ const CompanyNews = (() => {
     const nodes = new Map();
     for (const level of levels) {
       const row = el('div',undefined,'news-level');
-      const groups = new Map();
       for (const actor of level) {
-        if (!groups.has(actor.stage)) groups.set(actor.stage,[]);
-        groups.get(actor.stage).push(actor);
-      }
-      for (const [stage,group] of groups) {
-        const wrapper = el(group.length > 1 ? 'details' : 'div',undefined,'news-group');
-        const aggregate = group.length > 1
-          ? el('summary',stage+' · '+group.length+' steps ('+group.filter(n=>n.state==='completed').length+' completed)')
-          : null;
-        if (aggregate) wrapper.append(aggregate);
-        const cards = el('div',undefined,'news-nodes');
-        for (const actor of group) {
-          const card = el('section',undefined,'news-node');
-          card.append(el('strong',actor.label),badge(actor.state));
-          if (actor.summary) card.append(el('p',actor.summary));
-          if (actor.started_at || actor.ended_at) card.append(el('small',
-            'Started: '+fmt(actor.started_at)+' · Ended: '+fmt(actor.ended_at)));
-          if (actor.inputs.length) {
-            const handoffs = actor.inputs.map(ref => {
-              const sender = agents.find(x=>x.id===ref.agent_id);
-              return sender.label+(ref.artifact_names.length ? ' ('+ref.artifact_names.join(', ')+')' : '');
-            });
-            card.append(el('small','Received from: '+handoffs.join('; ')));
-          }
-          if (actor.artifacts.length) {
-            const info = button('ⓘ',() => showArtifacts(storyURL,revision,actor));
-            info.setAttribute('aria-label','View handoffs from '+actor.label);
-            card.append(info);
-          }
-          cards.append(card);
-          nodes.set(actor.id,{card,wrapper,aggregate});
-        }
-        wrapper.append(cards);
-        row.append(wrapper);
+        const card = el('section',undefined,'wr-node news-node');
+        card.dataset.state=actor.state;
+        card.append(el('small',actor.stage,'wr-kind'));
+        const info = button('ⓘ',() => showArtifacts(storyURL,revision,actor,agents));
+        info.className='wr-info';
+        info.setAttribute('aria-label','Details and files for '+actor.label);
+        card.append(info,el('strong',actor.label),el('span',labels[actor.state] || actor.state,'wr-status'));
+        const elapsed = actor.started_at && actor.ended_at ? Math.max(0,Math.floor((new Date(actor.ended_at)-new Date(actor.started_at))/1000)) : null;
+        const timing = elapsed === null ? '' : (elapsed<60 ? elapsed+'s' : Math.floor(elapsed/60)+'m '+elapsed%60+'s')+' · ';
+        card.append(el('small',timing+actor.artifacts.length+' files'));
+        row.append(card);
+        nodes.set(actor.id,card);
       }
       graph.append(row);
     }
-    screen.append(graph);
+    viewport.append(graph); section.append(viewport); screen.append(section);
 
     function draw() {
       if (!graph.clientWidth || !graph.clientHeight) return;
@@ -312,8 +318,7 @@ const CompanyNews = (() => {
       marker.append(tip); defs.append(marker);
       svg.replaceChildren(defs);
       const bounds = id => {
-        const node=nodes.get(id);
-        return (node.aggregate && !node.wrapper.open ? node.aggregate : node.card).getBoundingClientRect();
+        return nodes.get(id).getBoundingClientRect();
       };
       const seen = new Set();
       for (const to of agents) for (const from of to.inputs) {
@@ -326,13 +331,19 @@ const CompanyNews = (() => {
         const middle=(y1+y2)/2, path=document.createElementNS(svgNS,'path');
         path.setAttribute('d','M '+x1+' '+y1+' C '+x1+' '+middle+', '+x2+' '+middle+', '+x2+' '+y2);
         path.setAttribute('marker-end','url(#'+markerId+')');
+        path.dataset.kind=from.artifact_names.length ? 'handoff' : 'dependency';
         svg.append(path);
       }
     }
     const observer = new ResizeObserver(draw);
     observer.observe(graph);
-    graph.addEventListener('toggle',draw,true);
-    layoutCleanup = () => { observer.disconnect(); graph.removeEventListener('toggle',draw,true); };
+    const escape = event => {
+      if (event.key==='Escape' && section.classList.contains('wr-expanded') && !dialog?.open) {
+        expand.click(); expand.focus();
+      }
+    };
+    document.addEventListener('keydown',escape);
+    layoutCleanup = () => { observer.disconnect(); document.removeEventListener('keydown',escape); };
     draw();
   }
 
@@ -366,13 +377,24 @@ const CompanyNews = (() => {
     }
   }
 
-  function showArtifacts(storyURL, revision, actor) {
+  function showArtifacts(storyURL, revision, actor, agents) {
     if (dialog?.open) dialog.close();
-    dialog=el('dialog',undefined,'news-artifact-dialog');
+    const returnFocus=document.activeElement;
+    dialog=el('dialog',undefined,'wr-dialog news-artifact-dialog');
     const current=dialog;
     current.setAttribute('aria-labelledby','news-artifact-title');
-    const title=el('h3','Handoffs from '+actor.label);
+    const title=el('h3',actor.label);
     title.id='news-artifact-title';
+    const details=el('div');
+    details.append(el('p',actor.stage+' · '+(labels[actor.state] || actor.state)),
+      el('h4','Latest progress'),el('p',actor.summary || 'No progress message recorded.'),
+      el('p','Started: '+fmt(actor.started_at)+' · Ended: '+fmt(actor.ended_at)));
+    details.append(el('h4','Received from'));
+    for (const ref of actor.inputs) {
+      const sender=agents.find(x=>x.id===ref.agent_id);
+      details.append(el('p',sender.label+(ref.artifact_names.length ? ' · '+ref.artifact_names.join(', ') : ' · Workflow dependency')));
+    }
+    if (!actor.inputs.length) details.append(el('p','No incoming handoffs recorded.'));
     const picker=el('select');
     picker.setAttribute('aria-label','Handoff file');
     for (const file of actor.artifacts) {
@@ -411,16 +433,20 @@ const CompanyNews = (() => {
       }
     }
     picker.addEventListener('change',read);
-    header.append(picker, download, button('Close',() => current.close()));
-    current.append(title,header,status,preview);
+    header.append(button('Close',() => current.close()));
+    if (actor.artifacts.length) header.append(picker,download);
+    current.append(title,header,details);
+    if (actor.artifacts.length) current.append(el('h4','Output files'),status,preview);
+    else current.append(el('p','No output files recorded.'));
     current.addEventListener('close',() => {
       if (objectURL) URL.revokeObjectURL(objectURL);
       current.remove();
       if (dialog===current) dialog=null;
+      if (returnFocus?.isConnected) returnFocus.focus();
     });
     document.body.append(current);
     current.showModal();
-    read();
+    if (actor.artifacts.length) read();
   }
 
   return { tab, get active(){ return active; }, syncTabs, setCompany, open, close,

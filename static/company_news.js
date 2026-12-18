@@ -165,8 +165,10 @@ const CompanyNews = (() => {
       const table = el('table',undefined,'news-table');
       const caption = el('caption',symbol+' news');
       const head = el('thead'), headings = el('tr'), body = el('tbody');
-      for (const label of ['News','Decision','Development','Latest material update']) {
-        const th = el('th',label); th.setAttribute('scope','col'); headings.append(th);
+      for (const label of ['News','Decision','Development','Latest material update','Details']) {
+        const th = el('th',label); th.setAttribute('scope','col');
+        if (label==='Details') th.className='news-actions';
+        headings.append(th);
       }
       head.append(headings); table.append(caption,head,body);
       for (const story of data.stories) {
@@ -174,7 +176,11 @@ const CompanyNews = (() => {
         const link = button(story.title,() => details(story.id)); link.className='news-title-link';
         headline.append(link,el('p',story.summary,'news-row-summary'));
         decision.append(badge(story.status)); development.append(badge(story.development));
-        row.append(headline,decision,development,el('td',fmt(story.material_at),'news-date'));
+        const action = el('td',undefined,'news-actions');
+        const show = button('',() => details(story.id)); show.className='news-details-button';
+        show.setAttribute('aria-label','View details: '+story.title); show.title='View details';
+        action.append(show);
+        row.append(headline,decision,development,el('td',fmt(story.material_at),'news-date'),action);
         body.append(row);
       }
       results.append(table);

@@ -89,7 +89,12 @@ def validate_story(body):
     for source in items(body.get('sources', []), 30):
         fields(source, 'url label evidence published_at')
         url = string(source.get('url'), 2500)
-        parsed = urlsplit(url)
+        try:
+            parsed = urlsplit(url)
+            # urlsplit is lazy: accessing .port validates numeric syntax and range.
+            _ = parsed.port
+        except ValueError as exc:
+            raise ValueError('Invalid news source URL') from exc
         if (parsed.scheme not in {'http', 'https'} or not parsed.hostname or parsed.username is not None
                 or any(c.isspace() or ord(c) < 32 or c == '\\' for c in url)):
             raise ValueError('Source must be a public-facing HTTP(S) link without credentials')
@@ -174,6 +179,10 @@ class NewsStore:
                       symbol TEXT, story_id TEXT, revision INTEGER, event_id TEXT, digest TEXT,
                       updated_at TEXT, overview TEXT, data TEXT,
                       PRIMARY KEY(symbol,story_id,revision), UNIQUE(symbol,story_id,event_id));
+                    CREATE TABLE IF NOT EXISTS news_artifact_pins(
+                      symbol TEXT, story_id TEXT, agent_id TEXT, name TEXT, sha256 TEXT NOT NULL,
+                      origin_revision INTEGER NOT NULL,
+                      PRIMARY KEY(symbol,story_id,agent_id,name));
                     CREATE TABLE IF NOT EXISTS news_scan_receipts(
                       symbol TEXT, scan_id TEXT, checked_at TEXT, status TEXT, data TEXT,
                       PRIMARY KEY(symbol,scan_id));
@@ -190,39 +199,118 @@ class NewsStore:
     def exists(c, table):
         return c is not None and c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone()
 
-    def record_scan(self, symbol, scan_id, body):
-        symbol, scan_id = identifier(symbol,30).upper(), identifier(scan_id)
-        fields(body, 'checked_at status note')
-        data = dict(id=scan_id, checked_at=timestamp(body.get('checked_at')),
-                    status=choice(body.get('status'), {'ok','partial','failed'}),
-                    note=string(body.get('note',''),1500,False))
-        with self.connection(True) as c:
-            old = c.execute('SELECT data FROM news_scan_receipts WHERE symbol=? AND scan_id=?',(symbol,scan_id)).fetchone()
-            if old and json.loads(old[0]) != data:
-                raise NewsConflict('Scan ID already has a different receipt')
-            if not old:
-                c.execute('INSERT INTO news_scan_receipts VALUES(?,?,?,?,?)',(symbol,scan_id,data['checked_at'],data['status'],packed(data)))
-        return data
+    def _scan_replay(self, c, symbol, scan_id, data):
+        if self.exists(c,'news_scan_receipts'):
+            old = c.execute('SELECT data FROM news_scan_receipts WHERE symbol=? AND scan_id=?',
+                            (symbol,scan_id)).fetchone()
+            if old:
+                receipt = json.loads(old[0])
+                if receipt != data:
+                    raise NewsConflict('Scan ID already has a different receipt')
+                return receipt
+        return None
 
-    def record_story(self, symbol, story_id, event_id, body, validate_lineage=None):
-        symbol, story_id, event_id = identifier(symbol,30).upper(), identifier(story_id), identifier(event_id)
-        fingerprint = digest(body)
-        data = validate_story(body)
-        if validate_lineage:
-            validate_lineage(symbol,body)
-        with self.connection(True) as c:
+    def _story_replay(self, c, symbol, story_id, event_id, fingerprint):
+        if self.exists(c,'news_story_revisions'):
             old = c.execute('SELECT digest,overview FROM news_story_revisions WHERE symbol=? AND story_id=? AND event_id=?',
                             (symbol,story_id,event_id)).fetchone()
             if old:
                 if old[0] != fingerprint:
                     raise NewsConflict('Event ID already belongs to a different request')
                 return json.loads(old[1])
+        return None
+
+    def _existing_or_validate(self, replay, validate_lineage, symbol, body):
+        with self.connection() as c:
+            receipt = replay(c)
+        if receipt is not None or not validate_lineage:
+            return receipt
+        try:
+            # Lineage may touch the operations DB itself; do not hold its writer lock.
+            validate_lineage(symbol,body)
+        except (ValueError, KeyError):
+            # A concurrent publisher may have committed between lookup and validation.
+            with self.connection() as c:
+                receipt = replay(c)
+            if receipt is None:
+                raise
+            return receipt
+        return None
+
+    def record_scan(self, symbol, scan_id, body, validate_lineage=None):
+        symbol, scan_id = identifier(symbol,30).upper(), identifier(scan_id)
+        fields(body, 'checked_at status note')
+        data = dict(id=scan_id, checked_at=timestamp(body.get('checked_at')),
+                    status=choice(body.get('status'), {'ok','partial','failed'}),
+                    note=string(body.get('note',''),1500,False))
+
+        def replay(c):
+            return self._scan_replay(c,symbol,scan_id,data)
+
+        receipt = self._existing_or_validate(replay,validate_lineage,symbol,{})
+        if receipt is not None:
+            return receipt
+        with self.connection(True) as c:
+            receipt = replay(c)
+            if receipt is not None:
+                return receipt
+            c.execute('INSERT INTO news_scan_receipts VALUES(?,?,?,?,?)',(symbol,scan_id,data['checked_at'],data['status'],packed(data)))
+        return data
+
+    def _pin_artifacts(self, c, symbol, story_id, revision, agents):
+        pins = {}
+        for agent in agents:
+            for file in agent['artifacts']:
+                key = (symbol,story_id,agent['id'],file['name'])
+                old = c.execute("""SELECT sha256,origin_revision FROM news_artifact_pins
+                                   WHERE symbol=? AND story_id=? AND agent_id=? AND name=?""",key).fetchone()
+                if not old:
+                    # Preserve the earliest binding in any database created before pinning.
+                    old = c.execute("""SELECT json_extract(f.value,'$.sha256'),r.revision
+                        FROM news_story_revisions r, json_each(r.data,'$.agents') a,
+                             json_each(a.value,'$.artifacts') f
+                        WHERE r.symbol=? AND r.story_id=? AND json_extract(a.value,'$.id')=?
+                        AND json_extract(f.value,'$.name')=? ORDER BY r.revision LIMIT 1""",key).fetchone()
+                    origin = old[1] if old else revision
+                    c.execute('INSERT INTO news_artifact_pins VALUES(?,?,?,?,?,?)',
+                              (*key,old[0] if old else file['sha256'],origin))
+                else:
+                    origin = old[1]
+                if old and old[0] != file['sha256']:
+                    raise NewsConflict('Artifact bytes are immutable for this agent and name; use a new filename or agent ID')
+                file['origin_revision'] = origin
+                pins[(agent['id'],file['name'])] = dict(name=file['name'],revision=origin,sha256=file['sha256'])
+        for agent in agents:
+            for ref in agent['inputs']:
+                ref['artifacts'] = [pins[(ref['agent_id'],name)] for name in ref['artifact_names']]
+
+    def record_story(self, symbol, story_id, event_id, body, validate_lineage=None):
+        symbol, story_id, event_id = identifier(symbol,30).upper(), identifier(story_id), identifier(event_id)
+        fingerprint = digest(body)
+
+        def replay(c):
+            return self._story_replay(c,symbol,story_id,event_id,fingerprint)
+
+        with self.connection() as c:
+            receipt = replay(c)
+        if receipt is not None:
+            return receipt
+        data = validate_story(body)
+        if validate_lineage:
+            receipt = self._existing_or_validate(replay,validate_lineage,symbol,body)
+            if receipt is not None:
+                return receipt
+        with self.connection(True) as c:
+            receipt = replay(c)
+            if receipt is not None:
+                return receipt
             latest = c.execute("""SELECT revision,overview FROM news_story_revisions
                                   WHERE symbol=? AND story_id=? ORDER BY revision DESC LIMIT 1""",
                                (symbol,story_id)).fetchone()
             current = latest[0] if latest else 0
             if current != body['expected_revision']:
                 raise NewsConflict(f'Story revision is {current}; read it before updating')
+            self._pin_artifacts(c,symbol,story_id,current+1,data['agents'])
             now = timestamp(datetime.now(timezone.utc).isoformat())
             overview = {k:data[k] for k in ('title','summary','status','development')}
             previous = json.loads(latest[1]) if latest else {}
@@ -332,8 +420,7 @@ def dispatch(handler, method, path, query, path_factory, validate_lineage):
             if not isinstance(body, dict):
                 raise ValueError('JSON object required')
             if section == 'scan':
-                validate_lineage(symbol,{})
-                response = store.record_scan(symbol,object_id,body)
+                response = store.record_scan(symbol,object_id,body,validate_lineage)
             else:
                 event_id = identifier(body.pop('event_id',None))
                 response = store.record_story(symbol,object_id,event_id,body,validate_lineage)

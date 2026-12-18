@@ -15,3 +15,9 @@ test('graph ranks parallel nodes and follows actual input edges only', () => {
     {id:'coverage'}, {id:'b',inputs:[{agent_id:'coverage'}]},
   ]).map(level=>level.map(n=>n.id)), [['coverage'],['a','b'],['decision']]);
 });
+test('a malformed source URL is skipped independently instead of aborting story details', () => {
+  const { sourceURL } = require('./static/company_news');
+  assert.equal(sourceURL('https://example.org:out-of-range/report'), null);
+  assert.equal(sourceURL('https://example.org:65536/report'), null);
+  assert.equal(sourceURL('https://example.org/report'), 'https://example.org/report');
+});

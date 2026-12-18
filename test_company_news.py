@@ -55,3 +55,52 @@ class NewsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.record_story('MU','s','e',story(agents=agents))
         self.assertEqual(self.store.list('MU')['stories'], [])
+
+    def test_artifact_name_keeps_original_bytes_across_revisions_and_omissions(self):
+        def snapshot(revision, text):
+            return story(revision, agents=[
+                {'id':'writer','label':'Writer','stage':'coverage','state':'completed',
+                 'artifacts':[{'name':'review.md','content':text}]},
+                {'id':'reader','label':'Reader','stage':'decision','state':'completed',
+                 'inputs':[{'agent_id':'writer','artifact_names':['review.md']}]},
+            ])
+        original = 'Original handoff'
+        self.store.record_story('MU','s','first',snapshot(0, original))
+        self.store.record_story('MU','s','other',story(1))
+        with self.assertRaises(NewsConflict):
+            self.store.record_story('MU','s','replacement',snapshot(2, 'Replacement handoff'))
+        self.assertEqual(self.store.detail('MU','s')['story']['revision'],2)
+        self.store.record_story('MU','s','restated',snapshot(2, original))
+        detail = self.store.detail('MU','s')['story']['agents']
+        self.assertEqual(detail[0]['artifacts'][0]['origin_revision'],1)
+        pin = detail[1]['inputs'][0]['artifacts'][0]
+        self.assertEqual(pin, dict(name='review.md',revision=1,sha256=hashlib.sha256(original.encode()).hexdigest()))
+        self.assertEqual(self.store.artifact('MU','s',pin['revision'],'writer',pin['name'])['content'],original)
+
+    def test_malformed_source_ports_are_rejected(self):
+        for port in ('example','65536'):
+            with self.subTest(port=port), self.assertRaises(ValueError):
+                self.store.record_story('MU','s',f'bad-{port}',story(sources=[
+                    {'url':f'https://example.org:{port}/filing','label':'Filing','evidence':'reported'}
+                ]))
+        self.assertEqual(self.store.list('MU')['stories'],[])
+
+    def test_replays_precede_fresh_lineage_checks(self):
+        def no_lineage(*_):
+            raise ValueError('Historical reference removed')
+
+        original = story(base_version_id=5)
+        receipt = self.store.record_story('MU','s','first',original)
+        self.assertEqual(self.store.record_story('MU','s','first',original,no_lineage),receipt)
+        with self.assertRaises(NewsConflict):
+            self.store.record_story('MU','s','first',story(base_version_id=6),no_lineage)
+        with self.assertRaisesRegex(ValueError,'Historical reference removed'):
+            self.store.record_story('MU','s','new',story(1,base_version_id=6),no_lineage)
+
+        scan = dict(checked_at='2026-12-18T08:00:00Z',status='ok')
+        receipt = self.store.record_scan('MU','scan',scan)
+        self.assertEqual(self.store.record_scan('MU','scan',scan,no_lineage),receipt)
+        with self.assertRaises(NewsConflict):
+            self.store.record_scan('MU','scan',dict(scan,status='failed'),no_lineage)
+        with self.assertRaisesRegex(ValueError,'Historical reference removed'):
+            self.store.record_scan('MU','other',scan,no_lineage)

@@ -25,7 +25,17 @@ const CompanyNews = (() => {
     return levels;
   }
 
-  if (typeof document === 'undefined') return { graphLevels };
+  function sourceURL(raw) {
+    if (typeof raw !== 'string') return null;
+    try {
+      const url = new URL(raw);
+      return ['http:','https:'].includes(url.protocol) && !url.username && !url.password ? url.href : null;
+    } catch {
+      return null;
+    }
+  }
+
+  if (typeof document === 'undefined') return { graphLevels, sourceURL };
   const tab = document.getElementById('analysis-detail-news-tab');
   const panel = document.getElementById('analysis-news-panel');
   let active = false, symbol = null, view, dialog = null, layoutCleanup = null;
@@ -189,11 +199,11 @@ const CompanyNews = (() => {
       }
       const refs = el('ul');
       for (const source of story.sources) {
-        const u = new URL(source.url);
-        if (!['http:','https:'].includes(u.protocol) || u.username || u.password) continue;
+        const href = sourceURL(source.url);
+        if (!href) continue;
         const row = el('li');
         const link = el('a',source.label);
-        link.href = u.href;
+        link.href = href;
         link.target = '_blank';
         link.rel = 'noopener noreferrer';
         row.append(link,el('span',' · '+source.evidence+(source.published_at ? ' · '+fmt(source.published_at) : '')));
@@ -368,7 +378,10 @@ const CompanyNews = (() => {
       status.textContent='Loading '+name+'…';
       preview.replaceChildren();
       try {
-        const result=await get(storyURL+'/artifacts/'+encodeURIComponent(actor.id)+'/'+encodeURIComponent(name)+'?revision='+revision);
+        const pin=actor.artifacts.find(file => file.name === name);
+        const origin=pin?.origin_revision ?? revision;
+        const result=await get(storyURL+'/artifacts/'+encodeURIComponent(actor.id)+'/'+encodeURIComponent(name)+'?revision='+origin);
+        if (result.sha256 !== pin?.sha256 || result.bytes !== pin?.bytes) throw new Error('Artifact does not match the recorded handoff.');
         if (!current.open || currentRead!==index) return;
         renderArtifact(preview,name,result.content);
         objectURL=URL.createObjectURL(new Blob([result.content],{type:'text/plain;charset=utf-8'}));

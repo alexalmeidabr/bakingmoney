@@ -34,6 +34,22 @@ class CompanyNewsHTTPTests(fixtures.unittest.TestCase):
         url = route+'/stories/disclosure/artifacts/coverage/review.md'
         self.assertEqual(self.request(url)[0],400)
         self.assertEqual(self.request(url+'?revision=1')[1]['content'],artifact_text)
+        update = dict(story(2,base_version_id=1,agents=[dict(id='coverage',label='Coverage reviewer',
+            stage='Coverage',state='completed',artifacts=[dict(name='review.md',content='Different text')])]),
+            event_id='observation3')
+        self.assertEqual(self.request(route+'/stories/disclosure',update)[0],409)
+
+    def test_exact_news_post_replays_after_selected_version_is_removed(self):
+        route = '/api/company-news/NVDA/stories/event'
+        request = dict(story(base_version_id=1),event_id='first')
+        result = self.request(route,request)
+        self.assertEqual(result[0],200)
+
+        with fixtures.closing(fixtures.web.get_db_connection()) as conn, conn:
+            conn.execute('DELETE FROM analysis_versions WHERE id=1')
+        self.assertEqual(self.request(route,request),result)
+        self.assertEqual(self.request(route,dict(request,event_id='new',expected_revision=1))[0],400)
+        self.assertEqual(self.request(route,dict(request,title='Changed body'))[0],409)
 
 
     def test_news_mcp_tools_are_narrow(self):

@@ -40,6 +40,15 @@ test('viewed version cannot select an unrelated running review',()=>{
  assert.equal(selectRun(runs,'active',7).id,'new');
  assert.equal(selectRun([runs[1]],'active',7),null);
 });
+test('historical producing view selects the original saved version, not its restarted run',()=>{
+ const history={id:'same-run',status:'historical',version_view:{saved_version_id:7,historical:true},
+  stages:{save:{saved_version_id:7}}};
+ const active={id:'same-run',status:'running',stages:{save:{}}};
+ assert.equal(selectRun([active,history],'viewed',7),history);
+ assert.equal(selectRun([active,history],'active',7),active);
+ assert.equal(selectRun([history],'viewed',8),null);
+ assert.equal(selectRun([{...history,version_view:{saved_version_id:8,historical:true}}],'viewed',7),null);
+});
 test('artifact reader assembles verified chunks and keeps original UTF-8 bytes',async()=>{
  const crypto=require('node:crypto').webcrypto;
  const bytes=Buffer.from('# Résumé\r\nOriginal text\r\n');

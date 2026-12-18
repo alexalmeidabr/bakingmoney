@@ -74,3 +74,14 @@ test('navigation closes a file inspector and ignores its late manifest',async()=
  assert.equal(b.doc.body.querySelector('dialog'),null);assert.match(b.host.textContent,/different/);
  b.renderer.clear();
 });
+test('historical receipt view discloses missing graph instead of showing restarted agents',()=>{
+ const b=browser(async()=>new Response('{}'));const historical=run();
+ historical.status='historical';historical.stages.save={saved_version_id:7,status:'completed'};
+ historical.version_view={historical:true,saved_version_id:7,snapshot_available:false};
+ historical.workflow={nodes:[{id:'original-save',kind:'system',label:'Save',status:'completed',artifacts:[]}],edges:[]};
+ b.renderer.render(historical,{mode:'viewed',versionId:7});
+ assert.match(b.host.querySelector('.wr-version-context').textContent,/retained save receipt/i);
+ assert.equal(b.host.querySelectorAll('.wr-node').length,1);
+ assert.doesNotMatch(b.host.textContent,/No recorded review produced/);
+ b.renderer.clear();
+});

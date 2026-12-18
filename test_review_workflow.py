@@ -23,6 +23,18 @@ class WorkflowTests(unittest.TestCase):
     def activity(self, id, **fields):
         return self.event(action='activity', activity=dict(id=id, **fields))
 
+    def save_version(self, version):
+        from review_runs import STAGES
+        for stage in STAGES:
+            if stage == 'readback':
+                break
+            if self.run['stages'][stage]['status'] == 'completed':
+                continue
+            self.event(action='start', stage=stage, agent_id='original-' + stage, input_hash='b' * 64)
+            lease = self.run['stages'][stage]['lease_id']
+            extra = dict(saved_version_id=version, submission_hash='d' * 64) if stage == 'save' else {}
+            self.event(action='complete', stage=stage, lease_id=lease, artifacts=[FILE], **extra)
+
     def test_activity_handoff_preserves_identity_receipts_and_replay(self):
         self.activity('author', label='Economic challenge', kind='agent', stage='scenario_validation',
                       agent_id='/root/challenge', input_hash='b' * 64, status='running')
@@ -174,6 +186,56 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(result['revision'], 1)
         self.assertTrue(result['restore_reconciliation_required'])
         self.assertEqual(result['activities']['worker']['status'], 'blocked')
+
+    def test_invalidation_preserves_frozen_producing_view_separate_from_active_work(self):
+        self.save_version(200)
+        save_lease = self.run['stages']['save']['lease_id']
+        scenario_lease = self.run['stages']['scenario_a']['lease_id']
+        self.now += 30
+        self.event(action='invalidate', stage='scenario_a', new_input_hash='e' * 64, reason='Correct scenario before readback')
+        self.event(action='start', stage='scenario_a', agent_id='replacement', input_hash='e' * 64)
+        rows = self.store.list('MU', version_id=200, limit=1, include_workflow=True)
+        self.assertEqual([r['id'] for r in rows], ['graph'])
+        view = rows[0]
+        self.assertEqual(view['stages']['save']['lease_id'], save_lease)
+        self.assertEqual(view['stages']['scenario_a']['lease_id'], scenario_lease)
+        self.assertEqual(view['stages']['scenario_a']['status'], 'completed')
+        self.assertTrue(view['version_view']['historical'])
+        self.assertEqual(view['status'], 'historical')
+        self.assertNotIn('replacement', [n.get('agent_id') for n in view['workflow']['nodes']])
+        self.assertEqual(self.store.get('graph')['stages']['scenario_a']['agent_id'], 'replacement')
+        self.assertEqual(self.store.list('MU', status='active')[0]['stages']['scenario_a']['agent_id'], 'replacement')
+        self.assertNotIn('saved_version_views', view)
+        self.assertNotIn('saved_version_views', self.store.get('graph'))
+
+    def test_global_invalidation_preserves_original_pins_and_multiple_saved_versions(self):
+        self.save_version(200)
+        original_save = self.run['stages']['save']['lease_id']
+        self.now += 10
+        self.event(action='invalidate', stage='all', input_hashes={'method': 'f' * 64}, reason='Changed methodology')
+        self.save_version(201)
+        self.event(action='invalidate', stage='scenario_a', new_input_hash='e' * 64, reason='Another correction')
+        old = self.store.list('MU', version_id=200, include_workflow=True)[0]
+        newer = self.store.list('MU', version_id=201, include_workflow=True)[0]
+        self.assertEqual(old['input_hashes'], {'method': 'a' * 64})
+        self.assertEqual(newer['input_hashes'], {'method': 'f' * 64})
+        self.assertEqual(old['stages']['save']['lease_id'], original_save)
+        self.assertEqual(newer['stages']['save']['saved_version_id'], 201)
+        self.assertEqual(self.store.list('MU', version_id=999), [])
+
+    def test_preexisting_retained_save_remains_discoverable_with_disclosed_graph_gap(self):
+        import json
+        self.save_version(200)
+        self.event(action='invalidate', stage='scenario_a', new_input_hash='e' * 64, reason='Correction')
+        # Model a journal written before saved-version snapshots were introduced.
+        with self.store.connect() as conn:
+            raw = json.loads(conn.execute('SELECT data FROM work_review_runs WHERE id=?', ('graph',)).fetchone()[0])
+            raw.pop('saved_version_views', None)
+            conn.execute('UPDATE work_review_runs SET data=? WHERE id=?', (json.dumps(raw), 'graph'))
+        view = self.store.list('MU', version_id=200, include_workflow=True)[0]
+        self.assertEqual(view['stages']['save']['saved_version_id'], 200)
+        self.assertFalse(view['version_view']['snapshot_available'])
+        self.assertEqual([n['stage'] for n in view['workflow']['nodes']], ['save'])
 
 
 if __name__ == '__main__':

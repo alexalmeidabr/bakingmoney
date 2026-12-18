@@ -4,7 +4,8 @@
  const ongoing = run => ['running','blocked','failed'].includes(run.status);
  function selectRun(runs, mode, version) {
   return (mode === 'active' ? runs.find(ongoing) : runs.find(r =>
-   Number(r.stages?.save?.saved_version_id) === Number(version))) || null;
+   Number(r.stages?.save?.saved_version_id) === Number(version) &&
+   (!r.version_view || Number(r.version_view.saved_version_id) === Number(version)))) || null;
  }
  function visibleGraph(graph, showSystem = true, showHistory = false) {
   const all = new Map((graph.nodes || []).filter(n => showHistory || !n.historical).map(n => [n.id,n]));
@@ -214,6 +215,9 @@
    host.append(el('p',run.id+' · Starting version ID '+run.base_version_id+
     (run.stages?.save?.saved_version_id?' → Saved version ID '+run.stages.save.saved_version_id:' · No saved result yet'),'wr-lineage'));
    if (run.version_binding_status === 'unverified') host.append(el('p','Saved-version binding could not be verified. This is historical activity, not confirmed provenance for the viewed version.','status error'));
+   if (run.version_view?.historical) host.append(el('p',run.version_view.snapshot_available
+    ? 'Historical producing attempt. Select Active review for current progress.'
+    : 'Historical producing attempt: retained save receipt only. The earlier graph was not captured. Select Active review for current progress.','wr-version-context wr-legend'));
    const graph=visibleGraph(run.workflow||{nodes:[],edges:[]},showSystem,showHistory);
    const nodes=graph.nodes, count=s=>nodes.filter(n=>!n.historical&&n.status===s).length;
    host.append(el('p',count('running')+' running · '+count('completed')+' completed · '+count('pending')+' pending'+

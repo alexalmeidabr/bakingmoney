@@ -2453,7 +2453,9 @@ function showActionPlanDetailView() {
 }
 
 function updateAnalysisDetailTabs() {
-  const analysisActive = !analysisActionTabActive && !analysisRatingTabActive;
+  const newsActive = typeof CompanyNews !== "undefined" && CompanyNews.active;
+  const analysisActive = !analysisActionTabActive && !analysisRatingTabActive && !newsActive;
+  if (typeof CompanyNews !== "undefined") CompanyNews.syncTabs();
   analysisContentPanelEl.classList.toggle('hidden', !analysisActive);
   analysisActionPanelEl.classList.toggle('hidden', !analysisActionTabActive);
   analysisRatingPanelEl.classList.toggle('hidden', !analysisRatingTabActive);
@@ -2469,6 +2471,7 @@ function updateAnalysisDetailTabs() {
 
 function openAnalysisContentTab() {
   if (closeAnalysisActionTab() === false) return false;
+  if (typeof CompanyNews !== "undefined") CompanyNews.close();
   analysisRatingTabActive = false;
   updateAnalysisDetailTabs();
   return true;
@@ -2476,6 +2479,7 @@ function openAnalysisContentTab() {
 
 function openAnalysisRatingTab() {
   if (analysisDetailRatingTabEl.disabled || !analysisDetailState?.symbol || closeAnalysisActionTab() === false) return false;
+  if (typeof CompanyNews !== "undefined") CompanyNews.close();
   analysisRatingTabActive = true;
   updateAnalysisDetailTabs();
   return true;
@@ -2506,6 +2510,7 @@ async function openAnalysisActionTab() {
   if (analysisActionTabActive && !actionPlanDetailViewEl.classList.contains('hidden')) return;
   if (simulatorActive && simulationTriggerDirty() && !discardSimulationEdits()) return;
   showActionPlanList();
+  if (typeof CompanyNews !== "undefined") CompanyNews.close();
   analysisRatingTabActive = false;
   analysisActionTabActive = true;
   const requestId = ++analysisActionTabRequestId;
@@ -4391,6 +4396,7 @@ function setView(targetView, options = {}) {
   else if (enteringSimulator && !options.skipLoad && selectedSimulation) rememberPlanPreferences();
   if (enteringSimulator && !options.skipLoad) loadSimulations();
   const skipLoad = options.skipLoad === true;
+  if (typeof CompanyNews !== "undefined") CompanyNews.setCompany(null);
   if (typeof window !== 'undefined') window.ReviewProgress?.hideCompany?.();
   menuItems.forEach((item) => item.classList.toggle('active', item.dataset.view === targetView));
   views.forEach((view) => view.classList.toggle('active', view.id === targetView));
@@ -5677,6 +5683,7 @@ async function openAnalysisDetailFromPositions(symbol) {
 async function loadAnalysisDetail(symbol, versionId = null, options = {}) {
   if (!options.preserveAnalysisDetail && closeAnalysisActionTab() === false) return false;
   if (!options.preserveAnalysisDetail) {
+    if (typeof CompanyNews !== "undefined") CompanyNews.setCompany(null);
     analysisRatingTabActive = false;
     updateAnalysisDetailTabs();
     renderAnalysisCompanyHeading(symbol);
@@ -5711,6 +5718,7 @@ async function loadAnalysisDetail(symbol, versionId = null, options = {}) {
     if (!navigationRequestCurrent(options)) return false;
     if (!response.ok) throw new Error(extractErrorMessage(payload, 'Unable to load details'));
     analysisDetailState = payload.analysis;
+    if (typeof CompanyNews !== "undefined") CompanyNews.setCompany(analysisDetailState.symbol);
     if (typeof window !== 'undefined') window.ReviewProgress?.showCompany(symbol);
     analysisDetailState.selected_release_index = 0;
     activeScenarioOverlayTab = hasExternalScenarioOverlay() ? 'final' : 'bakingmoney';
@@ -8542,6 +8550,14 @@ analysisVersionSelect.addEventListener('change', () => navigateAnalysisVersion(a
 analysisDetailAnalysisTabEl.addEventListener('click', openAnalysisContentTab);
 analysisDetailActionTabEl.addEventListener('click', openAnalysisActionTab);
 analysisDetailRatingTabEl.addEventListener('click', openAnalysisRatingTab);
+if (typeof CompanyNews !== "undefined") {
+  CompanyNews.tab?.addEventListener('click', () => {
+    if (!analysisDetailState?.symbol || closeAnalysisActionTab() === false) return;
+    analysisRatingTabActive = false;
+    CompanyNews.open();
+    updateAnalysisDetailTabs();
+  });
+}
 analysisActionRefreshBtn.addEventListener('click', refreshActionPlanFromButton);
 analysisActionWithTriggersBtn.addEventListener('click', () => setActionPlanExecutionMode('with'));
 analysisActionWithoutTriggersBtn.addEventListener('click', () => setActionPlanExecutionMode('without'));

@@ -42,7 +42,7 @@ def reconcile_operations(path):
     check_sqlite(path)
     with closing(sqlite3.connect(path)) as c, c:
         tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        allowed = {'work_review_runs', 'work_review_events', 'operational_jobs'}
+        allowed = {'work_review_runs', 'work_review_events', 'operational_jobs', 'news_story_revisions', 'news_scan_receipts'}
         if not tables or not tables <= allowed:
             raise ValueError('Unrecognized operations database schema')
         if 'operational_jobs' in tables:

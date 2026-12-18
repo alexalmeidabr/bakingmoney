@@ -113,6 +113,10 @@ Work-agent reviews use the [operational progress and recovery protocol](docs/wor
 - `analysis_key_variables(id INTEGER PK, analysis_symbol_id FK, variable_text, variable_type, confidence, importance, timestamps)`
 - `app_settings(key TEXT PK, value TEXT, updated_at TEXT)`
 
+## Company News
+
+The **News** tab displays external monitoring activity, story decisions, and agent handoffs without starting any reviews. See [the publisher contract and backup notes](docs/company-news.md).
+
 ## Evaluation archive
 
 **Admin · Database Health** provides request and database timings, transaction and

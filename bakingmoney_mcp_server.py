@@ -28,12 +28,19 @@ ROUTES['GET'] += [r'/api/paper-trading', r'/api/paper-trading/cycles/[a-f0-9]{32
 ROUTES['POST'] += [r'/api/ib-connections/refresh']
 ROUTES['GET'] += [rf'/api/evaluations/{S}(?:/{S}(?:/files/{S})?)?']
 ROUTES['POST'] += [rf'/api/evaluations/{S}/{S}(?:/files|/accept)?']
+ROUTES['GET'] += [rf'/api/company-news/{S}(?:/stories/{S}(?:/artifacts/{S}/{S})?)?']
+ROUTES['POST'] += [rf'/api/company-news/{S}/(?:scan|stories)/{S}']
 ROUTES = {method: [re.compile(pattern) for pattern in patterns] for method, patterns in ROUTES.items()}
-QUERY_KEYS = {"account_id", "refresh", "ownership", "execution_modes", "version_id", "include_env", "restore_env", "symbol", "compact_receipt", "request_id", "offset", "limit", "download"}
+QUERY_KEYS = {"account_id", "refresh", "ownership", "execution_modes", "version_id", "include_env", "restore_env", "symbol", "compact_receipt", "request_id", "offset", "limit", "download", "revision", "status"}
 
 # One exact API operation per named MCP tool. Paths are checked by call_api's
 # allowlist as well, so an argument cannot turn a named tool into another route.
 ENDPOINTS = [
+    ("list_company_news", "GET", "/api/company-news/{symbol}"),
+    ("get_company_news_story", "GET", "/api/company-news/{symbol}/stories/{story_id}"),
+    ("read_company_news_artifact", "GET", "/api/company-news/{symbol}/stories/{story_id}/artifacts/{agent_id}/{filename}"),
+    ("record_company_news_scan", "POST", "/api/company-news/{symbol}/scan/{scan_id}"),
+    ("record_company_news_story", "POST", "/api/company-news/{symbol}/stories/{story_id}"),
     ("list_evaluations", "GET", "/api/evaluations/{symbol}"),
     ("get_evaluation", "GET", "/api/evaluations/{symbol}/{run_id}"),
     ("create_evaluation", "POST", "/api/evaluations/{symbol}/{run_id}"),

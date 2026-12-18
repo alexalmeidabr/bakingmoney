@@ -1,5 +1,5 @@
 import asyncio
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from concurrent.futures import ThreadPoolExecutor
 from functools import wraps
 import hashlib
@@ -68,6 +68,7 @@ from review_runs import ReviewRunStore
 from operational_api import dispatch as dispatch_operational_request, ai_operation
 from evaluation_api import dispatch as dispatch_evaluation_request
 from evaluation_archive import EvaluationArchive
+import company_news
 import evaluation_backup
 import database_monitoring as db_monitoring
 from paper_execution import PaperStore, PaperService
@@ -341,6 +342,29 @@ def concurrent_request(function):
 def operational_db_path():
     path = Path(DB_PATH)
     return path.with_name(path.stem + '.operations.db')
+
+
+def validate_news_lineage(symbol, body):
+    # Historical observations may legitimately refer to a superseded Base.
+    with closing(get_db_connection()) as conn:
+        if not conn.execute("SELECT id FROM analysis_roots WHERE symbol=?", (symbol,)).fetchone():
+            raise ValueError('News observations require an existing company')
+        for field in ('base_version_id', 'saved_version_id'):
+            if field in body and not conn.execute("""
+                SELECT 1 FROM analysis_versions v JOIN analysis_roots r ON r.id=v.analysis_root_id
+                WHERE v.id=? AND r.symbol=?""", (body[field], symbol)).fetchone():
+                raise ValueError('News version does not belong to this company')
+    if body.get('review_run_id'):
+        run = ReviewRunStore(operational_db_path()).get(body['review_run_id'])
+        if (run['symbol'] != symbol or run['base_version_id'] != body.get('base_version_id')
+                or ('saved_version_id' in body and
+                    run['stages']['save'].get('saved_version_id') != body['saved_version_id'])):
+            raise ValueError('News review reference does not match company/version lineage')
+        if body.get('status') == 'updated':
+            saved = body['saved_version_id']
+            if run['stages']['readback'].get('status') != 'completed':
+                raise ValueError('Model Updated requires completed journal readback')
+            validate_review_readback(run, saved)
 
 
 def get_job_manager():
@@ -16884,6 +16908,9 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
         query = parse_qs(parsed_url.query or "")
         if paper_trading_api.dispatch(sys.modules[__name__], self, 'GET'):
             return
+        if company_news.dispatch(self, 'GET', path, query,
+                                 operational_db_path, validate_news_lineage):
+            return
         if path == '/api/admin/database-health':
             try:
                 hours = int((query.get('hours') or ['24'])[0])
@@ -17027,6 +17054,9 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
     def do_POST(self):
         path = urlparse(self.path).path
         if paper_trading_api.dispatch(sys.modules[__name__], self, 'POST'):
+            return
+        if company_news.dispatch(self, 'POST', path, parse_qs(urlparse(self.path).query),
+                                 operational_db_path, validate_news_lineage):
             return
         if path == '/api/ib-connections/refresh':
             return self.handle_ib_connections_refresh()

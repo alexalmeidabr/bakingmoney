@@ -1,0 +1,398 @@
+/* Display recorded activity only. This module never starts a scan or mutates a review. */
+const CompanyNews = (() => {
+  const labels = {
+    new: 'New', reviewing: 'Reviewing', covered: 'Already covered', immaterial: 'Immaterial',
+    watching: 'Watching', no_change: 'No model change', awaiting_approval: 'Awaiting approval',
+    updated: 'Model updated', blocked: 'Blocked', failed: 'Failed',
+    developing: 'Developing', resolved: 'Resolved', closed: 'Closed',
+    running: 'Running', completed: 'Completed', stopped: 'Stopped'
+  };
+  function graphLevels(agents) {
+    const byId = new Map(agents.map(node => [node.id, node]));
+    const ranks = new Map();
+    function rank(node, path = new Set()) {
+      if (ranks.has(node.id)) return ranks.get(node.id);
+      if (path.has(node.id)) throw new Error('Invalid workflow cycle');
+      const next = new Set([...path,node.id]);
+      const parents = (node.inputs || []).map(x => byId.get(x.agent_id));
+      if (parents.some(parent => !parent)) throw new Error('Missing workflow dependency');
+      const depth = parents.length ? 1 + Math.max(...parents.map(parent => rank(parent,next))) : 0;
+      ranks.set(node.id,depth);
+      return depth;
+    }
+    const levels = [];
+    for (const agent of agents) (levels[rank(agent)] ??= []).push(agent);
+    return levels;
+  }
+
+  if (typeof document === 'undefined') return { graphLevels };
+  const tab = document.getElementById('analysis-detail-news-tab');
+  const panel = document.getElementById('analysis-news-panel');
+  let active = false, symbol = null, view, dialog = null, layoutCleanup = null;
+  let generation = 0, page = 0, filter = '';
+
+  function el(tag, value, className) {
+    const node = document.createElement(tag);
+    if (value !== undefined) node.textContent = value;
+    if (className) node.className = className;
+    return node;
+  }
+  function button(label, fn) {
+    const node = el('button',label);
+    node.type = 'button';
+    node.addEventListener('click',fn);
+    return node;
+  }
+  function badge(status) {
+    const node = el('span',labels[status] || status,'news-badge');
+    node.dataset.status = status;
+    return node;
+  }
+  function fmt(date) {
+    return date ? new Date(date).toLocaleString() : 'Not recorded';
+  }
+  function base() {
+    return '/api/company-news/' + encodeURIComponent(symbol);
+  }
+  async function get(url) {
+    const response = await fetch(url,{cache:'no-store'});
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'News data is unavailable.');
+    return data;
+  }
+  function clearLayout() {
+    if (layoutCleanup) layoutCleanup();
+    layoutCleanup = null;
+  }
+  function setView(title) {
+    clearLayout();
+    panel.replaceChildren();
+    view = el('div', undefined, 'news-view');
+    view.append(el('h3',title));
+    panel.append(view);
+    return view;
+  }
+  function syncTabs() {
+    if (!tab || !panel) return;
+    tab.classList.toggle('active',active);
+    tab.setAttribute('aria-selected',String(active));
+    panel.classList.toggle('hidden',!active);
+  }
+  function close() {
+    if (active) {
+      generation++;
+      clearLayout();
+      if (dialog?.open) dialog.close();
+    }
+    active = false;
+  }
+  function setCompany(next) {
+    if (next === symbol) return;
+    close();
+    symbol = next;
+    page = 0;
+    filter = '';
+    if (tab) tab.disabled = !symbol;
+  }
+  function open() {
+    if (!symbol || active || !panel) return;
+    active = true;
+    syncTabs();
+    list();
+  }
+
+  async function list(focus = false) {
+    const request = ++generation;
+    const screen = setView(symbol + ' News');
+    const actions = el('div',undefined,'news-toolbar');
+    const selector = el('select');
+    selector.setAttribute('aria-label','Filter by decision');
+    for (const [value,name] of [['','All decisions'],...Object.entries(labels).slice(0,10)]) {
+      const option = el('option',name);
+      option.value = value;
+      selector.append(option);
+    }
+    selector.value = filter;
+    selector.addEventListener('change',() => { filter=selector.value; page=0; list(true); });
+    actions.append(selector,button('Refresh',() => list(true)));
+    screen.append(actions);
+    if (focus) selector.focus();
+    const status = el('p','Loading news…','status');
+    status.setAttribute('role','status');
+    screen.append(status);
+    try {
+      const query = new URLSearchParams({offset:String(page*30)});
+      if (filter) query.set('status',filter);
+      const data = await get(base()+'?'+query);
+      if (request !== generation || !active) return;
+      status.textContent = 'Last successful scan: ' + fmt(data.last_success?.checked_at);
+      if (data.last_attempt && data.last_attempt.status !== 'ok') {
+        const {status:outcome,checked_at:when,note} = data.last_attempt;
+        screen.append(el('p','Latest scan ' + (outcome === 'partial' ? 'was incomplete' : 'failed') +
+          ': ' + fmt(when) + (note ? ' · ' + note : ''),'status error'));
+      }
+      if (!data.stories.length) screen.append(el('p',filter ? 'No stories match this decision.' :
+        data.last_success ? 'No stories recorded.' : 'No stories recorded. Coverage has not been confirmed.','status'));
+      const results = el('ul',undefined,'news-list');
+      for (const story of data.stories) {
+        const row = el('li',undefined,'detail-card news-story');
+        row.append(button(story.title,() => details(story.id)), badge(story.status));
+        if (story.development === 'developing') row.append(badge('developing'));
+        row.append(el('p',story.summary),el('small','Latest material update: '+fmt(story.material_at)));
+        results.append(row);
+      }
+      screen.append(results);
+      if (page) actions.append(button('Previous page',() => { page--; list(true); }));
+      if (data.has_more) actions.append(button('Next page',() => { page++; list(true); }));
+    } catch (e) {
+      if (request === generation && active) status.textContent = 'Could not load News: '+e.message;
+    }
+  }
+
+  async function details(id, revision = null, historyOffset = 0) {
+    const request = ++generation;
+    const screen = setView(symbol + ' News');
+    const back = button('← All news',() => list(true));
+    screen.append(back);
+    back.focus();
+    const status = el('p','Loading story…','status');
+    status.setAttribute('role','status');
+    screen.append(status);
+    const storyURL = base()+'/stories/'+encodeURIComponent(id);
+    try {
+      const query = new URLSearchParams({offset:String(historyOffset)});
+      if (revision) query.set('revision',revision);
+      const data = await get(storyURL+'?'+query);
+      if (request !== generation || !active) return;
+      const story = data.story;
+      status.remove();
+      screen.append(el('h4',story.title),badge(story.status),badge(story.development),
+        el('p',story.summary),
+        el('small','First seen: '+fmt(story.first_seen_at)+' · Latest material update: '+fmt(story.material_at)+' · Record '+story.revision));
+      if (story.reason) screen.append(el('p','Decision: '+story.reason));
+      if (story.next_check) screen.append(el('p','Next check: '+story.next_check));
+      const lineage = [
+        story.base_version_id && 'Compared against analysis ID '+story.base_version_id,
+        story.saved_version_id && 'Saved analysis ID '+story.saved_version_id,
+        story.review_run_id && 'Evaluation run '+story.review_run_id
+      ].filter(Boolean);
+      if (lineage.length) {
+        const binding = el('p',lineage.join(' · '),'status');
+        if (story.review_run_id) {
+          const link = el('a','Journal record');
+          link.href='/api/review-runs/'+encodeURIComponent(story.review_run_id);
+          link.target='_blank';
+          link.rel='noopener noreferrer';
+          binding.append(' · ',link);
+        }
+        screen.append(binding);
+      }
+      const refs = el('ul');
+      for (const source of story.sources) {
+        const u = new URL(source.url);
+        if (!['http:','https:'].includes(u.protocol) || u.username || u.password) continue;
+        const row = el('li');
+        const link = el('a',source.label);
+        link.href = u.href;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        row.append(link,el('span',' · '+source.evidence+(source.published_at ? ' · '+fmt(source.published_at) : '')));
+        refs.append(row);
+      }
+      screen.append(el('h4','Sources'),refs.childElementCount ? refs : el('p','No sources recorded.'));
+      screen.append(el('h4','Agent flow'));
+      if (story.agents.length) renderGraph(screen,story.agents,storyURL,story.revision);
+      else screen.append(el('p','No agent steps recorded.'));
+      const history = el('details');
+      history.append(el('summary','Story revision history'));
+      if (revision) history.append(button('Show latest',() => details(id)));
+      for (const entry of data.history) {
+        history.append(button('Revision '+entry.revision+' · '+(labels[entry.status] || entry.status)+' · '+
+          fmt(entry.updated_at),() => details(id,entry.revision,historyOffset)));
+      }
+      if (historyOffset) history.append(button('Newer records',() => details(id,story.revision,historyOffset-50)));
+      if (data.history_has_more) history.append(button('Older records',() => details(id,story.revision,historyOffset+50)));
+      history.open = Boolean(revision || historyOffset);
+      screen.append(history);
+    } catch(e) {
+      if (request === generation && active) {
+        if (!status.isConnected) screen.append(status);
+        status.textContent = 'Could not load story: '+e.message;
+      }
+    }
+  }
+
+  const svgNS = 'http://www.w3.org/2000/svg';
+  function renderGraph(screen, agents, storyURL, revision) {
+    const levels = graphLevels(agents);
+    const graph = el('div',undefined,'news-graph');
+    const svg = document.createElementNS(svgNS,'svg');
+    svg.classList.add('news-edges');
+    svg.setAttribute('aria-hidden','true');
+    graph.append(svg);
+    const nodes = new Map();
+    for (const level of levels) {
+      const row = el('div',undefined,'news-level');
+      const groups = new Map();
+      for (const actor of level) {
+        if (!groups.has(actor.stage)) groups.set(actor.stage,[]);
+        groups.get(actor.stage).push(actor);
+      }
+      for (const [stage,group] of groups) {
+        const wrapper = el(group.length > 1 ? 'details' : 'div',undefined,'news-group');
+        const aggregate = group.length > 1
+          ? el('summary',stage+' · '+group.length+' steps ('+group.filter(n=>n.state==='completed').length+' completed)')
+          : null;
+        if (aggregate) wrapper.append(aggregate);
+        const cards = el('div',undefined,'news-nodes');
+        for (const actor of group) {
+          const card = el('section',undefined,'news-node');
+          card.append(el('strong',actor.label),badge(actor.state));
+          if (actor.summary) card.append(el('p',actor.summary));
+          if (actor.started_at || actor.ended_at) card.append(el('small',
+            'Started: '+fmt(actor.started_at)+' · Ended: '+fmt(actor.ended_at)));
+          if (actor.inputs.length) {
+            const handoffs = actor.inputs.map(ref => {
+              const sender = agents.find(x=>x.id===ref.agent_id);
+              return sender.label+(ref.artifact_names.length ? ' ('+ref.artifact_names.join(', ')+')' : '');
+            });
+            card.append(el('small','Received from: '+handoffs.join('; ')));
+          }
+          if (actor.artifacts.length) {
+            const info = button('ⓘ',() => showArtifacts(storyURL,revision,actor));
+            info.setAttribute('aria-label','View handoffs from '+actor.label);
+            card.append(info);
+          }
+          cards.append(card);
+          nodes.set(actor.id,{card,wrapper,aggregate});
+        }
+        wrapper.append(cards);
+        row.append(wrapper);
+      }
+      graph.append(row);
+    }
+    screen.append(graph);
+
+    function draw() {
+      if (!graph.clientWidth || !graph.clientHeight) return;
+      const root = graph.getBoundingClientRect();
+      svg.setAttribute('viewBox','0 0 '+root.width+' '+root.height);
+      const defs=document.createElementNS(svgNS,'defs');
+      const marker=document.createElementNS(svgNS,'marker');
+      for (const [key,val] of Object.entries({id:'news-arrow',viewBox:'0 0 10 10',refX:'9',refY:'5',markerWidth:'6',markerHeight:'6',orient:'auto'})) marker.setAttribute(key,val);
+      const tip=document.createElementNS(svgNS,'path');
+      tip.setAttribute('d','M 0 0 L 10 5 L 0 10 Z');
+      marker.append(tip); defs.append(marker);
+      svg.replaceChildren(defs);
+      const bounds = id => {
+        const node=nodes.get(id);
+        return (node.aggregate && !node.wrapper.open ? node.aggregate : node.card).getBoundingClientRect();
+      };
+      const seen = new Set();
+      for (const to of agents) for (const from of to.inputs) {
+        const a=bounds(from.agent_id), b=bounds(to.id);
+        const x1=a.left+a.width/2-root.left, y1=a.bottom-root.top;
+        const x2=b.left+b.width/2-root.left, y2=b.top-root.top-2;
+        const key=[x1,y1,x2,y2].join();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const middle=(y1+y2)/2, path=document.createElementNS(svgNS,'path');
+        path.setAttribute('d','M '+x1+' '+y1+' C '+x1+' '+middle+', '+x2+' '+middle+', '+x2+' '+y2);
+        path.setAttribute('marker-end','url(#news-arrow)');
+        svg.append(path);
+      }
+    }
+    const observer = new ResizeObserver(draw);
+    observer.observe(graph);
+    graph.addEventListener('toggle',draw,true);
+    layoutCleanup = () => { observer.disconnect(); graph.removeEventListener('toggle',draw,true); };
+    draw();
+  }
+
+  function renderArtifact(host, name, content) {
+    // Deliberately render a safe Markdown subset. Raw HTML, scripts, and external
+    // media are never executed or loaded. Original bytes are downloadable.
+    host.replaceChildren();
+    if (!name.toLowerCase().endsWith('.md')) {
+      host.append(el('pre',content));
+      return;
+    }
+    let code = null, list = null;
+    for (const line of content.split(/\r?\n/)) {
+      if (/^\s*```/.test(line)) {
+        list = null;
+        if (code) code = null;
+        else { code = el('pre',''); host.append(code); }
+        continue;
+      }
+      if (code) { code.append(document.createTextNode(line+'\n')); continue; }
+      const heading = /^(#{1,6})\s+(.+)$/.exec(line);
+      const bullet = /^\s*[-*+]\s+(.+)$/.exec(line);
+      if (bullet) {
+        if (!list) { list=el('ul'); host.append(list); }
+        list.append(el('li',bullet[1]));
+      } else {
+        list=null;
+        if (heading) host.append(el('h'+Math.min(6,heading[1].length+2),heading[2]));
+        else if (line) host.append(el('p',line));
+      }
+    }
+  }
+
+  function showArtifacts(storyURL, revision, actor) {
+    if (dialog?.open) dialog.close();
+    dialog=el('dialog',undefined,'news-artifact-dialog');
+    const current=dialog;
+    current.setAttribute('aria-labelledby','news-artifact-title');
+    const title=el('h3','Handoffs from '+actor.label);
+    title.id='news-artifact-title';
+    const picker=el('select');
+    picker.setAttribute('aria-label','Handoff file');
+    for (const file of actor.artifacts) {
+      const option=el('option',file.name);
+      option.value=file.name;
+      picker.append(option);
+    }
+    const header=el('div',undefined,'news-toolbar');
+    const preview=el('div',undefined,'news-artifact-preview');
+    const status=el('p','','status');
+    status.setAttribute('role','status');
+    let objectURL=null, currentRead=0;
+    const download=el('a','Download original');
+    download.hidden=true;
+    async function read() {
+      const index=++currentRead, name=picker.value;
+      if (objectURL) URL.revokeObjectURL(objectURL);
+      download.removeAttribute('href');
+      download.hidden=true;
+      status.textContent='Loading '+name+'…';
+      preview.replaceChildren();
+      try {
+        const result=await get(storyURL+'/artifacts/'+encodeURIComponent(actor.id)+'/'+encodeURIComponent(name)+'?revision='+revision);
+        if (!current.open || currentRead!==index) return;
+        renderArtifact(preview,name,result.content);
+        objectURL=URL.createObjectURL(new Blob([result.content],{type:'text/plain;charset=utf-8'}));
+        download.href=objectURL;
+        download.download=name;
+        download.hidden=false;
+        status.textContent=result.bytes+' bytes · SHA-256 '+result.sha256;
+      } catch(e) {
+        if (current.open && currentRead===index) status.textContent='Could not load handoff: '+e.message;
+      }
+    }
+    picker.addEventListener('change',read);
+    header.append(picker, download, button('Close',() => current.close()));
+    current.append(title,header,status,preview);
+    current.addEventListener('close',() => {
+      if (objectURL) URL.revokeObjectURL(objectURL);
+      current.remove();
+      if (dialog===current) dialog=null;
+    });
+    document.body.append(current);
+    current.showModal();
+    read();
+  }
+
+  return { tab, get active(){ return active; }, syncTabs, setCompany, open, close };
+})();
+if (typeof module !== 'undefined') module.exports = CompanyNews;

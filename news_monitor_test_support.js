@@ -18,6 +18,8 @@ function dom() {
   dispatch(name,event={preventDefault(){}}){for(const fn of this.listeners[name]||[])fn(event);}
   click(){if(!this.disabled){document.activeElement=this;this.dispatch('click');}}
   focus(){document.activeElement=this;}
+  setCustomValidity(message){this.validationMessage=message;}
+  reportValidity(){return !this.validationMessage;}
   showModal(){this.open=true;}
   close(){this.open=false;this.dispatch('close');}
   get classList(){return {contains:n=>this.className.split(' ').includes(n),add:n=>this.className+=' '+n,

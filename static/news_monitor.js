@@ -30,11 +30,36 @@
    for(const [key,text] of entries){const option=el('option',text);option.value=key;input.append(option);}
    input.value=value;wrapper.append(input);return {wrapper,input};
   }
+  function companyPicker() {
+   const wrapper=el('label','Company','monitor-filter');
+   const input=el('input');input.type='search';input.maxLength=200;input.autocomplete='off';
+   input.setAttribute('aria-label','Company');input.setAttribute('list','news-monitor-companies');
+   input.placeholder='All companies — type to search';
+   input.title='Search by ticker or company name. Clear this field to include all companies.';
+   input.value=filters.symbol;
+   const suggestions=el('datalist');suggestions.id='news-monitor-companies';
+   for(const company of companies){
+    const option=el('option');option.value=company.symbol;option.label=company.company_name;suggestions.append(option);
+   }
+   if(filters.symbol&&!companies.some(c=>c.symbol===filters.symbol)){
+    const option=el('option');option.value=filters.symbol;option.label='Not followed';suggestions.append(option);
+   }
+   input.addEventListener('input',()=>input.setCustomValidity(''));
+   wrapper.append(input,suggestions);
+   function symbol() {
+    const value=input.value.trim().toLowerCase();
+    if(!value)return '';
+    const ticker=companies.find(c=>c.symbol.toLowerCase()===value);
+    if(ticker)return ticker.symbol;
+    if(filters.symbol&&filters.symbol.toLowerCase()===value)return filters.symbol;
+    const names=companies.filter(c=>c.company_name.trim().toLowerCase()===value);
+    return names.length===1?names[0].symbol:null;
+   }
+   return {wrapper,input,symbol};
+  }
   function form(screen) {
    const form=el('form',undefined,'monitor-filters');
-   const options=[['','All companies'],...companies.map(c=>[c.symbol,c.symbol+' · '+c.company_name])];
-   if(filters.symbol&&!companies.some(c=>c.symbol===filters.symbol))options.push([filters.symbol,filters.symbol+' (not followed)']);
-   const company=select('Company',options,filters.symbol);
+   const company=companyPicker();
    const decision=select('Decision',[['','All decisions'],...decisions.map(s=>[s,reader.labels[s]||s])],filters.status);
    const development=select('Development',[['','All stages'],['developing','Developing'],['resolved','Resolved'],['closed','Closed']],filters.development);
    const searchLabel=el('label','Search news','monitor-filter monitor-search');
@@ -43,7 +68,9 @@
    const apply=el('button','Apply filters');apply.type='submit';
    form.append(company.wrapper,decision.wrapper,development.wrapper,searchLabel,apply,
     button('Clear filters',()=>{filters={symbol:'',status:'',development:'',q:''};offset=0;void load();}));
-   form.addEventListener('submit',e=>{e.preventDefault();filters={symbol:company.input.value,status:decision.input.value,
+   form.addEventListener('submit',e=>{e.preventDefault();const symbol=company.symbol();
+    if(symbol===null){company.input.setCustomValidity('Choose a matching company, or clear the field for all companies.');company.input.reportValidity();return;}
+    filters={symbol,status:decision.input.value,
     development:development.input.value,q:search.value.trim()};offset=0;void load();});
    screen.append(form);
   }

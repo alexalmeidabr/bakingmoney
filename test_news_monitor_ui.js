@@ -45,6 +45,32 @@ test('leaving monitor aborts the pending request and ignores its late response',
  finish(new Response(JSON.stringify(data)));await opening;
  assert.equal(h.host.textContent,'Other page');
 });
+
+test('company autocomplete resolves tickers and full names, rejects partial names and clears to all companies',async()=>{
+ const h=harness();await h.monitor.open();
+ let company=h.field('Company');
+ assert.equal(company.type,'search');assert.equal(company.getAttribute('list'),h.host.querySelector('datalist').id);
+ assert.deepEqual(h.host.querySelector('datalist').children.map(n=>[n.value,n.label]),[['MU','Micron'],['NVDA','Nvidia']]);
+ company.value='mic';company.dispatch('input');h.host.querySelector('form').dispatch('submit');await settle();
+ assert.equal(h.calls.length,1);assert.match(company.validationMessage,/Choose a matching company/);
+ company.value='  mIcRoN ';company.dispatch('input');assert.equal(company.validationMessage,'');
+ h.host.querySelector('form').dispatch('submit');await settle();
+ assert.equal(new URL(h.calls.at(-1).url,'http://fixture').searchParams.get('symbol'),'MU');
+ company=h.field('Company');assert.equal(company.value,'MU');
+ company.value='nvda';company.dispatch('input');h.host.querySelector('form').dispatch('submit');await settle();
+ assert.equal(new URL(h.calls.at(-1).url,'http://fixture').searchParams.get('symbol'),'NVDA');
+ company=h.field('Company');company.value='';company.dispatch('input');h.host.querySelector('form').dispatch('submit');await settle();
+ assert.equal(new URL(h.calls.at(-1).url,'http://fixture').searchParams.has('symbol'),false);
+ h.monitor.close();
+});
+
+test('an ambiguous company name cannot silently select a ticker',async()=>{
+ const duplicate={...data,companies:[...data.companies,{symbol:'MU2',company_name:'Micron'}]};
+ const h=harness(async()=>new Response(JSON.stringify(duplicate)));await h.monitor.open();
+ h.field('Company').value='Micron';h.host.querySelector('form').dispatch('submit');await settle();
+ assert.equal(h.calls.length,1);assert.match(h.field('Company').validationMessage,/Choose a matching company/);
+ h.monitor.close();
+});
 test('shared story reader is closed when leaving a monitor story',async()=>{
  const h=harness();let closed=0,request;
  h.reader.closeMonitorStory=()=>closed++;

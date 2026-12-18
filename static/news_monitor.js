@@ -73,19 +73,29 @@
   }
   function feed(screen,data) {
    screen.append(el('h3','Latest updates','monitor-section-title'));
-   const rows=el('div',undefined,'monitor-feed');
+   const rows=el('div',undefined,'news-table-wrap monitor-feed');
+   rows.setAttribute('tabindex','0');rows.setAttribute('role','region');rows.setAttribute('aria-label','Latest news updates');
+   const table=el('table',undefined,'news-table monitor-news-table'),head=el('thead'),header=el('tr'),body=el('tbody');
+   table.append(el('caption','Latest news across followed companies'));
+   for(const label of ['Company','News','Decision','Development','Last update','Source']){
+    const th=el('th',label);th.setAttribute('scope','col');header.append(th);
+   }
+   head.append(header);table.append(head,body);
    if(!data.stories.length)rows.append(el('p',data.summary.stories?'No news matches these filters.':'No news findings recorded yet. Scan coverage below shows which companies have a successful scan on record.','status'));
    for(const story of data.stories) {
-    const card=el('article',undefined,'detail-card monitor-story');
-    const header=el('div',undefined,'monitor-story-header');
-    header.append(button(story.symbol,()=>navigation.openCompany?.(story.symbol)),el('span',story.company_name),badge(story.status),badge(story.development));
-    const title=el('h3');title.append(button(story.title,()=>navigation.openStory?.(story.symbol,story.id)));
-    card.append(header,title,el('p',story.summary),el('small','Last update: '+fmt(story.updated_at)));
+    const row=el('tr'),company=el('td',undefined,'news-company'),headline=el('td'),decision=el('td'),development=el('td'),sourceCell=el('td',undefined,'news-source');
+    const symbol=button(story.symbol,()=>navigation.openCompany?.(story.symbol));symbol.className='news-title-link';
+    company.append(symbol,el('small',story.company_name));
+    const title=button(story.title,()=>navigation.openStory?.(story.symbol,story.id));title.className='news-title-link';
+    headline.append(title,el('p',story.summary,'news-row-summary'));
+    decision.append(badge(story.status));development.append(badge(story.development));
     const source=story.primary_source,href=source&&reader.sourceURL(source.url);
     if(href){const link=el('a',source.label);link.href=href;link.target='_blank';link.rel='noopener noreferrer';
-     const line=el('p',undefined,'monitor-source');line.append('Source: ',link,' · '+source.evidence);card.append(line);}
-    rows.append(card);
+     sourceCell.append(link,el('small',source.evidence));}
+    else sourceCell.append(el('span','Not recorded','status'));
+    row.append(company,headline,decision,development,el('td',fmt(story.updated_at),'news-date'),sourceCell);body.append(row);
    }
+   if(data.stories.length)rows.append(table);
    screen.append(rows);
    const paging=el('div',undefined,'news-toolbar');
    const previous=button('Previous page',()=>{offset=Math.max(0,offset-pageSize);void load();});previous.disabled=offset===0;

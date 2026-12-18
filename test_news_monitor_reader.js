@@ -5,13 +5,14 @@ function readerHarness(fetcher,layout=false){
  const {document,host}=dom();
  if(layout){
   const create=document.createElement;
-  document.createElement=tag=>{const node=create(tag);node.clientWidth=100;node.clientHeight=100;
-   node.getBoundingClientRect=()=>({left:0,top:0,bottom:40,width:100,height:40});return node;};
+  let position=0;
+  document.createElement=tag=>{const node=create(tag);node.clientWidth=100;node.clientHeight=100;const top=position++*50;
+   node.getBoundingClientRect=()=>({left:0,top,bottom:top+40,width:100,height:40});return node;};
  }
  const company=document.createElement('div');company.id='analysis-news-panel';
  const tab=document.createElement('button');tab.id='analysis-detail-news-tab';document.body.append(company,tab);
  let disconnected=0;const calls=[],observers=[];
- const context=vm.createContext({document,URL,URLSearchParams,AbortSignal,
+ const context=vm.createContext({document,URL,URLSearchParams,AbortSignal,Blob,
   fetch:async url=>{calls.push(url);return fetcher(url);},
   ResizeObserver:class{constructor(draw){observers.push(draw);}observe(){}disconnect(){disconnected++;}}});
  vm.runInContext(fs.readFileSync('static/company_news.js','utf8')+';this.reader=CompanyNews;',context);
@@ -27,6 +28,43 @@ test('shared reader ignores a late monitor story after returning to company News
  const before=h.company.textContent;finish(response('Old MU story'));await pending;
  assert.equal(h.company.textContent,before);assert.match(before,/NVDA News/);assert.doesNotMatch(before,/Old MU/);
  assert(h.calls.at(-1).startsWith('/api/company-news/NVDA?'));assert.equal(h.tab.disabled,false);h.reader.close();
+});
+
+test('compact graph keeps parallel steps visible and opens details for steps without files',async()=>{
+ const actors=[{id:'a',label:'Novelty reviewer',stage:'Novelty',state:'completed',summary:'Long evidence summary',inputs:[],artifacts:[]},
+  {id:'b',label:'Impact reviewer',stage:'Impact',state:'completed',summary:'Independent impact conclusion',inputs:[],artifacts:[]}];
+ const h=readerHarness(()=>response('Disclosure',actors));
+ await h.reader.openMonitorStory(h.host,'MU','event',()=>{},()=>{});
+ const graph=h.host.querySelector('.news-graph');
+ assert.equal(graph.querySelectorAll('.news-node').length,2);
+ assert.equal(graph.querySelectorAll('details').length,0);
+ assert.doesNotMatch(graph.textContent,/Long evidence summary/);
+ const info=graph.querySelectorAll('button')[0];info.click();
+ const dialog=h.document.body.querySelector('dialog');
+ assert.equal(dialog.open,true);assert.match(dialog.textContent,/Long evidence summary/);
+ assert.match(dialog.textContent,/No output files recorded/);assert.equal(h.calls.length,1);
+ dialog.querySelectorAll('button').find(n=>n.textContent==='Close').click();
+ assert.equal(h.document.activeElement,info);
+ const expand=h.host.querySelectorAll('button').find(n=>n.textContent==='Expand graph');expand.click();
+ assert.equal(expand.getAttribute('aria-pressed'),'true');
+ for(const fn of h.document.listeners.keydown)fn({key:'Escape'});
+ assert.equal(expand.getAttribute('aria-pressed'),'false');
+ h.reader.closeMonitorStory();assert.equal(h.document.listeners.keydown.length,0);assert.equal(h.disconnected(),1);
+});
+
+test('graph info preserves pinned file previews and recorded handoff styles',async()=>{
+ const actors=[{id:'a',label:'Evidence reviewer',stage:'Evidence',state:'completed',inputs:[],artifacts:[{name:'brief.txt',sha256:'abc',bytes:5,origin_revision:1}]},
+  {id:'b',label:'Impact reviewer',stage:'Impact',state:'completed',inputs:[{agent_id:'a',artifact_names:['brief.txt']}],artifacts:[]},
+  {id:'c',label:'Coordinator decision',stage:'Decision',state:'completed',inputs:[{agent_id:'b',artifact_names:[]}],artifacts:[]}];
+ const h=readerHarness(url=>url.includes('/artifacts/')?new Response(JSON.stringify({sha256:'abc',bytes:5,content:'Brief'})):response('Disclosure',actors),true);
+ await h.reader.openMonitorStory(h.host,'MU','event',()=>{},()=>{});
+ const edges=h.host.querySelector('svg').querySelectorAll('path').filter(n=>n.getAttribute('marker-end'));
+ assert.deepEqual(edges.map(n=>n.dataset.kind),['handoff','dependency']);
+ h.host.querySelector('.news-node').querySelector('button').click();await settle();
+ const dialog=h.document.body.querySelector('dialog');assert.match(dialog.textContent,/Brief/);
+ assert.equal(h.calls.at(-1),'/api/company-news/MU/stories/event/artifacts/a/brief.txt?revision=1');
+ const download=dialog.querySelectorAll('a')[0];assert.equal(download.download,'brief.txt');assert.equal(download.hidden,false);
+ h.reader.closeMonitorStory();assert.equal(dialog.open,false);
 });
 
 test('monitor reader keeps its back destination and releases graph observers',async()=>{

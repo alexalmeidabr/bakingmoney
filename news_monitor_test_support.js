@@ -6,24 +6,29 @@ function dom() {
   get childElementCount(){return this.children.filter(n=>n.tagName!=='#text').length;}
   set textContent(value){this.ownText=String(value);this.children=[];}
   get isConnected(){return this===document.body||Boolean(this.parent?.isConnected);}
-  append(...nodes){for(let node of nodes){if(typeof node==='string'){const text=new Element('#text');text.textContent=node;node=text;}node.parent=this;this.children.push(node);}}
+  append(...nodes){for(let node of nodes){if(typeof node==='string'){const text=new Element('#text');text.textContent=node;node=text;}node.parent=this;if(this.tagName==='select'&&!this.children.length)this.value=node.value;this.children.push(node);}}
   appendChild(node){this.append(node);return node;}
   replaceChildren(...nodes){this.children.forEach(n=>n.parent=null);this.children=[];this.ownText='';this.append(...nodes);}
   remove(){if(this.parent){this.parent.children=this.parent.children.filter(n=>n!==this);this.parent=null;}}
   setAttribute(name,value){this.attrs[name]=String(value);}
   getAttribute(name){return this.attrs[name];}
+  removeAttribute(name){delete this.attrs[name];}
   addEventListener(name,fn){(this.listeners[name]??=[]).push(fn);}
   removeEventListener(name,fn){this.listeners[name]=(this.listeners[name]||[]).filter(f=>f!==fn);}
   dispatch(name,event={preventDefault(){}}){for(const fn of this.listeners[name]||[])fn(event);}
   click(){if(!this.disabled){document.activeElement=this;this.dispatch('click');}}
   focus(){document.activeElement=this;}
+  showModal(){this.open=true;}
+  close(){this.open=false;this.dispatch('close');}
   get classList(){return {contains:n=>this.className.split(' ').includes(n),add:n=>this.className+=' '+n,
-   toggle:(n,on)=>{this.className=this.className.split(' ').filter(x=>x!==n).join(' ');if(on)this.className+=' '+n;}};}
+   toggle:(n,on)=>{if(on===undefined)on=!this.className.split(' ').includes(n);this.className=this.className.split(' ').filter(x=>x!==n).join(' ');if(on)this.className+=' '+n;return on;}};}
   querySelectorAll(selector){const match=n=>selector==='*'||(selector[0]==='.'?n.className.split(' ').includes(selector.slice(1)):n.tagName===selector);
    return this.children.flatMap(n=>[...(match(n)?[n]:[]),...n.querySelectorAll(selector)]);}
   querySelector(selector){return this.querySelectorAll(selector)[0]||null;}
  }
  document.createElement=tag=>new Element(tag);document.body=new Element('body');
+ document.addEventListener=(name,fn)=>{(document.listeners[name]??=[]).push(fn);};
+ document.removeEventListener=(name,fn)=>{document.listeners[name]=(document.listeners[name]||[]).filter(f=>f!==fn);};
  document.createElementNS=(_,tag)=>new Element(tag);
  document.getElementById=id=>[document.body,...document.body.querySelectorAll('*')].find(n=>n.id===id)||null;
  const host=new Element('div');document.body.append(host);

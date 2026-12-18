@@ -21,6 +21,59 @@ function harness(fetcher, options = {}) {
   return {app, document, elements, calls, timers, el: id => document.getElementById(id)};
 }
 const texts = e => [e.textContent || '', ...e.children.flatMap(texts)].join(' ');
+const currentPlan = (patch={}) => ({id:'latest',state:'preview',preview_status:'complete',stale:false,
+  created_at:'2026-12-18T15:00:00Z',plan:{rows:[
+    {symbol:'AAA',action:'Add',target_weight_mid:9.486475,execution_contract:{conid:1}},
+    {symbol:'BBB',action:'Trim',target_weight_mid:4.123456,execution_contract:{conid:2}}]},
+  preview_results:[{row_index:0,state:'planned',side:'BUY',quantity:93,limit_price:100.1,estimated_value:9309.3,estimated_fee:1},
+    {row_index:1,state:'blocked',reason:'Spread too wide'}],blocked:[],orders:[],...patch});
+
+test('latest plan displays estimates and later validation blockers above collapsed history', async()=>{
+  const h=harness(()=>response(status({current_plan:currentPlan()})));await h.app.refresh();
+  const table=texts(h.el('paper-plan-table'));
+  assert.match(table,/AAA.*Buy.*9.49%.*93.*9,309.30.*100.10.*Planned/);
+  assert.match(table,/BBB.*Sell.*4.12%.*Blocked.*Spread too wide/);
+  assert.match(h.el('paper-plan-summary').textContent,/1 planned.*1 blocked/);
+  assert.match(h.el('paper-plan-note').textContent,/fresh.*skip blocked/i);
+});
+
+test('displayed limits retain sub-cent precision for low-priced stocks',async()=>{
+  const plan=currentPlan();plan.preview_results[0]={...plan.preview_results[0],limit_price:0.1456};
+  const h=harness(()=>response(status({current_plan:plan})));await h.app.refresh();
+  assert.match(texts(h.el('paper-plan-table')),/\$0\.1456/);
+});
+
+test('linked orders replace proposals only by cycle and row index on every page', async()=>{
+  const order={id:'o1',cycle_id:'latest',row_index:0,symbol:'AAA',side:'BUY',quantity:90,filled:20,limit_price:101,state:'PARTIAL'};
+  const other={...order,id:'o2',cycle_id:'older',symbol:'AAA',quantity:5,state:'SUBMITTED'};
+  const h=harness(()=>response(status({current_plan:currentPlan({orders:[order]}),orders:[],open_orders:[order,other]})));
+  await h.app.refresh();const table=h.el('paper-plan-table');
+  assert.equal(table.children[1].children.length,3);
+  assert.match(texts(table),/Partially filled/);
+  assert.match(texts(table),/Submitted/);
+  assert.doesNotMatch(texts(table),/Planned/);
+});
+
+test('incomplete legacy and stale plans never claim planned readiness',async()=>{
+  let plan=currentPlan();const h=harness(()=>response(status({current_plan:plan})));
+  for(const patch of [{preview_status:'checking'},{preview_status:'incomplete'},{preview_status:null},{stale:true}]) {
+    plan=currentPlan(patch);await h.app.refresh();
+    assert.doesNotMatch(texts(h.el('paper-plan-table')),/Planned/);
+    assert.match(h.el('paper-plan-summary').textContent,/checking|incomplete|preview|outdated/i);
+  }
+});
+
+test('operation labels distinguish preview sync execution and idle monitoring',async()=>{
+  let data=status({monitor_running:true});const h=harness(()=>response(data));
+  await h.app.refresh();assert.match(texts(h.el('paper-summary')),/Idle.*no open orders/);
+  for(const [operation,label] of [['preview','Preparing preview'],['reconcile','Syncing broker'],['run','Executing plan']]){
+    data=status({monitor_running:true});Object.assign(data.control,{busy:true,operation});
+    await h.app.refresh();assert.ok(texts(h.el('paper-summary')).includes(label));
+    assert.doesNotMatch(h.el('paper-readiness').textContent,/Follow its orders/);
+  }
+  data=status({monitor_running:false,activity:{pending_orders:2,working:true}});
+  await h.app.refresh();assert.match(texts(h.el('paper-summary')),/Stopped/);
+});
 
 test('broker sync waits for current commands but remains available for unresolved orders', async () => {
   let data=status(); const h=harness(()=>response(data));
@@ -341,10 +394,10 @@ test('settle and hide clean deadlines; stale callbacks cannot abort a newer requ
   finish(response(status())); await second;
   assert.deepEqual([...h.timers.values()].map(t => t.ms), []);
 });
-test('server monitor status distinguishes running, stopped and unavailable', async () => {
+test('server monitor status distinguishes idle, stopped and unavailable', async () => {
   let monitor = true;
   const h = harness(() => response(status({monitor_running: monitor})));
-  await h.app.refresh(); assert.match(texts(h.el('paper-summary')), /Order monitor Running/);
+  await h.app.refresh(); assert.match(texts(h.el('paper-summary')), /Order monitor Idle/);
   monitor = false; await h.app.refresh(); assert.match(texts(h.el('paper-summary')), /Order monitor Stopped/);
   monitor = undefined; await h.app.refresh(); assert.match(texts(h.el('paper-summary')), /Order monitor Unavailable/);
 });

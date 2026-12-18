@@ -24,7 +24,7 @@
       ['limit_buffer_pct', 'Limit-price buffer · %', 'number', 'market', 0, .25, 'Buy limits may be this percentage above the ask; sell limits may be this percentage below the bid, rounded to the market tick. Orders remain DAY limit orders. There is no market-order fallback.'],
       ['order_timeout_seconds', 'Cancel unfilled after · seconds', 'number', 'market', 30, 600, 'Request cancellation when an order reaches this age. Partial fills remain recorded and monitoring continues until the broker confirms cancellation.'],
     ];
-    let data = null, valid = false, busy = false, read = null, write = null, timer = null;
+    let data = null, valid = false, busy = false, read = null, write = null, timer = null, pendingAction = null;
     let generation = 0, failures = 0, offset = 0, accountKey = '', dirty = new Set(), active = false;
     let statusFailed = false, expandedCycles = new Set(), confirmation = null, confirming = false, toastTimer = null, lastSuccessfulRefresh = null;
     const terminal = new Set(['FILLED','CANCELLED','REJECTED']);
@@ -35,6 +35,17 @@
     };
     const value = v => v == null ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v);
     const money = v => Number.isFinite(v) ? new Intl.NumberFormat('en-US', {style:'currency',currency:'USD',maximumFractionDigits:0}).format(v) : '—';
+    const dollars = v => Number.isFinite(v) ? new Intl.NumberFormat('en-US', {style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:2}).format(v) : '-';
+    const price = v => Number.isFinite(v) ? new Intl.NumberFormat('en-US', {style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:8}).format(v) : '-';
+    const percent = v => Number.isFinite(v) ? `${v.toFixed(2)}%` : '-';
+    const operation = () => ({preview:'Preparing preview',reconcile:'Syncing broker',run:'Executing plan',arm:'Enabling schedule',stop:'Cancelling orders',settings:'Saving settings'}[
+      pendingAction || data?.control?.operation || data?.control?.command?.name] || (data?.control?.busy ? 'Checking paper account' : data?.control?.state === 'manual' ? 'Executing plan' : ''));
+    const shortReason = reason => {
+      if (!reason) return '-';
+      if (/market data error (354|2186)/i.test(reason)) return 'Real-time API market data unavailable';
+      if (/Fresh real-time bid\/ask/.test(reason)) return 'Fresh real-time bid/ask unavailable';
+      return reason.length > 120 ? `${reason.slice(0,117)}...` : reason;
+    };
     const permission = () => data?.permission || {};
     const exactAccount = () => /^DUR?[0-9]+$/.test(permission().account || '') && permission().account === data?.control?.account;
     const working = () => data?.activity?.working === true || !!data?.control?.busy || !!data?.control?.command || data?.control?.state === 'manual'
@@ -69,12 +80,16 @@
       else if (!data.csrf_token) readiness = 'Open the local BakingMoney dashboard to execute paper trades.';
       else if (!permission().allowed) readiness = 'Paper order access is disabled. See Connection setup.';
       else if (dirty.size) readiness = 'Save your changes before executing. Saving pauses the schedule.';
-      else if (working()) readiness = 'A paper operation is in progress. Follow its orders below.';
+      else if (working()) readiness = operation() ? `${operation()}. Follow progress in Plan & orders below.` : 'Orders are being checked. Follow their status below.';
       el('paper-readiness').textContent = readiness; el('paper-readiness').hidden = !readiness;
       const pauseReason = valid && data?.control?.state === 'paused' && !working() ? data.control.reason : '';
       el('paper-execution-message').textContent = pauseReason ? `Last pause reason: ${pauseReason}` : '';
       el('paper-execution-message').hidden = !pauseReason;
       el('paper-unsaved').hidden = !dirty.size;
+      const currentSetting = key => dirty.has(key) ? el(`paper-setting-${key}`).value : data?.control?.settings?.[key];
+      const modeLabel = {manual:'Manual only',daily:'Daily schedule',interval:'Interval schedule'}[currentSetting('schedule_mode')] || 'Manual only';
+      el('paper-mode-summary').textContent = `${modeLabel} · ${data?.control?.state === 'running' ? 'Schedule enabled' : 'Schedule off'}${dirty.size ? ' · Unsaved changes' : ''}`;
+      el('paper-sizing-summary').textContent = `Minimum trade ${money(Number(currentSetting('min_trade_usd')))} · Maximum order ${Number.isFinite(Number(currentSetting('max_order_pct'))) ? Number(currentSetting('max_order_pct')) + '%' : '-'}${dirty.size ? ' · Unsaved changes' : ''}`;
       el('paper-refresh').disabled = !!read || busy || !visible();
       el('paper-prev').disabled = !!read || busy || offset === 0;
       const counts = [data?.total_orders,data?.total_fills,data?.total_events,data?.total_cycles].filter(Number.isFinite);
@@ -88,9 +103,55 @@
       columns.forEach(([,label]) => node('th', label, head));
       const body = node('tbody', undefined, t);
       if (!rows.length) { const cell = node('td','No records yet.',node('tr',undefined,body)); cell.colSpan = columns.length; }
-      rows.forEach(row => { const tr = node('tr',undefined,body); columns.forEach(([key]) => {
-        const cell = node('td',value(row[key]),tr); if (key === 'state') cell.className = 'paper-order-state';
+      rows.forEach(row => { const tr = node('tr',undefined,body); columns.forEach(([key,,format]) => {
+        const text = format ? format(row[key]) : value(row[key]);
+        const cell = node('td',undefined,tr);
+        if (key === 'state') {
+          const badge = node('span',text,cell); badge.className = `paper-state ${row.tone || 'neutral'}`;
+        } else if (key === 'reason' && row[key] && text !== row[key]) {
+          const detail = node('details',undefined,cell); detail.className='paper-row-reason';
+          node('summary',text,detail); node('p',row[key],detail);
+        } else cell.textContent = text;
       }); });
+      return t;
+    }
+    function renderPlan(parent) {
+      const current = data.current_plan, rows = current?.plan?.rows || [], results = current?.preview_results || [];
+      const linked = current?.orders || [], seen = new Set();
+      const orderRow = (order, item={}) => {
+        seen.add(order.id);
+        const labels = {SUBMITTING:'Submitting',SUBMITTED:'Submitted',PARTIAL:'Partially filled',FILLED:'Filled',CANCELLED:'Cancelled',REJECTED:'Rejected',CANCEL_REQUESTED:'Cancellation requested',UNCERTAIN:'Outcome unknown'};
+        return {...order,side:order.side === 'BUY' ? 'Buy' : 'Sell',target_weight_mid:item.target_weight_mid,
+          estimated_value:Number.isFinite(order.quantity) && Number.isFinite(order.limit_price) ? order.quantity*order.limit_price : null,
+          state:labels[order.state] || order.state,tone:order.state === 'UNCERTAIN' || order.state === 'REJECTED' ? 'blocked' : 'submitted'};
+      };
+      const entries = rows.map((item,index)=>{
+        const order = linked.find(o=>o.cycle_id === current.id && o.row_index === index);
+        if (order) return orderRow(order,item);
+        const result = results.find(r=>r.row_index === index);
+        const block = (current.blocked || []).find(b=>b.row_index === index || (b.row_index == null && b.symbol === item.symbol));
+        const reason = block?.reason || (result?.state === 'blocked' ? result.reason : '') || item.execution_blocked_reason;
+        let state = reason ? 'Blocked' : current.state === 'preview' ? 'Needs preview' : current.state === 'active' ? 'Awaiting execution' : 'Skipped';
+        if (current.state === 'preview' && !reason) {
+          if (current.stale) state='Needs preview';
+          else if (current.preview_status === 'checking') state='Checking';
+          else if (current.preview_status === 'complete' && result?.state === 'planned') state='Planned';
+        }
+        // Even a previous success needs review after settings or control changes.
+        if (current.stale) state='Needs preview';
+        return {...item,...(result || {}),side:result?.side === 'SELL' || /Trim|Sell/.test(item.action) ? 'Sell' : 'Buy',
+          state,tone:state === 'Blocked' ? 'blocked' : state === 'Planned' ? 'planned' : 'neutral',
+          reason:reason || (state === 'Needs preview' ? 'Run a new preview to check this trade.' : state === 'Checking' ? 'Preview checks are in progress.' : state === 'Skipped' ? 'No order was submitted for this trade.' : null)};
+      });
+      [...linked,...(data.open_orders || [])].forEach(order=>{if(!seen.has(order.id))entries.push(orderRow(order));});
+      const summary=node('p','',parent); summary.id='paper-plan-summary'; summary.className='paper-plan-summary'; summary.setAttribute('role','status');
+      const counts = ['Planned','Blocked','Needs preview','Checking'].map(state=>[state,entries.filter(r=>r.state === state).length]).filter(([,n])=>n);
+      const stateNote = current?.stale ? 'Preview outdated. ' : current?.preview_status === 'incomplete' ? 'Preview incomplete. ' : current?.preview_status === 'checking' ? 'Preview checking. ' : current?.state === 'preview' && !current.preview_status ? 'Saved plan needs a new preview. ' : '';
+      summary.textContent = stateNote + (current ? `${counts.map(([s,n])=>`${n} ${s.toLowerCase()}`).join(' · ') || 'Broker order status shown below'} · Updated ${new Date(current.created_at).toLocaleString()}` : 'Sync broker, then preview your action plan.');
+      const note=node('p','Estimates only. Execution rebuilds the plan with fresh quotes and will skip blocked trades. Cash and turnover limits may reduce actual orders.',parent);
+      note.id='paper-plan-note'; note.className='paper-hint';
+      const t=table('Plan & orders',[['symbol','Symbol'],['side','Side'],['target_weight_mid','Target',percent],['quantity','Shares'],['estimated_value','Est. value · USD',dollars],['limit_price','Limit · USD',price],['filled','Filled'],['state','Status'],['reason','Details',shortReason]],entries,parent);
+      t.id='paper-plan-table';
     }
     function render() {
       const c = data.control, p = permission(), snap = c.last_snapshot || {};
@@ -99,9 +160,10 @@
       const status = el('paper-summary'); status.replaceChildren();
       const stateLabels = {paused:'Paused',running:'Scheduled',manual:'Executing once'};
       const kpi = (label, text, tone='') => { const card = node('div',undefined,status); card.className=`paper-kpi ${tone}`; node('span',label,card); node('strong',text,card); };
-      kpi('Execution',stateLabels[c.state] || value(c.state),c.state === 'paused' ? '' : 'accent');
-      kpi('Order monitor',data.monitor_running === true ? 'Running' : data.monitor_running === false ? 'Stopped' : 'Unavailable',data.monitor_running === true ? 'good' : 'warning');
-      kpi('Pending orders',String(data.activity?.pending_orders ?? (data.orders || []).filter(o=>!terminal.has(o.state)).length));
+      const pending=data.activity?.pending_orders ?? (data.orders || []).filter(o=>!terminal.has(o.state)).length;
+      kpi('Execution',operation() || stateLabels[c.state] || value(c.state),c.state === 'paused' && !operation() ? '' : 'accent');
+      kpi('Order monitor',data.monitor_running === true ? pending ? `Monitoring ${pending} ${pending === 1 ? 'order' : 'orders'}` : 'Idle · no open orders' : data.monitor_running === false ? 'Stopped' : 'Unavailable',data.monitor_running === true ? '' : 'warning');
+      kpi('Pending orders',String(pending));
       kpi('Portfolio value',money(snap.nav)); kpi('Available funds',money(snap.available_funds));
       const modes = {manual:'Manual only',daily:'Daily schedule',interval:'Interval schedule'};
       el('paper-mode-status').textContent = `${modes[c.settings?.schedule_mode] || 'Manual only'} · ${c.state === 'running' ? 'Enabled' : 'Schedule off'}`;
@@ -112,9 +174,13 @@
       node('p',`Account verification: ${p.configured ? 'Verified' : 'Required'} · Local dashboard access: ${data.csrf_token ? 'Available' : 'Required'} · Execution client: ${value(p.client_id)}`,setup);
       node('p',`Last execution message: ${value(c.reason)}`,setup);
       node('p',`Cash: ${money(snap.cash)} · Settled cash: ${money(snap.settled_cash)}`,setup);
+      node('p',`Background service: ${data.monitor_running === true ? 'Available' : data.monitor_running === false ? 'Stopped' : 'Unavailable'}. Service availability does not verify broker connectivity or quote access.`,setup);
       fields.forEach(([key,,type]) => { if (dirty.has(key)) return; const input=el(`paper-setting-${key}`),v=c.settings?.[key]; if(type==='checkbox')input.checked=v===true;else input.value=v==null?'':String(v); });
       const history=el('paper-history'); history.replaceChildren();
-      table('Orders',[['symbol','Symbol'],['side','Side'],['quantity','Shares'],['filled','Filled'],['limit_price','Limit · USD'],['state','Status'],['reason','Details']],data.orders || [],history);
+      renderPlan(history);
+      const orders=node('details',undefined,history); node('summary','Order history',orders);
+      orders.open=expandedCycles.has('orders'); orders.addEventListener('toggle',()=>{if(orders.open)expandedCycles.add('orders');else expandedCycles.delete('orders');});
+      table('Submitted orders',[['symbol','Symbol'],['side','Side'],['quantity','Shares'],['filled','Filled'],['limit_price','Limit · USD',price],['state','Status'],['reason','Details']],data.orders || [],orders);
       const cycles=node('details',undefined,history); cycles.className='paper-history-detail'; node('summary','Plans and execution details',cycles);
       cycles.open=expandedCycles.has('plans'); cycles.addEventListener('toggle',()=>{if(cycles.open)expandedCycles.add('plans');else expandedCycles.delete('plans');});
       (data.cycles || []).forEach(cycle=>{
@@ -122,7 +188,7 @@
         detail.addEventListener('toggle',()=>{if(detail.open)expandedCycles.add(String(cycle.id));else expandedCycles.delete(String(cycle.id));});
         node('summary',`${value(cycle.state)} · ${value(cycle.created_at)}`,detail);
         const blocked=cycle.blocked || []; blocked.forEach(b=>node('p',`${b.symbol || ''}: ${b.reason || value(b)}`,detail));
-        table('Action plan',[['symbol','Symbol'],['action','Action'],['target_weight_mid','Target · %'],['execution_blocked_reason','Details']],cycle.plan?.rows || [],detail);
+        table('Action plan',[['symbol','Symbol'],['action','Action'],['target_weight_mid','Target',percent],['execution_blocked_reason','Details',shortReason]],cycle.plan?.rows || [],detail);
         const audit=node('details',undefined,detail); node('summary','Technical reference',audit); node('pre',value(cycle),audit);
       });
       table('Fills',[['exec_id','Execution'],['quantity','Shares'],['price','Price · USD'],['commission','Fee · USD'],['time','Time']],data.fills || [],history);
@@ -206,7 +272,7 @@
           confirmation = {action, key: accountKey, revision: data.control.revision};
           el('paper-confirm-title').textContent = action === 'run' ? 'Execute paper action plan?' : 'Enable scheduled paper trading?';
           el('paper-confirm-description').textContent = action === 'run'
-            ? `Execute one fresh action plan on paper account ${permission().account}, using your saved limits. ${data.control.state === 'running' ? 'Your schedule will stay enabled.' : 'Automatic trading will stay off.'}`
+            ? `Rebuild and execute one fresh action plan on paper account ${permission().account}, using your saved limits. Quotes, quantities and eligibility may change from this preview. Blocked trades are skipped. ${data.control.state === 'running' ? 'Your schedule will stay enabled.' : 'Automatic trading will stay off.'}`
             : `Allow the saved schedule to submit paper orders on ${permission().account}, using your saved limits.`;
           el('paper-confirm-submit').textContent = action === 'run' ? 'Execute on paper account' : 'Enable schedule';
           el('paper-confirm-dialog').showModal();
@@ -236,7 +302,7 @@
         if (!Object.keys(patch).length) { message('No settings changes to save.'); return; }
         body = {settings: patch};
       }
-      busy = true;
+      busy = true; pendingAction=action;
       if (timer) env.clearTimeout(timer); timer = null;
       if (read) { read.abort(); read = null; }
       const seq = ++generation, request = startRequest(20000, seq); write = request;
@@ -253,7 +319,7 @@
         if (seq === generation && visible()) message(`${actionLabels[action]}: outcome unknown or request rejected. ${error.message}. Refresh status before trying again.`, 'error');
       } finally {
         if (write === request) write = null;
-        busy = false; valid = false; controls();
+        busy = false; pendingAction=null; valid = false; controls();
         if (visible()) await refresh();
       }
     }

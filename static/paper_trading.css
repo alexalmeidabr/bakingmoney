@@ -17,6 +17,22 @@
 #paper-trading .paper-toolbar,#paper-trading .paper-settings-footer,#paper-trading .paper-freshness{display:flex;justify-content:space-between;gap:12px;align-items:center}
 #paper-trading .paper-toolbar{margin:18px 0 8px;flex-wrap:wrap}
 #paper-trading .paper-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+#paper-trading .paper-step{display:inline-flex;align-items:center;justify-content:center;width:19px;height:19px;border-radius:50%;background:#147d7814;margin-right:4px;font-size:10px}
+#paper-trading .paper-primary .paper-step{background:#ffffff30}
+#paper-trading .paper-settings-layout{align-items:start}
+#paper-trading .paper-settings-detail>summary{cursor:pointer;font-size:13px;font-weight:650;color:#344054}
+#paper-trading .paper-settings-detail>summary small{display:block;font-size:11px;font-weight:400;color:var(--muted);margin:7px 0 0 17px;line-height:1.6}
+#paper-trading .paper-settings-detail[open]>summary{margin-bottom:20px}
+#paper-trading .paper-plan-summary{font-size:13px;font-weight:600;color:#344054;margin:0 0 7px}
+#paper-trading #paper-plan-table{min-width:1050px}
+#paper-trading #paper-plan-table td:last-child{min-width:210px;max-width:330px}
+#paper-trading .paper-state{display:inline-block;white-space:nowrap;padding:4px 8px;border-radius:20px;font-size:11px;font-weight:650;background:#f2f4f7;color:#475467}
+#paper-trading .paper-state.planned{background:#eaf6f3;color:#147d78}
+#paper-trading .paper-state.blocked{background:#fff4df;color:#945700}
+#paper-trading .paper-state.submitted{background:#edf3ff;color:#315d9a}
+#paper-trading #paper-history details.paper-row-reason{margin:0}
+#paper-trading .paper-row-reason summary{line-height:1.5}
+#paper-trading .paper-row-reason p{font-size:11px;line-height:1.6;color:var(--muted)}
 #paper-trading button{min-height:36px;border-radius:8px;font-size:12px;font-weight:600;padding:9px 13px;border:1px solid #d5dce5;color:#344054;background:var(--surface);cursor:pointer}
 #paper-trading button:hover{border-color:var(--paper-accent);background:#f3faf8}
 #paper-trading button:focus-visible,#paper-trading input:focus-visible,#paper-trading select:focus-visible,#paper-trading summary:focus-visible{outline:3px solid #99d5cc;outline-offset:3px}

@@ -1,10 +1,11 @@
 """HTTP adapter for the managed evaluation archive (no model or valuation calls)."""
 import base64
 import re
+import sqlite3
 from evaluation_archive import ArchiveConflict, MAX_FILE_BYTES
 
 
-def dispatch(handler, method, path, query, archive, validate_base, verify_version, latest_version, verify_source=None):
+def dispatch(handler, method, path, query, archive, validate_base, verify_version, latest_version, verify_source=None, record_acceptance=None):
     if not path.startswith('/api/evaluations/'):
         return False
     try:
@@ -70,7 +71,14 @@ def dispatch(handler, method, path, query, archive, validate_base, verify_versio
             if run and action == 'files' and not filename:
                 handler._send_json(archive.upload(symbol, run, **body))
             elif run and action == 'accept' and not filename:
-                handler._send_json({'evaluation': archive.accept(symbol, run, verify_version=verify_version, verify_source=verify_source, **body)})
+                accepted = archive.accept(symbol, run, verify_version=verify_version, verify_source=verify_source, **body)
+                response = {'evaluation': accepted}
+                if record_acceptance:
+                    try:
+                        record_acceptance(accepted)
+                    except (ValueError, KeyError, OSError, sqlite3.Error):
+                        response['workflow_trace_warning'] = 'Archive accepted; activity trace could not be recorded. Reconcile this journal without saving another valuation.'
+                handler._send_json(response)
             elif run and not action:
                 try:
                     archive.get(symbol, run)

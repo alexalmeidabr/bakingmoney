@@ -1,0 +1,76 @@
+import base64
+import hashlib
+import json
+import unittest
+
+import web_server as web
+import test_evaluation_archive_http as fixtures
+
+
+class WorkflowHTTPTests(unittest.TestCase):
+    setUp = fixtures.ArchiveHTTPTests.setUp
+    tearDown = fixtures.ArchiveHTTPTests.tearDown
+    request = fixtures.ArchiveHTTPTests.request
+
+    def test_activity_files_use_managed_archive_and_survive_backup(self):
+        run = 'graph-http'
+        self.assertEqual(self.request('/api/review-runs', dict(symbol='NVDA', base_version_id=1,
+            input_hashes={'method': 'a' * 64}, run_id=run))[0], 201)
+        self.assertEqual(self.request('/api/evaluations/NVDA/' + run,
+            dict(base_version_id=1, research_cutoff='2026-12-18T08:00:00Z'))[0], 201)
+        data = '# Result\r\nOriginal é\r\n'.encode()
+        pin = dict(path='result.md', sha256=hashlib.sha256(data).hexdigest(), bytes=len(data))
+        self.assertEqual(self.request('/api/evaluations/NVDA/' + run + '/files',
+            dict(path=pin['path'], sha256=pin['sha256'], total_bytes=len(data), offset=0,
+                 content_base64=base64.b64encode(data).decode(), role='audit'))[0], 200)
+        event = dict(expected_revision=0, event_id='work-start', action='activity',
+                     activity=dict(id='author', label='Evidence author', kind='agent', agent_id='/root/real',
+                                   input_hash='b' * 64, status='running', artifacts=[pin]))
+        route = '/api/review-runs/' + run + '/events'
+        self.assertEqual(self.request(route, event)[0], 200)
+        broken = dict(expected_revision=1, action='activity', activity=dict(id='author',
+            status='completed', artifacts=[dict(pin, sha256='d' * 64)]))
+        self.assertEqual(self.request(route, broken)[0], 400)
+        self.assertEqual(self.request('/api/review-runs/' + run)[1]['run']['revision'], 1)
+        self.assertEqual(self.request(route, event)[1]['run']['revision'], 1)
+        summary = self.request('/api/review-runs?symbol=NVDA')[1]['runs'][0]
+        self.assertNotIn('workflow', summary)
+        graph = self.request('/api/review-runs?symbol=NVDA&status=active&limit=1&include_workflow=1')[1]['runs']
+        self.assertEqual([r['id'] for r in graph], [run])
+        self.assertIn('workflow', graph[0])
+        self.assertEqual(self.request('/api/review-runs?symbol=NVDA&limit=0')[0], 400)
+        package = self.request('/api/backup/export?include_env=0', raw=True)[1]
+        import zipfile
+        from io import BytesIO
+        with zipfile.ZipFile(BytesIO(package)) as archive:
+            self.assertEqual(archive.read('Evaluations/NVDA/graph-http/result.md'), data)
+
+    def test_version_query_verifies_receipt_binding_and_never_uses_starting_base(self):
+        self.assertEqual(self.request('/api/review-runs', dict(symbol='NVDA', base_version_id=1,
+            input_hashes={'method': 'a' * 64}, run_id='version'))[0], 201)
+        self.assertEqual(self.request('/api/review-runs?symbol=NVDA&version_id=1')[1]['runs'], [])
+        store = web.ReviewRunStore(web.operational_db_path())
+        with store.connect() as conn:
+            run = json.loads(conn.execute('SELECT data FROM work_review_runs WHERE id=?', ('version',)).fetchone()[0])
+            run['stages']['save'].update(status='completed', saved_version_id=1, submission_hash='b' * 64)
+            conn.execute('UPDATE work_review_runs SET data=? WHERE id=?', (json.dumps(run), 'version'))
+        response = self.request('/api/review-runs?symbol=NVDA&version_id=1')[1]
+        self.assertEqual(response['runs'][0]['version_binding_status'], 'unverified')
+        self.assertEqual(self.request('/api/review-runs?symbol=NVDA&version_id=bad')[0], 400)
+
+    def test_archive_acceptance_records_system_step_after_journal_readback(self):
+        store = web.ReviewRunStore(web.operational_db_path())
+        run = store.create('NVDA', 1, {'method': 'a' * 64}, run_id='accepted-trace')
+        with store.connect() as conn:
+            run['status'] = 'completed'
+            run['stages']['save'].update(status='completed', saved_version_id=2, submission_hash='b' * 64)
+            conn.execute('UPDATE work_review_runs SET data=?,terminal=1 WHERE id=?', (json.dumps(run), run['id']))
+        manifest = dict(symbol='NVDA', run_id=run['id'], saved_version_id=2, submission_hash='b' * 64,
+                        base_version_id=1, files={'result.md':dict(path='result.md',sha256='c'*64,bytes=3)})
+        web.record_archive_acceptance(manifest)
+        snapshot = store.get(run['id'])
+        self.assertEqual(snapshot['status'], 'completed')
+        node = next(n for n in snapshot['workflow']['nodes'] if n['id'] == 'archive-acceptance')
+        self.assertEqual((node['kind'],node['status']), ('system','completed'))
+        web.record_archive_acceptance(manifest)
+        self.assertEqual(store.get(run['id'])['revision'], snapshot['revision'])

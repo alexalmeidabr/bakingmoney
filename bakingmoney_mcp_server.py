@@ -31,7 +31,7 @@ ROUTES['POST'] += [rf'/api/evaluations/{S}/{S}(?:/files|/accept)?']
 ROUTES['GET'] += [rf'/api/company-news/{S}(?:/stories/{S}(?:/artifacts/{S}/{S})?)?']
 ROUTES['POST'] += [rf'/api/company-news/{S}/(?:scan|stories)/{S}']
 ROUTES = {method: [re.compile(pattern) for pattern in patterns] for method, patterns in ROUTES.items()}
-QUERY_KEYS = {"account_id", "refresh", "ownership", "execution_modes", "version_id", "include_env", "restore_env", "symbol", "compact_receipt", "request_id", "offset", "limit", "download", "revision", "status"}
+QUERY_KEYS = {"account_id", "refresh", "ownership", "execution_modes", "version_id", "include_env", "restore_env", "symbol", "compact_receipt", "request_id", "offset", "limit", "download", "revision", "status", "include_workflow"}
 
 # One exact API operation per named MCP tool. Paths are checked by call_api's
 # allowlist as well, so an argument cannot turn a named tool into another route.
@@ -158,7 +158,9 @@ def endpoint_tool(name: str, method: str, template: str) -> dict[str, Any]:
         properties["content_type"] = {"type": "string", "description": "Required with body_base64"}
     return {
         "name": name,
-        "description": f"{method} {template}. Calls BakingMoney's local API and returns its status and response.",
+        "description": f"{method} {template}. Calls BakingMoney's local API and returns its status and response." + (
+            " Work review graphs also support action: activity with a unique invocation ID, kind (agent/coordinator/system), real agent_id/input_hash for workers, status, task, immutable inputs and append-only artifact receipts. Read workflow.nodes for source IDs and exact hash/byte-bound handoffs. Record child agents and follow-ups as separate invocations. Continue existing stage/lease events; activity cannot complete stages or authorize saves. See docs/work-review-graph.md."
+            if name == "record_work_review_event" else ""),
         "inputSchema": {"type": "object", "properties": properties, "required": params, "additionalProperties": False},
         "annotations": {"readOnlyHint": method == "GET" or name in {
                             "preflight_analysis_core_evidence", "preflight_analysis_key_variables"},

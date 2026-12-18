@@ -84,7 +84,23 @@ def dispatch(handler, method, path, query, store_factory, jobs_factory, validate
             match = re.fullmatch('/api/review-runs/([A-Za-z0-9_-]+)(/events)?', path)
             if path == '/api/review-runs':
                 if method == 'GET':
-                    handler._send_json({'runs': store.list((query.get('symbol') or [None])[0])})
+                    version = (query.get('version_id') or [None])[0]
+                    options = {'version_id': int(version)} if version is not None else {}
+                    if query.get('limit'):
+                        options['limit'] = int(query['limit'][0])
+                    if query.get('status'):
+                        options['status'] = query['status'][0]
+                    if query.get('include_workflow'):
+                        options['include_workflow'] = query['include_workflow'][0] == '1'
+                    runs = store.list((query.get('symbol') or [None])[0], **options)
+                    if version is not None:
+                        for run in runs:
+                            try:
+                                validate_readback(run, int(version))
+                                run['version_binding_status'] = 'verified'
+                            except (ValueError, KeyError):
+                                run['version_binding_status'] = 'unverified'
+                    handler._send_json({'runs': runs})
                 else:
                     body = handler._read_json_body()
                     if not isinstance(body, dict):
@@ -99,6 +115,11 @@ def dispatch(handler, method, path, query, store_factory, jobs_factory, validate
                     validate_readback(store.get(match[1]), body.get('saved_version_id'))
                 if validate_artifacts and isinstance(body, dict) and body.get('action') == 'complete':
                     validate_artifacts(store.get(match[1]), body)
+                if validate_artifacts and isinstance(body, dict) and body.get('action') == 'activity':
+                    activity = body.get('activity')
+                    if not isinstance(activity, dict):
+                        raise ValueError('Invalid activity')
+                    validate_artifacts(store.get(match[1]), {'artifacts': activity.get('artifacts', [])})
                 handler._send_json({'run': store.update(match[1], body)})
             else:
                 raise KeyError('Unknown review route')

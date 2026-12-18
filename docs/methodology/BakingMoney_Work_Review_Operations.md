@@ -1,5 +1,7 @@
 # BakingMoney Work review operations
 
+**Workflow visibility update: 18 December 2026.** Follow [../work-review-graph.md](../work-review-graph.md) to record additional real agent invocations, coordinator/system operations and hash-bound file handoffs through the existing journal event endpoint. Existing stage/lease events and analytical gates remain mandatory. Publish generated Markdown and reusable outputs as they become available. Activity records supplement the journal; they never replace stage validation or save authorization. Older reviews retain their original recorded history and disclose missing activity/handoffs.
+
 **Economic safeguards update: 17 December 2026 — `economic_safeguards_2026_12_17`.** These are mandatory analytical requirements for reviews using this revision. They do not change score rubrics, scenario aggregation, rating/Linear formulas or save authorization. Server enforcement of the new economic artifacts requires a separate code change; until deployed, the coordinator must enforce and archive the checks. Historical calibration/implementation statements below remain dated context; verify the live model and settings rather than treating an old snapshot as current.
 
 **Server contract:** after deployment, new full v2 Work submissions must include the versioned `economic_review` contract in [../economic-review.md](../economic-review.md). The pre-contract coordinator-only language retained below is dated context; the deployed server additionally enforces typed models and bound review receipts.

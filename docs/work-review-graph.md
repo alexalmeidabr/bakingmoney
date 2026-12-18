@@ -1,0 +1,46 @@
+# Work review graph
+
+Company details → Work review displays recorded activity for **Viewed version**, or an explicitly selected **Active review**. A viewed version matches the run's saved result, never merely its starting Base. The API checks the saved submission hash and Base lineage; restored/unmatched bindings are labeled unverified history.
+
+Cards distinguish agents, coordinator work and system steps. **Hide coordinator & system steps** keeps the agent view compact. Any connection routed through hidden work remains a dashed dependency; it is never promoted to a direct file transfer. **Show previous attempts** includes preserved failed/invalidated work. Stage retries and invalidations retain original node identities, outputs and progress messages going forward. Pre-deployment journals may lack earlier attempts, detailed invocations and transferred-file information. Those gaps are disclosed rather than reconstructed as facts.
+
+Solid arrows are recorded handoffs with immutable filename, SHA-256 and byte-size references. Dashed arrows show required sequencing. The ⓘ button displays task, agent ID, timing, progress history, input hash, received files and outputs. Markdown is displayed as a safe heading/paragraph/code subset; JSON is formatted as text. Raw HTML and executable content are never run. Text previews are limited to 2 MB; original downloads remain available for other types and larger files. The archive verifies the original bytes. An additional list exposes files without known individual ownership.
+
+## Recording real invocations
+
+Use the existing MCP **record_work_review_event** or `POST /api/review-runs/{run_id}/events`. Continue all existing stage/lease events and gates. Activity events supplement them; they cannot complete stages, satisfy analytical preflights, change ratings, authorize saving or certify an independent agent. Record the actual agent ID obtained from the host, never an invented or simulated worker. Use distinct invocation IDs for follow-ups, child agents and replacement attempts. Do not duplicate a stage's worker as another agent; record finer work only when it is a separate invocation/operation.
+
+Read the journal's `revision`, then send:
+
+```json
+{
+  "expected_revision": 12,
+  "event_id": "challenge-start-1",
+  "action": "activity",
+  "activity": {
+    "id": "economic-challenger-1",
+    "label": "Economic challenge",
+    "kind": "agent",
+    "stage": "scenario_validation",
+    "agent_id": "/root/actual-agent-id-from-host",
+    "input_hash": "<actual 64-character SHA256>",
+    "status": "running",
+    "task": "Independently challenge the five annual financial models.",
+    "depends_on": ["<scenario node ID returned by GET>"],
+    "inputs": [{
+      "node_id": "<source node ID returned by GET>",
+      "artifacts": [{"path": "scenario_a_financials.json", "sha256": "<actual SHA256>", "bytes": 1234}]
+    }]
+  }
+}
+```
+
+Replace every placeholder, byte size and ID with observed values. Source node IDs are returned under `workflow.nodes`; a legacy stage node ID includes its execution lease, so an old attempt cannot be mistaken for its replacement. All referenced files must already be published outputs of that source. `depends_on` is optional sequencing information and does not claim file transfer; a stage source must have a real recorded execution lease, not a pending placeholder. Stage association positions additional work before that stage's completion node; self-referential/cyclic associations are rejected.
+
+Update only status, message and append-only output receipts using the same activity ID. Identity, task, input hash, dependencies and received files are immutable. Valid states: `pending`, `running`, `completed`, `failed`, `blocked`, `cancelled`; finished invocations are immutable. Use a new ID for targeted follow-up. Every event retains optimistic revision and exact event-ID replay protections. A stale/invalidated invocation is historical. Trace status reports recorded progress; it does not prove a host worker stopped.
+
+Upload generated Markdown and reusable artifacts as soon as available. Record their verified receipts as `artifacts` while running, then mark the invocation completed after substantive checks. Archive-enabled runs reject mismatched receipts. Completion of a detailed activity never completes its parent stage. The coordinator must log coordinator operations and individual system checks the stage journal does not distinguish, including the independent economic challenge, structural validation, final dry run and readback follow-ups.
+
+Archive acceptance automatically records a distinct system card after the real acceptance succeeds, including its published files. If tracing fails, acceptance remains successful and the receipt includes `workflow_trace_warning`; reconcile the trace without saving another valuation. Supplemental activity events remain available after journal completion for this post-save work. They never reopen a terminal review or change its result.
+
+The graph reads once for its summary, refreshes active work only while the disclosure is open, pauses on navigation/background tabs, backs off on errors and stops on completed/cancelled work. Browser reads request only one matching run: `version_id=<saved ID>&limit=1&include_workflow=1` or `status=active&limit=1&include_workflow=1`. The list endpoint omits the duplicate workflow projection by default; individual-run GET still includes it. Filtering happens before limiting, so older producing runs remain discoverable. Opening or refreshing the graph never launches models, agents, IB calls or valuation saves.

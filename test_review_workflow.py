@@ -1,0 +1,143 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from review_runs import ReviewRunStore, RunConflict
+
+
+FILE = dict(path='evidence.md', sha256='c' * 64, bytes=20)
+
+
+class WorkflowTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.now = 1000
+        self.store = ReviewRunStore(Path(self.tmp.name) / 'ops.db', clock=lambda: self.now)
+        self.run = self.store.create('MU', 100, {'method': 'a' * 64}, run_id='graph')
+
+    def event(self, **body):
+        self.run = self.store.update('graph', dict(expected_revision=self.run['revision'], **body))
+        return self.run
+
+    def activity(self, id, **fields):
+        return self.event(action='activity', activity=dict(id=id, **fields))
+
+    def test_activity_handoff_preserves_identity_receipts_and_replay(self):
+        self.activity('author', label='Economic challenge', kind='agent', stage='scenario_validation',
+                      agent_id='/root/challenge', input_hash='b' * 64, status='running')
+        self.now += 20
+        self.activity('author', status='completed', artifacts=[FILE], message='Reviewed models')
+        body = dict(action='activity', expected_revision=self.run['revision'], event_id='consumer-start',
+                    activity=dict(id='lead-decision', label='Resolve findings', kind='coordinator',
+                                  agent_id='/root', status='running', input_hash='d' * 64,
+                                  inputs=[dict(node_id='author', artifacts=[FILE])]))
+        self.run = self.store.update('graph', body)
+        self.assertEqual(self.store.update('graph', body)['revision'], self.run['revision'])
+        graph = self.run['workflow']
+        node = next(n for n in graph['nodes'] if n['id'] == 'author')
+        self.assertEqual((node['agent_id'], node['elapsed_seconds']), ('/root/challenge', 20))
+        self.assertIn(dict(source='author', target='lead-decision', kind='handoff', artifacts=[FILE]), graph['edges'])
+        with self.assertRaises((ValueError, RunConflict)):
+            self.activity('author', status='completed', agent_id='someone-else')
+        with self.assertRaises((ValueError, RunConflict)):
+            self.activity('author', status='completed', artifacts=[dict(FILE, sha256='e' * 64)])
+        with self.assertRaises((ValueError, RunConflict)):
+            self.activity('bad-consumer', label='Reader', kind='agent', agent_id='reader', input_hash='f' * 64,
+                          status='running', inputs=[dict(node_id='author', artifacts=[dict(FILE, bytes=19)])])
+
+    def test_missing_sources_cycles_and_unsafe_paths_are_rejected(self):
+        for extra in [dict(inputs=[dict(node_id='missing', artifacts=[FILE])]),
+                      dict(inputs=[dict(node_id='x', artifacts=[FILE])]),
+                      dict(artifacts=[dict(FILE, path='../secret')])]:
+            with self.subTest(extra=extra), self.assertRaises((ValueError, RunConflict)):
+                self.activity('x', label='Agent', kind='agent', agent_id='worker', input_hash='a' * 64,
+                              status='running', **extra)
+        self.assertEqual(self.store.get('graph').get('activities', {}), {})
+
+    def test_retry_retains_old_attempt_and_does_not_transfer_old_artifacts(self):
+        self.event(stage='evidence_assembler', action='start', agent_id='first', input_hash='b' * 64)
+        lease = self.run['stages']['evidence_assembler']['lease_id']
+        self.event(stage='evidence_assembler', action='fail', lease_id=lease, message='Connection lost')
+        self.event(stage='evidence_assembler', action='retry', reason='Resume verified work')
+        self.event(stage='evidence_assembler', action='start', agent_id='second', input_hash='b' * 64)
+        graph = self.run['workflow']
+        attempts = [n for n in graph['nodes'] if n.get('stage') == 'evidence_assembler']
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual([n['agent_id'] for n in attempts if n.get('historical')], ['first'])
+        self.assertEqual([n['attempt'] for n in attempts if not n.get('historical')], [2])
+
+    def test_selected_version_query_includes_producer_beyond_thirty_newer_runs(self):
+        self.event(action='cancel', reason='Fixture only')
+        # A saved-version binding would normally be set by the gated save transition.
+        import json
+        with self.store.connect() as conn:
+            run = json.loads(conn.execute('SELECT data FROM work_review_runs WHERE id=?', ('graph',)).fetchone()[0])
+            run['stages']['save'].update(status='completed', saved_version_id=200)
+            conn.execute('UPDATE work_review_runs SET data=? WHERE id=?', (json.dumps(run), 'graph'))
+        for i in range(32):
+            other = self.store.create('MU', 200, {'method': 'a' * 64}, run_id=f'new-{i}')
+            self.store.update(other['id'], dict(expected_revision=0, action='cancel', reason='Fixture'))
+        self.assertEqual([r['id'] for r in self.store.list('MU', version_id=200)], ['graph'])
+        self.assertEqual(self.store.list('MU', version_id=100), [])
+
+    def test_completed_journal_allows_trace_only_without_reopening_safety_gates(self):
+        self.event(action='cancel', reason='Fixture only')
+        self.activity('archive', label='Archive acceptance', kind='system', status='running')
+        self.activity('archive', status='completed', message='Archive accepted')
+        self.assertEqual(self.run['status'], 'cancelled')
+        self.assertEqual(self.run['stages']['save']['status'], 'pending')
+        with self.assertRaises(RunConflict):
+            self.event(stage='save', action='start', agent_id='/root', input_hash='b' * 64)
+
+    def test_stage_dependencies_are_not_reported_as_confirmed_handoffs(self):
+        graph = self.store.get('graph')['workflow']
+        self.assertTrue(graph['edges'])
+        self.assertEqual({e['kind'] for e in graph['edges']}, {'dependency'})
+        self.assertTrue(graph['historical_gaps'])
+
+    def test_activity_cannot_create_a_cycle_with_its_own_stage(self):
+        self.event(stage='evidence_assembler', action='start', agent_id='first', input_hash='b' * 64)
+        lease = self.run['stages']['evidence_assembler']['lease_id']
+        self.event(stage='evidence_assembler', action='complete', lease_id=lease, artifacts=[FILE])
+        source = next(n['id'] for n in self.run['workflow']['nodes'] if n['stage'] == 'evidence_assembler')
+        with self.assertRaises((ValueError, RunConflict)):
+            self.activity('loop', label='Loop', kind='agent', stage='evidence_assembler', agent_id='x',
+                          input_hash='a' * 64, status='running', inputs=[dict(node_id=source, artifacts=[FILE])])
+
+    def test_invalidation_retires_dependent_detail_even_without_a_stage_tag(self):
+        self.event(stage='evidence_assembler', action='start', agent_id='first', input_hash='b' * 64)
+        lease = self.run['stages']['evidence_assembler']['lease_id']
+        self.event(stage='evidence_assembler', action='complete', lease_id=lease, artifacts=[FILE])
+        source = next(n['id'] for n in self.run['workflow']['nodes'] if n['stage'] == 'evidence_assembler')
+        self.activity('reader', label='Reader', kind='agent', agent_id='reader', input_hash='d' * 64,
+                      status='completed', inputs=[dict(node_id=source, artifacts=[FILE])])
+        self.event(stage='evidence_assembler', action='invalidate', reason='Changed evidence')
+        node = next(n for n in self.run['workflow']['nodes'] if n['id'] == 'reader')
+        self.assertTrue(node['historical'])
+
+    def test_planned_placeholder_cannot_be_pinned_as_an_executed_dependency(self):
+        source = next(n['id'] for n in self.run['workflow']['nodes'] if n['stage'] == 'save')
+        with self.assertRaises((ValueError, RunConflict)):
+            self.activity('future', label='Future check', kind='system', status='pending', depends_on=[source])
+
+    def test_global_input_change_retires_standalone_activity_and_rejects_reuse(self):
+        self.activity('original', label='Original research', kind='agent', agent_id='original',
+                      input_hash='b' * 64, status='completed', artifacts=[FILE])
+        self.event(action='invalidate', stage='all', input_hashes={'method': 'f' * 64}, reason='New methodology')
+        self.assertTrue(self.run['activities']['original']['historical'])
+        with self.assertRaises((ValueError, RunConflict)):
+            self.activity('new', label='New reader', kind='agent', agent_id='new', input_hash='f' * 64,
+                          status='running', inputs=[dict(node_id='original', artifacts=[FILE])])
+
+    def test_active_query_filters_before_limit_and_default_list_omits_duplicate_graph(self):
+        self.event(action='cancel', reason='Fixture')
+        next_run = self.store.create('MU', 100, {'method': 'a' * 64}, run_id='active')
+        rows = self.store.list('MU', status='active', limit=1, include_workflow=True)
+        self.assertEqual([r['id'] for r in rows], ['active'])
+        self.assertIn('workflow', rows[0])
+        self.assertNotIn('workflow', self.store.list('MU')[0])
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -5719,7 +5719,7 @@ async function loadAnalysisDetail(symbol, versionId = null, options = {}) {
     if (!response.ok) throw new Error(extractErrorMessage(payload, 'Unable to load details'));
     analysisDetailState = payload.analysis;
     if (typeof CompanyNews !== "undefined") CompanyNews.setCompany(analysisDetailState.symbol);
-    if (typeof window !== 'undefined') window.ReviewProgress?.showCompany(symbol);
+    if (typeof window !== 'undefined') window.ReviewProgress?.showCompany(symbol, analysisDetailState.selected_version_id);
     analysisDetailState.selected_release_index = 0;
     activeScenarioOverlayTab = hasExternalScenarioOverlay() ? 'final' : 'bakingmoney';
     const scrollPosition = options.preserveAnalysisDetail

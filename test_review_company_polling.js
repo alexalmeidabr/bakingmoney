@@ -5,21 +5,23 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 const reply = runs => new Response(JSON.stringify({runs}), {status:200});
 const run = status => ({status, stages:{lead:{status:'running',health:'ok',message:'Research'}}});
 
-function harness(fetcher=async()=>reply([run('running')])) {
+function harness(fetcher=async()=>reply([run('running')]), graphAPI=null) {
  const timers=new Map(), listeners={}, calls=[];
  let next=0, active=true, detailHidden=false;
  const panel={hidden:true,textContent:''};
- const details={hidden:true,open:false}, summary={textContent:''};
+ const detailEvents={};const details={hidden:true,open:false,addEventListener:(name,fn)=>detailEvents[name]=fn}, summary={textContent:''};
  const document={hidden:false,visibilityState:'visible',
   getElementById:id=>id==='work-review-details'?details:id==='work-review-summary'?summary:id==='work-review-progress'?panel:id==='analysis'?{classList:{contains:()=>active}}:
    id==='analysis-detail-view'?{classList:{contains:()=>detailHidden}}:null,
   addEventListener:(name,fn)=>listeners[name]=fn};
  const win={document,fetch:async(url,init)=>{calls.push({url,init});return fetcher(url,init);},
+  WorkReviewGraph:graphAPI,
   sessionStorage:{getItem:()=>null,setItem(){}},
   setTimeout:(fn,delay)=>{const id=++next;timers.set(id,{fn,delay});return id;},
   clearTimeout:id=>timers.delete(id),addEventListener:(name,fn)=>listeners[name]=fn};
  const controller=install(win);
  return {controller,document,panel,details,summary,calls,timers,
+  async toggle(open){details.open=open;detailEvents.toggle?.();await settle();},
   setActive:value=>active=value,setDetailHidden:value=>detailHidden=value,
   async tick(){assert.equal(timers.size,1);const [id,timer]=timers.entries().next().value;timers.delete(id);timer.fn();await settle();},
   async visibility(hidden){document.hidden=hidden;document.visibilityState=hidden?'hidden':'visible';listeners.visibilitychange();await settle();},
@@ -123,4 +125,51 @@ test('a hung read is bounded and navigation prevents its timeout from rearming p
  assert.equal([...h.timers.values()][0].delay,15000);await h.tick();await reading;
  assert.match(h.panel.textContent,/unavailable/);assert.equal([...h.timers.values()][0].delay,10000);
  h.controller.hideCompany();assert.equal(h.timers.size,0);
+});
+
+test('selected version binds polling and Active review explicitly switches to unfinished work',async()=>{
+ const api=require('./static/work_review_graph');let callback, rendered;
+ const graphAPI={...api,create:(win,host,onMode)=>{callback=onMode;return {clear(){},render:(r,c)=>rendered={r,c}};}};
+ const producer={id:'old',status:'completed',stages:{save:{saved_version_id:7}},workflow:{nodes:[],edges:[]}};
+ const active={id:'new',status:'running',stages:{save:{}},workflow:{nodes:[],edges:[]}};
+ const h=harness(async url=>reply(url.includes('version_id=')?[producer]:[active,producer]),graphAPI);
+ await h.controller.showCompany('MU',7);
+ assert.equal(h.calls[0].url,'/api/review-runs?symbol=MU&version_id=7&limit=1&include_workflow=1');
+ assert.equal(rendered.r.id,'old');assert.equal(h.timers.size,0);
+ await h.toggle(true);
+ callback('active');await settle();
+ assert.equal(h.calls[1].url,'/api/review-runs?symbol=MU&status=active&limit=1&include_workflow=1');
+ assert.equal(rendered.r.id,'new');assert.equal(h.timers.size,1);
+ callback('viewed');await settle();
+ assert.equal(rendered.r.id,'old');assert.equal(h.timers.size,0);
+});
+
+test('a version without recorded producer keeps the mode selector available',async()=>{
+ const api=require('./static/work_review_graph');let rendered;
+ const h=harness(async()=>reply([]),{...api,create:()=>({clear(){},render:(r,c)=>rendered={r,c}})});
+ await h.controller.showCompany('MU',99);
+ assert.equal(h.panel.hidden,false);assert.equal(h.details.hidden,false);
+ assert.equal(rendered.r,null);assert.equal(rendered.c.versionId,99);assert.equal(h.timers.size,0);
+});
+
+test('a collapsed graph reads once and pauses/resumes active polling on disclosure toggle',async()=>{
+ const api=require('./static/work_review_graph');
+ const active={id:'active',status:'running',stages:{save:{}},workflow:{nodes:[],edges:[]}};
+ const h=harness(async()=>reply([active]),{...api,create:()=>({clear(){},render(){}})});
+ await h.controller.showCompany('MU');assert.equal(h.calls.length,1);assert.equal(h.timers.size,0);
+ await h.toggle(true);assert.equal(h.calls.length,2);assert.equal(h.timers.size,1);
+ await h.toggle(false);assert.equal(h.timers.size,0);
+ await h.visibility(true);await h.visibility(false);assert.equal(h.calls.length,2);
+ await h.toggle(true);assert.equal(h.calls.length,3);assert.equal(h.timers.size,1);
+ h.controller.hideCompany();
+});
+
+test('a queued disclosure close during version navigation cannot abort the initial summary read',async()=>{
+ const api=require('./static/work_review_graph');let finish;
+ const h=harness(async()=>new Promise(resolve=>finish=resolve),{...api,create:()=>({clear(){},render(){}})});
+ const reading=h.controller.showCompany('MU',7);
+ await h.toggle(false);assert.equal(h.calls[0].init.signal.aborted,false);
+ finish(reply([{id:'producer',status:'completed',stages:{save:{saved_version_id:7}},workflow:{nodes:[],edges:[]}}]));
+ await reading;assert.equal(h.details.hidden,false);assert.equal(h.panel.hidden,false);
+ h.controller.hideCompany();
 });

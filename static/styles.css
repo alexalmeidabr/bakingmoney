@@ -2072,3 +2072,45 @@ th.sortable[data-sort-direction='desc']::after {
 .news-artifact-dialog { width: min(54rem, 92vw); max-height: 84vh; overflow: auto; }
 .news-artifact-preview { overflow-wrap: anywhere; }
 .news-artifact-preview pre { white-space: pre-wrap; }
+.work-review-graph { color: var(--text-color, #233044); }
+.wr-toolbar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .85rem 0; }
+.wr-toolbar select { padding: .5rem; border: 1px solid #d5deeb; border-radius: .4rem; background: var(--card-bg, #fff); color: inherit; }
+.wr-toolbar button { font-size: .85rem; }
+.wr-toolbar [aria-pressed="true"] { background: #eaf0ff; border-color: #9cafe0; color: #233e82; }
+.wr-lineage, .wr-summary { margin: .6rem 0; overflow-wrap: anywhere; }
+.wr-lineage { font-size: .85rem; color: #677489; }
+.wr-summary { font-weight: 600; }
+.wr-legend { font-size: .8rem; color: #677489; margin: .45rem 0; }
+.wr-viewport { max-height: 34rem; overflow: auto; border: 1px solid #e1e7f0; border-radius: .6rem; padding: 1rem; background: #f7f9fd; }
+.wr-graph { position: relative; display: grid; gap: 3rem; padding: .5rem; }
+.wr-level { display: flex; flex-wrap: wrap; justify-content: center; align-items: stretch; gap: 1rem; }
+.wr-node { position: relative; z-index: 1; width: min(100%, 12.5rem); box-sizing: border-box; border: 1px solid #cbd6e5; border-top: 3px solid #9daabb; border-radius: .45rem; background: #fff; padding: .75rem; box-shadow: 0 2px 6px #24324908; }
+.wr-node[data-state="running"] { border-top-color: #386ae8; background: #f4f7ff; }
+.wr-node[data-state="completed"] { border-top-color: #21836c; }
+.wr-node[data-state="warning"], .wr-node[data-state="blocked"] { border-top-color: #c18b26; background: #fffaf0; }
+.wr-node[data-state="failed"] { border-top-color: #cb5264; background: #fff5f6; }
+.wr-node strong, .wr-node small, .wr-status { display: block; overflow-wrap: anywhere; }
+.wr-node strong { margin: .5rem 1rem .5rem 0; font-size: .92rem; }
+.wr-node small { color: #677489; font-size: .75rem; }
+.wr-kind { text-transform: uppercase; letter-spacing: .05em; }
+.wr-status { font-size: .82rem; margin-bottom: .6rem; }
+.wr-node .wr-info { position: absolute; top: .4rem; right: .4rem; border: 0; background: transparent; padding: .15rem .35rem; font-size: 1.1rem; color: #526785; }
+.wr-historical { opacity: .7; border-style: dashed; }
+.wr-edges { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; color: #8494ad; }
+.wr-edges > path { stroke: currentColor; stroke-width: 2; fill: none; pointer-events: stroke; cursor: pointer; }
+.wr-edges > path[data-kind="dependency"] { stroke-dasharray: 5 5; }
+.wr-edges > path[data-kind="handoff"] { color: #356bd6; stroke-width: 2.5; }
+.wr-edges > path:hover, .wr-edges > path:focus { stroke: #1d4ed8; stroke-width: 5; outline: none; }
+.wr-edges marker path { fill: currentColor; }
+.wr-expanded { position: fixed; inset: 1.5rem; z-index: 950; background: #fff; padding: 1.2rem; border: 1px solid #d5deeb; border-radius: .8rem; box-shadow: 0 0 0 2rem #172a4b70; overflow: auto; }
+.wr-expanded .wr-viewport { max-height: calc(100vh - 16rem); }
+.wr-dialog { width: min(62rem, 92vw); max-height: 86vh; border: 1px solid #d5deeb; border-radius: .75rem; padding: 1.5rem; overflow: auto; color: #233044; }
+.wr-dialog::backdrop { background: #172a4b70; }
+.wr-dialog .wr-close { float: right; }
+.wr-dialog p, .wr-hash { overflow-wrap: anywhere; }
+.wr-file { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; padding: .6rem 0; border-bottom: 1px solid #e1e7f0; }
+.wr-file span { flex: 1 1 20rem; overflow-wrap: anywhere; }
+.wr-file small { flex-basis: 100%; color: #677489; overflow-wrap: anywhere; }
+.wr-preview { margin-top: 1rem; overflow-wrap: anywhere; }
+.wr-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; padding: 1rem; background: #f4f6fb; border-radius: .4rem; max-height: 32rem; overflow: auto; }
+@media (max-width: 600px) { .wr-viewport { padding: .3rem; } .wr-node { width: min(100%, 10rem); } .wr-expanded { inset: .4rem; padding: .6rem; } }

@@ -8,6 +8,7 @@ import uuid
 from database_monitoring import connect as monitored_connect
 from contextlib import contextmanager
 from pathlib import PurePosixPath
+from review_workflow import workflow, record_activity, preserve_attempts, stage_node_id
 STAGES = {'evidence_assembler': [], 'omission_auditor': [], 'evidence_verifier': ['evidence_assembler', 'omission_auditor'], 'evidence_preflight': ['evidence_verifier'], **{k: ['evidence_preflight'] for k in ('variable_evidence', 'variable_challenger', 'variable_impact')}, 'lead': ['variable_evidence', 'variable_challenger', 'variable_impact'], 'variables_preflight': ['lead'], **{'scenario_' + k: ['variables_preflight'] for k in 'abcde'}, 'scenario_validation': ['scenario_' + k for k in 'abcde'], 'save': ['scenario_validation'], 'readback': ['save']}
 TERMINAL = {'completed', 'cancelled'}
 
@@ -69,9 +70,10 @@ class ReviewRunStore:
                 raise RunConflict('A review for this company is active; resume or close it') from e
         return self.get(run_id)
 
-    def _snapshot(self, r):
-        r = json.loads(json.dumps(r))
-        now = self.clock()
+    def _snapshot(self, r, include_workflow=True, observed_at=None):
+        # Frozen versions are selected individually, never duplicated in status/list responses.
+        r = json.loads(json.dumps({k: v for k, v in r.items() if k != 'saved_version_views'}))
+        now = self.clock() if observed_at is None else observed_at
         r['elapsed_seconds'] = max(0, now - r['created_at'])
         for s in r['stages'].values():
             if s['status'] == 'running':
@@ -85,7 +87,50 @@ class ReviewRunStore:
         elif r['status'] not in TERMINAL:
             states = [s['health'] for s in r['stages'].values()]
             r['status'] = 'failed' if 'failed' in states else 'blocked' if 'blocked' in states else 'running'
+        if include_workflow:
+            r['workflow'] = workflow(r, STAGES)
+            for node in r['workflow']['nodes']:
+                node['elapsed_seconds'] = max(0, node.get('finished_at', now) - node.get('started_at', now))
+                if node['status'] == 'running':
+                    age = max(0, now - node.get('progress_at', now))
+                    node['health'] = 'blocked' if age >= r['blocked_seconds'] else 'warning' if age >= r['warning_seconds'] else 'ok'
+        else:
+            r.pop('workflow', None)
         return r
+
+    def _remember_saved_view(self, run, now):
+        save = run['stages'].get('save', {})
+        if save.get('status') != 'completed' or not save.get('saved_version_id'):
+            return
+        frozen = {k: v for k, v in run.items() if k not in {'saved_version_views', 'workflow', 'events'}}
+        # Copy before invalidation changes pins, retires invocations or clears stage receipts.
+        frozen = json.loads(json.dumps(frozen))
+        run.setdefault('saved_version_views', {})[str(save['saved_version_id'])] = dict(
+            captured_at=now, run=frozen)
+
+    def _version_snapshot(self, run, version_id, include_workflow):
+        if run['stages'].get('save', {}).get('saved_version_id') == version_id:
+            return self._snapshot(run, include_workflow)
+        frozen = run.get('saved_version_views', {}).get(str(version_id))
+        if frozen:
+            result = self._snapshot(frozen['run'], include_workflow, frozen['captured_at'])
+        else:
+            # Pre-snapshot journals retain a trustworthy receipt, but not a full prior graph.
+            save = next(x['state'] for x in reversed(run.get('stage_history', []))
+                        if x['stage'] == 'save' and x['state'].get('saved_version_id') == version_id)
+            retained = {k: run[k] for k in ('id', 'symbol', 'base_version_id', 'save_required',
+                        'revision', 'created_at', 'updated_at', 'warning_seconds', 'blocked_seconds')}
+            retained.update(stages={'save': save}, input_hashes={}, status='historical')
+            result = self._snapshot(retained, False, save.get('finished_at'))
+            if include_workflow:
+                node = dict(result['stages']['save'], id=stage_node_id('save', save), label='Save',
+                            stage='save', kind='system', origin='stage', inputs=[],
+                            elapsed_seconds=max(0, save.get('finished_at', 0) - save.get('started_at', 0)))
+                result['workflow'] = dict(nodes=[node], edges=[], historical_gaps=True)
+        result['status'] = 'historical'
+        result['version_view'] = dict(saved_version_id=version_id, historical=True,
+                                      snapshot_available=bool(frozen))
+        return result
 
     def get(self, run_id):
         with self.connect() as c:
@@ -96,10 +141,28 @@ class ReviewRunStore:
             r['events'] = [json.loads(x[0]) for x in c.execute('SELECT data FROM work_review_events WHERE run_id=? ORDER BY revision DESC LIMIT 100', (run_id,))][::-1]
         return r
 
-    def list(self, symbol=None):
+    def list(self, symbol=None, version_id=None, status=None, limit=30, include_workflow=False):
+        if version_id is not None and (type(version_id) is not int or version_id <= 0):
+            raise ValueError('Invalid version ID')
+        if status not in {None, 'active'} or type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError('Use status=active and a limit between 1 and 100')
+        conditions, params = [], []
+        if symbol:
+            conditions.append('symbol=?')
+            params.append(symbol.upper())
+        if version_id is not None:
+            conditions.append("""(json_extract(data, '$.stages.save.saved_version_id')=? OR EXISTS (
+                SELECT 1 FROM json_each(data, '$.stage_history') AS history
+                WHERE json_extract(history.value, '$.stage')='save'
+                AND json_extract(history.value, '$.state.saved_version_id')=?))""")
+            params.extend((version_id, version_id))
+        if status == 'active':
+            conditions.append('terminal=0')
+        params.append(limit)
         with self.connect() as c:
-            rows = c.execute('SELECT data FROM work_review_runs ' + ('WHERE symbol=? ' if symbol else '') + 'ORDER BY updated DESC LIMIT 30', (symbol.upper(),) if symbol else ()).fetchall()
-        return [self._snapshot(json.loads(x[0])) for x in rows]
+            rows = c.execute('SELECT data FROM work_review_runs ' + ('WHERE ' + ' AND '.join(conditions) + ' ' if conditions else '') + 'ORDER BY updated DESC LIMIT ?', params).fetchall()
+        return [self._version_snapshot(json.loads(x[0]), version_id, include_workflow)
+                if version_id is not None else self._snapshot(json.loads(x[0]), include_workflow) for x in rows]
 
     def update(self, run_id, event):
         if not isinstance(event, dict):
@@ -122,7 +185,7 @@ class ReviewRunStore:
             now = self.clock()
             if type(event.get('expected_revision')) is not int or event['expected_revision'] != r['revision']:
                 raise RunConflict('Revision changed; refresh before updating')
-            if r['status'] in TERMINAL:
+            if r['status'] in TERMINAL and event.get('action') != 'activity':
                 raise RunConflict('Review is closed')
             self._transition(r, event, now)
             r['revision'] += 1
@@ -145,6 +208,9 @@ class ReviewRunStore:
             return
         if r.get('restore_reconciliation_required') and action != 'cancel':
             raise RunConflict('Reconcile restored run and artifacts before continuing')
+        if action == 'activity':
+            record_activity(r, e, now, STAGES)
+            return
         if action == 'cancel':
             if not e.get('reason'):
                 raise ValueError('Closing needs a reason; this does not cancel external workers')
@@ -156,7 +222,9 @@ class ReviewRunStore:
                 raise ValueError('Global invalidation needs genuinely changed input hashes and a reason')
             if any(s['status'] == 'running' for s in r['stages'].values()) and e.get('worker_stopped') is not True:
                 raise RunConflict('Stop all affected workers before changing global inputs')
+            self._remember_saved_view(r, now)
             r['input_hashes'] = hashes
+            preserve_attempts(r, list(STAGES), retire_all=True)
             r['stages'] = {k: {'status': 'pending', 'attempt': 0} for k in STAGES}
             return
         if stage not in STAGES:
@@ -215,6 +283,7 @@ class ReviewRunStore:
                 raise RunConflict('Two-attempt budget exhausted')
             if not e.get('reason'):
                 raise ValueError('Retry reason required')
+            preserve_attempts(r, [stage])
             r['stages'][stage] = {'status': 'pending', 'attempt': s['attempt']}
         elif action == 'invalidate':
             if not e.get('reason'):
@@ -232,11 +301,15 @@ class ReviewRunStore:
                 affected = updated
             if any((r['stages'][k]['status'] == 'running' for k in affected)) and e.get('worker_stopped') is not True:
                 raise RunConflict('Stop affected workers before invalidating')
+            self._remember_saved_view(r, now)
+            preserve_attempts(r, affected)
             for k in affected:
                 r['stages'][k] = {'status': 'pending', 'attempt': 0 if changed else r['stages'][k]['attempt']}
             if changed:r['stages'][stage]['required_input_hash'] = changed
         else:
             raise ValueError('Unknown action')
+        if action in {'start', 'progress', 'complete', 'fail', 'block'}:
+            s.setdefault('updates', []).append(dict(at=now, status=s['status'], message=message))
         final = 'readback' if r['save_required'] else 'scenario_validation'
         if r['stages'][final]['status'] == 'completed':
             r['status'] = 'completed'

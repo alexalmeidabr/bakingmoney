@@ -112,6 +112,12 @@
   if (Object.keys(pending).length) Promise.resolve().then(() => recoverPending());
   let timer = null; let generation = 0; let company = null; let polling = false;
   let request = null; let failures = 0;
+  let versionId = null, mode = 'active';
+  const graphHost = win.document.getElementById('work-review-progress');
+  const graph = win.WorkReviewGraph && graphHost ? win.WorkReviewGraph.create(win, graphHost, next => {
+   pauseCompany(); mode = next; polling = true; failures = 0; void refreshCompany();
+  }) : null;
+  const canPoll = () => visible() && (!graph || win.document.getElementById('work-review-details')?.open);
   const visible = () => {
    const detail = win.document.getElementById('analysis-detail-view');
    return Boolean(detail && !win.document.hidden && win.document.visibilityState !== 'hidden'
@@ -125,6 +131,7 @@
   }
   function hideCompany() {
    pauseCompany(); company = null; polling = false; failures = 0;
+   graph?.clear();
    const panel = win.document.getElementById('work-review-progress');
    if (panel) { panel.hidden = true; panel.textContent = ''; }
    const details = win.document.getElementById('work-review-details');
@@ -138,21 +145,23 @@
    const timeout = win.setTimeout(() => controller.abort(), 15000);
    let delay = 5000;
    try {
-    const reply = await nativeFetch(`/api/review-runs?symbol=${encodeURIComponent(symbol)}`, {signal: controller.signal});
+    const suffix = graph ? (mode === 'viewed' && versionId ? '&version_id=' + encodeURIComponent(versionId) : '&status=active') + '&limit=1&include_workflow=1' : '';
+    const reply = await nativeFetch(`/api/review-runs?symbol=${encodeURIComponent(symbol)}${suffix}`, {signal: controller.signal});
     if (!reply.ok) throw new Error('Unable to read review progress');
     const runs = (await reply.json()).runs || [];
     if (current !== generation || !visible()) return;
     failures = 0;
     // Failed/blocked journals are resumable, unlike completed/cancelled runs.
     const ongoing = run => ['running', 'blocked', 'failed'].includes(run.status);
-    const run = runs.find(ongoing) || runs[0];
-    panel.hidden = !run;
+    const run = graph ? win.WorkReviewGraph.selectRun(runs, mode, versionId) : runs.find(ongoing) || runs[0];
+    panel.hidden = !run && !graph;
     const details = win.document.getElementById('work-review-details');
     const summary = win.document.getElementById('work-review-summary');
-    if (details) details.hidden = !run;
+    if (details) details.hidden = !run && !graph;
     if (summary) summary.textContent = run ? `Work review: ${run.status}` : 'Work review status';
-    panel.textContent = '';
-    if (run) {
+    if (graph) graph.render(run, {mode,versionId});
+    else panel.textContent = '';
+    if (run && !graph) {
      const stages = Object.entries(run.stages || {}).filter(([,s]) => s.status !== 'pending');
      panel.textContent = `Work review ${run.status} — ${stages.map(([name,s]) => `${name.replaceAll('_',' ')}: ${s.health}${s.message ? ' (' + s.message + ')' : ''}`).join('; ')}. External workers are coordinated in Work.`;
     }
@@ -172,16 +181,22 @@
     win.clearTimeout(timeout);
     if (current === generation) request = null;
    }
-   if (current === generation && polling && visible()) {
+   if (current === generation && polling && canPoll()) {
     timer = win.setTimeout(() => { timer = null; void refreshCompany(); }, delay);
    }
   }
-  async function showCompany(symbol) {
-   hideCompany(); company = symbol; polling = Boolean(symbol);
+  async function showCompany(symbol, selectedVersionId) {
+   hideCompany(); company = symbol; versionId = selectedVersionId || null;
+   mode = versionId ? 'viewed' : 'active'; polling = Boolean(symbol);
    await refreshCompany();
   }
   win.document.addEventListener?.('visibilitychange', () => {
    if (!visible()) pauseCompany();
+   else if (company && polling && canPoll() && timer === null && !request) void refreshCompany();
+  });
+  win.document.getElementById('work-review-details')?.addEventListener?.('toggle', () => {
+   if (!graph || win.document.getElementById('work-review-details')?.hidden) return;
+   if (!canPoll()) pauseCompany();
    else if (company && polling && timer === null && !request) void refreshCompany();
   });
   win.addEventListener?.('pagehide', hideCompany);

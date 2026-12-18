@@ -472,6 +472,29 @@ def validate_archived_artifacts(run, event):
             raise ValueError('Upload and verify stage artifacts before journal completion')
 
 
+def record_archive_acceptance(manifest):
+    """Record an observed system operation without reopening analytical stages."""
+    store = ReviewRunStore(operational_db_path())
+    try:
+        run = store.get(manifest['run_id'])
+    except KeyError:
+        return  # Historical imports need not have an external-agent journal.
+    if (run['symbol'] != manifest['symbol'] or run['base_version_id'] != manifest['base_version_id']
+            or run['stages']['save'].get('saved_version_id') != manifest['saved_version_id']
+            or run['stages']['save'].get('submission_hash') != manifest['submission_hash']):
+        raise ValueError('Archive trace does not match the recorded saved version')
+    if 'archive-acceptance' in run.get('activities', {}):
+        return
+    store.update(run['id'], dict(expected_revision=run['revision'], action='activity',
+        event_id='archive-acceptance-' + manifest['submission_hash'], activity=dict(
+            id='archive-acceptance', label='Archive acceptance', kind='system', status='completed',
+            depends_on=[n['id'] for n in run['workflow']['nodes'] if n.get('stage') == 'readback'
+                        and n.get('lease_id') and not n.get('historical')],
+            task='Bind verified evaluation documents to the independently read-back saved version.',
+            message='Accepted version ID ' + str(manifest['saved_version_id']),
+            artifacts=[{k: f[k] for k in ('path', 'sha256', 'bytes')} for f in manifest['files'].values()])))
+
+
 _session_received_quotes = {}
 _session_manual_verified_quotes = {}
 _session_manual_explicit_quotes = {}
@@ -16938,7 +16961,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
             return
         if dispatch_evaluation_request(self, 'GET', path, query, evaluation_archive(),
                 validate_review_base, verify_archive_version, evaluation_version_context,
-                lambda m, v, h: verify_archive_version(m, v, h, require_latest=False)):
+                lambda m, v, h: verify_archive_version(m, v, h, require_latest=False), record_archive_acceptance):
             return
         account_id = _normalize_ib_account_id((query.get("account_id") or [None])[0])
 
@@ -17065,7 +17088,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
             return
         if dispatch_evaluation_request(self, 'POST', path, parse_qs(urlparse(self.path).query),
                 evaluation_archive(), validate_review_base, verify_archive_version, evaluation_version_context,
-                lambda m, v, h: verify_archive_version(m, v, h, require_latest=False)):
+                lambda m, v, h: verify_archive_version(m, v, h, require_latest=False), record_archive_acceptance):
             return
         if path == "/api/action-plan-simulations" or path.startswith("/api/action-plan-simulations/"):
             query = parse_qs(urlparse(self.path).query)

@@ -1,0 +1,278 @@
+/* Recorded workflow only: opening this view never starts agents or analysis. */
+(function (scope) {
+ 'use strict';
+ const ongoing = run => ['running','blocked','failed'].includes(run.status);
+ function selectRun(runs, mode, version) {
+  return (mode === 'active' ? runs.find(ongoing) : runs.find(r =>
+   Number(r.stages?.save?.saved_version_id) === Number(version) &&
+   (!r.version_view || Number(r.version_view.saved_version_id) === Number(version)))) || null;
+ }
+ function visibleGraph(graph, showSystem = true, showHistory = false) {
+  const all = new Map((graph.nodes || []).filter(n => showHistory || !n.historical).map(n => [n.id,n]));
+  const nodes = [...all.values()].filter(n => showSystem || n.kind === 'agent');
+  const shown = new Set(nodes.map(n => n.id)), edges = [], keys = new Map();
+  const add = edge => {
+   const key = [edge.source,edge.target,edge.kind].join('|');
+   if (!keys.has(key)) { const copy={...edge,artifacts:[...(edge.artifacts||[])]};keys.set(key,copy);edges.push(copy); }
+   else {
+    const saved=keys.get(key);
+    for (const file of edge.artifacts||[]) if (!saved.artifacts.some(x=>x.path===file.path&&x.sha256===file.sha256&&x.bytes===file.bytes)) saved.artifacts.push(file);
+    if (edge.viaHidden) saved.viaHidden=true;
+   }
+  };
+  for (const edge of graph.edges || []) {
+   if (!all.has(edge.source) || !all.has(edge.target) || !shown.has(edge.source)) continue;
+   if (shown.has(edge.target)) { add(edge); continue; }
+   const visit = (id, seen = new Set()) => {
+    if (seen.has(id)) return;
+    const next = new Set([...seen,id]);
+    for (const e of graph.edges || []) if (e.source === id && all.has(e.target)) {
+     if (shown.has(e.target)) add({source:edge.source,target:e.target,kind:'dependency',artifacts:[],viaHidden:true});
+     else visit(e.target,next);
+    }
+   };
+   visit(edge.target);
+  }
+  return {nodes,edges};
+ }
+ function levels(graph) {
+  const remaining = new Map(graph.nodes.map(n => [n.id,n])), rows = [], done = new Set();
+  while (remaining.size) {
+   const row = [...remaining.values()].filter(n => graph.edges.every(e => e.target !== n.id || done.has(e.source)));
+   if (!row.length) throw new Error('Recorded workflow contains a cycle');
+   rows.push(row);
+   row.forEach(n => { done.add(n.id); remaining.delete(n.id); });
+  }
+  return rows;
+ }
+ async function readArtifact(fetcher, crypto, url, pin, signal) {
+  if (!Number.isSafeInteger(pin.bytes) || pin.bytes < 0 || pin.bytes > 2 * 1024 * 1024) throw new Error('Use Download original for files larger than 2 MB.');
+  const bytes = new Uint8Array(pin.bytes); let offset = 0;
+  do {
+   const reply = await fetcher(url+'?offset='+offset+'&limit=262144',{signal});
+   const chunk = await reply.json();
+   if (!reply.ok) throw new Error(chunk.error || 'File unavailable');
+   if (chunk.sha256 !== pin.sha256 || chunk.bytes !== pin.bytes) throw new Error('File does not match the recorded handoff.');
+   const raw = Uint8Array.from(atob(chunk.content_base64),x=>x.charCodeAt(0));
+   if (chunk.offset !== offset || chunk.next_offset !== offset + raw.length ||
+       chunk.next_offset > pin.bytes || (!raw.length && offset < pin.bytes) ||
+       chunk.complete !== (chunk.next_offset === pin.bytes)) throw new Error('Invalid artifact read range.');
+   bytes.set(raw,offset); offset = chunk.next_offset;
+  } while (offset < pin.bytes);
+  const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(x=>x.toString(16).padStart(2,'0')).join('');
+  if (digest !== pin.sha256) throw new Error('File hash mismatch.');
+  return {bytes,text:new TextDecoder('utf-8',{fatal:true}).decode(bytes)};
+ }
+ function create(win, host, onModeChange) {
+  const doc = win.document, NS='http://www.w3.org/2000/svg';
+  let showSystem = true, showHistory = false, expanded = false, currentRun = null, context = {};
+  let observer = null, dialog = null;
+  const requests = new WeakMap();
+  const el = (tag,text,cls) => { const n=doc.createElement(tag); if (text !== undefined) n.textContent=text; if (cls) n.className=cls; return n; };
+  const button = (text,fn) => {const n=el('button',text);n.type='button';n.addEventListener('click',fn);return n;};
+  const duration = seconds => {const n=Math.max(0,Math.floor(seconds||0));return n<60?n+'s':Math.floor(n/60)+'m '+n%60+'s';};
+  const stamp = seconds => seconds ? new Date(seconds*1000).toLocaleString() : 'Not recorded';
+  function closeDialog() { if (dialog?.open) dialog.close(); }
+  function clear() {
+   observer?.disconnect(); observer=null; closeDialog();
+   currentRun=null; host.replaceChildren(); host.classList.remove('wr-expanded'); expanded=false;
+  }
+  function openDialog(title) {
+   closeDialog();
+   const returnFocus=doc.activeElement;
+   const box=el('dialog',undefined,'wr-dialog'); dialog=box;
+   const state={manifest:null,preview:null};requests.set(box,state);
+   const heading=el('h3',title);heading.id='wr-dialog-heading';
+   box.setAttribute('aria-labelledby',heading.id);
+   const close=button('Close',()=>box.close());close.className='wr-close';
+   box.append(close,heading);doc.body.append(box);
+   box.addEventListener('close',()=>{
+    state.manifest?.abort();state.preview?.abort();box.remove();
+    if (dialog===box) dialog=null;
+    if (returnFocus?.isConnected) returnFocus.focus();
+   },{once:true});
+   box.showModal();return box;
+  }
+  function preview(host,name,text) {
+   host.replaceChildren();
+   if (name.endsWith('.json')) {
+    try {text=JSON.stringify(JSON.parse(text),null,2);} catch (_) {}
+   }
+   if (!name.endsWith('.md')) {host.append(el('pre',text));return;}
+   let code=null;
+   for (const line of text.split(/\r?\n/)) {
+    if (/^\s*```/.test(line)) {if (code) code=null;else {code=el('pre','');host.append(code);}continue;}
+    if (code) {code.append(doc.createTextNode(line+'\n'));continue;}
+    const heading=/^(#{1,6})\s+(.+)$/.exec(line);
+    host.append(el(heading?'h'+Math.min(6,heading[1].length+2):'p',heading?heading[2]:line));
+   }
+  }
+  async function files(box, run, outputs, inputs) {
+   const list=el('div',undefined,'wr-file-list'), state=el('p','Checking archived files…','status');
+   const display=el('div',undefined,'wr-preview');box.append(list,state,display);
+   const base='/api/evaluations/'+encodeURIComponent(run.symbol)+'/'+encodeURIComponent(run.id);
+   const requestState=requests.get(box);requestState.manifest=new AbortController();const signal=requestState.manifest.signal;
+   const timeout=win.setTimeout(()=>requestState.manifest.abort(),15000);
+   try {
+    const reply=await win.fetch(base,{signal});const data=await reply.json();
+    if (!box.open) return;
+    if (!reply.ok) throw new Error(data.error||'Archive unavailable');
+    const manifest=data.evaluation;
+    if (manifest.symbol!==run.symbol || manifest.run_id!==run.id || manifest.base_version_id!==run.base_version_id) throw new Error('Archive does not match this review.');
+    state.textContent='Select a file to preview it. Original downloads preserve the saved bytes.';
+    async function read(file,url) {
+     requestState.preview?.abort();const readController=new AbortController();requestState.preview=readController;
+     const timer=win.setTimeout(()=>readController.abort(),15000);
+     display.replaceChildren(el('p','Loading '+file.path+'…','status'));
+     try {
+      const result=await readArtifact(win.fetch.bind(win),win.crypto,url,file,readController.signal);
+      if (!box.open || requestState.preview!==readController) return;
+      preview(display,file.path,result.text);
+     } catch(e) {if (box.open && requestState.preview===readController) display.replaceChildren(el('p','Preview unavailable: '+e.message,'status'));}
+     finally {win.clearTimeout(timer);}
+    }
+    function section(title, refs) {
+     list.append(el('h4',title));
+     if (!refs.length) {list.append(el('p','No files recorded.'));return;}
+     for (const pin of refs) {
+      const row=el('div',undefined,'wr-file'), saved=manifest.files?.[pin.path];
+      const verified=saved && saved.sha256===pin.sha256 && saved.bytes===pin.bytes;
+      row.append(el('span',pin.path+' · '+pin.bytes.toLocaleString()+' bytes'));
+      if (verified) {
+       const url=base+'/files/'+encodeURIComponent(pin.path);
+       const show=button('Preview',()=>read(pin,url));
+       show.disabled=!/\.(md|json|txt|csv|log)$/i.test(pin.path) || pin.bytes>2*1024*1024;
+       const download=el('a','Download original');download.href=url+'?download=1';download.download=pin.path;
+       row.append(show,download);
+      } else row.append(el('small','Not available in the archive with this recorded hash.'));
+      const hash=el('small','SHA-256 '+pin.sha256);row.append(hash);list.append(row);
+     }
+    }
+    section('Outputs',outputs);
+    section('Received files',inputs.flatMap(i=>i.artifacts||[]));
+    const all=el('details');all.append(el('summary','All files in this review (ownership may be unrecorded)'));
+    for (const file of Object.values(manifest.files||{})) {
+     const row=el('div',undefined,'wr-file'),url=base+'/files/'+encodeURIComponent(file.path);
+     row.append(el('span',file.path));
+     const show=button('Preview',()=>read(file,url));show.disabled=!/\.(md|json|txt|csv|log)$/i.test(file.path)||file.bytes>2*1024*1024;
+     const link=el('a','Download original');link.href=url+'?download=1';link.download=file.path;
+     row.append(show,link);all.append(row);
+    }
+    list.append(all);
+   } catch(e) {if (box.open) state.textContent='Files unavailable: '+e.message;}
+   finally {win.clearTimeout(timeout);}
+  }
+  function showNode(node) {
+   const run=currentRun,box=openDialog(node.label);
+   box.append(el('p',node.kind[0].toUpperCase()+node.kind.slice(1)+' · '+status(node)+' · '+duration(node.elapsed_seconds)));
+   if (node.agent_id) box.append(el('p','Agent: '+node.agent_id));
+   if (node.attempt) box.append(el('p','Attempt '+node.attempt+(node.historical?' · Previous attempt':'')));
+   box.append(el('h4','Task'),el('p',node.task||'Task details were not recorded.'));
+   box.append(el('h4','Latest progress'),el('p',node.message||'No progress message recorded.'));
+   if (node.updates?.length) {
+    const history=el('details');history.append(el('summary','Progress history'));
+    for (const update of node.updates) history.append(el('p',stamp(update.at)+' · '+update.status+(update.message?' · '+update.message:'')));
+    box.append(history);
+   }
+   box.append(el('p','Started: '+stamp(node.started_at)+' · Finished: '+stamp(node.finished_at)));
+   if (node.input_hash) box.append(el('p','Input SHA-256: '+node.input_hash,'wr-hash'));
+   if (!node.inputs?.length) box.append(el('p','Exact incoming file handoffs were not recorded. Workflow dependencies appear as dashed arrows.'));
+   void files(box,run,node.artifacts||[],node.inputs||[]);
+  }
+  function showEdge(edge) {
+   const run=currentRun,byId=new Map(run.workflow.nodes.map(n=>[n.id,n]));
+   const source=byId.get(edge.source),target=byId.get(edge.target);
+   const box=openDialog((source?.label||'Source')+' → '+(target?.label||'Target'));
+   if (edge.kind==='handoff') {
+    box.append(el('p','Recorded file handoff.'));
+    void files(box,run,[],[{artifacts:edge.artifacts}]);
+   } else box.append(el('p',edge.viaHidden?'Workflow dependency through hidden coordinator/system steps. No direct file handoff is implied.':'Workflow dependency. Exact transferred files were not recorded for this connection.'));
+  }
+  function status(node) {
+   if (node.status==='running' && ['warning','blocked'].includes(node.health)) return 'Running · '+(node.health==='warning'?'progress overdue':'no recent progress');
+   return node.status==='pending'?'Pending':node.status[0].toUpperCase()+node.status.slice(1);
+  }
+  function render(run, nextContext) {
+   if (currentRun?.id!==run?.id) {closeDialog();expanded=false;}
+   currentRun=run;context=nextContext;observer?.disconnect();
+   const focused=doc.activeElement?.dataset?.workflowNode;
+   const scroll=host.querySelector?.('.wr-viewport');const position=scroll?.scrollTop||0;
+   host.replaceChildren();host.classList.toggle('wr-expanded',expanded);
+   const toolbar=el('div',undefined,'wr-toolbar');
+   const selector=el('select');selector.setAttribute('aria-label','Review to display');
+   for(const [value,label] of [['viewed','Viewed version'],['active','Active review']]) {
+    const option=el('option',label);option.value=value;selector.append(option);
+   }
+   selector.value=context.mode;selector.addEventListener('change',()=>onModeChange(selector.value));
+   toolbar.append(selector,button('Refresh',()=>onModeChange(context.mode)));
+   const toggle=button(showSystem?'Hide coordinator & system steps':'Show coordinator & system steps',()=>{showSystem=!showSystem;render(currentRun,context);});
+   toggle.setAttribute('aria-pressed',String(showSystem));toolbar.append(toggle);
+   const history=button(showHistory?'Hide previous attempts':'Show previous attempts',()=>{showHistory=!showHistory;render(currentRun,context);});
+   history.setAttribute('aria-pressed',String(showHistory));toolbar.append(history);
+   toolbar.append(button(expanded?'Exit expanded view':'Expand graph',()=>{expanded=!expanded;render(currentRun,context);}));
+   host.append(toolbar);
+   if (!run) {host.append(el('p',context.mode==='viewed'?'No recorded review produced this version. Select Active review to inspect work in progress.':'No active review is recorded for this company.','status'));return;}
+   host.append(el('p',run.id+' · Starting version ID '+run.base_version_id+
+    (run.stages?.save?.saved_version_id?' → Saved version ID '+run.stages.save.saved_version_id:' · No saved result yet'),'wr-lineage'));
+   if (run.version_binding_status === 'unverified') host.append(el('p','Saved-version binding could not be verified. This is historical activity, not confirmed provenance for the viewed version.','status error'));
+   if (run.version_view?.historical) host.append(el('p',run.version_view.snapshot_available
+    ? 'Historical producing attempt. Select Active review for current progress.'
+    : 'Historical producing attempt: retained save receipt only. The earlier graph was not captured. Select Active review for current progress.','wr-version-context wr-legend'));
+   const graph=visibleGraph(run.workflow||{nodes:[],edges:[]},showSystem,showHistory);
+   const nodes=graph.nodes, count=s=>nodes.filter(n=>!n.historical&&n.status===s).length;
+   host.append(el('p',count('running')+' running · '+count('completed')+' completed · '+count('pending')+' pending'+
+    (showSystem?'':' · Coordinator/system steps hidden'),'wr-summary'));
+   host.append(el('p','Solid arrows: recorded file handoffs. Dashed arrows: workflow dependencies. Select a card’s ⓘ or an arrow for details.','wr-legend'));
+   if (run.workflow?.historical_gaps) host.append(el('p','Only recorded activity is shown. Some agent invocations, older attempts or handoffs may not have been recorded.','wr-legend'));
+   const viewport=el('div',undefined,'wr-viewport');viewport.setAttribute('tabindex','0');viewport.setAttribute('aria-label','Work review graph');
+   const drawing=el('div',undefined,'wr-graph'),svg=doc.createElementNS(NS,'svg');svg.classList.add('wr-edges');
+   drawing.append(svg);viewport.append(drawing);host.append(viewport);
+   let rows;
+   try {rows=levels(graph);} catch(e) {drawing.append(el('p',e.message,'status error'));return;}
+   const cards=new Map();
+   for(const row of rows) {
+    const line=el('div',undefined,'wr-level');
+    for(const node of row) {
+     const card=el('section',undefined,'wr-node');card.dataset.state=node.health==='ok'?node.status:node.health||node.status;
+     if(node.historical) card.classList.add('wr-historical');
+     card.append(el('small',node.kind==='agent'?'Agent':node.kind==='system'?'System step':'Coordinator','wr-kind'));
+     const info=button('ⓘ',()=>showNode(node));info.className='wr-info';info.dataset.workflowNode=node.id;
+     info.setAttribute('aria-label','Details and files for '+node.label);card.append(info);
+     card.append(el('strong',node.label),el('span',status(node),'wr-status'));
+     card.append(el('small',(node.started_at?duration(node.elapsed_seconds)+' · ':'')+(node.artifacts||[]).length+' files'+
+      (node.attempt?' · Attempt '+node.attempt:'')+(node.historical?' · Previous':'')));
+     line.append(card);cards.set(node.id,card);
+    }
+    drawing.append(line);
+   }
+   function draw() {
+    const root=drawing.getBoundingClientRect();if(!root.width||!root.height)return;
+    svg.setAttribute('viewBox','0 0 '+root.width+' '+root.height);svg.replaceChildren();
+    const defs=doc.createElementNS(NS,'defs'),marker=doc.createElementNS(NS,'marker');
+    for(const [k,v] of Object.entries({id:'wr-arrow',viewBox:'0 0 10 10',refX:'9',refY:'5',markerWidth:'6',markerHeight:'6',orient:'auto'}))marker.setAttribute(k,v);
+    const tip=doc.createElementNS(NS,'path');tip.setAttribute('d','M 0 0 L 10 5 L 0 10 Z');marker.append(tip);defs.append(marker);svg.append(defs);
+    for(const edge of graph.edges) {
+     const a=cards.get(edge.source)?.getBoundingClientRect(),b=cards.get(edge.target)?.getBoundingClientRect();if(!a||!b)continue;
+     const x1=a.left+a.width/2-root.left,y1=a.bottom-root.top,x2=b.left+b.width/2-root.left,y2=b.top-root.top-3;
+     const path=doc.createElementNS(NS,'path'),title=doc.createElementNS(NS,'title');
+     path.setAttribute('d',`M ${x1} ${y1} C ${x1} ${(y1+y2)/2}, ${x2} ${(y1+y2)/2}, ${x2} ${y2}`);
+     path.setAttribute('marker-end','url(#wr-arrow)');path.dataset.kind=edge.kind;
+     path.setAttribute('tabindex','0');path.setAttribute('role','button');
+     const label=(edge.kind==='handoff'?'Files: '+edge.artifacts.map(f=>f.path).join(', '):'Workflow dependency')+
+      ' from '+cards.get(edge.source).querySelector('strong').textContent+' to '+cards.get(edge.target).querySelector('strong').textContent;
+     title.textContent=label;path.setAttribute('aria-label',label);path.append(title);
+     path.addEventListener('click',()=>showEdge(edge));path.addEventListener('keydown',e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();showEdge(edge);}});
+     svg.append(path);
+    }
+   }
+   if(win.ResizeObserver){observer=new win.ResizeObserver(draw);observer.observe(drawing);}
+   draw();viewport.scrollTop=position;
+   if(focused) [...host.querySelectorAll('[data-workflow-node]')].find(n=>n.dataset.workflowNode===focused)?.focus({preventScroll:true});
+  }
+  doc.addEventListener('keydown',e=>{if(e.key==='Escape'&&expanded&&!dialog?.open){expanded=false;render(currentRun,context);}});
+  return {render,clear};
+ }
+ const api={selectRun,visibleGraph,levels,readArtifact,create};
+ if(typeof module!=='undefined')module.exports=api;
+ if(scope)scope.WorkReviewGraph=api;
+})(typeof window!=='undefined'?window:null);

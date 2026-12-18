@@ -91,6 +91,56 @@ class FakeBroker:
 
 
 class EngineTests(unittest.TestCase):
+    def test_preview_persists_estimates_without_creating_broker_orders(self):
+        self.engine.command('preview')
+        current = self.store.status()['current_plan']
+        self.assertEqual(current['preview_status'], 'complete')
+        result = current['preview_results'][0]
+        self.assertEqual((result['row_index'], result['state'], result['side']), (0, 'planned', 'BUY'))
+        self.assertEqual((result['quantity'], result['limit_price']), (93, 100.1))
+        self.assertAlmostEqual(result['estimated_value'], 9309.3)
+        self.assertEqual(result['estimated_fee'], 1)
+        self.assertEqual(current['orders'], [])
+        self.assertEqual(self.broker.sent, [])
+        self.assertEqual(self.store.orders(), [])
+
+    def test_preview_records_later_check_failures_and_unfinished_rows(self):
+        original = self.broker.plan
+        def plan(data):
+            value = original(data)
+            value['rows'] = [row(), dict(row(), symbol='BBB')]
+            return value
+        self.broker.plan = plan
+        def check(cycle, item, data):
+            if item['symbol'] == 'AAA': raise TradingBlocked('Spread too wide')
+            raise RuntimeError('Connection lost')
+        self.engine._intent = check
+        with self.assertRaisesRegex(RuntimeError, 'Connection lost'): self.engine.command('preview')
+        current = self.store.status()['current_plan']
+        self.assertEqual(current['preview_status'], 'incomplete')
+        self.assertEqual(current['preview_results'], [dict(row_index=0, state='blocked', reason='Spread too wide')])
+        self.assertEqual(self.store.orders(), [])
+
+    def test_current_plan_and_its_orders_ignore_history_pagination(self):
+        self.engine.command('run', account=self.broker.account)
+        self.engine.step()
+        cycle_id = self.store.control()['last_cycle_id']
+        page = self.store.status(offset=100, limit=1)
+        self.assertEqual(page['cycles'], [])
+        self.assertEqual(page['orders'], [])
+        self.assertEqual(page['current_plan']['id'], cycle_id)
+        self.assertEqual(page['current_plan']['orders'][0]['row_index'], 0)
+        self.assertEqual(page['current_plan']['orders'][0]['cycle_id'], cycle_id)
+
+    def test_legacy_and_changed_preview_cannot_claim_current_readiness(self):
+        plan = self.broker.plan(self.broker.data)
+        self.store.new_cycle(plan, 'legacy', True)
+        self.assertIsNone(self.store.status()['current_plan']['preview_status'])
+        self.engine.command('preview')
+        self.assertFalse(self.store.status()['current_plan']['stale'])
+        self.store.configure({'min_trade_usd': 400})
+        self.assertTrue(self.store.status()['current_plan']['stale'])
+
     def test_successful_read_commands_replace_old_pause_error_without_enabling_execution(self):
         for command in ('reconcile', 'preview'):
             with self.subTest(command=command):

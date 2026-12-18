@@ -223,12 +223,14 @@ class PaperStore:
             active_cycles = c.execute("SELECT count(*) FROM paper_cycles WHERE state='active'").fetchone()[0]
             cycles = []
             for r in c.execute('SELECT * FROM paper_cycles ORDER BY created_at DESC,rowid DESC LIMIT ? OFFSET ?', (limit, offset)):
-                r = dict(r); plan = json.loads(r['plan']); r['blocked'] = json.loads(r['blocked'])
-                r['plan'] = {k: plan.get(k) for k in ('account', 'fingerprint', 'observed_at', 'settings')}
-                r['plan']['rows'] = [{k: row.get(k) for k in ('symbol', 'action', 'current_price', 'target_weight_mid',
-                                     'analysis_version_id', 'execution_blocked_reason', 'execution_contract')} for row in plan.get('rows', [])]
-                cycles.append(r)
-            return dict(control=control, cycles=cycles,
+                cycles.append(self._public_cycle(r))
+            latest = c.execute('SELECT * FROM paper_cycles WHERE id=?', (control.get('last_cycle_id'),)).fetchone()
+            current = self._public_cycle(latest) if latest else None
+            if current:
+                current['stale'] = current['state'] == 'preview' and current['revision'] != control['revision']
+                current['orders'] = [dict(r) for r in c.execute('SELECT * FROM paper_orders WHERE cycle_id=? ORDER BY row_index', (current['id'],))]
+            return dict(control=control, cycles=cycles, current_plan=current,
+                        open_orders=[dict(r) for r in c.execute("SELECT * FROM paper_orders WHERE state NOT IN ('FILLED','CANCELLED','REJECTED') ORDER BY created_at,id")],
                         activity=dict(pending_orders=pending, active_cycles=active_cycles,
                                       working=bool(pending or active_cycles or control.get('busy') or control.get('command'))),
                         orders=[dict(r) for r in c.execute('SELECT * FROM paper_orders ORDER BY created_at DESC,rowid DESC LIMIT ? OFFSET ?', (limit, offset))],
@@ -236,6 +238,27 @@ class PaperStore:
                         events=[dict(r) for r in c.execute('SELECT * FROM paper_events ORDER BY id DESC LIMIT ? OFFSET ?', (limit, offset))],
                         **{'total_'+key: c.execute('SELECT count(*) FROM paper_'+key).fetchone()[0] for key in ('orders', 'fills', 'events', 'cycles')},
                         offset=offset, limit=limit)
+    @staticmethod
+    def _public_cycle(row):
+        result = dict(row); plan = json.loads(result['plan']); result['blocked'] = json.loads(result['blocked'])
+        result['preview_status'] = plan.get('preview_status')
+        result['preview_results'] = plan.get('preview_results', [])
+        result['plan'] = {k: plan.get(k) for k in ('account', 'fingerprint', 'observed_at', 'settings')}
+        result['plan']['rows'] = [{k: item.get(k) for k in ('symbol', 'action', 'current_price', 'target_weight_mid',
+                                'analysis_version_id', 'execution_blocked_reason', 'execution_contract')} for item in plan.get('rows', [])]
+        return result
+    def record_preview(self, cycle_id, result=None, status=None):
+        # Estimates belong to the cycle, never to the broker order journal.
+        with self.db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            row = c.execute('SELECT plan,blocked FROM paper_cycles WHERE id=?', (cycle_id,)).fetchone()
+            plan, blocked = json.loads(row['plan']), json.loads(row['blocked'])
+            if result is not None:
+                plan.setdefault('preview_results', []).append(result)
+                if result['state'] == 'blocked':
+                    blocked.append(dict(row_index=result['row_index'], symbol=plan['rows'][result['row_index']]['symbol'], reason=result['reason']))
+            if status is not None: plan['preview_status'] = status
+            c.execute('UPDATE paper_cycles SET plan=?,blocked=? WHERE id=?', (encode(plan), encode(blocked), cycle_id))
     def cycle(self, cycle_id):
         with self.db() as c: row = c.execute('SELECT * FROM paper_cycles WHERE id=?', (cycle_id,)).fetchone()
         if not row: return None
@@ -253,7 +276,7 @@ class PaperStore:
         self.change(lambda v: v.update(last_cycle_id=identity))
         return identity
     def skip_row(self, cycle, reason):
-        blocked = cycle['blocked'] + [dict(symbol=cycle['plan']['rows'][cycle['next_index']].get('symbol'), reason=str(reason))]
+        blocked = cycle['blocked'] + [dict(row_index=cycle['next_index'], symbol=cycle['plan']['rows'][cycle['next_index']].get('symbol'), reason=str(reason))]
         with self.db() as c: c.execute('UPDATE paper_cycles SET next_index=next_index+1,blocked=? WHERE id=? AND next_index=?', (encode(blocked), cycle['id'], cycle['next_index']))
         self.event('blocked', f"{blocked[-1]['symbol']}: {reason}")
     def claim(self, cycle, intent, now):
@@ -460,6 +483,7 @@ class PaperEngine:
         rows = [r for r in plan['rows'] if r.get('action') in {'Add', 'Strong Add', 'Starter Buy', 'Trim', 'Strong Trim', 'Sell', 'Strong Sell'}]
         rows.sort(key=lambda r: r.get('action') in {'Add', 'Strong Add', 'Starter Buy'})
         plan = {**plan, 'rows': rows, 'settings': control['settings'], 'account_snapshot': data}
+        if preview: plan.update(preview_status='checking', preview_results=[])
         bootstrap = bool(control['settings']['initial_deployment_enabled'] and not any(number(p['quantity']) for p in data['positions'].values()) and not self.store.orders())
         with self.action_lock:
             if not preview and self.store.control()['revision'] != control['revision']:
@@ -475,14 +499,24 @@ class PaperEngine:
             self.store.event('preview' if preview else 'cycle', f'Prepared paper action plan cycle {identity}.')
             if preview:
                 cycle = self.store.cycle(identity)
-                for item in rows:
-                    try:
-                        if item.get('execution_blocked_reason'): raise TradingBlocked(item['execution_blocked_reason'])
-                        self._intent(cycle, item, data)
-                    except (TradingBlocked, ValueError) as exc:
-                        cycle['next_index'] = rows.index(item)
-                        self.store.skip_row(cycle, exc)
-                        cycle = self.store.cycle(identity)
+                try:
+                    for index, item in enumerate(rows):
+                        if self.store.control()['revision'] != control['revision']:
+                            raise TradingBlocked('Preview interrupted by a newer control change.')
+                        try:
+                            if item.get('execution_blocked_reason'): raise TradingBlocked(item['execution_blocked_reason'])
+                            intent, _, _ = self._intent(cycle, item, data)
+                            result = dict(row_index=index, state='planned', reason=None,
+                                          **{k: intent[k] for k in ('side', 'quantity', 'limit_price', 'estimated_fee')})
+                            result['estimated_value'] = intent['quantity'] * intent['limit_price']
+                        except (TradingBlocked, ValueError) as exc:
+                            result = dict(row_index=index, state='blocked', reason=str(exc))
+                            self.store.event('blocked', f"{item.get('symbol')}: {exc}")
+                        self.store.record_preview(identity, result=result)
+                except BaseException:
+                    self.store.record_preview(identity, status='incomplete')
+                    raise
+                self.store.record_preview(identity, status='complete')
                 with self.action_lock:
                     self.store.change(lambda v: v.update(reason='Preview ready; execution remains paused.')
                         if v['state'] == 'paused' and v['revision'] == control['revision'] else None)
@@ -638,7 +672,7 @@ class PaperService:
         engine = None
         try:
             self.store.pause('App restarted; reconcile and explicitly enable paper execution.')
-            self.store.change(lambda v: v.update(busy=False, command=None))
+            self.store.change(lambda v: v.update(busy=False, command=None, operation=None))
             self.ready.set()
             while not self.stop_event.is_set():
                 try:
@@ -654,11 +688,11 @@ class PaperService:
                                 claimed = [False]
                                 def claim_command(value):
                                     if value.get('command') == command and value['revision'] == command.get('revision'):
-                                        value.update(command=None, busy=True); claimed[0] = True
+                                        value.update(command=None, busy=True, operation=command['name']); claimed[0] = True
                                 with self.actions: self.store.change(claim_command)
                                 if claimed[0]:
                                     try: engine.command(command['name'], account=command.get('account'), expected_revision=command['revision'])
-                                    finally: self.store.change(lambda v: v.update(busy=False))
+                                    finally: self.store.change(lambda v: v.update(busy=False, operation=None))
                             if engine and engine.step(monitor=True) is False:
                                 broker.close(); broker = engine = None
                             if broker: broker.pump(.05)

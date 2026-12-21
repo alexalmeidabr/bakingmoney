@@ -21,6 +21,35 @@ the operation. Delayed data, invalid ticks, unknown halt state and unavailable
 fees remain blocking conditions. A quote crossing a price-increment band while
 the rule is awaited uses the final quote's increment.
 
+## Completed orders and recovery
+
+For a fully filled completed-order callback, TWS can send `totalQuantity=0`
+and the executed total in `filledQuantity`. The adapter uses that explicit,
+finite positive total only for `Filled` completed callbacks with a zero total.
+It does not replace a nonzero original quantity or infer the original size of
+a partially cancelled order. Reconciliation still checks the durable account,
+contract, side, quantity, limit price and permanent/API identities, and requires
+matching execution evidence.
+
+Each accepted account snapshot stores signed execution totals by contract.
+Retries compare the journal against that checkpoint, so an execution persisted
+before an interrupted reconciliation is neither lost nor applied twice. Legacy
+snapshots initialize their checkpoint from timestamped fills up to their recorded
+observation time; missing or inconsistent evidence remains blocking. A holdings
+mismatch never advances the snapshot/checkpoint. Duplicate execution receipts
+and later commission updates do not change position totals.
+
+Restart/reconnect can reconcile completed orders and refresh balances while
+execution remains paused. Interrupted cycles are abandoned; recovery does not
+resume them or resend an order. After deployment, use Sync broker, inspect the
+reconciled order/fills and balances, then request a fresh preview before explicitly
+confirming another execution.
+
+The dashboard always shows the last pause reason while paused, including when
+unresolved orders are monitored. Unsubmitted rows in an abandoned cycle show
+`Not attempted`, and the cycle retains its original interruption reason across
+later syncs/restarts. Older cycles without that reason use a neutral explanation.
+
 ## Progress and metrics
 
 `control.preparation` reports stage, completed/total, elapsed seconds, status,

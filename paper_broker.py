@@ -214,12 +214,22 @@ class PaperBroker:
             raise ValueError('Broker order account evidence missing')
         if o.account != self.account:
             return None
+        quantity, filled = number(o.totalQuantity), number(s.filled)
+        if completed and s.status == 'Filled' and quantity == 0:
+            # TWS can return zero totalQuantity after a complete fill. Only the
+            # completed callback's explicit filledQuantity can supply that total;
+            # identity, execution witnesses and the durable intent are still
+            # checked by reconciliation. Never infer an original partial order.
+            try: quantity = number(o.filledQuantity, positive=True)
+            except (ValueError, TypeError, OverflowError):
+                raise ValueError('Fully completed order lacks valid filled quantity') from None
+            filled = max(filled, quantity)
         # Native status.filled is authoritative; trade.fills may repeat executions.
         # completedOrder omits both API IDs; native Order defaults are zero.
         # Zero remains a genuine identity on open-order callbacks (client 0).
         return dict(ref=o.orderRef, account=o.account, client_id=None if completed and o.clientId == 0 else o.clientId,
                     conid=int(c.conId), symbol=c.symbol, side=o.action,
-                    quantity=number(o.totalQuantity), filled=number(s.filled), status=s.status,
+                    quantity=quantity, filled=filled, status=s.status,
                     perm_id=o.permId or s.permId, order_id=None if completed and o.orderId == 0 else o.orderId,
                     identity_source='completed' if completed else 'api',
                     limit_price=number(o.lmtPrice) if o.orderType == 'LMT' else None)

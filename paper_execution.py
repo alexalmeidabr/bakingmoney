@@ -217,7 +217,13 @@ class PaperStore:
             if (v.get('preparation') or {}).get('status') == 'running':
                 v['preparation'] = {**v['preparation'], 'status':'cancelled'}
         self.change(revoke, bump=True)
-        with self.db() as c: c.execute("UPDATE paper_cycles SET state='abandoned' WHERE state='active'")
+        with self.db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            for row in c.execute("SELECT id,plan FROM paper_cycles WHERE state='active'").fetchall():
+                plan = json.loads(row['plan'])
+                plan.setdefault('interruption_reason', str(reason))
+                c.execute("UPDATE paper_cycles SET state='abandoned',plan=? WHERE id=? AND state='active'",
+                          (encode(plan), row['id']))
         self.event('pause', reason)
     def configure(self, patch):
         values = settings_patch(self.control()['settings'], patch)
@@ -255,6 +261,7 @@ class PaperStore:
         result['preview_status'] = plan.get('preview_status')
         result['preview_results'] = plan.get('preview_results', [])
         result['preparation_metrics'] = plan.get('preparation_metrics')
+        result['interruption_reason'] = plan.get('interruption_reason')
         result['plan'] = {k: plan.get(k) for k in ('account', 'fingerprint', 'observed_at', 'settings')}
         result['plan']['rows'] = [{k: item.get(k) for k in ('symbol', 'action', 'current_price', 'target_weight_mid',
                                 'analysis_version_id', 'execution_blocked_reason', 'execution_contract')} for item in plan.get('rows', [])]
@@ -337,6 +344,21 @@ class PaperStore:
             if order['state'] not in TERMINAL: total += max(0, order['quantity'] - order['filled']) * order['limit_price']
         return total
 
+    def execution_totals(self, through=None):
+        """Signed, deduplicated fills included in a verified position snapshot."""
+        cutoff = date(through) if through is not None else None
+        with self.db() as c:
+            fills = c.execute('SELECT f.conid,f.quantity,f.time,o.side FROM paper_fills f '
+                              'JOIN paper_orders o ON o.ref=f.ref').fetchall()
+        totals = {}
+        for fill in fills:
+            # Older snapshots lack a checkpoint. Only timestamped historical
+            # executions can establish which fills their positions already include.
+            if cutoff is not None and date(fill['time']) > cutoff: continue
+            key = str(fill['conid'])
+            totals[key] = totals.get(key, 0) + number(fill['quantity']) * (1 if fill['side'] == 'BUY' else -1)
+        return totals
+
 
 def native_state(status, filled, quantity):
     if filled >= quantity: return 'FILLED'
@@ -364,8 +386,13 @@ class PaperEngine:
     def reconcile(self, strict=True):
         data = self.broker.snapshot(); self._identity(data)
         saved = {o['ref']: o for o in self.store.orders()}
-        expected = (self.store.control().get('last_snapshot') or {}).get('positions')
+        previous = self.store.control().get('last_snapshot') or {}
+        expected = previous.get('positions')
         expected = {str(k): number(v['quantity']) for k, v in expected.items()} if expected is not None else None
+        baseline_totals = previous.get('execution_totals')
+        if expected is not None and baseline_totals is None:
+            cutoff = date(previous.get('observed_at'))
+            baseline_totals = self.store.execution_totals(through=cutoff.isoformat())
         problem = None
         for fill in data['fills']:
             local = saved.get(fill.get('ref'))
@@ -377,9 +404,7 @@ class PaperEngine:
             qty, cum, price = (number(fill.get(k)) for k in ('quantity', 'cum_qty', 'price'))
             if not fill.get('exec_id') or not 0 < qty <= local['quantity'] or not qty <= cum <= local['quantity'] or price <= 0:
                 raise TradingBlocked('Invalid execution report; manual reconciliation required.')
-            if self.store.fill(fill) and expected is not None:
-                key = str(local['conid'])
-                expected[key] = expected.get(key, 0) + qty * (1 if local['side'] == 'BUY' else -1)
+            self.store.fill(fill)
             if cum > local['filled']:
                 local['filled'] = cum
                 self.store.update_order(local['ref'], filled=cum)
@@ -431,10 +456,20 @@ class PaperEngine:
                     self.store.update_order(local['ref'], state='UNCERTAIN', reason='Not found in broker open/completed orders.')
                     problem = 'An order is missing from broker history; reconcile before enabling. It will not be resent.'
         actual = {str(k): number(v['quantity']) for k, v in data['positions'].items()}
-        if expected is not None and any(abs(expected.get(k, 0) - actual.get(k, 0)) > .000001 for k in expected.keys() | actual.keys()):
+        totals = self.store.execution_totals()
+        if expected is not None:
+            for key in totals.keys() | baseline_totals.keys():
+                expected[key] = expected.get(key, 0) + totals.get(key, 0) - number(baseline_totals.get(key, 0))
+        positions_verified = expected is None or all(abs(expected.get(k, 0) - actual.get(k, 0)) <= .000001
+                                                    for k in expected.keys() | actual.keys())
+        if not positions_verified:
             problem = 'Paper holdings changed outside verified executions; review and reconcile before enabling.'
         public = {k: data[k] for k in ('account', 'nav', 'cash', 'settled_cash', 'available_funds', 'positions', 'observed_at')}
-        self.store.change(lambda v: v.update(last_snapshot=public, account=self.broker.account))
+        public['execution_totals'] = totals
+        # Snapshot positions and their execution checkpoint advance together.
+        # A failed reconciliation must not acknowledge fills against stale holdings.
+        if positions_verified:
+            self.store.change(lambda v: v.update(last_snapshot=public, account=self.broker.account))
         if problem:
             self.store.pause(problem)
             if strict: raise TradingBlocked(problem)

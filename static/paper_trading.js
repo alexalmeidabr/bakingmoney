@@ -81,9 +81,11 @@
       else if (!data.csrf_token) readiness = 'Open the local BakingMoney dashboard to execute paper trades.';
       else if (!permission().allowed) readiness = 'Paper order access is disabled. See Connection setup.';
       else if (dirty.size) readiness = 'Save your changes before executing. Saving pauses the schedule.';
-      else if (working()) readiness = operation() ? `${operation()}. Follow progress in Plan & orders below.` : 'Orders are being checked. Follow their status below.';
+      else if (working()) readiness = operation() ? `${operation()}. Follow progress in Plan & orders below.`
+        : data.control.state === 'paused' ? 'Execution is paused. Broker order status still needs reconciliation; see the pause reason below.'
+        : 'Orders are being checked. Follow their status below.';
       el('paper-readiness').textContent = readiness; el('paper-readiness').hidden = !readiness;
-      const pauseReason = valid && data?.control?.state === 'paused' && !working() ? data.control.reason : '';
+      const pauseReason = valid && data?.control?.state === 'paused' ? data.control.reason : '';
       el('paper-execution-message').textContent = pauseReason ? `Last pause reason: ${pauseReason}` : '';
       el('paper-execution-message').hidden = !pauseReason;
       el('paper-unsaved').hidden = !dirty.size;
@@ -140,7 +142,8 @@
         const result = results.find(r=>r.row_index === index);
         const block = (current.blocked || []).find(b=>b.row_index === index || (b.row_index == null && b.symbol === item.symbol));
         const reason = block?.reason || (result?.state === 'blocked' ? result.reason : '') || item.execution_blocked_reason;
-        let state = reason ? 'Blocked' : current.state === 'preview' ? 'Needs preview' : current.state === 'active' ? 'Awaiting execution' : 'Skipped';
+        let state = reason ? 'Blocked' : current.state === 'preview' ? 'Needs preview' : current.state === 'active' ? 'Awaiting execution'
+          : current.state === 'abandoned' ? 'Not attempted' : 'Skipped';
         if (current.state === 'preview' && !reason) {
           if (current.stale) state='Needs preview';
           else if (current.preview_status === 'checking') state='Checking';
@@ -150,12 +153,13 @@
         if (current.stale) state='Needs preview';
         return {...item,...(result || {}),side:result?.side === 'SELL' || /Trim|Sell/.test(item.action) ? 'Sell' : 'Buy',
           state,tone:state === 'Blocked' ? 'blocked' : state === 'Planned' ? 'planned' : 'neutral',
-          reason:reason || (state === 'Needs preview' ? 'Run a new preview to check this trade.' : state === 'Checking' ? 'Preview checks are in progress.' : state === 'Skipped' ? 'No order was submitted for this trade.' : null)};
+          reason:reason || (state === 'Not attempted' ? `Execution stopped before this trade was attempted. ${current.interruption_reason || 'Run a new preview before executing.'}`
+            : state === 'Needs preview' ? 'Run a new preview to check this trade.' : state === 'Checking' ? 'Preview checks are in progress.' : state === 'Skipped' ? 'No order was submitted for this trade.' : null)};
       });
       [...linked,...(data.open_orders || [])].forEach(order=>{if(!seen.has(order.id))entries.push(orderRow(order));});
       const summary=node('p','',parent); summary.id='paper-plan-summary'; summary.className='paper-plan-summary'; summary.setAttribute('role','status');
-      const counts = ['Planned','Blocked','Needs preview','Checking'].map(state=>[state,entries.filter(r=>r.state === state).length]).filter(([,n])=>n);
-      const stateNote = current?.stale ? 'Preview outdated. ' : current?.preview_status === 'incomplete' ? 'Preview incomplete. ' : current?.preview_status === 'checking' ? 'Preview checking. ' : current?.state === 'preview' && !current.preview_status ? 'Saved plan needs a new preview. ' : '';
+      const counts = ['Planned','Blocked','Needs preview','Checking','Not attempted'].map(state=>[state,entries.filter(r=>r.state === state).length]).filter(([,n])=>n);
+      const stateNote = current?.state === 'abandoned' ? 'Execution interrupted. ' : current?.stale ? 'Preview outdated. ' : current?.preview_status === 'incomplete' ? 'Preview incomplete. ' : current?.preview_status === 'checking' ? 'Preview checking. ' : current?.state === 'preview' && !current.preview_status ? 'Saved plan needs a new preview. ' : '';
       summary.textContent = stateNote + (current ? `${counts.map(([s,n])=>`${n} ${s.toLowerCase()}`).join(' · ') || 'Broker order status shown below'} · Updated ${new Date(current.created_at).toLocaleString()}` : 'Sync broker, then preview your action plan.');
       const note=node('p','Estimates only. Execution rebuilds the plan with fresh quotes and will skip blocked trades. Cash and turnover limits may reduce actual orders.',parent);
       note.id='paper-plan-note'; note.className='paper-hint';

@@ -273,6 +273,124 @@ class BrokerTests(BrokerFixture):
             OrderState(status=status))
         return native.wrapper._results['completedOrders'][0]
 
+    def test_zero_total_completed_fill_recovers_after_restart_without_replay(self):
+        self.assert_restart_recovery('Filled', filled=7, reported_quantity=0)
+
+    def test_partial_cancellation_recovers_after_restart_without_replay(self):
+        self.assert_restart_recovery('Cancelled', filled=5, reported_quantity=7)
+
+    def assert_restart_recovery(self, status, filled, reported_quantity):
+        from datetime import timedelta
+        from pathlib import Path
+        from paper_execution import PaperStore, PaperEngine
+        path = Path(self.tmp.name) / 'restart-recovery.db'
+        store = PaperStore(path)
+        baseline = datetime.now(timezone.utc) - timedelta(seconds=10)
+        store.change(lambda v: v.update(state='manual', last_snapshot={
+            'positions': {}, 'observed_at': baseline.isoformat()}))
+        cycle = store.cycle(store.new_cycle({'rows': [{}, {}]}, 'recovery', False))
+        saved = store.claim(cycle, dict(self.intent(), quantity=7, limit_price=100, estimated_fee=1), baseline)
+        store.update_order(saved['ref'], filled=filled, perm_id=0, order_id=7)
+        # Reproduce an older version stopping after saving the fill but before
+        # acknowledging the completed order or updating its account snapshot.
+        fill_time = baseline + timedelta(seconds=1)
+        store.fill(dict(exec_id='recovery-fill', ref=saved['ref'], account='DU123', client_id=21,
+                        conid=123, quantity=filled, cum_qty=filled, price=100, commission=1, time=fill_time.isoformat()))
+        completed = self.native_completed(saved['ref'], status, quantity=reported_quantity)
+        completed.order.filledQuantity = filled
+        self.ib.completed = [completed]
+        e = Execution(execId='recovery-fill', acctNumber='DU123', clientId=21, orderId=7,
+                      permId=123, orderRef=saved['ref'], shares=filled, cumQty=filled, price=100)
+        self.ib.executions = [Fill(self.ib.contract, e, CommissionReport(), fill_time)]
+        self.ib.pos = [Position('DU123', self.ib.contract, filled, 100)]
+        # A new store, engine and broker model a process restart and reconnect.
+        store = PaperStore(path)
+        engine = PaperEngine(store, self.broker())
+        engine.startup()
+        for _ in range(2):
+            engine.reconcile()
+        engine.step(monitor=True)
+        result = store.status()
+        terminal = 'FILLED' if status == 'Filled' else 'CANCELLED'
+        self.assertEqual((result['orders'][0]['state'], result['orders'][0]['filled']), (terminal, filled))
+        self.assertEqual(result['orders'][0]['perm_id'], 123)
+        self.assertEqual(result['orders'][0]['order_id'], 7)
+        self.assertEqual(result['total_fills'], 1)
+        self.assertEqual(result['activity']['pending_orders'], 0)
+        self.assertEqual(result['control']['last_snapshot']['positions']['123']['quantity'], filled)
+        self.assertEqual(result['control']['last_snapshot']['available_funds'], 48000)
+        self.assertEqual(result['control']['state'], 'paused')
+        self.assertEqual(result['current_plan']['state'], 'abandoned')
+        self.assertFalse(result['activity']['working'])
+        self.assertFalse(any(c[0] == 'place' for c in self.ib.calls))
+
+    def test_completed_zero_total_is_normalized_only_with_valid_full_fill_evidence(self):
+        from ib_insync.util import UNSET_DOUBLE
+        broker = self.broker()
+        completed = self.native_completed('bm-paper-normalized', 'Filled', quantity=0)
+        for filled in (0, -1, float('nan'), UNSET_DOUBLE):
+            with self.subTest(filled=filled):
+                completed.order.filledQuantity = filled
+                with self.assertRaisesRegex(ValueError, 'completed.*filled quantity'):
+                    broker._order(completed, completed=True)
+        completed.order.filledQuantity = 7
+        result = broker._order(completed, completed=True)
+        self.assertEqual((result['quantity'], result['filled']), (7, 7))
+        # A nonzero original quantity must never be replaced by filledQuantity.
+        completed.order.totalQuantity = 9
+        self.assertEqual(broker._order(completed, completed=True)['quantity'], 9)
+        completed.order.totalQuantity = 0
+        completed.orderStatus.status = 'Cancelled'
+        self.assertEqual(broker._order(completed, completed=True)['quantity'], 0)
+
+    def test_completed_normalization_does_not_hide_changed_order_identity(self):
+        from pathlib import Path
+        from paper_execution import PaperStore, PaperEngine, TradingBlocked
+        for field, value in [('filledQuantity', 8), ('clientId', 22), ('permId', 456), ('lmtPrice', 101)]:
+            with self.subTest(field=field):
+                store = PaperStore(Path(self.tmp.name) / (field + '.db'))
+                store.change(lambda v: v.update(state='running'))
+                cycle = store.cycle(store.new_cycle({'rows': []}, field, False))
+                saved = store.claim(cycle, dict(self.intent(), quantity=7, limit_price=100, estimated_fee=1), datetime.now(timezone.utc))
+                store.update_order(saved['ref'], perm_id=123, order_id=7)
+                completed = self.native_completed(saved['ref'], 'Filled', quantity=0)
+                completed.order.filledQuantity = 7
+                setattr(completed.order, field, value)
+                self.ib.completed = [completed]
+                e = Execution(execId='identity-fill', acctNumber='DU123', clientId=21,
+                    permId=123, orderRef=saved['ref'], shares=7, cumQty=7, price=100)
+                self.ib.executions = [Fill(self.ib.contract, e, CommissionReport(), datetime.now(timezone.utc))]
+                self.ib.pos = [Position('DU123', self.ib.contract, 7, 100)]
+                with self.assertRaises(TradingBlocked):
+                    PaperEngine(store, self.broker()).reconcile()
+
+    def test_zero_total_completed_order_merges_with_live_original_quantity(self):
+        completed = self.native_completed('bm-paper-merged', 'Filled', quantity=0)
+        completed.order.filledQuantity = 7
+        self.ib.completed = [completed]
+        self.ib.open = [Trade(self.ib.contract, Order(account='DU123', clientId=21, orderId=7,
+            permId=123, orderRef='bm-paper-merged', totalQuantity=7, action='BUY', orderType='LMT', lmtPrice=100),
+            OrderStatus(status='Submitted', filled=2))]
+        result = self.broker().snapshot()['orders']
+        self.assertEqual(len(result), 1)
+        self.assertEqual((result[0]['quantity'], result[0]['filled'], result[0]['client_id']), (7, 7, 21))
+
+    def test_normalized_completed_order_still_requires_permanent_identity_proof(self):
+        from pathlib import Path
+        from paper_execution import PaperStore, PaperEngine, TradingBlocked
+        store = PaperStore(Path(self.tmp.name) / 'unproven-completed.db')
+        store.change(lambda v: v.update(state='running'))
+        cycle = store.cycle(store.new_cycle({'rows': []}, 'unproven', False))
+        saved = store.claim(cycle, dict(self.intent(), quantity=7, limit_price=100, estimated_fee=1), datetime.now(timezone.utc))
+        store.update_order(saved['ref'], perm_id=0, order_id=7)
+        completed = self.native_completed(saved['ref'], 'Filled', quantity=0)
+        completed.order.filledQuantity = 7
+        self.ib.completed = [completed]
+        with self.assertRaisesRegex(TradingBlocked, 'lacks verified permanent identity'):
+            PaperEngine(store, self.broker()).reconcile()
+        self.assertEqual(store.orders()[0]['state'], 'SUBMITTING')
+        self.assertEqual(store.control()['state'], 'paused')
+
     def test_native_completed_order_reconciles_after_reconnect(self):
         from paper_execution import PaperStore, PaperEngine
         for status, filled in [('Filled', 7), ('Cancelled', 5), ('Cancelled', 0)]:

@@ -91,6 +91,67 @@ class FakeBroker:
 
 
 class EngineTests(unittest.TestCase):
+    def test_reconnect_recovers_a_fill_persisted_before_snapshot_update(self):
+        from datetime import timedelta
+        self.arm_and_run()
+        baseline = self.store.control()['last_snapshot']
+        order = self.broker.sent[0]
+        filled = order['quantity']
+        self.broker.data['orders'][0].update(status='Filled', filled=filled)
+        self.broker.data['positions'] = {'1': dict(conid=1, quantity=filled)}
+        self.broker.data['fills'] = [dict(exec_id='persisted', ref=order['ref'], account=order['account'],
+            client_id=21, perm_id=123, conid=1, quantity=filled, cum_qty=filled, price=100,
+            commission=1, time=(NOW + timedelta(seconds=1)).isoformat())]
+        self.store.fill(self.broker.data['fills'][0])
+        # A new engine and another connection both receive the same execution.
+        for _ in range(2):
+            self.engine = PaperEngine(self.store, self.broker, clock=lambda: NOW)
+            self.engine.reconcile()
+        self.assertEqual(self.store.orders()[0]['state'], 'FILLED')
+        self.assertEqual(self.store.status()['total_fills'], 1)
+        self.assertEqual(self.store.control()['last_snapshot']['positions']['1']['quantity'], filled)
+        self.assertEqual(len(self.broker.sent), 1)
+        self.assertNotEqual(baseline, self.store.control()['last_snapshot'])
+
+    def test_pause_reason_is_retained_on_the_interrupted_cycle(self):
+        self.arm_and_run()
+        identity = self.store.control()['last_cycle_id']
+        self.store.pause('Broker evidence differs; reconcile before continuing.')
+        self.engine.startup()
+        self.assertEqual(self.store.cycle(identity)['plan']['interruption_reason'],
+                         'Broker evidence differs; reconcile before continuing.')
+        self.assertEqual(self.store.status()['current_plan']['interruption_reason'],
+                         'Broker evidence differs; reconcile before continuing.')
+
+    def test_legacy_snapshot_accounts_for_old_fills_only_once(self):
+        from datetime import timedelta
+        self.arm_and_run()
+        order = self.broker.sent[0]
+        filled = order['quantity']
+        fill = dict(exec_id='historical', ref=order['ref'], account=order['account'], client_id=21,
+            perm_id=123, conid=1, quantity=filled, cum_qty=filled, price=100, commission=1,
+            time=(NOW - timedelta(seconds=1)).isoformat())
+        self.store.fill(fill)
+        previous = self.store.control()['last_snapshot']
+        previous.pop('execution_totals', None)
+        previous['positions'] = {'1': dict(conid=1, quantity=filled)}
+        self.store.change(lambda v: v.update(last_snapshot=previous))
+        self.broker.data.update(positions=previous['positions'], fills=[fill])
+        self.broker.data['orders'][0].update(status='Filled', filled=filled)
+        for _ in range(2): self.engine.reconcile()
+        self.assertEqual(self.store.status()['total_fills'], 1)
+        self.assertEqual(self.store.control()['last_snapshot']['execution_totals'], {'1': filled})
+
+    def test_position_mismatch_does_not_advance_the_execution_checkpoint(self):
+        self.engine.reconcile()
+        previous = self.store.control()['last_snapshot']
+        self.broker.data['positions'] = {'1': dict(conid=1, quantity=7)}
+        for _ in range(2):
+            with self.assertRaisesRegex(TradingBlocked, 'holdings changed outside verified executions'):
+                self.engine.reconcile()
+            self.assertEqual(self.store.control()['last_snapshot'], previous)
+        self.assertEqual(self.broker.sent, [])
+
     def assert_registration_superseded(self, action):
         revision = self.store.control()['revision']
         original_change = self.store.change

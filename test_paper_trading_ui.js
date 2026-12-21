@@ -46,6 +46,44 @@ const currentPlan = (patch={}) => ({id:'latest',state:'preview',preview_status:'
   preview_results:[{row_index:0,state:'planned',side:'BUY',quantity:93,limit_price:100.1,estimated_value:9309.3,estimated_fee:1},
     {row_index:1,state:'blocked',reason:'Spread too wide'}],blocked:[],orders:[],...patch});
 
+test('paused unresolved orders retain the pause reason and label unattempted trades as interrupted',async()=>{
+  const reason='Broker order identity differs from its durable intent.';
+  const order={id:'o1',cycle_id:'latest',row_index:0,symbol:'AAA',side:'BUY',quantity:7,filled:7,limit_price:100,state:'SUBMITTING'};
+  let data=status({current_plan:currentPlan({state:'abandoned',interruption_reason:reason,
+    preview_status:null,preview_results:[],orders:[order]}),orders:[order],open_orders:[order],
+    activity:{pending_orders:1,working:true},monitor_running:true});
+  data.control.reason=reason;
+  const h=harness(()=>response(data));await h.app.refresh();
+  assert.equal(h.el('paper-execution-message').hidden,false);
+  assert.ok(h.el('paper-execution-message').textContent.includes(reason));
+  assert.match(h.el('paper-readiness').textContent,/paused.*reconcil/i);
+  assert.doesNotMatch(h.el('paper-readiness').textContent,/Orders are being checked/);
+  assert.match(texts(h.el('paper-plan-table')),/BBB.*Not attempted.*Broker order identity/);
+  assert.match(h.el('paper-plan-summary').textContent,/interrupted.*1 not attempted/i);
+  assert.equal(h.el('paper-run').disabled,true);
+  // A later Sync must not replace the cycle's own interruption explanation.
+  data.control.reason='Broker sync completed; execution remains paused.';
+  await h.app.refresh();
+  assert.match(texts(h.el('paper-plan-table')),/BBB.*Not attempted.*Broker order identity/);
+  order.state='FILLED';data.open_orders=[];
+  data.activity={pending_orders:0,working:false};
+  await h.app.refresh();
+  assert.match(texts(h.el('paper-plan-table')),/AAA.*Filled/);
+  assert.match(texts(h.el('paper-summary')),/Idle.*no open orders/);
+  assert.ok(![...h.timers.values()].some(t=>t.ms===5000));
+  assert.equal(h.calls.filter(([,opts])=>opts.method==='POST').length,0);
+});
+
+test('legacy abandoned plans use a neutral interruption explanation and keep actual blockers',async()=>{
+  const plan=currentPlan({state:'abandoned',preview_status:null,preview_results:[],
+    blocked:[{row_index:0,reason:'Spread too wide'}]});
+  const h=harness(()=>response(status({current_plan:plan})));await h.app.refresh();
+  const table=texts(h.el('paper-plan-table'));
+  assert.match(table,/AAA.*Blocked.*Spread too wide/);
+  assert.match(table,/BBB.*Not attempted.*Execution stopped/);
+  assert.doesNotMatch(table,/Skipped|No order was submitted/);
+});
+
 test('latest plan displays estimates and later validation blockers above collapsed history', async()=>{
   const h=harness(()=>response(status({current_plan:currentPlan()})));await h.app.refresh();
   const table=texts(h.el('paper-plan-table'));

@@ -1,4 +1,5 @@
 """Dedicated, thread-owned IB paper execution boundary. No reader session is reused."""
+import system_monitor as sm
 import asyncio
 import hashlib
 import json
@@ -165,6 +166,7 @@ class PaperBroker:
             asyncio.set_event_loop(asyncio.new_event_loop())
         from ib_insync import IB
         self.ib = IB()
+        sm.attach_broker(self.ib, 'paper-execution')
         self.ib.RequestTimeout = 15
         self.ib.RaiseRequestErrors = True
         try:
@@ -234,6 +236,7 @@ class PaperBroker:
                     identity_source='completed' if completed else 'api',
                     limit_price=number(o.lmtPrice) if o.orderType == 'LMT' else None)
 
+    @sm.timed('tws.account', 'paper-execution')
     def snapshot(self):
         self._identity()
         self.ib.client.cancelPositions()
@@ -444,7 +447,8 @@ class PaperBroker:
             # ib_insync keys this response by rule ID; never launch two requests for that ID.
             task = self._rule_tasks[rule]
             try:
-                increments = await asyncio.shield(task)
+                with sm.span('tws.contracts', 'paper-execution'):
+                    increments = await asyncio.shield(task)
                 if not increments: raise ValueError('Market increment rule unavailable')
             except Exception:
                 if self._rule_tasks.get(rule) is task: self._rule_tasks.pop(rule, None)
@@ -520,8 +524,11 @@ class PaperBroker:
             live=True, halted=False, regular_hours=regular_hours(details.liquidHours, details.timeZoneId),
             min_tick=self._tick(details, max(bid, ask)) if tick is None else tick)
         self._quote_evidence[c.conId] = result.copy()
+        sm.first_quote()
+        sm.count('fresh_quotes', 1)
         return result
 
+    @sm.timed('tws.quotes', 'paper-execution')
     def quote(self, row, snapshot):
         self._identity()
         c = self._selected_contract(row, snapshot)
@@ -544,6 +551,7 @@ class PaperBroker:
             self._check_preparation()
             return self._quote_result(c, details, stream)
 
+    @sm.timed_async('tws.quotes', 'paper-execution')
     async def _quote_async(self, row, snapshot, details):
         self._identity()
         c = self._selected_contract(row, snapshot)
@@ -583,7 +591,8 @@ class PaperBroker:
                                      if key.startswith('conid:') else Stock(symbol, 'SMART', 'USD'))
                     expected = requested.conId
                     progress.count('contract_detail_requests')
-                    details = await asyncio.wait_for(self.ib.reqContractDetailsAsync(requested), 15)
+                    with sm.span('tws.contracts', 'paper-execution'):
+                        details = await asyncio.wait_for(self.ib.reqContractDetailsAsync(requested), 15)
                     progress.check()
                     if len(details) != 1: raise ValueError('Contract qualification ambiguous/unavailable')
                     detail = details[0]; c = detail.contract
@@ -618,6 +627,7 @@ class PaperBroker:
                 if not task.done(): task.cancel()
             if rule_tasks: await asyncio.gather(*rule_tasks, return_exceptions=True)
 
+    @sm.timed('plan.calculate', 'paper-execution')
     def plan(self, snapshot):
         if self._preparation is None:
             with self.preparation(Preparation()):
@@ -638,7 +648,10 @@ class PaperBroker:
             conn.close()
         symbols = sorted({a['symbol'] for a in analyses} | {p['symbol'] for p in snapshot['positions'].values()})
         from ib_insync.util import run
+        sm.count('contracts', len(symbols))
         quotes, contracts, blocked = run(self._collect_universe(symbols, snapshot, selections))
+        sm.count('quotes_received', len(quotes))
+        sm.count('blocked_contracts', len(blocked))
         self._check_preparation()
         self._preparation.begin('allocation_model')
         positions = []
@@ -717,6 +730,7 @@ class PaperBroker:
         c.exchange = 'SMART'
         return c,order
 
+    @sm.timed('tws.order-preview', 'paper-execution')
     def preview_order(self, intent):
         c, order = self._intent(intent)
         self._check_preparation()
@@ -782,3 +796,4 @@ class PaperBroker:
         self._thread()
         self.ib.disconnect()
         self._closed = True
+

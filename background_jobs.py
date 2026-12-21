@@ -12,6 +12,7 @@ import time
 import uuid
 from database_monitoring import connect as monitored_connect
 from request_concurrency import overlaps
+import system_monitor as sm
 _progress = ContextVar('operational_progress', default=None)
 
 def report_progress(message):
@@ -139,7 +140,7 @@ class JobManager:
                 now = self.clock()
                 c.execute('INSERT INTO operational_jobs VALUES(?,?,?,?,?,?,?,?,?,NULL)', (id, key, fingerprint, operation, 'queued', now, now, now, 'Queued'))
             self.pending_resources[id] = resources
-            self.tasks.put((id, callback))
+            self.tasks.put((id, sm.background(callback, operation)))
         return self.get(id)
 
     def _set(self, id, state=None, message=None, result=None):
@@ -199,3 +200,4 @@ class JobManager:
                 self.closed = True
                 self.tasks.put(None)
         self.worker.join(timeout=4)
+

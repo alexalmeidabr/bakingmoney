@@ -109,6 +109,25 @@ class PerformanceTests(BrokerFixture):
         self.assertEqual(self.ib.live_streams,{})
         self.assertEqual(progress[-1]['completed'],12)
 
+    def test_monitoring_keeps_concurrent_quote_collection_and_awaited_timings(self):
+        import system_monitor as sm
+        b,p,_=self.prepared()
+        recorder=sm.Recorder()
+        with mock.patch.object(sm,'recorder',recorder):
+            sm.attach_broker(self.ib,'paper-execution')
+            with sm.request('JOB','/api/paper-trading/preview') as trace:
+                with b.preparation(p): quotes,_,blocked=self.collect(b,4)
+                recorder.finish(trace,200)
+            result=recorder.snapshot(1)['recent'][0]
+        self.assertEqual(len(quotes),4)
+        self.assertEqual(blocked,{})
+        self.assertEqual(result['counters']['fresh_quotes'],4)
+        self.assertEqual(len([s for s in result['spans'] if s['name']=='tws.quotes' and s['parent_id'] is None]),4)
+        self.assertTrue(all(s['duration_ms'] is not None for s in result['spans']))
+        self.assertGreater(self.ib.peak_streams,1)
+        self.assertLessEqual(self.ib.peak_streams,6)
+        self.assertEqual(self.ib.rule_calls,1)
+
     def test_fresh_proof_and_metadata_reused_only_within_this_preparation(self):
         b,p,_ = self.prepared()
         row={'symbol':'S00','execution_contract':{'conid':1000}}
@@ -206,3 +225,4 @@ class PerformanceTests(BrokerFixture):
         with b.preparation(p): quotes,_,blocked=self.collect(b,1)
         self.assertEqual(quotes,{})
         self.assertIn('bid/ask',blocked['S00'])
+

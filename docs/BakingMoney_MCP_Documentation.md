@@ -1,14 +1,26 @@
 # BakingMoney MCP: Functionality and Usage
 
+## Work review startup and candidate readiness
+
+Use `get_work_review_capabilities` (`GET /api/work-review/capabilities`) before
+substantial new dispatch. Compare its versions and ten methodology hashes with
+independently adopted requirements. Use `preflight_evidence_candidate`
+(`POST /api/analysis/{symbol}/core-evidence/candidate-preflight`) on the complete
+verifier input before claim verification. Both are read-only and neither replaces
+the final three-role evidence preflight or typed economic review. See
+[work-review-preflight.md](work-review-preflight.md) for exact helper commands,
+receipts, mismatch handling and separate validation phase activities. Restart the
+app/tunnel and refresh MCP tool discovery after deploying these new routes.
+
 **Server contract:** after deployment, new full v2 Work submissions must include the versioned `economic_review` contract in [economic-review.md](economic-review.md). The pre-contract coordinator-only language retained below is dated context; the deployed server additionally enforces typed models and bound review receipts.
 
-**Economic safeguards update: 17 December 2026 — `economic_safeguards_2026_12_17`.** These are mandatory analytical requirements for reviews using this revision. They do not change score rubrics, scenario aggregation, rating/Linear formulas or save authorization. Server enforcement of the new economic artifacts requires a separate code change; until deployed, the coordinator must enforce and archive the checks. Historical calibration/implementation statements below remain dated context; verify the live model and settings rather than treating an old snapshot as current.
+**Economic safeguards update: 17 December 2026 — `economic_safeguards_2026_12_17`.** These are mandatory analytical requirements for reviews using this revision. They do not change score rubrics, scenario aggregation, rating/Linear formulas or save authorization. The deployed server requires the typed economic_review_v1 contract in addition to the coordinator substantive review; follow the current economic-review contract and Work review startup protocol. Historical calibration/implementation statements below remain dated context; verify the live model and settings rather than treating an old snapshot as current.
 
 ## Economic safeguards transport boundary — 17 December 2026
 
 Work reviews using `economic_safeguards_2026_12_17` must archive the trajectory, annual owner-cash/financing models and independent economic-gate artifacts described in the methodology. Use the supported review journal and managed evaluation archive routes available in the deployed server. Discover current route capabilities rather than relying on this document's dated operation count. The bridge transports requests; it does not judge sustainable growth, cash normalization, financing feasibility or terminal multiples.
 
-No new economic-model request fields, journal stages or acceptance components are created by this documentation update. The coordinator enforces the new analytical obligations and preserves immutable artifact references through existing supported routes. A separate code PR is required for server-side typed economic validation and version-bound economic receipts/readback. Keep independent agents, supported Work dry run/save, exact replay and authorization protections intact. Do not use the in-app rerun to bypass the economic gate.
+The deployed Work-agent endpoint requires the supported typed `economic_review` field for new full v2 submissions. Follow [economic-review.md](economic-review.md), obtain the noncommitting context binding, and retain independent economic challenge, original artifact receipts and final dry run/save/readback. No new journal stage or fifth acceptance component is introduced. Numeric/record validation does not establish source truth or economic realism. Only the server-verified tracked historical-continuation path can retain its original pre-deployment contract; do not present that exception as new validation. Never use an in-app rerun to bypass these safeguards.
 
 **Implementation reviewed:** 29 November 2026  
 **Bridge:** `bakingmoney_mcp_server.py`  

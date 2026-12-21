@@ -36,7 +36,8 @@ from agentic_review_provenance import (
     AgenticProvenanceError,
     validate_full_review_provenance,
 )
-from evidence_provenance import validate_evidence_provenance
+from evidence_provenance import validate_evidence_provenance, validate_evidence_candidate
+from work_review_preflight import capabilities as work_review_capabilities
 from economic_review import EconomicReviewError, review_context, validate_economic_review
 from legacy_economic_review import verify_original_checkpoint
 from key_variable_scoring_preview import (
@@ -232,7 +233,7 @@ def request_resources(handler, method, path):
     # Journals and archives have their own revisions/transactions. Preflights
     # only validate data. Work dry runs never acquire a business write lease.
     if (path.startswith(('/api/review-runs', '/api/jobs', '/api/evaluations'))
-            or path.endswith(('/preflight', '/scoring-preview', '/economic-review/context'))
+            or path.endswith(('/preflight', '/candidate-preflight', '/scoring-preview', '/economic-review/context'))
             or path == '/api/configuration/prompts/preview'):
         return ()
     if method == 'GET':
@@ -16938,6 +16939,11 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
         parsed_url = urlparse(self.path)
         path = parsed_url.path
         query = parse_qs(parsed_url.query or "")
+        if path == '/api/work-review/capabilities':
+            try:
+                return self._send_json(work_review_capabilities())
+            except ValueError as exc:
+                return self._send_json({'error': str(exc)}, status=503)
         if paper_trading_api.dispatch(sys.modules[__name__], self, 'GET'):
             return
         if company_news.dispatch(self, 'GET', path, query,
@@ -17085,6 +17091,9 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
     @concurrent_request
     def do_POST(self):
         path = urlparse(self.path).path
+        candidate_match = re.fullmatch(r'/api/analysis/([A-Za-z0-9._-]+)/core-evidence/candidate-preflight', path)
+        if candidate_match:
+            return self.handle_evidence_candidate_preflight(normalize_symbol(candidate_match.group(1)))
         if paper_trading_api.dispatch(sys.modules[__name__], self, 'POST'):
             return
         if company_news.dispatch(self, 'POST', path, parse_qs(urlparse(self.path).query),
@@ -18511,6 +18520,21 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
             self._send_json({"error": "Unable to import agent scenarios.", "details": str(exc)}, status=500)
         finally:
             conn.close()
+
+    def handle_evidence_candidate_preflight(self, symbol):
+        """Check readiness before independent verification, without touching databases."""
+        payload = self._read_json_body()
+        if not isinstance(payload, dict):
+            return self._send_json({'error': 'Payload must be an object.'}, status=400)
+        try:
+            _reject_corrupted_analysis_text(payload)
+            pack = validate_core_evidence_pack(payload.get('core_evidence_pack'), symbol)
+            if pack != payload['core_evidence_pack']:
+                raise ValueError('Normalize the candidate pack explicitly before binding verifier inputs')
+            receipt = validate_evidence_candidate(payload)
+        except ValueError as exc:
+            return self._send_json({'error': str(exc)}, status=400)
+        return self._send_json({'ok': True, 'symbol': symbol, 'candidate_receipt': receipt})
 
     def handle_core_evidence_preflight(self, symbol):
         """Validate the final evidence trail without writing an analysis."""

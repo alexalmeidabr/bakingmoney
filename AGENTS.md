@@ -1,5 +1,12 @@
 # BakingMoney development and Work reviews
 
+Before substantial new Work-review dispatch, follow `docs/work-review-preflight.md`:
+compare adopted contracts and ten methodology hashes with the read-only deployed
+capabilities, then run candidate structural readiness before the claim verifier.
+Preserve complete verifier inputs and all independent analytical gates. Record
+economic challenge, payload preparation and final dry run as separate timed
+activities; do not infer missing historical timings or file reads.
+
 New full v2 Work reviews must follow `economic_safeguards_2026_12_17` and
 `docs/economic-review.md`. Preserve source-checked growth/cash history, an
 annual funded Base, one finalized variable set, five agent-owned annual

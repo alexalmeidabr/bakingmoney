@@ -1,6 +1,6 @@
 # BakingMoney Core Evidence Pack methodology
 
-**Economic safeguards update: 17 December 2026 — `economic_safeguards_2026_12_17`.** These are mandatory analytical requirements for reviews using this revision. They do not change score rubrics, scenario aggregation, rating/Linear formulas or save authorization. Server enforcement of the new economic artifacts requires a separate code change; until deployed, the coordinator must enforce and archive the checks. Historical calibration/implementation statements below remain dated context; verify the live model and settings rather than treating an old snapshot as current.
+**Economic safeguards update: 17 December 2026 — `economic_safeguards_2026_12_17`.** These are mandatory analytical requirements for reviews using this revision. They do not change score rubrics, scenario aggregation, rating/Linear formulas or save authorization. The deployed server requires the typed `economic_review_v1` contract in addition to the coordinator's substantive review; follow the current economic-review contract and Work review startup protocol. Historical calibration/implementation statements below remain dated context; verify the live model and settings rather than treating an old snapshot as current.
 
 **Server contract:** after deployment, new full v2 Work submissions must include the versioned `economic_review` contract in [../economic-review.md](../economic-review.md). The pre-contract coordinator-only language retained below is dated context; the deployed server additionally enforces typed models and bound review receipts.
 
@@ -38,6 +38,13 @@ The lead compares both first passes, opens material source passages, and incorpo
 Keep all three original structured outputs and real run IDs. The assembler and omission auditor should run independently. The verifier needs both first-pass outputs and the candidate it is asked to verify. If a claim or its anchor changes, have the verifier review the updated candidate and retain the resulting output. A material unknown may become a documented gap with its downstream effect. An unsupported material statement must be removed or corrected. Stop if a role is unavailable, the sources disagree on a material fact, or the verifier cannot support a material claim. Report the specific missing role or unresolved issue.
 
 ## Read-only evidence preflight
+
+First check candidate readiness as described in [../work-review-preflight.md](../work-review-preflight.md).
+Submit the complete six-part verifier input to `/core-evidence/candidate-preflight`
+before the independent verifier starts. It checks structural references without
+certifying facts or replacing the verifier. Preserve the exact full input and its
+hash. Corrected candidates get new filenames and newly bound complete inputs.
+The three-role evidence preflight below still applies after verification.
 
 Send `{"core_evidence_pack": {...}, "evidence_provenance": {...}}` using
 `POST /api/analysis/{symbol}/core-evidence/preflight` or the MCP preflight tool.

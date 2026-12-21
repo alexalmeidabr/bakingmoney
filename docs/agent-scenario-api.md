@@ -1,16 +1,22 @@
 # Work-agent scenario submission
 
-**Economic safeguards update: 17 December 2026 — `economic_safeguards_2026_12_17`.** These are mandatory analytical requirements for reviews using this revision. They do not change score rubrics, scenario aggregation, rating/Linear formulas or save authorization. Server enforcement of the new economic artifacts requires a separate code change; until deployed, the coordinator must enforce and archive the checks. Historical calibration/implementation statements below remain dated context; verify the live model and settings rather than treating an old snapshot as current.
+Before substantial dispatch, compare adopted contracts and methodology hashes with
+`GET /api/work-review/capabilities`; see [work-review-preflight.md](work-review-preflight.md).
+Candidate readiness is available before independent claim verification. Neither
+startup nor candidate receipts replace the final evidence preflight, typed
+economic review, independent challenge or final Work-agent dry run.
+
+**Economic safeguards update: 17 December 2026 — `economic_safeguards_2026_12_17`.** These are mandatory analytical requirements for reviews using this revision. They do not change score rubrics, scenario aggregation, rating/Linear formulas or save authorization. The deployed server requires the typed `economic_review_v1` contract in addition to the coordinator's substantive review; follow the current economic-review contract and Work review startup protocol. Historical calibration/implementation statements below remain dated context; verify the live model and settings rather than treating an old snapshot as current.
 
 **Server contract:** after deployment, new full v2 Work submissions must include the versioned `economic_review` contract in [economic-review.md](economic-review.md). The pre-contract coordinator-only language retained below is dated context; the deployed server additionally enforces typed models and bound review receipts.
 
-## Economic safeguards: analyst obligations versus current API enforcement
+## Economic safeguards: deployed enforcement and analyst obligations
 
-For reviews using `economic_safeguards_2026_12_17`, require the companion financial artifacts and economic gate described in the methodology and Work Review Operations. The current API does not gain new request fields merely because those documents are updated. Do not insert unsupported `economic_review` fields, invented stages, altered scenario JSON, or changed probabilities to simulate compliance.
+For new full v2 reviews using `economic_safeguards_2026_12_17`, require both original companion financial artifacts and the typed `economic_review_v1` submission contract in [economic-review.md](economic-review.md). Supply its supported `economic_review` field in the final dry run/save. Do not invent journal stages, alter raw scenario responses or change probabilities to simulate compliance. Only the server-verified tracked historical-continuation path may preserve an original pre-deployment submission without the new typed review; its receipt does not claim new economic validation.
 
 Current `review_provenance` validation checks shared hashes, roles, predecessor coverage, raw-output equivalence and supplied lead assertions. `final_base_reconciliation.consistent` and its explanation are not an annual financial-model validator. A successful dry run is structural/calculation validation, not an independent economic approval.
 
-Before the final resolved dry run/save, archive growth/cash history, annual models, recovery/downside/terminal checks, the independent economic challenge and lead resolutions under existing supported artifact routes. Bind their references/hashes through existing journal/archive records and supported assumption/reconciliation text. Continue exact dry-run-to-save equivalence, optimistic lineage checks and independent readback. A code PR is required to require, validate, persist and expose typed economic-model/gate data at the submission boundary; old versions must remain readable and retain their original validation meaning.
+Before the resolved dry run/save, archive growth/cash history, annual models, recovery/downside/terminal checks, the independent economic challenge and lead resolutions. Obtain the noncommitting economic context and bind the typed contract to exact original model outputs, aggregation and independent challenge. The deployed server validates and persists numeric identities and bound records; source truth and economic realism remain analyst obligations. Continue exact dry-run-to-save equivalence, optimistic lineage checks and independent readback. Old versions remain readable with their original validation meaning.
 
 This policy preserves five independent runs by default, median aggregation/outlier configuration and versioned probability rules. Any change to those algorithms, zero-equity scenario representation or rating/Linear formulas is a separate explicit code decision. Do not change them through documentation claims. The dated calibration transition text below is historical; inspect the deployed model/settings for present rating/allocation behavior.
 

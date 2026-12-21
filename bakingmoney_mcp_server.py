@@ -24,6 +24,8 @@ ROUTES['GET'] += [r'/api/review-runs(?:/[A-Za-z0-9_-]+)?', r'/api/jobs(?:/[A-Za-
 ROUTES['POST'] += [r'/api/review-runs(?:/[A-Za-z0-9_-]+/events)?']
 ROUTES['POST'] += [rf'/api/analysis/{S}/economic-review/context']
 ROUTES['GET'] += [r'/api/ib-connections']
+ROUTES['GET'] += [r'/api/work-review/capabilities']
+ROUTES['POST'] += [rf'/api/analysis/{S}/core-evidence/candidate-preflight']
 ROUTES['GET'] += [r'/api/paper-trading', r'/api/paper-trading/cycles/[a-f0-9]{32}']
 ROUTES['POST'] += [r'/api/ib-connections/refresh']
 ROUTES['GET'] += [rf'/api/evaluations/{S}(?:/{S}(?:/files/{S})?)?']
@@ -36,6 +38,8 @@ QUERY_KEYS = {"account_id", "refresh", "ownership", "execution_modes", "version_
 # One exact API operation per named MCP tool. Paths are checked by call_api's
 # allowlist as well, so an argument cannot turn a named tool into another route.
 ENDPOINTS = [
+    ('get_work_review_capabilities', 'GET', '/api/work-review/capabilities'),
+    ('preflight_evidence_candidate', 'POST', '/api/analysis/{symbol}/core-evidence/candidate-preflight'),
     ("get_news_monitor", "GET", "/api/company-news"),
     ("list_company_news", "GET", "/api/company-news/{symbol}"),
     ("get_company_news_story", "GET", "/api/company-news/{symbol}/stories/{story_id}"),
@@ -160,11 +164,11 @@ def endpoint_tool(name: str, method: str, template: str) -> dict[str, Any]:
     return {
         "name": name,
         "description": f"{method} {template}. Calls BakingMoney's local API and returns its status and response." + (
-            " Work review graphs also support action: activity with a unique invocation ID, kind (agent/coordinator/system), real agent_id/input_hash for workers, status, task, immutable inputs and append-only artifact receipts. Read workflow.nodes for source IDs and exact hash/byte-bound handoffs. Record child agents and follow-ups as separate invocations. Continue existing stage/lease events; activity cannot complete stages or authorize saves. See docs/work-review-graph.md."
+            " Work review graphs also support action: activity with a unique invocation ID, kind (agent/coordinator/system), real agent_id/input_hash for workers, status, task, immutable inputs and append-only artifact receipts. Optional immutable phase is economic_challenge, payload_preparation or final_dry_run with stage scenario_validation. Read workflow.nodes for source IDs and exact hash/byte-bound handoffs. Record child agents and follow-ups as separate invocations. Continue existing stage/lease events; activity cannot complete stages or authorize saves. See docs/work-review-graph.md."
             if name == "record_work_review_event" else ""),
         "inputSchema": {"type": "object", "properties": properties, "required": params, "additionalProperties": False},
         "annotations": {"readOnlyHint": method == "GET" or name in {
-                            "preflight_analysis_core_evidence", "preflight_analysis_key_variables"},
+                            "preflight_analysis_core_evidence", "preflight_analysis_key_variables", "preflight_evidence_candidate"},
                         "destructiveHint": method == "DELETE" or name in {"import_backup", "reset_prompt_configuration"}},
     }
 

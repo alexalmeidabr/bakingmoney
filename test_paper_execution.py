@@ -91,6 +91,41 @@ class FakeBroker:
 
 
 class EngineTests(unittest.TestCase):
+    def assert_registration_superseded(self, action):
+        revision = self.store.control()['revision']
+        original_change = self.store.change
+        interrupted = []
+        def change_after_control_update(function, *args, **kwargs):
+            if not interrupted:
+                interrupted.append(True)
+                if action == 'settings':
+                    self.store.configure({'min_trade_usd': 400})
+                else:
+                    self.engine.command(action)
+                interrupted.append(self.store.control())
+            return original_change(function, *args, **kwargs)
+        with mock.patch.object(self.store, 'change', side_effect=change_after_control_update):
+            with self.assertRaisesRegex(TradingBlocked, 'newer control change'):
+                self.engine._begin(snapshot(), 'preview:registration-race', preview=True,
+                                   expected_revision=revision)
+        result = self.store.status()
+        self.assertEqual(result['control'], interrupted[1])
+        self.assertFalse(result['activity']['working'])
+        self.assertEqual(result['cycles'], [])
+        self.assertEqual(self.broker.sent, [])
+        self.engine.command('preview')
+        self.assertEqual(self.store.control()['preparation']['status'], 'complete')
+        self.assertFalse(self.store.status()['activity']['working'])
+
+    def test_pause_before_preparation_registration_does_not_leave_ui_busy(self):
+        self.assert_registration_superseded('pause')
+
+    def test_stop_before_preparation_registration_does_not_leave_ui_busy(self):
+        self.assert_registration_superseded('stop')
+
+    def test_settings_before_preparation_registration_do_not_leave_ui_busy(self):
+        self.assert_registration_superseded('settings')
+
     def test_preparation_reports_stages_and_saves_finished_timings(self):
         self.engine.command('preview')
         result = self.store.status()

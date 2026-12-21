@@ -488,7 +488,14 @@ class PaperEngine:
             raise PreparationSuperseded('A newer control change superseded paper preparation.')
         revision, token = control['revision'], uuid.uuid4().hex
         self._preparation_cycle = None
-        self.store.change(lambda v: v.update(preparation={'id':token, 'status':'running', 'stage':'starting', 'completed':0, 'total':None, 'elapsed_seconds':0}))
+        def register(value):
+            # Check under the same write transaction as registration: a newer
+            # Pause/Stop/settings change must never acquire stale running progress.
+            if value['revision'] != revision:
+                raise PreparationSuperseded('A newer control change superseded paper preparation.')
+            value['preparation'] = {'id':token, 'status':'running', 'stage':'starting',
+                                    'completed':0, 'total':None, 'elapsed_seconds':0}
+        self.store.change(register)
         def report(info):
             def update(v):
                 same = v['revision'] == revision

@@ -17,6 +17,7 @@
 #paper-trading .paper-toolbar,#paper-trading .paper-settings-footer,#paper-trading .paper-freshness{display:flex;justify-content:space-between;gap:12px;align-items:center}
 #paper-trading .paper-toolbar{margin:18px 0 8px;flex-wrap:wrap}
 #paper-trading .paper-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+#paper-trading .paper-progress{padding:10px 14px;margin:9px 0;font-size:12px;font-weight:600;line-height:1.6;border-radius:8px;background:var(--paper-soft);color:#155e50}
 #paper-trading .paper-step{display:inline-flex;align-items:center;justify-content:center;width:19px;height:19px;border-radius:50%;background:#147d7814;margin-right:4px;font-size:10px}
 #paper-trading .paper-primary .paper-step{background:#ffffff30}
 #paper-trading .paper-settings-layout{align-items:start}

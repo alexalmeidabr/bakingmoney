@@ -141,6 +141,40 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(data['events'][0]['category'],'connectivity restored')
         self.assertNotIn('upstream',data['broker']['paper'])
 
+    def test_async_broker_timing_covers_await_and_preserves_concurrent_results(self):
+        class Fake:
+            async def reqContractDetailsAsync(self, value):
+                await asyncio.sleep(0)
+                return value
+        ib=Fake();sm.attach_broker(ib,'paper-execution')
+        @sm.timed_async('tws.quotes','paper-execution')
+        async def collect():
+            tasks=[asyncio.create_task(ib.reqContractDetailsAsync(value)) for value in (1,2)]
+            await asyncio.sleep(0)
+            active=self.recorder.snapshot(1)['active'][0]
+            self.assertTrue(any(s['name']=='tws.quotes' and s['duration_ms'] is None for s in active['spans']))
+            return await asyncio.gather(*tasks)
+        loop=asyncio.new_event_loop()
+        try:
+            with sm.request('JOB','/api/paper-trading/preview') as trace:
+                self.assertEqual(loop.run_until_complete(collect()),[1,2])
+                self.recorder.finish(trace,200)
+            result=self.recorder.snapshot(1)['recent'][0]
+            self.assertEqual(result['counters']['outbound_requests'],2)
+            self.assertEqual(len([s for s in result['spans'] if s['name']=='tws.contracts']),2)
+            self.assertTrue(all(s['duration_ms'] is not None for s in result['spans']))
+        finally:loop.close()
+
+    def test_preparation_superseded_keeps_its_exception_and_records_conflict(self):
+        from paper_execution import PaperService, PaperStore, PreparationSuperseded
+        with tempfile.TemporaryDirectory() as td:
+            service=PaperService(PaperStore(Path(td)/'test.db'),lambda:None)
+            with self.assertRaises(PreparationSuperseded):
+                with service._trace_command({'name':'preview'}):
+                    raise PreparationSuperseded('Newer Pause remains authoritative')
+            trace=self.recorder.snapshot(1)['recent'][0]
+            self.assertEqual((trace['status'],trace['outcome']),(409,'superseded'))
+
     def test_socket_events_use_request_ids_instead_of_connection_callback_context(self):
         from eventkit import Event
         from ib_insync.connection import Connection

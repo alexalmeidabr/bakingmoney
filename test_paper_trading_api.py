@@ -24,6 +24,35 @@ class Handler:
 
 
 class ApiTests(unittest.TestCase):
+    def test_baseline_review_requires_exact_account_revision_and_review_identifier(self):
+        body = dict(account='DU12345', expected_revision=1, recovery_id='a' * 32)
+        for invalid, expected in [(dict(body, account='U12345'), 403),
+                (dict(body, expected_revision=True), 400), (dict(body, recovery_id=''), 400)]:
+            h = Handler('/api/paper-trading/recover', invalid, {'X-Paper-Token':api.CONTROL_TOKEN})
+            api.dispatch(web, h, 'POST')
+            self.assertEqual(h.response[0], expected)
+        self.service.request.assert_not_called()
+        h = Handler('/api/paper-trading/recover', body, {'X-Paper-Token':api.CONTROL_TOKEN})
+        api.dispatch(web, h, 'POST')
+        self.assertEqual(h.response[0], 202)
+        self.service.request.assert_called_once_with('recover', **body)
+
+    def test_an_old_baseline_review_cannot_queue_after_pause(self):
+        from paper_execution import PaperStore, PaperService
+        store = PaperStore(web.DB_PATH)
+        store.change(lambda v:v.update(baseline_recovery={'id':'a' * 32}))
+        revision = store.control()['revision']
+        service = PaperService(store, lambda:None)
+        service.thread=SimpleNamespace(is_alive=lambda:True);service.owns_process=True
+        self.service_patch.stop()
+        with mock.patch.object(web,'get_paper_service',return_value=service):
+            service.request('pause')
+            h=Handler('/api/paper-trading/recover', dict(account='DU12345', expected_revision=revision,
+                recovery_id='a' * 32), {'X-Paper-Token':api.CONTROL_TOKEN})
+            api.dispatch(web,h,'POST')
+            self.assertEqual(h.response[0],409)
+            self.assertIsNone(store.control()['command'])
+
     def test_repeated_stop_or_pause_revokes_a_dialog_opened_after_the_previous_stop(self):
         from paper_execution import PaperStore, PaperService
         store=PaperStore(web.DB_PATH);service=PaperService(store,lambda:None)
@@ -124,6 +153,7 @@ class ApiTests(unittest.TestCase):
     def test_no_trading_mutation_is_exposed_through_mcp(self):
         import bakingmoney_mcp_server as mcp
         self.assertFalse(any(p.fullmatch('/api/paper-trading/run') for p in mcp.ROUTES['POST']))
+        self.assertFalse(any(p.fullmatch('/api/paper-trading/recover') for p in mcp.ROUTES['POST']))
         self.assertTrue(any(p.fullmatch('/api/paper-trading') for p in mcp.ROUTES['GET']))
 
     def test_mcp_style_read_has_no_browser_control_token(self):

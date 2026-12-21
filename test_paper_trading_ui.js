@@ -21,12 +21,102 @@ function harness(fetcher, options = {}) {
   return {app, document, elements, calls, timers, el: id => document.getElementById(id)};
 }
 const texts = e => [e.textContent || '', ...e.children.flatMap(texts)].join(' ');
+
+test('baseline recovery displays reviewed holdings and requires a separate confirmation',async()=>{
+  const data=status(); data.control.baseline_recovery={id:'a'.repeat(32),snapshot:{positions:{'1':{symbol:'AAA',quantity:7}}}};
+  const h=harness(()=>response(data));await h.app.refresh();
+  assert.equal(h.el('paper-recover').hidden,false);
+  assert.equal(h.el('paper-preview').disabled,true);
+  await h.app.mutate('recover');
+  assert.equal(h.el('paper-confirm-dialog').open,true);
+  assert.match(h.el('paper-confirm-description').textContent,/DU123.*Execution stays paused.*No orders/);
+  assert.match(texts(h.el('paper-confirm-holdings')),/AAA.*7/);
+  assert.match(h.el('paper-confirm-submit').textContent,/Accept reviewed holdings/);
+  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+  await h.el('paper-confirm-submit').events.click();
+  const call=h.calls.find(([url,o])=>url.endsWith('/recover') && o.method==='POST');
+  assert.deepEqual(JSON.parse(call[1].body),{account:'DU123',expected_revision:1,recovery_id:'a'.repeat(32)});
+});
+
+test('a replaced baseline proposal closes an old confirmation without accepting it',async()=>{
+  const data=status();data.control.baseline_recovery={id:'a'.repeat(32),snapshot:{positions:{}}};
+  const h=harness(()=>response(data));await h.app.refresh();await h.app.mutate('recover');
+  data.control.baseline_recovery.id='b'.repeat(32);
+  await h.app.refresh();
+  assert.equal(h.el('paper-confirm-dialog').open,false);
+  await h.el('paper-confirm-submit').events.click();
+  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+});
+
+test('baseline recovery is unavailable without a pending local review',async()=>{
+  const h=harness(()=>response(status()));await h.app.refresh();
+  assert.equal(h.el('paper-recover').hidden,true);
+  await h.app.mutate('recover');
+  assert.equal(h.el('paper-confirm-dialog').open,false);
+  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+});
+
+test('preparation displays stage counts and elapsed time then stops idle polling',async()=>{
+  let data=status();data.control.preparation={stage:'market_data',completed:42,total:75,status:'running',elapsed_seconds:12.4};
+  const h=harness(()=>response(data));await h.app.refresh();
+  assert.equal(h.el('paper-progress').hidden,false);
+  assert.match(h.el('paper-progress').textContent,/Collecting quotes.*42\/75.*12\.4/);
+  assert.ok([...h.timers.values()].some(t=>t.ms===5000));
+  data=status();data.control.preparation={stage:'order_checks',completed:17,total:17,status:'complete',elapsed_seconds:18.2};
+  await h.app.refresh();assert.match(h.el('paper-progress').textContent,/18\.2/);
+  assert.ok(![...h.timers.values()].some(t=>t.ms===5000));
+});
+
+test('cancelled preparation never displays active progress',async()=>{
+  const data=status();data.control.preparation={stage:'market_data',completed:42,total:75,status:'cancelled',elapsed_seconds:12};
+  const h=harness(()=>response(data));await h.app.refresh();
+  assert.match(h.el('paper-progress').textContent,/cancelled/i);
+  assert.ok(![...h.timers.values()].some(t=>t.ms===5000));
+});
 const currentPlan = (patch={}) => ({id:'latest',state:'preview',preview_status:'complete',stale:false,
   created_at:'2026-12-18T15:00:00Z',plan:{rows:[
     {symbol:'AAA',action:'Add',target_weight_mid:9.486475,execution_contract:{conid:1}},
     {symbol:'BBB',action:'Trim',target_weight_mid:4.123456,execution_contract:{conid:2}}]},
   preview_results:[{row_index:0,state:'planned',side:'BUY',quantity:93,limit_price:100.1,estimated_value:9309.3,estimated_fee:1},
     {row_index:1,state:'blocked',reason:'Spread too wide'}],blocked:[],orders:[],...patch});
+
+test('paused unresolved orders retain the pause reason and label unattempted trades as interrupted',async()=>{
+  const reason='Broker order identity differs from its durable intent.';
+  const order={id:'o1',cycle_id:'latest',row_index:0,symbol:'AAA',side:'BUY',quantity:7,filled:7,limit_price:100,state:'SUBMITTING'};
+  let data=status({current_plan:currentPlan({state:'abandoned',interruption_reason:reason,
+    preview_status:null,preview_results:[],orders:[order]}),orders:[order],open_orders:[order],
+    activity:{pending_orders:1,working:true},monitor_running:true});
+  data.control.reason=reason;
+  const h=harness(()=>response(data));await h.app.refresh();
+  assert.equal(h.el('paper-execution-message').hidden,false);
+  assert.ok(h.el('paper-execution-message').textContent.includes(reason));
+  assert.match(h.el('paper-readiness').textContent,/paused.*reconcil/i);
+  assert.doesNotMatch(h.el('paper-readiness').textContent,/Orders are being checked/);
+  assert.match(texts(h.el('paper-plan-table')),/BBB.*Not attempted.*Broker order identity/);
+  assert.match(h.el('paper-plan-summary').textContent,/interrupted.*1 not attempted/i);
+  assert.equal(h.el('paper-run').disabled,true);
+  // A later Sync must not replace the cycle's own interruption explanation.
+  data.control.reason='Broker sync completed; execution remains paused.';
+  await h.app.refresh();
+  assert.match(texts(h.el('paper-plan-table')),/BBB.*Not attempted.*Broker order identity/);
+  order.state='FILLED';data.open_orders=[];
+  data.activity={pending_orders:0,working:false};
+  await h.app.refresh();
+  assert.match(texts(h.el('paper-plan-table')),/AAA.*Filled/);
+  assert.match(texts(h.el('paper-summary')),/Idle.*no open orders/);
+  assert.ok(![...h.timers.values()].some(t=>t.ms===5000));
+  assert.equal(h.calls.filter(([,opts])=>opts.method==='POST').length,0);
+});
+
+test('legacy abandoned plans use a neutral interruption explanation and keep actual blockers',async()=>{
+  const plan=currentPlan({state:'abandoned',preview_status:null,preview_results:[],
+    blocked:[{row_index:0,reason:'Spread too wide'}]});
+  const h=harness(()=>response(status({current_plan:plan})));await h.app.refresh();
+  const table=texts(h.el('paper-plan-table'));
+  assert.match(table,/AAA.*Blocked.*Spread too wide/);
+  assert.match(table,/BBB.*Not attempted.*Execution stopped/);
+  assert.doesNotMatch(table,/Skipped|No order was submitted/);
+});
 
 test('latest plan displays estimates and later validation blockers above collapsed history', async()=>{
   const h=harness(()=>response(status({current_plan:currentPlan()})));await h.app.refresh();

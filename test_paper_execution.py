@@ -91,6 +91,180 @@ class FakeBroker:
 
 
 class EngineTests(unittest.TestCase):
+    def test_reconnect_recovers_a_fill_persisted_before_snapshot_update(self):
+        from datetime import timedelta
+        self.arm_and_run()
+        baseline = self.store.control()['last_snapshot']
+        order = self.broker.sent[0]
+        filled = order['quantity']
+        self.broker.data['orders'][0].update(status='Filled', filled=filled)
+        self.broker.data['positions'] = {'1': dict(conid=1, quantity=filled)}
+        self.broker.data['fills'] = [dict(exec_id='persisted', ref=order['ref'], account=order['account'],
+            client_id=21, perm_id=123, conid=1, quantity=filled, cum_qty=filled, price=100,
+            commission=1, time=(NOW + timedelta(seconds=1)).isoformat())]
+        self.store.fill(self.broker.data['fills'][0])
+        # A new engine and another connection both receive the same execution.
+        for _ in range(2):
+            self.engine = PaperEngine(self.store, self.broker, clock=lambda: NOW)
+            self.engine.reconcile()
+        self.assertEqual(self.store.orders()[0]['state'], 'FILLED')
+        self.assertEqual(self.store.status()['total_fills'], 1)
+        self.assertEqual(self.store.control()['last_snapshot']['positions']['1']['quantity'], filled)
+        self.assertEqual(len(self.broker.sent), 1)
+        self.assertNotEqual(baseline, self.store.control()['last_snapshot'])
+
+    def test_pause_reason_is_retained_on_the_interrupted_cycle(self):
+        self.arm_and_run()
+        identity = self.store.control()['last_cycle_id']
+        self.store.pause('Broker evidence differs; reconcile before continuing.')
+        self.engine.startup()
+        self.assertEqual(self.store.cycle(identity)['plan']['interruption_reason'],
+                         'Broker evidence differs; reconcile before continuing.')
+        self.assertEqual(self.store.status()['current_plan']['interruption_reason'],
+                         'Broker evidence differs; reconcile before continuing.')
+
+    def test_legacy_snapshot_accounts_for_old_fills_only_once(self):
+        from datetime import timedelta
+        self.arm_and_run()
+        order = self.broker.sent[0]
+        filled = order['quantity']
+        fill = dict(exec_id='historical', ref=order['ref'], account=order['account'], client_id=21,
+            perm_id=123, conid=1, quantity=filled, cum_qty=filled, price=100, commission=1,
+            time=(NOW - timedelta(seconds=1)).isoformat())
+        self.store.fill(fill)
+        previous = self.store.control()['last_snapshot']
+        previous.pop('execution_totals', None)
+        previous['positions'] = {'1': dict(conid=1, quantity=filled)}
+        self.store.change(lambda v: v.update(last_snapshot=previous))
+        self.broker.data.update(positions=previous['positions'], fills=[fill])
+        self.broker.data['orders'][0].update(status='Filled', filled=filled)
+        with self.assertRaisesRegex(TradingBlocked, 'Review broker holdings'):
+            self.engine.reconcile()
+        control = self.store.control()
+        self.engine.command('recover', account=self.broker.account, expected_revision=control['revision'],
+                            recovery_id=control['baseline_recovery']['id'])
+        for _ in range(2): self.engine.reconcile()
+        self.assertEqual(self.store.status()['total_fills'], 1)
+        self.assertEqual(self.store.control()['last_snapshot']['execution_totals'], {'1': filled})
+
+    def test_position_mismatch_does_not_advance_the_execution_checkpoint(self):
+        self.engine.reconcile()
+        previous = self.store.control()['last_snapshot']
+        self.broker.data['positions'] = {'1': dict(conid=1, quantity=7)}
+        for _ in range(2):
+            with self.assertRaisesRegex(TradingBlocked, 'holdings changed outside verified executions'):
+                self.engine.reconcile()
+            self.assertEqual(self.store.control()['last_snapshot'], previous)
+        self.assertEqual(self.broker.sent, [])
+
+    def assert_registration_superseded(self, action):
+        revision = self.store.control()['revision']
+        original_change = self.store.change
+        interrupted = []
+        def change_after_control_update(function, *args, **kwargs):
+            if not interrupted:
+                interrupted.append(True)
+                if action == 'settings':
+                    self.store.configure({'min_trade_usd': 400})
+                else:
+                    self.engine.command(action)
+                interrupted.append(self.store.control())
+            return original_change(function, *args, **kwargs)
+        with mock.patch.object(self.store, 'change', side_effect=change_after_control_update):
+            with self.assertRaisesRegex(TradingBlocked, 'newer control change'):
+                self.engine._begin(snapshot(), 'preview:registration-race', preview=True,
+                                   expected_revision=revision)
+        result = self.store.status()
+        self.assertEqual(result['control'], interrupted[1])
+        self.assertFalse(result['activity']['working'])
+        self.assertEqual(result['cycles'], [])
+        self.assertEqual(self.broker.sent, [])
+        self.engine.command('preview')
+        self.assertEqual(self.store.control()['preparation']['status'], 'complete')
+        self.assertFalse(self.store.status()['activity']['working'])
+
+    def test_pause_before_preparation_registration_does_not_leave_ui_busy(self):
+        self.assert_registration_superseded('pause')
+
+    def test_stop_before_preparation_registration_does_not_leave_ui_busy(self):
+        self.assert_registration_superseded('stop')
+
+    def test_settings_before_preparation_registration_do_not_leave_ui_busy(self):
+        self.assert_registration_superseded('settings')
+
+    def test_preparation_reports_stages_and_saves_finished_timings(self):
+        self.engine.command('preview')
+        result = self.store.status()
+        progress = result['control']['preparation']
+        self.assertEqual(progress['status'], 'complete')
+        self.assertEqual((progress['stage'], progress['completed'], progress['total']), ('order_checks', 1, 1))
+        self.assertIn('order_checks', progress['timings_ms'])
+        self.assertEqual(result['current_plan']['preparation_metrics']['status'], 'complete')
+        self.assertEqual(self.broker.sent, [])
+
+    def test_settings_change_aborts_preparation_before_creating_a_new_cycle(self):
+        original=self.broker.plan
+        def changed(data):
+            self.store.configure({'min_trade_usd':400})
+            return original(data)
+        self.broker.plan=changed
+        with self.assertRaisesRegex(TradingBlocked,'newer control change'):
+            self.engine.command('preview')
+        self.assertEqual(self.store.status()['cycles'],[])
+        self.assertNotEqual(self.store.control().get('preparation',{}).get('status'),'running')
+
+    def test_what_if_wait_cannot_make_an_expired_quote_a_planned_trade(self):
+        from datetime import timedelta
+        current=[NOW]
+        self.engine.clock=lambda:current[0]
+        def delayed(intent):
+            current[0]+=timedelta(seconds=30)
+            return {'commission':1}
+        self.broker.preview_order=delayed
+        self.engine.command('preview')
+        result=self.store.status()['current_plan']['preview_results'][0]
+        self.assertEqual(result['state'],'blocked')
+        self.assertIn('quote is stale',result['reason'])
+        self.assertEqual(self.broker.sent,[])
+
+    def test_analysis_change_during_checks_marks_preview_incomplete(self):
+        def changed(intent):
+            self.broker.hash='new-analysis'
+            return {'commission':1}
+        self.broker.preview_order=changed
+        with self.assertRaisesRegex(TradingBlocked,'Analysis changed'):
+            self.engine.command('preview')
+        self.assertEqual(self.store.status()['current_plan']['preview_status'],'incomplete')
+        self.assertEqual(self.broker.sent,[])
+
+    def test_worker_cancellation_preserves_the_newer_pause_reason(self):
+        closed=threading.Event()
+        self.broker.data['observed_at']=datetime.now(timezone.utc).isoformat()
+        original=self.broker.plan
+        def interrupted(data):
+            self.store.pause('Newer user Pause', force=True)
+            return original(data)
+        self.broker.plan=interrupted
+        self.broker.close=closed.set
+        service=PaperService(self.store,lambda:self.broker)
+        service.start();self.assertTrue(service.ready.wait(2))
+        try:
+            service.request('preview')
+            self.assertTrue(closed.wait(7))
+            self.assertEqual(self.store.control()['reason'],'Newer user Pause')
+        finally: service.close()
+
+    def test_scheduled_preparation_cancellation_keeps_newer_pause_reason(self):
+        self.engine.command('arm',account=self.broker.account)
+        original=self.broker.plan
+        def interrupted(data):
+            self.store.pause('Newer scheduled Pause',force=True)
+            return original(data)
+        self.broker.plan=interrupted
+        self.assertFalse(self.engine.step())
+        self.assertEqual(self.store.control()['reason'],'Newer scheduled Pause')
+        self.assertEqual(self.broker.sent,[])
+
     def test_preview_persists_estimates_without_creating_broker_orders(self):
         self.engine.command('preview')
         current = self.store.status()['current_plan']
@@ -154,13 +328,14 @@ class EngineTests(unittest.TestCase):
                 self.assertEqual(control['last_snapshot']['nav'], 117000)
                 self.assertEqual(self.broker.sent, [])
 
-    def test_sync_success_does_not_replace_a_newer_pause_reason(self):
+    def test_superseded_sync_does_not_replace_a_newer_pause_reason(self):
         original = self.broker.snapshot
         def snapshot_and_pause():
             self.store.pause('Newer Pause')
             return original()
         self.broker.snapshot = snapshot_and_pause
-        self.engine.command('reconcile')
+        # A newer control cancels the old sync before its snapshot is applied.
+        with self.assertRaises(TradingBlocked): self.engine.command('reconcile')
         self.assertEqual(self.store.control()['reason'], 'Newer Pause')
 
     def test_manual_schedule_disables_arming_but_keeps_one_off_execution(self):

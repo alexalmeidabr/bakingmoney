@@ -7,6 +7,8 @@ import math
 import os
 import re
 import threading
+from contextlib import contextmanager
+from types import SimpleNamespace
 from datetime import datetime, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -14,6 +16,7 @@ from zoneinfo import ZoneInfo
 import action_plan_prices
 from linear_model_v2 import LINEAR_MODEL_V2
 from paper_execution import OrderNotSubmitted, is_paper_account_id
+from paper_preparation import Preparation, PreparationCancelled
 
 
 def utcnow():
@@ -124,6 +127,8 @@ def regular_hours(hours, zone, now=None):
 
 
 class PaperBroker:
+    QUOTE_TIMEOUT_SECONDS = 5
+    PREPARATION_CONCURRENCY = 6
     def __init__(self, web):
         self.web = web
         self._owner = threading.get_ident()
@@ -135,6 +140,10 @@ class PaperBroker:
         self._closed = False
         self._sent_refs = set()
         self._quote_evidence = {}
+        self._preparation = None
+        self._detail_cache = {}
+        self._rule_cache = {}
+        self._rule_tasks = {}
         profiles = web.get_ib_profiles()
         self._profile = profiles.get('paper')
         if not is_paper_account_id(self.account) or not self._profile or self._profile.error:
@@ -207,12 +216,22 @@ class PaperBroker:
             raise ValueError('Broker order account evidence missing')
         if o.account != self.account:
             return None
+        quantity, filled = number(o.totalQuantity), number(s.filled)
+        if completed and s.status == 'Filled' and quantity == 0:
+            # TWS can return zero totalQuantity after a complete fill. Only the
+            # completed callback's explicit filledQuantity can supply that total;
+            # identity, execution witnesses and the durable intent are still
+            # checked by reconciliation. Never infer an original partial order.
+            try: quantity = number(o.filledQuantity, positive=True)
+            except (ValueError, TypeError, OverflowError):
+                raise ValueError('Fully completed order lacks valid filled quantity') from None
+            filled = max(filled, quantity)
         # Native status.filled is authoritative; trade.fills may repeat executions.
         # completedOrder omits both API IDs; native Order defaults are zero.
         # Zero remains a genuine identity on open-order callbacks (client 0).
         return dict(ref=o.orderRef, account=o.account, client_id=None if completed and o.clientId == 0 else o.clientId,
                     conid=int(c.conId), symbol=c.symbol, side=o.action,
-                    quantity=number(o.totalQuantity), filled=number(s.filled), status=s.status,
+                    quantity=quantity, filled=filled, status=s.status,
                     perm_id=o.permId or s.permId, order_id=None if completed and o.orderId == 0 else o.orderId,
                     identity_source='completed' if completed else 'api',
                     limit_price=number(o.lmtPrice) if o.orderType == 'LMT' else None)
@@ -357,13 +376,38 @@ class PaperBroker:
             raise ValueError('Exact qualified USD stock contract unavailable')
         return c
 
+    @contextmanager
+    def preparation(self, progress):
+        self._identity()
+        if self._preparation is not None:
+            raise RuntimeError('Nested paper preparations are not supported')
+        self._preparation = progress
+        self._detail_cache, self._rule_cache, self._rule_tasks = {}, {}, {}
+        self._quote_evidence.clear()
+        try:
+            yield
+        finally:
+            self._preparation = None
+            self._detail_cache, self._rule_cache, self._rule_tasks = {}, {}, {}
+
+    def _check_preparation(self):
+        if self._preparation is not None: self._preparation.check()
+
     def _details(self, c):
+        self._check_preparation()
+        if self._preparation is not None and c.conId in self._detail_cache:
+            self._preparation.count('detail_cache_hits')
+            return self._detail_cache[c.conId]
+        if self._preparation is not None: self._preparation.count('contract_detail_requests')
         details = self.ib.reqContractDetails(c)
         if len(details) != 1 or int(details[0].contract.conId) != c.conId:
             raise ValueError('Ambiguous/missing contract details')
+        self._check_preparation()
+        if self._preparation is not None: self._detail_cache[c.conId] = details[0]
         return details[0]
 
-    def _tick(self, details, price):
+    @staticmethod
+    def _rule_id(details):
         exchanges = details.validExchanges.split(',')
         rules = details.marketRuleIds.split(',')
         if 'SMART' not in exchanges or len(exchanges) != len(rules):
@@ -371,80 +415,223 @@ class PaperBroker:
         rule = rules[exchanges.index('SMART')]
         if not rule or int(rule) <= 0:
             raise ValueError('Market increment rule unavailable')
-        increments = self.ib.reqMarketRule(int(rule))
+        return int(rule)
+
+    @staticmethod
+    def _increment(increments, price):
+        if not increments: raise ValueError('Market increment rule unavailable')
         eligible = [r for r in increments if number(r.lowEdge) <= price]
         if not eligible:
             raise ValueError('Market increment unavailable at this price')
         return number(max(eligible, key=lambda r: float(r.lowEdge)).increment, positive=True)
 
-    @sm.timed('tws.quotes', 'paper-execution')
-    def quote(self, row, snapshot):
-        self._identity()
-        c = self._selected_contract(row, snapshot)
-        self._quote_evidence.pop(c.conId, None)
-        details = self._details(c)
-        sides = {}
-        ticker = None
-        request_id = None
-        failures = []
+    def _tick(self, details, price):
+        self._check_preparation()
+        rule = self._rule_id(details)
+        if self._preparation is not None and rule in self._rule_cache:
+            increments = self._rule_cache[rule]
+            self._preparation.count('rule_cache_hits')
+        else:
+            if self._preparation is not None: self._preparation.count('market_rule_requests')
+            increments = self.ib.reqMarketRule(rule)
+            self._check_preparation()
+            if self._preparation is not None and increments: self._rule_cache[rule] = increments
+        return self._increment(increments, price)
+
+    async def _load_rule_async(self, details):
+        rule = self._rule_id(details)
+        if rule not in self._rule_cache:
+            if rule not in self._rule_tasks:
+                self._preparation.count('market_rule_requests')
+                self._rule_tasks[rule] = asyncio.ensure_future(self.ib.reqMarketRuleAsync(rule))
+            # ib_insync keys this response by rule ID; never launch two requests for that ID.
+            task = self._rule_tasks[rule]
+            try:
+                with sm.span('tws.contracts', 'paper-execution'):
+                    increments = await asyncio.shield(task)
+                if not increments: raise ValueError('Market increment rule unavailable')
+            except Exception:
+                if self._rule_tasks.get(rule) is task: self._rule_tasks.pop(rule, None)
+                raise
+            self._rule_cache[rule] = increments
+        else:
+            self._preparation.count('rule_cache_hits')
+        return self._rule_cache[rule]
+
+    @contextmanager
+    def _quote_stream(self, c):
+        sides, failures = {}, []
+        updated = asyncio.Event()
+        ticker = request_id = None
         def rejected(req_id, code, message, contract):
-            if request_id is not None and req_id == request_id and code in {321, 354}:
+            if request_id is not None and req_id == request_id and code in {321, 354, 2186}:
                 failures.append((code, str(message)))
+                updated.set()
         def observe(tickers):
-            if ticker is None:
-                return
+            if ticker is None: return
             for t in tickers:
-                if t is not ticker or t.marketDataType != 1:
-                    continue
-                for tick in t.ticks:
-                    if tick.tickType not in (1, 2):
-                        continue
-                    time = tick.time
-                    if not time or time.utcoffset() is None or not 0 <= (utcnow()-time).total_seconds() <= 10:
-                        continue
-                    if number(tick.size) <= 0:
-                        continue
-                    sides['bid' if tick.tickType == 1 else 'ask'] = (number(tick.price, positive=True), time)
+                if t is not ticker: continue
+                if t.marketDataType == 1:
+                    for tick in t.ticks:
+                        if tick.tickType not in (1, 2): continue
+                        side = 'bid' if tick.tickType == 1 else 'ask'
+                        when = tick.time
+                        if not when or when.utcoffset() is None or not 0 <= (utcnow()-when).total_seconds() <= 10:
+                            sides.pop(side, None)
+                            continue
+                        try:
+                            if number(tick.size) <= 0:
+                                sides.pop(side, None)
+                                continue
+                            sides[side] = (number(tick.price, positive=True), when)
+                        except (ValueError, TypeError):
+                            sides.pop(side, None)
+                            continue
+                updated.set()
+        self._quote_evidence.pop(c.conId, None)
         self.ib.pendingTickersEvent += observe
         self.ib.errorEvent += rejected
         try:
             self.ib.reqMarketDataType(1)
-            # Halted is returned as tick ID 49 in the default stream; it is not
-            # a valid genericTickList value (TWS rejects that request with 321).
             ticker = self.ib.reqMktData(c, '', False, False)
+            if self._preparation is not None: self._preparation.count('quote_requests')
             request_id = self.ib.wrapper.ticker2ReqId['mktData'][ticker]
-            # Always pump at least once; never infer receipt from a cached ticker field.
-            for _ in range(20):
-                self.ib.sleep(.25)
-                if failures:
-                    code, message = failures[0]
-                    raise ValueError(f'IBKR market data error {code}: {message}')
-                if len(sides) == 2 and getattr(ticker, 'halted', None) in (0, 1, 2):
-                    break
-            if len(sides) != 2 or ticker.marketDataType != 1:
-                raise ValueError('Fresh real-time bid/ask receipt evidence unavailable')
-            sm.first_quote()
-            if getattr(ticker, 'halted', None) != 0:
-                raise ValueError('Halt status unknown or halted')
-            bid, ask = sides['bid'][0], sides['ask'][0]
-            observed = min(sides['bid'][1], sides['ask'][1])
-            if ask < bid or not 0 <= (utcnow()-observed).total_seconds() <= 10:
-                raise ValueError('Crossed/stale bid/ask')
-            result = self._contract(c)
-            result.update(bid=bid, ask=ask, observed_at=observed.astimezone(timezone.utc).isoformat(),
-                live=True, halted=False, regular_hours=regular_hours(details.liquidHours, details.timeZoneId),
-                min_tick=self._tick(details, max(bid, ask)))
-            self._quote_evidence[c.conId] = result.copy()
-            sm.count('fresh_quotes', 1)
-            return result
+            yield SimpleNamespace(ticker=ticker, sides=sides, failures=failures, updated=updated)
         finally:
             self.ib.pendingTickersEvent -= observe
             self.ib.errorEvent -= rejected
-            if ticker is not None:
-                self.ib.cancelMktData(c)
+            if ticker is not None: self.ib.cancelMktData(c)
+
+    @staticmethod
+    def _quote_ready(stream):
+        if stream.failures:
+            code, message = stream.failures[0]
+            raise ValueError(f'IBKR market data error {code}: {message}')
+        return len(stream.sides) == 2 and getattr(stream.ticker, 'halted', None) in (0, 1, 2)
+
+    def _quote_result(self, c, details, stream, tick=None):
+        self._quote_ready(stream)
+        if len(stream.sides) != 2 or stream.ticker.marketDataType != 1:
+            raise ValueError('Fresh real-time bid/ask receipt evidence unavailable')
+        if getattr(stream.ticker, 'halted', None) != 0:
+            raise ValueError('Halt status unknown or halted')
+        bid, ask = stream.sides['bid'][0], stream.sides['ask'][0]
+        observed = min(stream.sides['bid'][1], stream.sides['ask'][1])
+        if ask < bid or not 0 <= (utcnow()-observed).total_seconds() <= 10:
+            raise ValueError('Crossed/stale bid/ask')
+        result = self._contract(c)
+        result.update(bid=bid, ask=ask, observed_at=observed.astimezone(timezone.utc).isoformat(),
+            live=True, halted=False, regular_hours=regular_hours(details.liquidHours, details.timeZoneId),
+            min_tick=self._tick(details, max(bid, ask)) if tick is None else tick)
+        self._quote_evidence[c.conId] = result.copy()
+        sm.first_quote()
+        sm.count('fresh_quotes', 1)
+        return result
+
+    @sm.timed('tws.quotes', 'paper-execution')
+    def quote(self, row, snapshot):
+        self._identity()
+        c = self._selected_contract(row, snapshot)
+        self._check_preparation()
+        cached = self._quote_evidence.get(c.conId)
+        if self._preparation is not None and cached and cached['live'] and not cached['halted']:
+            age = (utcnow()-datetime.fromisoformat(cached['observed_at'])).total_seconds()
+            if 0 <= age <= self._preparation.max_quote_age_seconds:
+                self._preparation.count('quote_cache_hits')
+                result = cached.copy()
+                details = self._details(c)
+                result['regular_hours'] = regular_hours(details.liquidHours, details.timeZoneId)
+                return result
+        details = self._details(c)
+        with self._quote_stream(c) as stream:
+            for _ in range(20):
+                self._check_preparation()
+                self.ib.sleep(.25)
+                if self._quote_ready(stream): break
+            self._check_preparation()
+            return self._quote_result(c, details, stream)
+
+    @sm.timed_async('tws.quotes', 'paper-execution')
+    async def _quote_async(self, row, snapshot, details):
+        self._identity()
+        c = self._selected_contract(row, snapshot)
+        with self._quote_stream(c) as stream:
+            deadline = asyncio.get_running_loop().time() + self.QUOTE_TIMEOUT_SECONDS
+            while not self._quote_ready(stream):
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0: break
+                stream.updated.clear()
+                try: await asyncio.wait_for(stream.updated.wait(), remaining)
+                except asyncio.TimeoutError: break
+            if len(stream.sides) != 2 or stream.ticker.marketDataType != 1 or stream.ticker.halted != 0:
+                return self._quote_result(c, details, stream)
+            await self._load_rule_async(details)
+            # The quote may change during that await. Select its increment only
+            # from the final sides; _tick now uses the completed rule cache.
+            return self._quote_result(c, details, stream)
+
+    async def _collect_universe(self, symbols, snapshot, selections):
+        progress = self._preparation
+        progress.begin('market_data', len(symbols))
+        quotes, contracts, blocked = {}, {}, {}
+        semaphore = asyncio.Semaphore(self.PREPARATION_CONCURRENCY)
+        from ib_insync import Stock, Contract
+        async def collect(symbol):
+            async with semaphore:
+                progress.check()
+                try:
+                    owned = [p for p in snapshot['positions'].values() if p['symbol'] == symbol and p['quantity'] != 0]
+                    if len(owned) > 1: raise ValueError('Multiple owned contracts for symbol')
+                    if owned:
+                        requested = self._contracts.get(int(owned[0]['conid']))
+                        if requested is None: raise ValueError('Owned contract missing; no symbol fallback')
+                    else:
+                        key = (selections.get(symbol) or {}).get('contract_key', '')
+                        requested = (Contract(conId=int(key.split(':')[1]), exchange='SMART')
+                                     if key.startswith('conid:') else Stock(symbol, 'SMART', 'USD'))
+                    expected = requested.conId
+                    progress.count('contract_detail_requests')
+                    with sm.span('tws.contracts', 'paper-execution'):
+                        details = await asyncio.wait_for(self.ib.reqContractDetailsAsync(requested), 15)
+                    progress.check()
+                    if len(details) != 1: raise ValueError('Contract qualification ambiguous/unavailable')
+                    detail = details[0]; c = detail.contract
+                    if (c.symbol != symbol or c.secType != 'STK' or c.currency != 'USD'
+                            or c.conId <= 0 or (expected and c.conId != expected)):
+                        raise ValueError('Qualified contract identity mismatch')
+                    c.exchange = 'SMART'
+                    self._contracts[c.conId] = c
+                    self._detail_cache[c.conId] = detail
+                    contracts[symbol] = self._contract(c)
+                    quotes[symbol] = await self._quote_async({'symbol':symbol, 'execution_contract':contracts[symbol]}, snapshot, detail)
+                except PreparationCancelled:
+                    raise
+                except Exception as exc:
+                    blocked[symbol] = str(exc)
+                progress.advance(symbol)
+        tasks = [asyncio.create_task(collect(symbol)) for symbol in symbols]
+        pending = set(tasks)
+        try:
+            while pending:
+                progress.check()
+                done, pending = await asyncio.wait(pending, timeout=.05, return_when=asyncio.FIRST_COMPLETED)
+                for task in done: task.result()
+            progress.check()
+            return quotes, contracts, blocked
+        finally:
+            for task in tasks:
+                if not task.done(): task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            rule_tasks = list(self._rule_tasks.values())
+            for task in rule_tasks:
+                if not task.done(): task.cancel()
+            if rule_tasks: await asyncio.gather(*rule_tasks, return_exceptions=True)
 
     @sm.timed('plan.calculate', 'paper-execution')
     def plan(self, snapshot):
+        if self._preparation is None:
+            with self.preparation(Preparation()):
+                return self.plan(snapshot)
         self._identity()
         if snapshot.get('account') != self.account:
             raise ValueError('Plan account mismatch')
@@ -460,38 +647,13 @@ class PaperBroker:
         finally:
             conn.close()
         symbols = sorted({a['symbol'] for a in analyses} | {p['symbol'] for p in snapshot['positions'].values()})
-        quotes, contracts, blocked = {}, {}, {}
+        from ib_insync.util import run
         sm.count('contracts', len(symbols))
-        from ib_insync import Stock, Contract
-        for symbol in symbols:
-            try:
-                owned = [p for p in snapshot['positions'].values() if p['symbol'] == symbol and p['quantity'] != 0]
-                if len(owned) > 1:
-                    raise ValueError('Multiple owned contracts for symbol')
-                if owned:
-                    requested = self._contracts.get(int(owned[0]['conid']))
-                    if requested is None:
-                        raise ValueError('Owned contract missing; no symbol fallback')
-                else:
-                    selection = selections.get(symbol) or {}
-                    key = selection.get('contract_key', '')
-                    requested = (Contract(conId=int(key.split(':')[1]), exchange='SMART')
-                                 if key.startswith('conid:') else Stock(symbol, 'SMART', 'USD'))
-                expected_conid = requested.conId
-                qualified = self.ib.qualifyContracts(requested)
-                if len(qualified) != 1:
-                    raise ValueError('Contract qualification ambiguous/unavailable')
-                c = qualified[0]
-                if c.symbol != symbol or c.secType != 'STK' or c.currency != 'USD' or (expected_conid and expected_conid != c.conId):
-                    raise ValueError('Qualified contract identity mismatch')
-                c.exchange = 'SMART'
-                self._contracts[c.conId] = c
-                contracts[symbol] = self._contract(c)
-                quotes[symbol] = self.quote({'symbol':symbol, 'execution_contract':contracts[symbol]}, snapshot)
-            except Exception as exc:
-                blocked[symbol] = str(exc)
+        quotes, contracts, blocked = run(self._collect_universe(symbols, snapshot, selections))
         sm.count('quotes_received', len(quotes))
         sm.count('blocked_contracts', len(blocked))
+        self._check_preparation()
+        self._preparation.begin('allocation_model')
         positions = []
         for p in snapshot['positions'].values():
             if p['quantity'] == 0:
@@ -507,6 +669,7 @@ class PaperBroker:
         conn = self.web.get_db_connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
+            self._check_preparation()
             if self._fingerprint(conn) != before:
                 raise ValueError('Analysis/settings changed while refreshing paper plan')
             self._binding()
@@ -533,6 +696,7 @@ class PaperBroker:
                 if row.get('linear_model_version') != LINEAR_MODEL_V2:
                     row['execution_blocked_reason'] = '; '.join(filter(None,
                         [row.get('execution_blocked_reason'), 'Current Linear v2 allocation required']))
+            self._check_preparation()
             conn.commit()
             return dict(account=self.account, fingerprint=before, rows=rows, summary=payload['summary'],
                 settings_min_trade_usd=number(payload['settings']['action_min_executable_trade_amount']),
@@ -569,7 +733,10 @@ class PaperBroker:
     @sm.timed('tws.order-preview', 'paper-execution')
     def preview_order(self, intent):
         c, order = self._intent(intent)
+        self._check_preparation()
+        if self._preparation is not None: self._preparation.count('what_if_requests')
         state = self.ib.whatIfOrder(c, order)
+        self._check_preparation()
         commission = number(state.commission)
         if commission < 0 or state.commissionCurrency != 'USD':
             raise ValueError('Finite nonnegative USD what-if commission required')

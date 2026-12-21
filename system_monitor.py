@@ -429,6 +429,16 @@ def timed(name, connection=None):
     return decorate
 
 
+def timed_async(name, connection=None):
+    def decorate(function):
+        @wraps(function)
+        async def run(*args, **kwargs):
+            with span(name, connection):
+                return await function(*args, **kwargs)
+        return run
+    return decorate
+
+
 @safe_call
 def queue_span(started, finished, connection):
     trace = _trace.get()
@@ -485,10 +495,22 @@ def attach_broker(ib, connection):
         'reqAllOpenOrders': 'tws.account', 'reqOpenOrders': 'tws.account',
         'reqCompletedOrders': 'tws.account', 'reqExecutions': 'tws.account',
         'whatIfOrder': 'tws.order-preview', 'placeOrder': 'tws.submit', 'cancelOrder': 'tws.cancel'}
+    methods.update({'reqContractDetailsAsync': 'tws.contracts', 'reqMarketRuleAsync': 'tws.contracts',
+                    'qualifyContractsAsync': 'tws.contracts', 'reqHistoricalDataAsync': 'tws.history',
+                    'reqPositionsAsync': 'tws.account'})
     for method, stage in methods.items():
         original = getattr(ib, method, None)
         if not callable(original): continue
         def wrap(function, name, stage):
+            if inspect.iscoroutinefunction(function):
+                @wraps(function)
+                async def observed_async(*args, **kwargs):
+                    count('outbound_requests', 1)
+                    recorder.broker_call(connection)
+                    record('broker', connection+':'+name, 0)
+                    with span(stage, connection):
+                        return await function(*args, **kwargs)
+                return observed_async
             @wraps(function)
             def observed(*args, **kwargs):
                 # Counts API invocations, not the underlying wire-message rate.

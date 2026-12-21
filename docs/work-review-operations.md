@@ -4,6 +4,13 @@ The authoritative operational protocol is [BakingMoney_Work_Review_Operations.md
 
 The API adds:
 
+- `GET /api/work-review/capabilities`: deployed contracts and ten methodology hashes, without database access.
+- `POST /api/analysis/{symbol}/core-evidence/candidate-preflight`: structural readiness of the full verifier input.
+
+Follow [work-review-preflight.md](work-review-preflight.md) before substantial new
+dispatch. The API create helper requires declared startup requirements. Final
+evidence/economic validation and save authorization remain separate.
+
 - `GET /api/review-runs?symbol=NVDA`: recent run summaries, computed stale-progress status.
 - `POST /api/review-runs`: pin a new or reconcile an existing run ID.
 - `GET /api/review-runs/{id}`: stage state, attempts and latest 100 events (all events remain persisted).

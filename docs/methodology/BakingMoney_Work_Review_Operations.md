@@ -2,13 +2,26 @@
 
 **Workflow visibility update: 18 December 2026.** Follow [../work-review-graph.md](../work-review-graph.md) to record additional real agent invocations, coordinator/system operations and hash-bound file handoffs through the existing journal event endpoint. Existing stage/lease events and analytical gates remain mandatory. Publish generated Markdown and reusable outputs as they become available. Activity records supplement the journal; they never replace stage validation or save authorization. Older reviews retain their original recorded history and disclose missing activity/handoffs.
 
-**Economic safeguards update: 17 December 2026 — `economic_safeguards_2026_12_17`.** These are mandatory analytical requirements for reviews using this revision. They do not change score rubrics, scenario aggregation, rating/Linear formulas or save authorization. Server enforcement of the new economic artifacts requires a separate code change; until deployed, the coordinator must enforce and archive the checks. Historical calibration/implementation statements below remain dated context; verify the live model and settings rather than treating an old snapshot as current.
+**Economic safeguards update: 17 December 2026 — `economic_safeguards_2026_12_17`.** These are mandatory analytical requirements for reviews using this revision. They do not change score rubrics, scenario aggregation, rating/Linear formulas or save authorization. The deployed server requires the typed `economic_review_v1` contract in addition to the coordinator's substantive review; follow the current economic-review contract and Work review startup protocol. Historical calibration/implementation statements below remain dated context; verify the live model and settings rather than treating an old snapshot as current.
 
 **Server contract:** after deployment, new full v2 Work submissions must include the versioned `economic_review` contract in [../economic-review.md](../economic-review.md). The pre-contract coordinator-only language retained below is dated context; the deployed server additionally enforces typed models and bound review receipts.
 
 Operational protocol, 8 December 2026. Apply alongside the analytical methodology. This protocol changes execution and recovery, not scoring, evidence standards, required independent roles, scenario probabilities, rating or allocation rules.
 
 ## Begin and checkpoint a full review
+
+Before substantial work, follow [../work-review-preflight.md](../work-review-preflight.md).
+Read deployed capabilities and compare contract versions and all ten exact adopted
+methodology hashes. Reconcile mismatches before dispatch; never silently change
+historical pins. The API create helper requires `--requirements` and checks before
+creating a run. Direct MCP orchestration must perform the same startup comparison.
+Preserve the successful receipt as an audit artifact.
+
+After the two evidence first passes and candidate reconciliation, check the complete
+verifier input through `/core-evidence/candidate-preflight` before dispatching the
+claim verifier. This is structural readiness, not evidence approval. Retain the full
+candidate, claim ledger, original outputs, inventory and manifest in every invocation.
+The independent verifier and final evidence preflight remain required.
 
 Use the BakingMoney MCP connection to read the selected analysis and latest version. Pin the symbol, selected/latest base version ID, research cutoff and methodology hashes. Start one company per batch controller. Create a durable run with `POST /api/review-runs`, supplying a unique `run_id` (letters, digits, underscores or hyphens), `symbol`, `base_version_id`, `input_hashes` (named SHA256 digests) and `save_required` (true for an authorized save; false for a read-only pilot). Use the same ID to reconcile an uncertain create, rather than starting another review. The app rejects another active run for the same company and rejects a stale Base at creation. Closing a run does not terminate external agents.
 
@@ -58,7 +71,7 @@ Before resuming, verify every accepted artifact digest against its file. Missing
 Use short commands. The helper uses a local checkpoint database with `--db`, or the app journal through loopback HTTP with `--api`. Do not maintain two independent journals for the same run. In ChatGPT Work, prefer direct MCP journal calls when local HTTP is restricted; the artifact helpers can still verify local files. No helper calls a model or starts an independent agent.
 
 ```powershell
-python tools/review_run.py create --api http://127.0.0.1:8080 --file run.json
+python tools/review_run.py create --api http://127.0.0.1:8080 --file run.json --requirements requirements.json
 python tools/review_run.py event --api http://127.0.0.1:8080 --run RUN_ID --root .\review-output --file event.json
 python tools/review_run.py resume --api http://127.0.0.1:8080 --run RUN_ID --root .\review-output
 python tools/review_run.py supervise --api http://127.0.0.1:8080 --run RUN_ID --timeout 600
@@ -125,10 +138,10 @@ Use the existing stages; this policy does not create unsupported API stage names
 | `economic_challenge.json` | Scenario validation: independent challenger ID and input hashes; per-run and aggregate findings, persistence/delay tests, terminal cash/concentration and outlier review |
 | `economic_gate_receipt.json` | Scenario validation: artifact manifest, scoped arithmetic results/tolerances, lead resolutions, final Base reconciliation and unresolved material count zero |
 
-These are analytical companion artifacts; they are not new top-level submission fields or new server schema requirements. Send only supported API fields. Cross-reference the immutable financial companions in existing assumptions/reconciliation text and journal/archive artifact references without changing raw agent output after the fact. Include the financial-output contract in agent inputs from the start.
+These are analytical companion artifact filenames, not individual top-level submission fields. New full v2 submissions must also carry the typed `economic_review` contract in [../economic-review.md](../economic-review.md). Preserve original companions and bind their lossless typed representation; do not rewrite raw agents. Cross-reference immutable companions in assumptions/reconciliation text and journal/archive receipts. Include the deployed financial-output contract in agent inputs from the start.
 
 Before completing a stage, verify artifact syntax, real agent identity, source/model linkage, input hashes, byte size and SHA256, plus its substantive checks. Upload finished outputs through the supported managed evaluation archive and verify receipts where archive-enabled; read-only pilots retain files but cannot publish an accepted saved-version baseline. Persist original/corrected outputs separately. These files supplement the existing accepted component documents and do not introduce a fifth acceptance component.
 
 If the economic gate identifies a changed input, invalidate the earliest affected stage using existing semantics and rerun affected work; preserve independent unaffected artifacts. A finding is not closed by rewriting an original agent response, removing a lower-valued run, or changing the target in submission JSON. Missing/failed role work must be reported, not relabeled as independent review.
 
-The coordinator must not complete `scenario_validation` or advance to authorized `save` while required economic artifacts or material resolutions are missing. Until a code change enforces this, it is an analyst/coordinator obligation and must be described as such. Dry run may be used diagnostically to inspect aggregation, but its success never closes an economic finding. Freeze the final resolved payload, validate it, then save the identical payload changing only `dry_run` when authorized; independently read back and finish archive acceptance. Archive failure after save is recovered without a second valuation save.
+The coordinator must not complete `scenario_validation` or advance to authorized `save` while required economic artifacts or material resolutions are missing. The server enforces the typed numeric and bound-review contract; the coordinator remains responsible for source truth, real independence and economic realism. Dry run may be used diagnostically to inspect aggregation, but its success never closes an economic finding. Record separate `economic_challenge`, `payload_preparation` and `final_dry_run` activities as described in [../work-review-preflight.md](../work-review-preflight.md). Freeze the final resolved payload, validate it, then save the identical payload changing only `dry_run` when authorized; independently read back and finish archive acceptance. Archive failure after save is recovered without a second valuation save.

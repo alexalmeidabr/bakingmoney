@@ -13,6 +13,12 @@ from urllib.parse import urlparse
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from review_runs import ReviewRunStore, relative_artifact
 
+class HTTPStatusError(ValueError):
+
+    def __init__(self, status_code, message):
+        super().__init__(message)
+        self.status_code = status_code
+
 class HTTPStore:
 
     def __init__(self, url):
@@ -31,7 +37,7 @@ class HTTPStore:
                 message = json.load(e).get('error', str(e))
             except Exception:
                 message = str(e)
-            raise ValueError(message) from e
+            raise HTTPStatusError(e.code, message) from e
 
     def create(self, **body):
         return self.request('/api/review-runs', body)['run']
@@ -77,6 +83,30 @@ def verify_artifacts(root, records):
             raise ValueError('Accepted artifact changed: ' + record['path'])
     return True
 
+def reconcile_create(store, body):
+    """An exact existing create is a status read, not new analytical dispatch."""
+    fields = {'symbol', 'base_version_id', 'input_hashes', 'run_id', 'save_required', 'warning_seconds', 'blocked_seconds'}
+    if not isinstance(body, dict) or set(body) - fields:
+        raise ValueError('Run create requires an object with supported fields')
+    run_id = body.get('run_id')
+    if not run_id:
+        return None
+    try:
+        existing = store.get(run_id)
+    except HTTPStatusError as exc:
+        if exc.status_code == 404:
+            return None
+        raise
+    expected = dict(symbol=body.get('symbol'), base_version_id=body.get('base_version_id'),
+                    input_hashes=body.get('input_hashes'), save_required=body.get('save_required', True),
+                    warning_seconds=body.get('warning_seconds', 180), blocked_seconds=body.get('blocked_seconds', 300))
+    if isinstance(expected['symbol'], str):
+        expected['symbol'] = expected['symbol'].upper()
+    if existing.get('id') != run_id or any(type(existing.get(key)) is not type(value)
+            or existing.get(key) != value for key, value in expected.items()):
+        raise ValueError('Run ID already belongs to a different request; preserve original create identity')
+    return existing
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=['create', 'event', 'status', 'resume', 'supervise', 'write'])
@@ -85,6 +115,7 @@ def main(argv=None):
     storage.add_argument('--api')
     parser.add_argument('--run')
     parser.add_argument('--file')
+    parser.add_argument('--requirements', help='Declared contract versions and ten adopted methodology hashes for API create')
     parser.add_argument('--root', default='.')
     parser.add_argument('--output')
     parser.add_argument('--timeout', type=int, default=300)
@@ -101,7 +132,21 @@ def main(argv=None):
         print(json.dumps(artifact_record(root, args.output)))
         return 0
     if args.command == 'create':
-        result = store.create(**json.loads(Path(args.file).read_text(encoding='utf-8')))
+        body = json.loads(Path(args.file).read_text(encoding='utf-8'))
+        if args.api:
+            existing = reconcile_create(store, body)
+            if existing is not None:
+                print(json.dumps(existing, ensure_ascii=False))
+                return 0 if existing.get('status') not in ('failed', 'blocked') else 2
+            if not args.requirements:
+                parser.error('New API create requires --requirements; reconcile deployed contracts before starting work')
+            from work_review_preflight import check_startup
+            requirements = json.loads(Path(args.requirements).read_text(encoding='utf-8-sig'))
+            receipt = check_startup(store.request('/api/work-review/capabilities'), requirements)
+            pins = body.get('input_hashes')
+            if not isinstance(pins, dict) or any(pins.get(k) != v for k, v in receipt['methodology_hashes'].items()):
+                raise ValueError('Run input_hashes must include the same ten canonical methodology pins as startup requirements')
+        result = store.create(**body)
     elif args.command == 'event':
         event = json.loads(Path(args.file).read_text(encoding='utf-8'))
         if event.get('action') == 'complete':

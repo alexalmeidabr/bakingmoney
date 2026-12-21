@@ -144,6 +144,62 @@ def _validate_claims(pack, claims, sources):
     return rows
 
 
+def validate_evidence_candidate(candidate):
+    """Check the complete verifier input before dispatch, without a verifier verdict."""
+    fields = {'research_input', 'core_evidence_pack', 'claims', 'assembler', 'omission_auditor', 'source_manifest'}
+    _require(isinstance(candidate, dict) and set(candidate) == fields,
+             'Candidate must contain the complete six-part evidence_verifier_input')
+    pack = candidate['core_evidence_pack']
+    _require(isinstance(pack, dict) and _text(pack.get('symbol'))
+             and isinstance(pack.get('reporting_context'), dict)
+             and isinstance(pack.get('sources'), list), 'Candidate requires a dated Core Evidence Pack')
+    as_of = _iso_date(pack.get('as_of'), 'Core Evidence Pack as_of')
+    release = _iso_date(pack['reporting_context'].get('latest_release_date'), 'Latest release date')
+    _require(release <= as_of, 'Latest release date is after the pack as_of date')
+    sources = _validate_sources(pack, candidate['source_manifest'], as_of)
+    claims = _validate_claims(pack, candidate['claims'], sources)
+    research = candidate['research_input']
+    _require(isinstance(research, dict) and set(research) == {'symbol', 'as_of', 'source_manifest'}
+             and research['symbol'] == pack['symbol'] and research['as_of'] == pack['as_of'],
+             'Research inventory must match the candidate company and cutoff')
+    seed = _records(research['source_manifest'], 'source_id', 'Original research inventory')
+    final = _records(candidate['source_manifest'], 'source_id', 'Final source manifest')
+    _require(seed and all(final.get(key) == value for key, value in seed.items()),
+             'Final manifest must preserve the original source inventory identities and metadata')
+    _validate_first_pass_outputs(pack, candidate['assembler'], candidate['omission_auditor'], sources)
+    for role in ('assembler', 'omission_auditor'):
+        findings = _records(candidate[role].get('findings'), 'id', role + ' findings')
+        _require(all(_text(row.get('detail')) for row in findings.values()), role + ' findings need descriptions')
+    return dict(version='evidence_candidate_v1', status='ready_for_independent_verification',
+                verifier_input_hash=canonical_hash(candidate), pack_hash=canonical_hash(pack),
+                claim_count=len(claims), source_count=len(sources), evidence_verified=False,
+                scope='Structure and references only; source content, independence and claim support require the full evidence preflight.')
+
+
+def _validate_first_pass_outputs(pack, assembler, auditor, sources):
+    _require(isinstance(assembler, dict) and isinstance(auditor, dict),
+             'Original assembler and omission-auditor outputs are required')
+    draft = assembler.get('draft_pack')
+    _require(isinstance(draft, dict) and draft.get('symbol') == pack['symbol']
+             and draft.get('as_of') == pack['as_of'] and isinstance(draft.get('reporting_context'), dict),
+             'Evidence assembler needs its dated draft pack')
+    draft_claims = _records(assembler.get('draft_claims'), 'path', 'Assembler draft claims')
+    _require(draft_claims and draft_claims.keys() == pack_claims(draft).keys(),
+             'Assembler draft claims must cover the draft pack')
+    coverage = _records(auditor.get('coverage'), 'topic', 'Evidence audit coverage')
+    _require(set(coverage) == set(COVERAGE_TOPICS), 'Evidence audit must address every coverage topic')
+    _require(all(row.get('status') in ('reviewed', 'gap', 'not_applicable') and _text(row.get('detail'))
+                 for row in coverage.values()),
+             'Evidence audit coverage needs a disposition and explanation for each topic')
+    for topic, row in coverage.items():
+        if row['status'] == 'reviewed':
+            references = row.get('source_ids')
+            _require(isinstance(references, list) and references
+                     and all(_text(item) and item in sources for item in references),
+                     f'Reviewed coverage topic {topic} needs accessible source IDs')
+    return coverage
+
+
 def validate_evidence_provenance(pack, proof):
     """Validate evidence preflight and full review inputs using the same rules."""
     _require(isinstance(proof, dict), "A full v2 review requires evidence_provenance")
@@ -188,25 +244,7 @@ def validate_evidence_provenance(pack, proof):
                  f"Evidence role {role} input hash differs from its required input")
         outputs[role] = output
 
-    draft = outputs["assembler"].get("draft_pack")
-    _require(isinstance(draft, dict) and draft.get("symbol") == pack["symbol"]
-             and draft.get("as_of") == pack["as_of"] and isinstance(draft.get("reporting_context"), dict),
-             "Evidence assembler needs its dated draft pack")
-    draft_claims = _records(outputs["assembler"].get("draft_claims"), "path", "Assembler draft claims")
-    _require(draft_claims and draft_claims.keys() == pack_claims(draft).keys(),
-             "Assembler draft claims must cover the draft pack")
-    coverage = _records(outputs["omission_auditor"].get("coverage"), "topic", "Evidence audit coverage")
-    _require(set(coverage) == set(COVERAGE_TOPICS),
-             "Evidence audit must address every coverage topic")
-    _require(all(row.get("status") in ("reviewed", "gap", "not_applicable")
-                 and _text(row.get("detail")) for row in coverage.values()),
-             "Evidence audit coverage needs a disposition and explanation for each topic")
-    for topic, row in coverage.items():
-        if row["status"] == "reviewed":
-            references = row.get("source_ids")
-            _require(isinstance(references, list) and references
-                     and all(_text(item) and item in sources for item in references),
-                     f"Reviewed coverage topic {topic} needs accessible source IDs")
+    coverage = _validate_first_pass_outputs(pack, outputs['assembler'], outputs['omission_auditor'], sources)
     checks = _records(outputs["claim_verifier"].get("checks"), "path", "Evidence verifier checks")
     _require(checks.keys() == claim_rows.keys(),
              "Evidence verifier must check every final claim once")

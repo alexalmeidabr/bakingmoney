@@ -10,6 +10,13 @@ Solid arrows are recorded handoffs with immutable filename, SHA-256 and byte-siz
 
 ## Recording real invocations
 
+Record economic challenge, payload preparation and final dry run separately using
+the optional immutable activity `phase` in [work-review-preflight.md](work-review-preflight.md).
+Each uses `stage: scenario_validation`; these are not new journal stages.
+`workflow.phase_timings` distinguishes missing recordings from measured elapsed
+invocation spans. It does not infer actual file reads, model time or critical-path
+duration, and it cannot complete analytical gates.
+
 Use the existing MCP **record_work_review_event** or `POST /api/review-runs/{run_id}/events`. Continue all existing stage/lease events and gates. Activity events supplement them; they cannot complete stages, satisfy analytical preflights, change ratings, authorize saving or certify an independent agent. Record the actual agent ID obtained from the host, never an invented or simulated worker. Use distinct invocation IDs for follow-ups, child agents and replacement attempts. Do not duplicate a stage's worker as another agent; record finer work only when it is a separate invocation/operation.
 
 Read the journal's `revision`, then send:

@@ -7,6 +7,7 @@ STATES = {'pending', 'running', 'completed', 'failed', 'blocked', 'cancelled'}
 FINISHED = {'completed', 'failed', 'cancelled'}
 SYSTEM_STAGES = {'evidence_preflight', 'variables_preflight', 'save'}
 COORDINATOR_STAGES = {'lead', 'scenario_validation'}
+VALIDATION_PHASES = ('economic_challenge', 'payload_preparation', 'final_dry_run')
 
 
 def stage_node_id(name, stage):
@@ -49,12 +50,21 @@ def workflow(run, stages):
         # A phase association is a dependency, never evidence of a file transfer.
         if activity.get('stage') and not activity.get('historical'):
             edges.append(dict(source=activity['id'], target=current[activity['stage']]['id'], kind='dependency', artifacts=[]))
-    return dict(nodes=nodes, edges=edges, historical_gaps=True)
+    timings = {}
+    for phase in VALIDATION_PHASES:
+        measured = [node for node in nodes if node.get('phase') == phase and not node.get('historical')]
+        finished = [node for node in measured if node.get('finished_at') is not None]
+        timed = [node for node in finished if node.get('started_at') is not None]
+        timings[phase] = dict(status='recorded' if measured else 'not_recorded',
+            recorded_seconds=sum(max(0, n['finished_at'] - n['started_at']) for n in timed) if timed else None,
+            invocation_ids=[node['id'] for node in measured],
+            unfinished_count=len(measured) - len(finished))
+    return dict(nodes=nodes, edges=edges, historical_gaps=True, phase_timings=timings)
 
 
 def record_activity(run, event, now, stages):
     body = event.get('activity')
-    allowed = {'id', 'label', 'kind', 'agent_id', 'input_hash', 'stage', 'status', 'message', 'task', 'inputs', 'artifacts', 'depends_on'}
+    allowed = {'id', 'label', 'kind', 'agent_id', 'input_hash', 'stage', 'phase', 'status', 'message', 'task', 'inputs', 'artifacts', 'depends_on'}
     if not isinstance(body, dict) or set(body) - allowed:
         raise ValueError('Invalid activity fields')
     id = body.get('id')
@@ -63,7 +73,7 @@ def record_activity(run, event, now, stages):
     activities = run.setdefault('activities', {})
     old = activities.get(id)
     node = dict(old or {}, **body)
-    for key in ('label', 'kind', 'agent_id', 'input_hash', 'stage', 'task', 'inputs', 'depends_on'):
+    for key in ('label', 'kind', 'agent_id', 'input_hash', 'stage', 'phase', 'task', 'inputs', 'depends_on'):
         if old and key in body and body[key] != old.get(key):
             raise ValueError('Activity identity and inputs are immutable; record a new invocation')
     for key, maximum in [('label', 160), ('agent_id', 240), ('message', 2000), ('task', 4000)]:
@@ -75,6 +85,10 @@ def record_activity(run, event, now, stages):
         raise ValueError('Agent/coordinator activity requires real agent_id and input_hash')
     if node.get('stage') and node['stage'] not in stages:
         raise ValueError('Unknown activity stage')
+    if 'phase' in node and (node['phase'] not in VALIDATION_PHASES or node.get('stage') != 'scenario_validation'):
+        raise ValueError('Validation phase requires a known phase and scenario_validation stage')
+    if node.get('phase') and node['status'] in ('completed', 'failed') and (not old or 'started_at' not in old):
+        raise ValueError('Record a validation phase start before its completion')
     if old and old['status'] in FINISHED:
         raise ValueError('Finished activities are immutable; use a new ID for follow-up work')
     if old and old['status'] != 'pending' and node['status'] == 'pending':
@@ -114,7 +128,7 @@ def record_activity(run, event, now, stages):
                 raise ValueError('Handoff file is not a recorded source output')
     node['inputs'] = copy.deepcopy(inputs)
     node.setdefault('created_at', now)
-    if node['status'] != 'pending':
+    if node['status'] != 'pending' and not (node.get('phase') and node['status'] == 'cancelled' and 'started_at' not in node):
         node.setdefault('started_at', now)
     node['progress_at'] = now
     node['updates'] = [*(old or {}).get('updates', []), dict(at=now, status=node['status'], message=node.get('message', ''))]

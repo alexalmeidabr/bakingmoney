@@ -1,5 +1,5 @@
 """Durable, fail-closed paper order engine. No broker or web imports here."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_FLOOR, ROUND_CEILING
 import hashlib
@@ -13,6 +13,7 @@ import threading
 import uuid
 from zoneinfo import ZoneInfo
 from request_concurrency import MaintenanceBusy
+from paper_preparation import Preparation, PreparationCancelled
 
 TERMINAL = {'FILLED', 'CANCELLED', 'REJECTED'}
 EXECUTING = {'running', 'manual'}
@@ -29,6 +30,11 @@ BOUNDS = dict(minutes_after_open=(0, 300), interval_minutes=(15, 240), min_trade
 
 
 class TradingBlocked(ValueError):
+    pass
+
+
+class PreparationSuperseded(TradingBlocked):
+    """Preparation stopped because a newer user control already took effect."""
     pass
 
 
@@ -206,7 +212,11 @@ class PaperStore:
     def pause(self, reason, force=False):
         current = self.control()
         if not force and current['state'] == 'paused' and current['reason'] == reason and current.get('command') is None: return
-        self.change(lambda v: v.update(state='paused', reason=reason, command=None), bump=True)
+        def revoke(v):
+            v.update(state='paused', reason=reason, command=None)
+            if (v.get('preparation') or {}).get('status') == 'running':
+                v['preparation'] = {**v['preparation'], 'status':'cancelled'}
+        self.change(revoke, bump=True)
         with self.db() as c: c.execute("UPDATE paper_cycles SET state='abandoned' WHERE state='active'")
         self.event('pause', reason)
     def configure(self, patch):
@@ -232,7 +242,8 @@ class PaperStore:
             return dict(control=control, cycles=cycles, current_plan=current,
                         open_orders=[dict(r) for r in c.execute("SELECT * FROM paper_orders WHERE state NOT IN ('FILLED','CANCELLED','REJECTED') ORDER BY created_at,id")],
                         activity=dict(pending_orders=pending, active_cycles=active_cycles,
-                                      working=bool(pending or active_cycles or control.get('busy') or control.get('command'))),
+                                      working=bool(pending or active_cycles or control.get('busy') or control.get('command') or
+                                                   (control.get('preparation') or {}).get('status') == 'running')),
                         orders=[dict(r) for r in c.execute('SELECT * FROM paper_orders ORDER BY created_at DESC,rowid DESC LIMIT ? OFFSET ?', (limit, offset))],
                         fills=[dict(r) for r in c.execute('SELECT * FROM paper_fills ORDER BY time DESC,exec_id DESC LIMIT ? OFFSET ?', (limit, offset))],
                         events=[dict(r) for r in c.execute('SELECT * FROM paper_events ORDER BY id DESC LIMIT ? OFFSET ?', (limit, offset))],
@@ -243,11 +254,12 @@ class PaperStore:
         result = dict(row); plan = json.loads(result['plan']); result['blocked'] = json.loads(result['blocked'])
         result['preview_status'] = plan.get('preview_status')
         result['preview_results'] = plan.get('preview_results', [])
+        result['preparation_metrics'] = plan.get('preparation_metrics')
         result['plan'] = {k: plan.get(k) for k in ('account', 'fingerprint', 'observed_at', 'settings')}
         result['plan']['rows'] = [{k: item.get(k) for k in ('symbol', 'action', 'current_price', 'target_weight_mid',
                                 'analysis_version_id', 'execution_blocked_reason', 'execution_contract')} for item in plan.get('rows', [])]
         return result
-    def record_preview(self, cycle_id, result=None, status=None):
+    def record_preview(self, cycle_id, result=None, status=None, metrics=None):
         # Estimates belong to the cycle, never to the broker order journal.
         with self.db() as c:
             c.execute('BEGIN IMMEDIATE')
@@ -258,6 +270,7 @@ class PaperStore:
                 if result['state'] == 'blocked':
                     blocked.append(dict(row_index=result['row_index'], symbol=plan['rows'][result['row_index']]['symbol'], reason=result['reason']))
             if status is not None: plan['preview_status'] = status
+            if metrics is not None: plan['preparation_metrics'] = metrics
             c.execute('UPDATE paper_cycles SET plan=?,blocked=? WHERE id=?', (encode(plan), encode(blocked), cycle_id))
     def cycle(self, cycle_id):
         with self.db() as c: row = c.execute('SELECT * FROM paper_cycles WHERE id=?', (cycle_id,)).fetchone()
@@ -472,10 +485,47 @@ class PaperEngine:
     def _begin(self, data, slot, preview=False, expected_revision=None, manual=False):
         control = self.store.control()
         if expected_revision is not None and control['revision'] != expected_revision:
-            raise TradingBlocked('A newer control change superseded plan preparation.')
+            raise PreparationSuperseded('A newer control change superseded paper preparation.')
+        revision, token = control['revision'], uuid.uuid4().hex
+        self._preparation_cycle = None
+        self.store.change(lambda v: v.update(preparation={'id':token, 'status':'running', 'stage':'starting', 'completed':0, 'total':None, 'elapsed_seconds':0}))
+        def report(info):
+            def update(v):
+                same = v['revision'] == revision
+                manual_transition = (self._preparation_cycle and v.get('last_cycle_id') == self._preparation_cycle
+                                     and v['state'] == 'manual' and v['revision'] == revision + 1)
+                if (same or manual_transition) and (v.get('preparation') or {}).get('id') == token:
+                    v['preparation'] = dict(info, id=token)
+            self.store.change(update)
+        progress = Preparation(report, lambda:self.store.control()['revision'] != revision,
+                               max_quote_age_seconds=control['settings']['max_quote_age_seconds'])
+        self._preparation = progress
+        context = self.broker.preparation(progress) if hasattr(self.broker,'preparation') else nullcontext()
+        try:
+            with context:
+                identity = self._begin_prepared(data, slot, preview, expected_revision, manual)
+            progress.finish()
+            return identity
+        except PreparationCancelled as exc:
+            progress.finish('cancelled')
+            raise PreparationSuperseded(str(exc)) from exc
+        except BaseException:
+            progress.finish('failed')
+            raise
+        finally:
+            if self._preparation_cycle:
+                self.store.record_preview(self._preparation_cycle, metrics=progress.summary())
+            self._preparation = None
+
+    def _begin_prepared(self, data, slot, preview=False, expected_revision=None, manual=False):
+        control = self.store.control()
+        if expected_revision is not None and control['revision'] != expected_revision:
+            raise PreparationCancelled('A newer control change superseded plan preparation.')
         active = self.store.cycle(control.get('last_cycle_id'))
         if active and active['state'] == 'active': raise TradingBlocked('A paper cycle is already active; pause it before previewing another plan.')
+        self._preparation.begin('market_data')
         plan = self.broker.plan(data)
+        self._preparation.check()
         if plan.get('account') != self.broker.account or not isinstance(plan.get('rows'), list) or not plan.get('fingerprint'):
             raise TradingBlocked('Incomplete paper action plan.')
         if not 0 <= (self.clock() - date(plan.get('observed_at'))).total_seconds() <= 180:
@@ -487,7 +537,7 @@ class PaperEngine:
         bootstrap = bool(control['settings']['initial_deployment_enabled'] and not any(number(p['quantity']) for p in data['positions'].values()) and not self.store.orders())
         with self.action_lock:
             if not preview and self.store.control()['revision'] != control['revision']:
-                raise TradingBlocked('Execution state changed while preparing the plan.')
+                raise PreparationCancelled('Execution state changed while preparing the plan.')
             if manual:
                 self.store.change(lambda v: v.update(state='manual', account=self.broker.account,
                     reason='Executing one paper action-plan cycle; automatic trading is off.', cancel_requested=False), bump=True)
@@ -496,13 +546,14 @@ class PaperEngine:
                 if manual: self.store.pause('Manual cycle could not be recorded; no automatic trading enabled.')
                 raise
         if identity:
+            self._preparation_cycle = identity
             self.store.event('preview' if preview else 'cycle', f'Prepared paper action plan cycle {identity}.')
             if preview:
                 cycle = self.store.cycle(identity)
+                self._preparation.begin('order_checks', len(rows))
                 try:
                     for index, item in enumerate(rows):
-                        if self.store.control()['revision'] != control['revision']:
-                            raise TradingBlocked('Preview interrupted by a newer control change.')
+                        self._preparation.check()
                         try:
                             if item.get('execution_blocked_reason'): raise TradingBlocked(item['execution_blocked_reason'])
                             intent, _, _ = self._intent(cycle, item, data)
@@ -513,6 +564,10 @@ class PaperEngine:
                             result = dict(row_index=index, state='blocked', reason=str(exc))
                             self.store.event('blocked', f"{item.get('symbol')}: {exc}")
                         self.store.record_preview(identity, result=result)
+                        self._preparation.advance(item.get('symbol'))
+                    self._preparation.check()
+                    if self.broker.fingerprint() != plan['fingerprint']:
+                        raise TradingBlocked('Analysis changed while checking the preview; rebuild required.')
                 except BaseException:
                     self.store.record_preview(identity, status='incomplete')
                     raise
@@ -534,6 +589,9 @@ class PaperEngine:
         intent = evaluate_order(item, quote, data, settings, fee=0, **args)
         intent.update(client_id=self.broker.client_id, ref='bm-paper-preview')
         estimate = self.broker.preview_order(intent)
+        progress = getattr(self, '_preparation', None)
+        if progress is not None: progress.check()
+        args['now'] = self.clock()
         intent = evaluate_order(item, quote, data, settings, fee=number(estimate.get('commission')), **args)
         intent['client_id'] = self.broker.client_id
         return intent, quote, reserve
@@ -615,6 +673,8 @@ class PaperEngine:
                 with self.store.db() as c: c.execute("UPDATE paper_cycles SET state='completed' WHERE id=?", (cycle['id'],))
                 self.store.event('completed', f"Paper cycle {cycle['id']} completed.")
                 if current['state'] == 'manual': self.store.pause('Manual paper cycle completed; automatic trading remains off.')
+        except PreparationSuperseded:
+            return False
         except Exception as exc:
             self.store.pause(str(exc))
             return False
@@ -672,7 +732,7 @@ class PaperService:
         engine = None
         try:
             self.store.pause('App restarted; reconcile and explicitly enable paper execution.')
-            self.store.change(lambda v: v.update(busy=False, command=None, operation=None))
+            self.store.change(lambda v: v.update(busy=False, command=None, operation=None, preparation=None))
             self.ready.set()
             while not self.stop_event.is_set():
                 try:
@@ -696,6 +756,13 @@ class PaperService:
                             if engine and engine.step(monitor=True) is False:
                                 broker.close(); broker = engine = None
                             if broker: broker.pump(.05)
+                except PreparationSuperseded:
+                    # The newer Pause/Stop/settings change is authoritative. Do
+                    # not overwrite its reason or clear a newly queued command.
+                    if broker:
+                        try: broker.close()
+                        except Exception: pass
+                    broker = engine = None
                 except Exception as exc:
                     self.store.pause(str(exc))
                     if broker:

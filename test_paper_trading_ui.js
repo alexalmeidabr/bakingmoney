@@ -21,6 +21,24 @@ function harness(fetcher, options = {}) {
   return {app, document, elements, calls, timers, el: id => document.getElementById(id)};
 }
 const texts = e => [e.textContent || '', ...e.children.flatMap(texts)].join(' ');
+
+test('preparation displays stage counts and elapsed time then stops idle polling',async()=>{
+  let data=status();data.control.preparation={stage:'market_data',completed:42,total:75,status:'running',elapsed_seconds:12.4};
+  const h=harness(()=>response(data));await h.app.refresh();
+  assert.equal(h.el('paper-progress').hidden,false);
+  assert.match(h.el('paper-progress').textContent,/Collecting quotes.*42\/75.*12\.4/);
+  assert.ok([...h.timers.values()].some(t=>t.ms===5000));
+  data=status();data.control.preparation={stage:'order_checks',completed:17,total:17,status:'complete',elapsed_seconds:18.2};
+  await h.app.refresh();assert.match(h.el('paper-progress').textContent,/18\.2/);
+  assert.ok(![...h.timers.values()].some(t=>t.ms===5000));
+});
+
+test('cancelled preparation never displays active progress',async()=>{
+  const data=status();data.control.preparation={stage:'market_data',completed:42,total:75,status:'cancelled',elapsed_seconds:12};
+  const h=harness(()=>response(data));await h.app.refresh();
+  assert.match(h.el('paper-progress').textContent,/cancelled/i);
+  assert.ok(![...h.timers.values()].some(t=>t.ms===5000));
+});
 const currentPlan = (patch={}) => ({id:'latest',state:'preview',preview_status:'complete',stale:false,
   created_at:'2026-12-18T15:00:00Z',plan:{rows:[
     {symbol:'AAA',action:'Add',target_weight_mid:9.486475,execution_contract:{conid:1}},

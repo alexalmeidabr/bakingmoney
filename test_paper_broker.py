@@ -1,4 +1,5 @@
 import os
+import asyncio
 import sqlite3
 import tempfile
 import threading
@@ -58,12 +59,16 @@ class FakeIB:
     def trades(self): return self.open
     def qualifyContracts(self, c): return [self.contract]
     def reqContractDetails(self, c): return [self.details]
+    async def reqContractDetailsAsync(self, c): return self.reqContractDetails(c)
     def reqMarketRule(self, r): return [N(lowEdge=0, increment=.01), N(lowEdge=100, increment=.05)]
+    async def reqMarketRuleAsync(self, r): return self.reqMarketRule(r)
     def reqMarketDataType(self, v): pass
     def reqMktData(self, c, *args):
         self.ticker = Ticker(contract=c, marketDataType=self.data_type, halted=0, bid=100, ask=100.1)
         self.ticker2ReqId['mktData'][self.ticker] = 42
         self.invalid_ticks = '49' in args[0].split(',')
+        try: asyncio.get_running_loop().call_soon(self.sleep, 0)
+        except RuntimeError: pass
         return self.ticker
     def cancelMktData(self, c): self.calls.append(('cancelMktData', c.conId))
     def sleep(self, seconds):

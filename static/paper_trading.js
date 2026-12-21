@@ -49,6 +49,7 @@
     const permission = () => data?.permission || {};
     const exactAccount = () => /^DUR?[0-9]+$/.test(permission().account || '') && permission().account === data?.control?.account;
     const working = () => data?.activity?.working === true || !!data?.control?.busy || !!data?.control?.command || data?.control?.state === 'manual'
+      || data?.control?.preparation?.status === 'running'
       || (data?.orders || []).some(o => !terminal.has(o.state)) || (data?.cycles || []).some(c => c.state === 'active');
     function message(text, tone = 'info') {
       if (toastTimer) env.clearTimeout(toastTimer); toastTimer = null;
@@ -86,6 +87,14 @@
       el('paper-execution-message').textContent = pauseReason ? `Last pause reason: ${pauseReason}` : '';
       el('paper-execution-message').hidden = !pauseReason;
       el('paper-unsaved').hidden = !dirty.size;
+      const progress=data?.control?.preparation;
+      const stages={starting:'Starting preparation',market_data:'Collecting quotes',allocation_model:'Calculating allocations',order_checks:'Checking proposed trades'};
+      const seconds=Number.isFinite(progress?.elapsed_seconds) ? progress.elapsed_seconds.toFixed(1) : '-';
+      const count=Number.isInteger(progress?.total) ? `: ${progress.completed}/${progress.total}` : '';
+      el('paper-progress').textContent = progress?.status === 'running'
+        ? `${stages[progress.stage] || 'Preparing plan'}${count} · Elapsed ${seconds}s`
+        : progress ? `Last preparation ${progress.status === 'complete' ? 'completed' : progress.status} in ${seconds}s.` : '';
+      el('paper-progress').hidden = !progress;
       const currentSetting = key => dirty.has(key) ? el(`paper-setting-${key}`).value : data?.control?.settings?.[key];
       const modeLabel = {manual:'Manual only',daily:'Daily schedule',interval:'Interval schedule'}[currentSetting('schedule_mode')] || 'Manual only';
       el('paper-mode-summary').textContent = `${modeLabel} · ${data?.control?.state === 'running' ? 'Schedule enabled' : 'Schedule off'}${dirty.size ? ' · Unsaved changes' : ''}`;
@@ -175,6 +184,11 @@
       node('p',`Last execution message: ${value(c.reason)}`,setup);
       node('p',`Cash: ${money(snap.cash)} · Settled cash: ${money(snap.settled_cash)}`,setup);
       node('p',`Background service: ${data.monitor_running === true ? 'Available' : data.monitor_running === false ? 'Stopped' : 'Unavailable'}. Service availability does not verify broker connectivity or quote access.`,setup);
+      const metrics=c.preparation;
+      if(metrics?.timings_ms) {
+        const labels={market_data:'Quote collection',allocation_model:'Allocation calculation',order_checks:'Proposed trade checks'};
+        node('p','Last preparation timings: '+Object.entries(metrics.timings_ms).map(([stage,ms])=>`${labels[stage] || stage}: ${(ms/1000).toFixed(2)}s`).join(' · '),setup);
+      }
       fields.forEach(([key,,type]) => { if (dirty.has(key)) return; const input=el(`paper-setting-${key}`),v=c.settings?.[key]; if(type==='checkbox')input.checked=v===true;else input.value=v==null?'':String(v); });
       const history=el('paper-history'); history.replaceChildren();
       renderPlan(history);

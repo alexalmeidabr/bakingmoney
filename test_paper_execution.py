@@ -91,6 +91,79 @@ class FakeBroker:
 
 
 class EngineTests(unittest.TestCase):
+    def test_preparation_reports_stages_and_saves_finished_timings(self):
+        self.engine.command('preview')
+        result = self.store.status()
+        progress = result['control']['preparation']
+        self.assertEqual(progress['status'], 'complete')
+        self.assertEqual((progress['stage'], progress['completed'], progress['total']), ('order_checks', 1, 1))
+        self.assertIn('order_checks', progress['timings_ms'])
+        self.assertEqual(result['current_plan']['preparation_metrics']['status'], 'complete')
+        self.assertEqual(self.broker.sent, [])
+
+    def test_settings_change_aborts_preparation_before_creating_a_new_cycle(self):
+        original=self.broker.plan
+        def changed(data):
+            self.store.configure({'min_trade_usd':400})
+            return original(data)
+        self.broker.plan=changed
+        with self.assertRaisesRegex(TradingBlocked,'newer control change'):
+            self.engine.command('preview')
+        self.assertEqual(self.store.status()['cycles'],[])
+        self.assertNotEqual(self.store.control().get('preparation',{}).get('status'),'running')
+
+    def test_what_if_wait_cannot_make_an_expired_quote_a_planned_trade(self):
+        from datetime import timedelta
+        current=[NOW]
+        self.engine.clock=lambda:current[0]
+        def delayed(intent):
+            current[0]+=timedelta(seconds=30)
+            return {'commission':1}
+        self.broker.preview_order=delayed
+        self.engine.command('preview')
+        result=self.store.status()['current_plan']['preview_results'][0]
+        self.assertEqual(result['state'],'blocked')
+        self.assertIn('quote is stale',result['reason'])
+        self.assertEqual(self.broker.sent,[])
+
+    def test_analysis_change_during_checks_marks_preview_incomplete(self):
+        def changed(intent):
+            self.broker.hash='new-analysis'
+            return {'commission':1}
+        self.broker.preview_order=changed
+        with self.assertRaisesRegex(TradingBlocked,'Analysis changed'):
+            self.engine.command('preview')
+        self.assertEqual(self.store.status()['current_plan']['preview_status'],'incomplete')
+        self.assertEqual(self.broker.sent,[])
+
+    def test_worker_cancellation_preserves_the_newer_pause_reason(self):
+        closed=threading.Event()
+        self.broker.data['observed_at']=datetime.now(timezone.utc).isoformat()
+        original=self.broker.plan
+        def interrupted(data):
+            self.store.pause('Newer user Pause', force=True)
+            return original(data)
+        self.broker.plan=interrupted
+        self.broker.close=closed.set
+        service=PaperService(self.store,lambda:self.broker)
+        service.start();self.assertTrue(service.ready.wait(2))
+        try:
+            service.request('preview')
+            self.assertTrue(closed.wait(7))
+            self.assertEqual(self.store.control()['reason'],'Newer user Pause')
+        finally: service.close()
+
+    def test_scheduled_preparation_cancellation_keeps_newer_pause_reason(self):
+        self.engine.command('arm',account=self.broker.account)
+        original=self.broker.plan
+        def interrupted(data):
+            self.store.pause('Newer scheduled Pause',force=True)
+            return original(data)
+        self.broker.plan=interrupted
+        self.assertFalse(self.engine.step())
+        self.assertEqual(self.store.control()['reason'],'Newer scheduled Pause')
+        self.assertEqual(self.broker.sent,[])
+
     def test_preview_persists_estimates_without_creating_broker_orders(self):
         self.engine.command('preview')
         current = self.store.status()['current_plan']

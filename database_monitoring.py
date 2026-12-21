@@ -7,6 +7,7 @@ import re
 import sqlite3
 import threading
 import time
+import system_monitor as sm
 
 LIMITS = (1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 120000)
 RETENTION = 7 * 86400
@@ -20,6 +21,10 @@ def route_label(path):
              'configuration', 'general', 'prompts', 'alerts', 'status', 'health', 'earnings-review',
              'action-plan', 'action-plan-simulations', 'manual-execution-quotes', 'refresh',
              'manual-execution-triggers', 'versions', 'external-scenarios'}
+    words.update({'paper-trading', 'preview', 'reconcile', 'run', 'arm', 'pause', 'stop',
+                  'settings', 'cycles', 'ib-connections', 'ib-accounts', 'refresh',
+                  'rerun-scenarios', 'update-cutoff', 'news-monitor', 'company-news',
+                  'calendar', 'economic-review', 'context', 'capabilities'})
     return '/'.join(p if not p or p in words else ':item' for p in path.split('?')[0].split('/'))[:180]
 
 
@@ -87,7 +92,7 @@ class Monitor:
                     self.capacity_lost_until = max(self.capacity_lost_until,
                                                    max(row[0] for row in data['rows']) + 300)
                 for timestamp, kind, label, row in data['rows'][-MAX_SERIES:]:
-                    if (timestamp >= time.time() - RETENTION and kind in {'http', 'db', 'transaction', 'backup', 'worker'}
+                    if (timestamp >= time.time() - RETENTION and kind in {'http', 'db', 'transaction', 'backup', 'worker', 'api', 'stage', 'broker'}
                             and isinstance(label, str) and len(label) <= 180
                             and len(row) == 6 and len(row[5]) == len(LIMITS) + 1
                             and all(isinstance(n, (int, float)) and math.isfinite(n) and n >= 0
@@ -152,7 +157,7 @@ class Monitor:
                 for i, number in enumerate(row[5]):
                     count += number
                     if count >= row[0] * p:
-                        return LIMITS[i] if i < len(LIMITS) else row[2]
+                        return min(LIMITS[i], row[2]) if i < len(LIMITS) else row[2]
                 return 0
             return dict(count=row[0], average_ms=row[1] / max(1, row[0]), max_ms=row[2],
                         errors=row[3], busy_errors=row[4], p50_ms=percentile(.5), p95_ms=percentile(.95))
@@ -198,15 +203,18 @@ class TimedConnection(sqlite3.Connection):
         self.transaction_started = None
         self.counted = False
         self.closed_metric = False
+        self.monitor_key = id(self)
 
     def measure(self, callback, sql):
         start = time.perf_counter()
         error = busy = False
+        failure = None
         try:
             return callback()
         except StopIteration:
             raise
         except Exception as exc:
+            failure = exc
             error = True
             code = getattr(exc, 'sqlite_errorcode', 0) or 0
             busy = (code & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
@@ -218,6 +226,8 @@ class TimedConnection(sqlite3.Connection):
                 operation = 'OTHER'
             monitor.record('db', self.metric_label + ':' + operation,
                            (time.perf_counter() - start) * 1000, error, busy)
+            sm.recorder.database(self.metric_label, operation, (time.perf_counter()-start)*1000, failure)
+            sm.recorder.connection(self.monitor_key, self.metric_label, 'transaction', self.in_transaction)
             if self.in_transaction and self.transaction_started is None:
                 self.transaction_started = start
             elif not self.in_transaction:
@@ -258,6 +268,7 @@ class TimedConnection(sqlite3.Connection):
             return super().close()
         finally:
             self.end_transaction()
+            sm.recorder.connection(self.monitor_key, self.metric_label, 'close')
             if self.counted and not self.closed_metric:
                 with monitor.lock:
                     monitor.connections[self.metric_label] -= 1
@@ -270,6 +281,7 @@ def connect(path, timeout=5, label='main'):
     with monitor.lock:
         monitor.connections[label] += 1
     connection.counted = True
+    sm.recorder.connection(connection.monitor_key, label, 'open')
     return connection
 
 
@@ -292,3 +304,4 @@ def database_status(path):
     except Exception:
         result['error'] = 'Database metadata temporarily unavailable'
     return result
+

@@ -6,6 +6,7 @@ import queue
 import threading
 import time
 from database_monitoring import monitor
+import system_monitor as sm
 
 
 class TwsCapacity(ValueError):
@@ -13,7 +14,9 @@ class TwsCapacity(ValueError):
 
 
 class TwsWorker:
-    def __init__(self, on_close, capacity=16):
+    def __init__(self, on_close, capacity=16, profile='live'):
+        self.profile = profile
+        self.current = None
         self.on_close = on_close
         self.queue = queue.Queue(capacity)
         self.lock = threading.Lock()
@@ -52,7 +55,16 @@ class TwsWorker:
                     monitor.record('worker', 'tws:queue', (started - queued_at) * 1000)
                     failed = False
                     try:
-                        future.set_result(context.run(callback))
+                        def observed():
+                            sm.queue_span(queued_at, started, self.profile)
+                            with self.lock:
+                                self.current = dict(started_at=time.time(), trace_id=sm.current_id())
+                            try:
+                                with sm.span('tws.execute', self.profile):
+                                    return callback()
+                            finally:
+                                with self.lock: self.current = None
+                        future.set_result(context.run(observed))
                     except BaseException as exc:
                         failed = True
                         future.set_exception(exc)
@@ -73,3 +85,4 @@ class TwsWorker:
             self.closed = True
         self.queue.put(None)
         self.thread.join()
+

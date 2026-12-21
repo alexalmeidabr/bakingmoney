@@ -25,6 +25,7 @@ ROUTES['POST'] += [r'/api/review-runs(?:/[A-Za-z0-9_-]+/events)?']
 ROUTES['POST'] += [rf'/api/analysis/{S}/economic-review/context']
 ROUTES['GET'] += [r'/api/ib-connections']
 ROUTES['GET'] += [r'/api/work-review/capabilities']
+ROUTES['GET'] += [r'/api/admin/(?:database-health|system-monitor)']
 ROUTES['POST'] += [rf'/api/analysis/{S}/core-evidence/candidate-preflight']
 ROUTES['GET'] += [r'/api/paper-trading', r'/api/paper-trading/cycles/[a-f0-9]{32}']
 ROUTES['POST'] += [r'/api/ib-connections/refresh']
@@ -33,11 +34,12 @@ ROUTES['POST'] += [rf'/api/evaluations/{S}/{S}(?:/files|/accept)?']
 ROUTES['GET'] += [r'/api/company-news', rf'/api/company-news/{S}(?:/stories/{S}(?:/artifacts/{S}/{S})?)?']
 ROUTES['POST'] += [rf'/api/company-news/{S}/(?:scan|stories)/{S}']
 ROUTES = {method: [re.compile(pattern) for pattern in patterns] for method, patterns in ROUTES.items()}
-QUERY_KEYS = {"account_id", "refresh", "ownership", "execution_modes", "version_id", "include_env", "restore_env", "symbol", "compact_receipt", "request_id", "offset", "limit", "download", "revision", "status", "include_workflow", "development", "q"}
+QUERY_KEYS = {"hours", "account_id", "refresh", "ownership", "execution_modes", "version_id", "include_env", "restore_env", "symbol", "compact_receipt", "request_id", "offset", "limit", "download", "revision", "status", "include_workflow", "development", "q"}
 
 # One exact API operation per named MCP tool. Paths are checked by call_api's
 # allowlist as well, so an argument cannot turn a named tool into another route.
 ENDPOINTS = [
+    ('get_system_monitor', 'GET', '/api/admin/system-monitor'),
     ('get_work_review_capabilities', 'GET', '/api/work-review/capabilities'),
     ('preflight_evidence_candidate', 'POST', '/api/analysis/{symbol}/core-evidence/candidate-preflight'),
     ("get_news_monitor", "GET", "/api/company-news"),
@@ -368,3 +370,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+

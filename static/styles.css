@@ -2167,3 +2167,23 @@ th.sortable[data-sort-direction='desc']::after {
 .monitor-coverage td small { display: block; margin-top: 6px; max-width: 35em; overflow-wrap: anywhere; }
 @media (max-width: 1000px) { .monitor-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 600px) { .monitor-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .monitor-filters { padding: 12px; } .monitor-filter { flex-basis: 100%; } }
+
+/* System Monitor */
+#system-monitor-tabs { display:flex; flex-wrap:wrap; gap:8px; margin:18px 0; }
+#system-monitor-tabs button { border:1px solid #cbd5e1; border-radius:8px; padding:9px 16px; background:#fff; color:#334155; cursor:pointer; }
+#system-monitor-tabs button[aria-selected="true"] { background:#173f69; color:#fff; border-color:#173f69; }
+.monitor-kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; margin:18px 0; }
+.monitor-kpi { border:1px solid #dce5ef; border-radius:12px; background:#f7fafc; padding:16px; display:flex; flex-direction:column; gap:8px; }
+.monitor-kpi span { color:#526579; font-size:.85rem; }
+.monitor-kpi strong { font-size:1.6rem; color:#183d61; }
+.monitor-chart { width:100%; max-height:180px; background:#eef3f8; border-radius:8px; fill:#2463a0; }
+.monitor-trace { border:1px solid #dce5ef; border-radius:10px; padding:12px 16px; margin:10px 0; overflow:hidden; }
+.monitor-trace summary { cursor:pointer; font-weight:600; color:#22466b; overflow-wrap:anywhere; }
+.monitor-trace p { color:#526579; font-size:.88rem; overflow-wrap:anywhere; }
+.monitor-timeline { display:grid; gap:9px; margin:18px 0; }
+.monitor-stage { display:grid; grid-template-columns:minmax(140px,1fr) minmax(120px,2fr) minmax(100px,1fr); align-items:center; gap:10px; font-size:.8rem; }
+.monitor-track { background:#edf2f7; border-radius:4px; height:12px; overflow:hidden; }
+.monitor-bar { height:100%; min-width:2px; background:#4387bc; border-radius:4px; }
+#db-health-content h3 { margin-top:24px; }
+#db-health-content table { font-size:.88rem; }
+@media(max-width:700px) { .monitor-stage { grid-template-columns:1fr; gap:3px; } }

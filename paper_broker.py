@@ -1,4 +1,5 @@
 """Dedicated, thread-owned IB paper execution boundary. No reader session is reused."""
+import system_monitor as sm
 import asyncio
 import hashlib
 import json
@@ -156,6 +157,7 @@ class PaperBroker:
             asyncio.set_event_loop(asyncio.new_event_loop())
         from ib_insync import IB
         self.ib = IB()
+        sm.attach_broker(self.ib, 'paper-execution')
         self.ib.RequestTimeout = 15
         self.ib.RaiseRequestErrors = True
         try:
@@ -215,6 +217,7 @@ class PaperBroker:
                     identity_source='completed' if completed else 'api',
                     limit_price=number(o.lmtPrice) if o.orderType == 'LMT' else None)
 
+    @sm.timed('tws.account', 'paper-execution')
     def snapshot(self):
         self._identity()
         self.ib.client.cancelPositions()
@@ -374,6 +377,7 @@ class PaperBroker:
             raise ValueError('Market increment unavailable at this price')
         return number(max(eligible, key=lambda r: float(r.lowEdge)).increment, positive=True)
 
+    @sm.timed('tws.quotes', 'paper-execution')
     def quote(self, row, snapshot):
         self._identity()
         c = self._selected_contract(row, snapshot)
@@ -419,6 +423,7 @@ class PaperBroker:
                     break
             if len(sides) != 2 or ticker.marketDataType != 1:
                 raise ValueError('Fresh real-time bid/ask receipt evidence unavailable')
+            sm.first_quote()
             if getattr(ticker, 'halted', None) != 0:
                 raise ValueError('Halt status unknown or halted')
             bid, ask = sides['bid'][0], sides['ask'][0]
@@ -430,6 +435,7 @@ class PaperBroker:
                 live=True, halted=False, regular_hours=regular_hours(details.liquidHours, details.timeZoneId),
                 min_tick=self._tick(details, max(bid, ask)))
             self._quote_evidence[c.conId] = result.copy()
+            sm.count('fresh_quotes', 1)
             return result
         finally:
             self.ib.pendingTickersEvent -= observe
@@ -437,6 +443,7 @@ class PaperBroker:
             if ticker is not None:
                 self.ib.cancelMktData(c)
 
+    @sm.timed('plan.calculate', 'paper-execution')
     def plan(self, snapshot):
         self._identity()
         if snapshot.get('account') != self.account:
@@ -454,6 +461,7 @@ class PaperBroker:
             conn.close()
         symbols = sorted({a['symbol'] for a in analyses} | {p['symbol'] for p in snapshot['positions'].values()})
         quotes, contracts, blocked = {}, {}, {}
+        sm.count('contracts', len(symbols))
         from ib_insync import Stock, Contract
         for symbol in symbols:
             try:
@@ -482,6 +490,8 @@ class PaperBroker:
                 quotes[symbol] = self.quote({'symbol':symbol, 'execution_contract':contracts[symbol]}, snapshot)
             except Exception as exc:
                 blocked[symbol] = str(exc)
+        sm.count('quotes_received', len(quotes))
+        sm.count('blocked_contracts', len(blocked))
         positions = []
         for p in snapshot['positions'].values():
             if p['quantity'] == 0:
@@ -556,6 +566,7 @@ class PaperBroker:
         c.exchange = 'SMART'
         return c,order
 
+    @sm.timed('tws.order-preview', 'paper-execution')
     def preview_order(self, intent):
         c, order = self._intent(intent)
         state = self.ib.whatIfOrder(c, order)
@@ -618,3 +629,4 @@ class PaperBroker:
         self._thread()
         self.ib.disconnect()
         self._closed = True
+

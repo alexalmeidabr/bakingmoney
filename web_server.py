@@ -72,6 +72,7 @@ from evaluation_archive import EvaluationArchive
 import company_news
 import evaluation_backup
 import database_monitoring as db_monitoring
+import system_monitor as sm
 from paper_execution import PaperStore, PaperService
 import paper_trading_api
 
@@ -197,10 +198,10 @@ def get_tws_worker():
     with _tws_worker_lock:
         if active_profile.get() == 'paper':
             if _paper_tws_worker is None:
-                _paper_tws_worker = TwsWorker(close_paper_tws_connection)
+                _paper_tws_worker = TwsWorker(close_paper_tws_connection, profile='paper')
             return _paper_tws_worker
         if _tws_worker is None:
-            _tws_worker = TwsWorker(close_tws_connection)
+            _tws_worker = TwsWorker(close_tws_connection, profile='live')
         return _tws_worker
 
 
@@ -311,23 +312,38 @@ def concurrent_request(function):
     def run(handler, *args, **kwargs):
         path = urlparse(handler.path).path
         exclusive = path in ('/api/backup/import', '/api/backup/export')
-        measured = path.startswith('/api/') and path != '/api/admin/database-health'
+        measured = path.startswith('/api/') and path not in ('/api/admin/database-health', '/api/admin/system-monitor')
         started = time.perf_counter()
+        handler._monitor_status = 500
+        handler._monitor_failure = False
+        trace_scope = sm.request(function.__name__[3:].upper(), path) if measured else sm.suspend()
+        with trace_scope as trace:
+            return dispatch(handler, trace, path, exclusive, measured, started, *args, **kwargs)
+
+    def dispatch(handler, trace, path, exclusive, measured, started, *args, **kwargs):
         if measured:
             with db_monitoring.monitor.lock:
                 db_monitoring.monitor.active += 1
         try:
-            with _activity_gate.enter(exclusive=exclusive):
+            with sm.span('application.access'):
+                admission = _activity_gate.enter(exclusive=exclusive)
+                admission.__enter__()
+            try:
                 if exclusive and get_job_manager().has_pending():
                     raise JobConflict('Wait for pending AI jobs before backup maintenance')
                 resources = request_resources(handler, function.__name__[3:], path)
                 scope = get_job_manager().mutation(resources) if resources else nullcontext()
-                with scope:
+                with scope, sm.span('application.dispatch'):
                     return function(handler, *args, **kwargs)
+            finally:
+                admission.__exit__(*sys.exc_info())
         except (JobConflict, MaintenanceBusy) as exc:
             return handler._send_json({'error': str(exc)}, status=409)
         except TwsCapacity as exc:
             return handler._send_json({'error': str(exc)}, status=503)
+        except BaseException:
+            handler._monitor_failure = True
+            raise
         finally:
             if measured:
                 elapsed = (time.perf_counter() - started) * 1000
@@ -337,6 +353,7 @@ def concurrent_request(function):
                     db_monitoring.monitor.record('backup', path.rsplit('/', 1)[-1] + ':' + str(status), elapsed, status >= 400)
                 with db_monitoring.monitor.lock:
                     db_monitoring.monitor.active -= 1
+                sm.recorder.finish(trace, 500 if handler._monitor_failure else status)
     return run
 
 
@@ -2502,6 +2519,7 @@ def get_ib_connection():
     if ib and ib.isConnected():
         return ib
     ib = IB()
+    sm.attach_broker(ib, profile_id)
     try:
         ib.connect(profile.host, profile.port, clientId=profile.client_id, timeout=5,
                    readonly=True, account=profile.expected_accounts[0] if profile_id == 'paper' else '')
@@ -4229,6 +4247,7 @@ def _safe_cancel_market_data(ib, contract, purpose):
             logger.warning("Unable to cancel IBKR market data purpose=%s symbol=%s error=%s", purpose, getattr(contract, "symbol", None), message)
 
 
+@sm.timed('tws.batch')
 def request_ib_tickers_batched(ib, qualified_contracts, purpose, quote_observations=None):
     qualified_contracts = unique_market_data_contracts(qualified_contracts)
     if not qualified_contracts:
@@ -4236,6 +4255,7 @@ def request_ib_tickers_batched(ib, qualified_contracts, purpose, quote_observati
 
     batch_size = get_ib_market_data_batch_size()
     batches = list(batched(list(qualified_contracts), batch_size))
+    sm.count('batches', len(batches))
     logger.info(
         "IBKR market data request purpose=%s contracts=%s batch_size=%s batches=%s",
         purpose,
@@ -4344,6 +4364,7 @@ def request_ib_tickers_batched(ib, qualified_contracts, purpose, quote_observati
                 while time.monotonic() < (extended_deadline if delayed_warning_seen else deadline):
                     for idx in list(unresolved):
                         if extract_price(batch_tickers[idx]) is not None:
+                            sm.first_quote()
                             unresolved.remove(idx)
                     pending_manual = False
                     observation_deadline = (extended_deadline if delayed_warning_seen
@@ -4433,7 +4454,7 @@ def request_ib_tickers_with_retry(ib, qualified_contracts, purpose, quote_observ
 
     retry_recovered = 0
     if unresolved:
-        retry_tickers, retry_diagnostics = request_ib_tickers_batched(
+        retry_tickers, retry_diagnostics = sm.timed('tws.retry')(request_ib_tickers_batched)(
             ib, unresolved, f"{purpose}_retry", **observation_kwargs,
         )
         for key, detail in retry_diagnostics.items():
@@ -4461,6 +4482,13 @@ def request_ib_tickers_with_retry(ib, qualified_contracts, purpose, quote_observ
         refresh["retry_contracts"],
         refresh["retry_quotes_recovered"],
     )
+    sm.count('contracts', len(contracts))
+    sm.count('quotes_received', initial_received + retry_recovered)
+    sm.count('retry_contracts', len(unresolved))
+    sm.count('retry_recovered', retry_recovered)
+    sm.count('missing_quotes', len(contracts)-initial_received-retry_recovered)
+    sm.count('delayed_quotes', sum(1 for ticker in tickers_by_key.values()
+                                  if extract_price(ticker) is not None and getattr(ticker, 'marketDataType', None) in {3, 4}))
     return tickers_by_key, diagnostics, refresh
 
 
@@ -7939,6 +7967,7 @@ def _display_support_preview(key_variables):
                 'net_support': {'Core Driver': None, 'Potential Driver': None}}
 
 
+@sm.timed('db.load-analyses')
 def list_analysis_symbols(conn, *, decision_only=False):
     started_at = time.perf_counter() if PERF_LOG_ENABLED else None
     rating_settings = get_rating_settings(conn)
@@ -11233,6 +11262,7 @@ def merge_positions_with_latest_analysis(positions, analysis_items):
     return merged
 
 
+@sm.timed('db.save-positions')
 def save_positions_cache(conn, positions, account_id=None, commit=True, reconcile_legacy=True):
     resolved_account_id = _resolve_cache_account_id(conn, account_id)
     if not resolved_account_id:
@@ -11322,6 +11352,7 @@ def save_positions_cache(conn, positions, account_id=None, commit=True, reconcil
         conn.commit()
 
 
+@sm.timed('db.load-positions')
 def load_positions_cache(conn, account_id=None):
     started_at = time.perf_counter() if PERF_LOG_ENABLED else None
     resolved_account_id = _resolve_cache_account_id(conn, account_id)
@@ -14375,6 +14406,7 @@ def _finish_linear_action_plan(rows, candidates, total_portfolio_value, cash_lik
         }
     return result
 
+@sm.timed('plan.calculate')
 def build_action_plan(conn, account_id=None, include_manual_execution=False,
                       additional_cash_usd=0, manual_trigger_preferences=None):
     additional_cash_usd = _validate_simulation_cash(additional_cash_usd)
@@ -16855,10 +16887,12 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
 
     def _send_json(self, payload, status=200):
         serialization_started = time.perf_counter() if PERF_LOG_ENABLED else None
-        body = json.dumps(_json_response_value(payload), allow_nan=False).encode("utf-8")
+        with sm.span('response.prepare'):
+            body = json.dumps(_json_response_value(payload), allow_nan=False).encode("utf-8")
         if serialization_started is not None:
             log_performance("json_serialization", serialization_started, bytes=len(body))
         self.send_response(status)
+        if sm.current_id(): self.send_header('X-Request-ID', sm.current_id())
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -16949,7 +16983,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
         if company_news.dispatch(self, 'GET', path, query,
                                  operational_db_path, validate_news_lineage, news_followed_companies):
             return
-        if path == '/api/admin/database-health':
+        if path in ('/api/admin/database-health', '/api/admin/system-monitor'):
             try:
                 hours = int((query.get('hours') or ['24'])[0])
                 if hours not in (1, 24, 168):
@@ -16965,6 +16999,23 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
                                'tws': {'running': bool(_tws_worker and _tws_worker.thread.is_alive()),
                                        'queued': _tws_worker.queue.qsize() if _tws_worker else 0,
                                        'capacity': 16}}
+            data['system'] = sm.recorder.snapshot(hours)
+            data['tws_connections'] = []
+            for name, worker in [('live', _tws_worker), ('paper', _paper_tws_worker)]:
+                if name not in get_ib_profiles(): continue
+                if worker:
+                    with worker.lock:
+                        current = dict(worker.current) if worker.current else None
+                else:
+                    current = None
+                data['tws_connections'].append(dict(profile=name,
+                    worker_state=('busy' if current else 'idle') if worker and worker.thread.is_alive() else
+                                 ('stopped' if worker else 'not started'),
+                    queued=worker.queue.qsize() if worker else 0, current=current))
+            service = _paper_services.get(str(DB_PATH))
+            data['tws_connections'].append(dict(profile='paper-execution',
+                worker_state='available' if service and service.thread and service.thread.is_alive() and service.owns_process else 'not started / stopped',
+                queued=None, current=None))
             data['maintenance'] = _activity_gate.exclusive
             data['restore_recovery_pending'] = (BACKUP_DIR / 'restore-pending.json').exists()
             data['notes'] = ['Percentiles are histogram estimates; database call time includes execution and any lock wait.',
@@ -19371,3 +19422,4 @@ if __name__ == "__main__":
         if _paper_tws_worker is not None:
             _paper_tws_worker.close()
         db_monitoring.monitor.close()
+

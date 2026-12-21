@@ -24,7 +24,7 @@
           <button class="menu-item" data-view="prompt">Prompt</button>
           <button class="menu-item" data-view="configuration">Configuration</button>
           <button class="menu-item" data-view="backup">Backup &amp; Restore</button>
-          <button class="menu-item" data-view="database-health">Database Health</button>
+          <button class="menu-item" data-view="database-health">System Monitor</button>
         </nav>
       </aside>
 
@@ -62,14 +62,15 @@
           <div id="news-monitor-content"></div>
         </section>
         <section id="database-health" class="view">
-          <h2>Database Health</h2>
-          <p>Request performance, database contention and background activity.</p>
+          <h2>System Monitor</h2>
+          <p>API performance, SQLite health and Live / Paper TWS diagnostics.</p>
           <div class="table-actions"><label>Time window <select id="db-health-hours"><option value="1">Last hour</option><option value="24" selected>Last 24 hours</option><option value="168">Last 7 days</option></select></label>
             <button id="db-health-refresh" type="button">Refresh</button>
-            <label><input id="db-health-auto" type="checkbox" checked>Refresh every 30 seconds</label>
+            <label><input id="db-health-auto" type="checkbox" >Refresh every 30 seconds while active</label>
             <button id="db-health-download" type="button">Export diagnostics JSON</button></div>
           <p id="db-health-status" class="status" role="status"></p>
-          <div id="db-health-content"></div>
+          <div id="system-monitor-tabs" role="tablist" aria-label="Monitor sections"></div>
+            <div id="db-health-content" role="tabpanel"></div>
         </section>
         <div class="global-toolbar">
           <label class="portfolio-account-control" for="portfolio-account-select">
@@ -1263,7 +1264,8 @@
     <script src="/static/rating_v2.js?v=company-rating-tab-20261217"></script>
     <script src="/static/linear_v2.js?v=frontier-allocation-independent-20261217"></script>
     <script src="/static/app.js?v=news-monitor-20261218"></script>
-    <script src="/static/database_health.js"></script>
+    <script src="/static/system_monitor.js?v=system-monitor-20261221"></script>
     <script src="/static/paper_trading.js?v=paper-workflow-20261218"></script>
   </body>
 </html>
+

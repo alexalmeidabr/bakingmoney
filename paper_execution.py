@@ -9,7 +9,10 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import system_monitor as sm
+from database_monitoring import connect as monitored_connect
 import threading
+import time
 import uuid
 from zoneinfo import ZoneInfo
 from request_concurrency import MaintenanceBusy
@@ -186,7 +189,7 @@ class PaperStore:
                        account=None, last_snapshot=None, last_cycle_id=None, command=None, busy=False, cancel_requested=False)),))
     @contextmanager
     def db(self):
-        c = sqlite3.connect(self.path, timeout=5)
+        c = monitored_connect(self.path, timeout=5)
         c.row_factory = sqlite3.Row
         try:
             with c: yield c
@@ -630,6 +633,7 @@ class PaperService:
         self.thread = None
         self.lease = ExecutionLock(store.path.with_suffix('.paper-executor.lock'))
         self.owns_process = False
+        self.monitor_parent = (None, None)
     def start(self):
         if self.thread and self.thread.is_alive(): return
         self.owns_process = self.lease.acquire()
@@ -654,6 +658,7 @@ class PaperService:
                 if value.get('busy') or value.get('command'): raise TradingBlocked('A paper operation is already in progress.')
                 value['command'] = dict(name=name, account=account, revision=value['revision'], request_id=uuid.uuid4().hex)
             self.store.change(enqueue)
+            self.monitor_parent = (sm.current_id(), time.perf_counter())
     @contextmanager
     def _admission(self):
         from contextlib import ExitStack, nullcontext
@@ -664,6 +669,24 @@ class PaperService:
             # Only gate admission is deferred. Failures inside admitted work,
             # including MaintenanceBusy, still propagate and pause execution.
             yield admitted
+    @contextmanager
+    def _trace_command(self, command):
+        if not command:
+            yield
+            return
+        name = command.get('name', 'unknown')
+        parent_id, queued_at = self.monitor_parent
+        with sm.request('JOB', '/api/paper-trading/'+name, parent_id, 'paper command') as trace:
+            if queued_at is not None:
+                sm.count('queue_wait_ms', max(0, (time.perf_counter()-queued_at)*1000))
+            status = 500
+            try:
+                with sm.span('paper.command', 'paper-execution'):
+                    yield
+                status = 200
+            finally:
+                sm.recorder.finish(trace, status)
+
     def _run(self):
         import asyncio
         from contextlib import nullcontext
@@ -680,22 +703,23 @@ class PaperService:
                         if admitted:
                             control = self.store.control()
                             command = control.get('command')
-                            needed = command or control['state'] in EXECUTING or control.get('cancel_requested') or self.store.orders(active=True)
-                            if needed and engine is None:
-                                broker = self.factory()
-                                engine = PaperEngine(self.store, broker, action_lock=self.actions)
-                            if command:
-                                claimed = [False]
-                                def claim_command(value):
-                                    if value.get('command') == command and value['revision'] == command.get('revision'):
-                                        value.update(command=None, busy=True, operation=command['name']); claimed[0] = True
-                                with self.actions: self.store.change(claim_command)
-                                if claimed[0]:
-                                    try: engine.command(command['name'], account=command.get('account'), expected_revision=command['revision'])
-                                    finally: self.store.change(lambda v: v.update(busy=False, operation=None))
-                            if engine and engine.step(monitor=True) is False:
-                                broker.close(); broker = engine = None
-                            if broker: broker.pump(.05)
+                            with self._trace_command(command):
+                                needed = command or control['state'] in EXECUTING or control.get('cancel_requested') or self.store.orders(active=True)
+                                if needed and engine is None:
+                                    broker = self.factory()
+                                    engine = PaperEngine(self.store, broker, action_lock=self.actions)
+                                if command:
+                                    claimed = [False]
+                                    def claim_command(value):
+                                        if value.get('command') == command and value['revision'] == command.get('revision'):
+                                            value.update(command=None, busy=True, operation=command['name']); claimed[0] = True
+                                    with self.actions: self.store.change(claim_command)
+                                    if claimed[0]:
+                                        try: engine.command(command['name'], account=command.get('account'), expected_revision=command['revision'])
+                                        finally: self.store.change(lambda v: v.update(busy=False, operation=None))
+                                if engine and engine.step(monitor=True) is False:
+                                    broker.close(); broker = engine = None
+                                if broker: broker.pump(.05)
                 except Exception as exc:
                     self.store.pause(str(exc))
                     if broker:
@@ -717,3 +741,4 @@ class PaperService:
         self.stop_event.set()
         if self.thread: self.thread.join(20)
         if not self.thread or not self.thread.is_alive(): self.lease.close()
+

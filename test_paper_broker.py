@@ -111,7 +111,7 @@ class BrokerTests(BrokerFixture):
         with self.assertRaisesRegex(ValueError, '354.*not subscribed'):
             b.quote({'symbol': 'ABC', 'execution_contract': {'conid': 123}}, {'account': 'DU123', 'positions': {}})
         self.assertEqual(len(polls), 1)
-        self.assertEqual(len(self.ib.errorEvent), 0)
+        self.assertEqual(len(self.ib.errorEvent), 1)  # Persistent passive telemetry only.
         self.assertIn(('cancelMktData', 123), self.ib.calls)
 
     def test_quote_waits_for_halt_status_after_bid_ask_arrives(self):
@@ -137,7 +137,7 @@ class BrokerTests(BrokerFixture):
         self.ib.sleep = unrelated
         result = b.quote({'symbol': 'ABC', 'execution_contract': {'conid': 123}}, {'account': 'DU123', 'positions': {}})
         self.assertTrue(result['live'])
-        self.assertEqual(len(self.ib.errorEvent), 0)
+        self.assertEqual(len(self.ib.errorEvent), 1)  # Per-quote rejection handler was removed.
 
     def test_snapshot_with_native_ib_position_and_account_callbacks(self):
         # Keep the real IB/Client/Wrapper boundary; replace socket operations only.
@@ -586,3 +586,4 @@ class DispatchTests(BrokerFixture):
         for invalid in (None,-1):
             record['order_id']=invalid
             with self.assertRaises(ValueError): b.cancel(record)
+

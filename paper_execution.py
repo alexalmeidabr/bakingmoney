@@ -213,7 +213,7 @@ class PaperStore:
         current = self.control()
         if not force and current['state'] == 'paused' and current['reason'] == reason and current.get('command') is None: return
         def revoke(v):
-            v.update(state='paused', reason=reason, command=None)
+            v.update(state='paused', reason=reason, command=None, baseline_recovery=None)
             if (v.get('preparation') or {}).get('status') == 'running':
                 v['preparation'] = {**v['preparation'], 'status':'cancelled'}
         self.change(revoke, bump=True)
@@ -344,20 +344,22 @@ class PaperStore:
             if order['state'] not in TERMINAL: total += max(0, order['quantity'] - order['filled']) * order['limit_price']
         return total
 
-    def execution_totals(self, through=None):
+    def execution_totals(self):
         """Signed, deduplicated fills included in a verified position snapshot."""
-        cutoff = date(through) if through is not None else None
         with self.db() as c:
-            fills = c.execute('SELECT f.conid,f.quantity,f.time,o.side FROM paper_fills f '
+            fills = c.execute('SELECT f.conid,f.quantity,o.side FROM paper_fills f '
                               'JOIN paper_orders o ON o.ref=f.ref').fetchall()
         totals = {}
         for fill in fills:
-            # Older snapshots lack a checkpoint. Only timestamped historical
-            # executions can establish which fills their positions already include.
-            if cutoff is not None and date(fill['time']) > cutoff: continue
             key = str(fill['conid'])
             totals[key] = totals.get(key, 0) + number(fill['quantity']) * (1 if fill['side'] == 'BUY' else -1)
         return totals
+
+    def execution_identity(self):
+        with self.db() as c:
+            rows = c.execute('SELECT exec_id,ref,account,client_id,conid,quantity,cum_qty,price '
+                             'FROM paper_fills ORDER BY exec_id').fetchall()
+        return digest([dict(row) for row in rows])
 
 
 def native_state(status, filled, quantity):
@@ -383,16 +385,37 @@ class PaperEngine:
         for key in ('nav', 'cash', 'settled_cash', 'available_funds'): number(data.get(key))
         if not isinstance(data.get('positions'), dict) or not isinstance(data.get('orders'), list) or not isinstance(data.get('fills'), list):
             raise TradingBlocked('Incomplete broker reconciliation snapshot.')
-    def reconcile(self, strict=True):
-        data = self.broker.snapshot(); self._identity(data)
+    def _baseline_key(self, data, totals):
+        positions = {str(k): {field: p.get(field) for field in ('conid', 'symbol', 'currency', 'sec_type', 'quantity')}
+                     for k, p in data['positions'].items()}
+        return digest(dict(account=data['account'], positions=positions, execution_totals=totals,
+                           executions=self.store.execution_identity()))
+
+    def reconcile(self, strict=True, recovery_id=None, expected_revision=None):
+        revision = self.store.control()['revision']
+        if expected_revision is not None and revision != expected_revision:
+            raise PreparationSuperseded('A newer control change superseded broker reconciliation.')
+        try: data = self.broker.snapshot()
+        except Exception:
+            if self.store.control()['revision'] != revision:
+                raise PreparationSuperseded('A newer control change superseded broker reconciliation.') from None
+            raise
+        # Broker IO must allow Pause/Stop. Once it finishes, validate and record
+        # the snapshot under the control lock without any further broker calls.
+        with self.action_lock:
+            if self.store.control()['revision'] != revision:
+                raise PreparationSuperseded('A newer control change superseded broker reconciliation.')
+            self._identity(data)
+            return self._reconcile_snapshot(data, strict, recovery_id, expected_revision, revision)
+
+    def _reconcile_snapshot(self, data, strict, recovery_id, expected_revision, revision):
         saved = {o['ref']: o for o in self.store.orders()}
         previous = self.store.control().get('last_snapshot') or {}
         expected = previous.get('positions')
         expected = {str(k): number(v['quantity']) for k, v in expected.items()} if expected is not None else None
         baseline_totals = previous.get('execution_totals')
-        if expected is not None and baseline_totals is None:
-            cutoff = date(previous.get('observed_at'))
-            baseline_totals = self.store.execution_totals(through=cutoff.isoformat())
+        legacy = expected is not None and baseline_totals is None
+        baseline_totals = baseline_totals or {}
         problem = None
         for fill in data['fills']:
             local = saved.get(fill.get('ref'))
@@ -462,10 +485,54 @@ class PaperEngine:
                 expected[key] = expected.get(key, 0) + totals.get(key, 0) - number(baseline_totals.get(key, 0))
         positions_verified = expected is None or all(abs(expected.get(k, 0) - actual.get(k, 0)) <= .000001
                                                     for k in expected.keys() | actual.keys())
-        if not positions_verified:
+        if not positions_verified and not (legacy and totals):
             problem = 'Paper holdings changed outside verified executions; review and reconcile before enabling.'
         public = {k: data[k] for k in ('account', 'nav', 'cash', 'settled_cash', 'available_funds', 'positions', 'observed_at')}
         public['execution_totals'] = totals
+        if legacy and totals:
+            open_orders = bool(self.store.orders(active=True)) or any(
+                o.get('status') not in {'Filled', 'Cancelled', 'ApiCancelled', 'Inactive'} for o in data['orders'])
+            message = ('Resolve open paper orders before reviewing the legacy holdings baseline; execution remains paused.'
+                       if open_orders else 'Review broker holdings to initialize this legacy reconciliation baseline; execution remains paused.')
+            if recovery_id is not None:
+                if problem: raise TradingBlocked(problem)
+                if open_orders: raise TradingBlocked(message)
+                with self.action_lock:
+                    def accept(value):
+                        proposal = value.get('baseline_recovery') or {}
+                        if value['revision'] != expected_revision:
+                            raise PreparationSuperseded('A newer control change superseded baseline recovery.')
+                        if (value['state'] != 'paused'
+                                or proposal.get('id') != recovery_id
+                                or proposal.get('evidence_key') != self._baseline_key(data, totals)):
+                            raise TradingBlocked('Broker holdings, executions or controls changed; Sync broker and review again.')
+                        value.update(last_snapshot=public, account=self.broker.account, baseline_recovery=None,
+                                     reason='Broker holdings baseline reviewed; execution remains paused.')
+                    self.store.change(accept, bump=True)
+                self.store.event('baseline_recovered', 'Reviewed broker holdings and execution checkpoint; no orders replayed.')
+                return data
+            if not problem:
+                with self.action_lock:
+                    current = self.store.control()
+                    if current['revision'] != revision:
+                        raise PreparationSuperseded('A newer control change superseded baseline review.')
+                    if current['state'] != 'paused' or current['reason'] != message:
+                        self.store.pause(message)
+                    revision = self.store.control()['revision']
+                    key = self._baseline_key(data, totals)
+                    existing = self.store.control().get('baseline_recovery')
+                    # Monitoring must still handle cancellations, and it must
+                    # not replace a review token while its evidence is unchanged.
+                    proposal = (existing if existing and existing['evidence_key'] == key else
+                                dict(id=uuid.uuid4().hex, snapshot=public, evidence_key=key))
+                    if open_orders: proposal = None
+                    self.store.change(lambda v: v.update(baseline_recovery=proposal)
+                        if v['state'] == 'paused' and v['revision'] == revision else None)
+                if strict: raise TradingBlocked(message)
+                return data
+            positions_verified = False
+        elif recovery_id is not None:
+            raise TradingBlocked('No legacy baseline review is pending. Sync broker before continuing.')
         # Snapshot positions and their execution checkpoint advance together.
         # A failed reconciliation must not acknowledge fills against stale holdings.
         if positions_verified:
@@ -474,7 +541,7 @@ class PaperEngine:
             self.store.pause(problem)
             if strict: raise TradingBlocked(problem)
         return data
-    def command(self, name, account=None, expected_revision=None):
+    def command(self, name, account=None, expected_revision=None, recovery_id=None):
         if name == 'pause':
             with self.action_lock: self.store.pause('Paused locally; open orders continue to be monitored.', force=True)
             return
@@ -485,8 +552,16 @@ class PaperEngine:
             return
         revision = self.store.control()['revision']
         if expected_revision is not None and revision != expected_revision:
+            if name == 'recover': raise PreparationSuperseded('A newer control change superseded baseline recovery.')
             raise TradingBlocked('A newer Pause, Stop or settings change superseded this command.')
-        data = self.reconcile()
+        if name == 'recover':
+            control = self.store.control()
+            if (account != self.broker.account or control['state'] != 'paused'
+                    or isinstance(expected_revision, bool) or not isinstance(expected_revision, int)
+                    or not recovery_id or (control.get('baseline_recovery') or {}).get('id') != recovery_id):
+                raise TradingBlocked('A current local review of the exact paper account baseline is required.')
+            return self.reconcile(recovery_id=recovery_id, expected_revision=expected_revision)
+        data = self.reconcile(expected_revision=revision)
         if name == 'reconcile':
             with self.action_lock:
                 self.store.change(lambda v: v.update(reason='Broker sync completed; execution remains paused.')
@@ -738,7 +813,7 @@ class PaperService:
         if not self.owns_process: return
         self.thread = threading.Thread(target=self._run, name='BakingMoney-Paper-Execution', daemon=True)
         self.thread.start()
-    def request(self, name, account=None, expected_revision=None):
+    def request(self, name, account=None, expected_revision=None, recovery_id=None):
         if not self.thread or not self.thread.is_alive() or not self.owns_process:
             raise TradingBlocked('The paper monitor is not available in this app process.')
         with self.actions:
@@ -750,11 +825,15 @@ class PaperService:
             if name in {'arm', 'run', 'preview'} and active and active['state'] == 'active':
                 raise TradingBlocked('A paper cycle is already active; wait or pause it first.')
             def enqueue(value):
-                if name in {'arm', 'run'} and (isinstance(expected_revision, bool) or not isinstance(expected_revision, int)
+                if name in {'arm', 'run', 'recover'} and (isinstance(expected_revision, bool) or not isinstance(expected_revision, int)
                         or value['revision'] != expected_revision):
                     raise TradingBlocked('This confirmation is stale. Refresh status and confirm the current paper action.')
                 if value.get('busy') or value.get('command'): raise TradingBlocked('A paper operation is already in progress.')
+                if name == 'recover' and (not recovery_id or value['state'] != 'paused'
+                        or (value.get('baseline_recovery') or {}).get('id') != recovery_id):
+                    raise TradingBlocked('This baseline review is stale. Sync broker and review again.')
                 value['command'] = dict(name=name, account=account, revision=value['revision'], request_id=uuid.uuid4().hex)
+                if name == 'recover': value['command']['recovery_id'] = recovery_id
             self.store.change(enqueue)
     @contextmanager
     def _admission(self):
@@ -777,6 +856,7 @@ class PaperService:
             self.store.change(lambda v: v.update(busy=False, command=None, operation=None, preparation=None))
             self.ready.set()
             while not self.stop_event.is_set():
+                command = None
                 try:
                     with self._admission() as admitted:
                         if admitted:
@@ -793,7 +873,10 @@ class PaperService:
                                         value.update(command=None, busy=True, operation=command['name']); claimed[0] = True
                                 with self.actions: self.store.change(claim_command)
                                 if claimed[0]:
-                                    try: engine.command(command['name'], account=command.get('account'), expected_revision=command['revision'])
+                                    try:
+                                        arguments = dict(account=command.get('account'), expected_revision=command['revision'])
+                                        if command['name'] == 'recover': arguments['recovery_id'] = command.get('recovery_id')
+                                        engine.command(command['name'], **arguments)
                                     finally: self.store.change(lambda v: v.update(busy=False, operation=None))
                             if engine and engine.step(monitor=True) is False:
                                 broker.close(); broker = engine = None
@@ -806,7 +889,12 @@ class PaperService:
                         except Exception: pass
                     broker = engine = None
                 except Exception as exc:
-                    self.store.pause(str(exc))
+                    with self.actions:
+                        current = self.store.control()
+                        # The command may already have paused itself, or a newer
+                        # user control may have won while its broker IO failed.
+                        if not (command and current['state'] == 'paused' and current['revision'] != command['revision']):
+                            self.store.pause(str(exc))
                     if broker:
                         try: broker.close()
                         except Exception: pass

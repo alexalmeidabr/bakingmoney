@@ -307,6 +307,11 @@ class BrokerTests(BrokerFixture):
         store = PaperStore(path)
         engine = PaperEngine(store, self.broker())
         engine.startup()
+        with self.assertRaisesRegex(ValueError, 'Review broker holdings'):
+            engine.reconcile()
+        control = store.control()
+        engine.command('recover', account='DU123', expected_revision=control['revision'],
+                       recovery_id=control['baseline_recovery']['id'])
         for _ in range(2):
             engine.reconcile()
         engine.step(monitor=True)

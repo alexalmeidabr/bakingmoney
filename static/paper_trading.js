@@ -4,8 +4,8 @@
   function createPaperDashboard(env) {
     const doc = env.document, root = doc.getElementById('paper-trading');
     const el = id => doc.getElementById(id);
-    const actions = ['preview', 'arm', 'run', 'reconcile', 'pause', 'stop', 'settings'];
-    const actionLabels = {preview: 'Preview', arm: 'Schedule activation', run: 'Paper execution', reconcile: 'Broker sync', pause: 'Pause', stop: 'Stop and cancel', settings: 'Settings'};
+    const actions = ['preview', 'arm', 'run', 'reconcile', 'recover', 'pause', 'stop', 'settings'];
+    const actionLabels = {preview: 'Preview', arm: 'Schedule activation', run: 'Paper execution', reconcile: 'Broker sync', recover:'Baseline recovery', pause: 'Pause', stop: 'Stop and cancel', settings: 'Settings'};
     // key, label, input type, group, min/options, max, explanation
     const fields = [
       ['schedule_mode', 'Trading mode', 'select', 'mode', ['manual','daily','interval'], null, 'Manual runs only when you click Execute action plan. Daily evaluates once in a 30-minute window after your chosen delay. Interval repeats during regular US market hours. Save changes to apply the mode; saving pauses execution.'],
@@ -38,7 +38,7 @@
     const dollars = v => Number.isFinite(v) ? new Intl.NumberFormat('en-US', {style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:2}).format(v) : '-';
     const price = v => Number.isFinite(v) ? new Intl.NumberFormat('en-US', {style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:8}).format(v) : '-';
     const percent = v => Number.isFinite(v) ? `${v.toFixed(2)}%` : '-';
-    const operation = () => ({preview:'Preparing preview',reconcile:'Syncing broker',run:'Executing plan',arm:'Enabling schedule',stop:'Cancelling orders',settings:'Saving settings'}[
+    const operation = () => ({preview:'Preparing preview',reconcile:'Syncing broker',recover:'Reconciling reviewed holdings',run:'Executing plan',arm:'Enabling schedule',stop:'Cancelling orders',settings:'Saving settings'}[
       pendingAction || data?.control?.operation || data?.control?.command?.name] || (data?.control?.busy ? 'Checking paper account' : data?.control?.state === 'manual' ? 'Executing plan' : ''));
     const shortReason = reason => {
       if (!reason) return '-';
@@ -63,13 +63,16 @@
       if (['arm','run'].includes(action) && (read || !permission().allowed || !exactAccount() || permission().configured === false || dirty.size)) return false;
       if (action === 'arm' && data?.control?.settings?.schedule_mode === 'manual') return false;
       if (action === 'reconcile' && (data?.control?.busy || data?.control?.command)) return false;
+      if (action === 'recover' && (read || working() || dirty.size || !exactAccount() || data.control.state !== 'paused' || !data.control.baseline_recovery)) return false;
+      if (['arm','run','preview'].includes(action) && data?.control?.baseline_recovery) return false;
       if (['arm','run','preview'].includes(action) && working()) return false;
       return true;
     }
     function controls() {
       actions.forEach(a => { el(`paper-${a}`).disabled = !permitted(a); });
+      el('paper-recover').hidden = !data?.control?.baseline_recovery;
       el('paper-confirm-submit').disabled = !confirmation || !permitted(confirmation.action);
-      if (confirmation) el('paper-confirm-submit').textContent = read ? 'Refreshing status…' : confirmation.action === 'run' ? 'Execute on paper account' : 'Enable schedule';
+      if (confirmation) el('paper-confirm-submit').textContent = read ? 'Refreshing status…' : confirmation.action === 'recover' ? 'Accept reviewed holdings' : confirmation.action === 'run' ? 'Execute on paper account' : 'Enable schedule';
       const mode = el('paper-setting-schedule_mode').value || data?.control?.settings?.schedule_mode || 'manual';
       el('paper-schedule-fields').hidden = mode === 'manual';
       el('paper-field-interval_minutes').hidden = mode !== 'interval';
@@ -81,6 +84,7 @@
       else if (!data.csrf_token) readiness = 'Open the local BakingMoney dashboard to execute paper trades.';
       else if (!permission().allowed) readiness = 'Paper order access is disabled. See Connection setup.';
       else if (dirty.size) readiness = 'Save your changes before executing. Saving pauses the schedule.';
+      else if (data.control.baseline_recovery) readiness = 'Review the broker holdings baseline before preparing or executing another plan.';
       else if (working()) readiness = operation() ? `${operation()}. Follow progress in Plan & orders below.`
         : data.control.state === 'paused' ? 'Execution is paused. Broker order status still needs reconciliation; see the pause reason below.'
         : 'Orders are being checked. Follow their status below.';
@@ -262,6 +266,7 @@
         if (!payload.control || !payload.permission) throw new Error('Incomplete status response');
         const nextKey = `${payload.control.account}|${payload.permission.account}|${payload.csrf_token || ''}`;
         if (accountKey && accountKey !== nextKey) { closeConfirmation(); dirty.clear(); }
+        if (confirmation?.action === 'recover' && confirmation.recovery_id !== payload.control.baseline_recovery?.id) closeConfirmation();
         accountKey = nextKey; data = payload; valid = true; failures = 0; render();
         lastSuccessfulRefresh = new Date((env.now || Date.now)());
         if (statusFailed) message('Status refreshed.'); statusFailed = false;
@@ -281,23 +286,29 @@
         else if (approval) { closeConfirmation(); message('This action is no longer available. Review current status before confirming again.', 'error'); }
         return;
       }
-      if (['arm', 'run'].includes(action)) {
+      if (['arm', 'run', 'recover'].includes(action)) {
         if (!approval) {
           confirming = true; controls();
           await refresh();
           confirming = false; controls();
           if (!permitted(action)) return;
-          confirmation = {action, key: accountKey, revision: data.control.revision};
-          el('paper-confirm-title').textContent = action === 'run' ? 'Execute paper action plan?' : 'Enable scheduled paper trading?';
-          el('paper-confirm-description').textContent = action === 'run'
+          confirmation = {action, key: accountKey, revision: data.control.revision, recovery_id:data.control.baseline_recovery?.id};
+          el('paper-confirm-holdings').replaceChildren();
+          el('paper-confirm-title').textContent = action === 'recover' ? 'Review paper holdings baseline?' : action === 'run' ? 'Execute paper action plan?' : 'Enable scheduled paper trading?';
+          el('paper-confirm-description').textContent = action === 'recover'
+            ? `Review these current broker holdings for paper account ${permission().account}. Accepting initializes the reconciliation checkpoint for older saved records. Execution stays paused; interrupted trades will not resume. No orders will be sent. TWS holdings and execution evidence are checked again before saving.`
+            : action === 'run'
             ? `Rebuild and execute one fresh action plan on paper account ${permission().account}, using your saved limits. Quotes, quantities and eligibility may change from this preview. Blocked trades are skipped. ${data.control.state === 'running' ? 'Your schedule will stay enabled.' : 'Automatic trading will stay off.'}`
             : `Allow the saved schedule to submit paper orders on ${permission().account}, using your saved limits.`;
-          el('paper-confirm-submit').textContent = action === 'run' ? 'Execute on paper account' : 'Enable schedule';
+          if (action === 'recover') table('Current broker holdings', [['symbol','Symbol'],['sec_type','Type'],['currency','Currency'],['quantity','Shares']],
+            Object.values(data.control.baseline_recovery.snapshot.positions), el('paper-confirm-holdings'));
+          el('paper-confirm-submit').textContent = action === 'recover' ? 'Accept reviewed holdings' : action === 'run' ? 'Execute on paper account' : 'Enable schedule';
           el('paper-confirm-dialog').showModal();
           controls();
           return;
         }
-        if (approval.key !== accountKey || approval.revision !== data.control.revision || approval.action !== action) {
+        if (approval.key !== accountKey || approval.revision !== data.control.revision || approval.action !== action
+            || action === 'recover' && approval.recovery_id !== data.control.baseline_recovery?.id) {
           closeConfirmation();
           message('The account or execution state changed. Review current status and try again.', 'error'); return;
         }
@@ -305,6 +316,7 @@
       }
       let body = {};
       if (['arm', 'run'].includes(action)) body = {account: permission().account, expected_revision: approval.revision};
+      if (action === 'recover') body = {account:permission().account,expected_revision:approval.revision,recovery_id:approval.recovery_id};
       if (action === 'settings') {
         const patch = {};
         for (const [key, , type] of fields) {

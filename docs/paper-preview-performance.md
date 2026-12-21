@@ -34,8 +34,9 @@ matching execution evidence.
 Each accepted account snapshot stores signed execution totals by contract.
 Retries compare the journal against that checkpoint, so an execution persisted
 before an interrupted reconciliation is neither lost nor applied twice. Legacy
-snapshots initialize their checkpoint from timestamped fills up to their recorded
-observation time; missing or inconsistent evidence remains blocking. A holdings
+snapshots with executions require a one-time local holdings review. Their final
+observation timestamp cannot prove whether earlier position callbacks included
+a fill, so it is never used to infer execution inclusion. A holdings
 mismatch never advances the snapshot/checkpoint. Duplicate execution receipts
 and later commission updates do not change position totals.
 
@@ -43,7 +44,16 @@ Restart/reconnect can reconcile completed orders and refresh balances while
 execution remains paused. Interrupted cycles are abandoned; recovery does not
 resume them or resend an order. After deployment, use Sync broker, inspect the
 reconciled order/fills and balances, then request a fresh preview before explicitly
-confirming another execution.
+confirming another execution. For legacy data, Sync broker offers **Review
+holdings baseline** after validating order identities and execution evidence.
+The dialog displays the paper account and current holdings. Acceptance fetches
+fresh broker evidence and requires the same reviewed holdings, execution journal,
+proposal ID and control revision. Changed evidence, Pause, Stop or settings changes
+invalidate acceptance. The confirmed checkpoint leaves execution paused and does
+not replay an abandoned cycle. Normal checkpoint mismatches cannot use this path.
+Open orders continue to be monitored and can still be cancelled with Stop; the
+holdings review is offered only after they resolve. Background monitoring preserves
+the same review identifier while holdings and execution evidence remain unchanged.
 
 The dashboard always shows the last pause reason while paused, including when
 unresolved orders are monitored. Unsubmitted rows in an abandoned cycle show

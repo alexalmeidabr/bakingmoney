@@ -138,6 +138,11 @@ class EngineTests(unittest.TestCase):
         self.store.change(lambda v: v.update(last_snapshot=previous))
         self.broker.data.update(positions=previous['positions'], fills=[fill])
         self.broker.data['orders'][0].update(status='Filled', filled=filled)
+        with self.assertRaisesRegex(TradingBlocked, 'Review broker holdings'):
+            self.engine.reconcile()
+        control = self.store.control()
+        self.engine.command('recover', account=self.broker.account, expected_revision=control['revision'],
+                            recovery_id=control['baseline_recovery']['id'])
         for _ in range(2): self.engine.reconcile()
         self.assertEqual(self.store.status()['total_fills'], 1)
         self.assertEqual(self.store.control()['last_snapshot']['execution_totals'], {'1': filled})
@@ -323,13 +328,14 @@ class EngineTests(unittest.TestCase):
                 self.assertEqual(control['last_snapshot']['nav'], 117000)
                 self.assertEqual(self.broker.sent, [])
 
-    def test_sync_success_does_not_replace_a_newer_pause_reason(self):
+    def test_superseded_sync_does_not_replace_a_newer_pause_reason(self):
         original = self.broker.snapshot
         def snapshot_and_pause():
             self.store.pause('Newer Pause')
             return original()
         self.broker.snapshot = snapshot_and_pause
-        self.engine.command('reconcile')
+        # A newer control cancels the old sync before its snapshot is applied.
+        with self.assertRaises(TradingBlocked): self.engine.command('reconcile')
         self.assertEqual(self.store.control()['reason'], 'Newer Pause')
 
     def test_manual_schedule_disables_arming_but_keeps_one_off_execution(self):

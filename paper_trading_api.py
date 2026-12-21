@@ -75,17 +75,24 @@ def dispatch(web, handler, method):
             with service.actions if hasattr(service, 'actions') else nullcontext():
                 store.configure(body['settings'])
             handler._send_json({'control': store.control()}); return True
-        if command not in {'preview', 'arm', 'run', 'reconcile', 'pause', 'stop'}:
+        if command not in {'preview', 'arm', 'run', 'reconcile', 'recover', 'pause', 'stop'}:
             handler._send_json({'error': 'Unknown paper execution command.'}, 404); return True
-        if set(body) != ({'account', 'expected_revision'} if command in {'arm', 'run'} else set()): raise ValueError('Unexpected paper control arguments.')
-        if command in {'arm', 'run'} and (isinstance(body['expected_revision'], bool)
+        arguments = {'account', 'expected_revision', 'recovery_id'} if command == 'recover' else {'account', 'expected_revision'} if command in {'arm', 'run'} else set()
+        if set(body) != arguments: raise ValueError('Unexpected paper control arguments.')
+        if command == 'recover' and not re.fullmatch(r'[a-f0-9]{32}', str(body['recovery_id'])):
+            raise ValueError('A current baseline review identifier is required.')
+        if command in {'arm', 'run', 'recover'} and (isinstance(body['expected_revision'], bool)
                 or not isinstance(body['expected_revision'], int) or body['expected_revision'] < 0):
             raise ValueError('A current confirmation revision is required.')
         if command not in {'pause', 'stop'} and not permitted['configured']:
             handler._send_json({'error': 'Configure and verify the exact DU paper account first.'}, 403); return True
         if command in {'arm', 'run'} and (not permitted['allowed'] or body.get('account') != permitted['account']):
             handler._send_json({'error': 'Paper permission and exact account confirmation are required.'}, 403); return True
-        if command in {'arm', 'run'}:
+        if command == 'recover':
+            if body['account'] != permitted['account']:
+                handler._send_json({'error': 'Exact paper account confirmation is required.'}, 403); return True
+            service.request(command, account=body['account'], expected_revision=body['expected_revision'], recovery_id=body['recovery_id'])
+        elif command in {'arm', 'run'}:
             service.request(command, account=body['account'], expected_revision=body['expected_revision'])
         else: service.request(command, account=body.get('account'))
         handler._send_json({'control': store.control(), 'message': 'Paper command queued; inspect monitor results.'}, 200 if command == 'pause' else 202)

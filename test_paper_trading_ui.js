@@ -22,6 +22,40 @@ function harness(fetcher, options = {}) {
 }
 const texts = e => [e.textContent || '', ...e.children.flatMap(texts)].join(' ');
 
+test('baseline recovery displays reviewed holdings and requires a separate confirmation',async()=>{
+  const data=status(); data.control.baseline_recovery={id:'a'.repeat(32),snapshot:{positions:{'1':{symbol:'AAA',quantity:7}}}};
+  const h=harness(()=>response(data));await h.app.refresh();
+  assert.equal(h.el('paper-recover').hidden,false);
+  assert.equal(h.el('paper-preview').disabled,true);
+  await h.app.mutate('recover');
+  assert.equal(h.el('paper-confirm-dialog').open,true);
+  assert.match(h.el('paper-confirm-description').textContent,/DU123.*Execution stays paused.*No orders/);
+  assert.match(texts(h.el('paper-confirm-holdings')),/AAA.*7/);
+  assert.match(h.el('paper-confirm-submit').textContent,/Accept reviewed holdings/);
+  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+  await h.el('paper-confirm-submit').events.click();
+  const call=h.calls.find(([url,o])=>url.endsWith('/recover') && o.method==='POST');
+  assert.deepEqual(JSON.parse(call[1].body),{account:'DU123',expected_revision:1,recovery_id:'a'.repeat(32)});
+});
+
+test('a replaced baseline proposal closes an old confirmation without accepting it',async()=>{
+  const data=status();data.control.baseline_recovery={id:'a'.repeat(32),snapshot:{positions:{}}};
+  const h=harness(()=>response(data));await h.app.refresh();await h.app.mutate('recover');
+  data.control.baseline_recovery.id='b'.repeat(32);
+  await h.app.refresh();
+  assert.equal(h.el('paper-confirm-dialog').open,false);
+  await h.el('paper-confirm-submit').events.click();
+  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+});
+
+test('baseline recovery is unavailable without a pending local review',async()=>{
+  const h=harness(()=>response(status()));await h.app.refresh();
+  assert.equal(h.el('paper-recover').hidden,true);
+  await h.app.mutate('recover');
+  assert.equal(h.el('paper-confirm-dialog').open,false);
+  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+});
+
 test('preparation displays stage counts and elapsed time then stops idle polling',async()=>{
   let data=status();data.control.preparation={stage:'market_data',completed:42,total:75,status:'running',elapsed_seconds:12.4};
   const h=harness(()=>response(data));await h.app.refresh();

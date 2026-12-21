@@ -17021,7 +17021,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
             data['notes'] = ['Percentiles are histogram estimates; database call time includes execution and any lock wait.',
                              'Transaction time covers BEGIN/first write through commit or rollback; it is not exact write-lock occupancy.',
                              'History is local diagnostics and is excluded from portfolio backups. No data exists before monitoring was installed.']
-            return self._send_json(data)
+            return self._send_json(sm.bound_response(data))
         if dispatch_operational_request(self, 'GET', path, query,
                 lambda: ReviewRunStore(operational_db_path()), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts):
             return

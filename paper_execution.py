@@ -672,7 +672,7 @@ class PaperService:
     @contextmanager
     def _trace_command(self, command):
         if not command:
-            yield
+            yield None
             return
         name = command.get('name', 'unknown')
         parent_id, queued_at = self.monitor_parent
@@ -680,12 +680,13 @@ class PaperService:
             if queued_at is not None:
                 sm.count('queue_wait_ms', max(0, (time.perf_counter()-queued_at)*1000))
             status = 500
+            completion = dict(status=200, outcome=None)
             try:
                 with sm.span('paper.command', 'paper-execution'):
-                    yield
-                status = 200
+                    yield completion
+                status = completion['status']
             finally:
-                sm.recorder.finish(trace, status)
+                sm.recorder.finish(trace, status, completion['outcome'])
 
     def _run(self):
         import asyncio
@@ -703,7 +704,7 @@ class PaperService:
                         if admitted:
                             control = self.store.control()
                             command = control.get('command')
-                            with self._trace_command(command):
+                            with self._trace_command(command) as completion:
                                 needed = command or control['state'] in EXECUTING or control.get('cancel_requested') or self.store.orders(active=True)
                                 if needed and engine is None:
                                     broker = self.factory()
@@ -717,7 +718,11 @@ class PaperService:
                                     if claimed[0]:
                                         try: engine.command(command['name'], account=command.get('account'), expected_revision=command['revision'])
                                         finally: self.store.change(lambda v: v.update(busy=False, operation=None))
+                                    elif completion is not None:
+                                        completion.update(status=409, outcome='superseded')
                                 if engine and engine.step(monitor=True) is False:
+                                    if completion is not None:
+                                        completion.update(status=500, outcome='interrupted')
                                     broker.close(); broker = engine = None
                                 if broker: broker.pump(.05)
                 except Exception as exc:

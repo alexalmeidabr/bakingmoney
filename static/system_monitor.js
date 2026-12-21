@@ -8,7 +8,12 @@
   const num=v=>Number(v||0).toLocaleString(undefined,{maximumFractionDigits:1});
   const ms=v=>v==null?'Unknown':v<1?'<1 ms':v>=1000?`${num(v/1000)} s`:`${num(v)} ms`;
   const date=v=>v?new Date(v*1000).toLocaleString():'Not observed';
-  const sys=()=>snapshot.system||{active:[],recent:[],slow:[],events:[],connections:[],broker:{}};
+  const sys=()=>{
+    const s=snapshot.system||{active:[],recent:[],slow:[],events:[],connections:[],broker:{}};
+    if(!s.trace_details)return s;
+    const resolve=ids=>(ids||[]).map(id=>s.trace_details[id]).filter(Boolean);
+    return {...s,active:resolve(s.active),recent:resolve(s.recent),slow:resolve(s.slow)};
+  };
   function table(title,headers,rows,parent=content){
     node('h3',title,parent);const wrap=node('div',undefined,parent);wrap.className='table-wrap';
     const t=node('table',undefined,wrap),h=node('tr',undefined,node('thead',undefined,t)),b=node('tbody',undefined,t);
@@ -56,9 +61,13 @@
   }
   function render(){
     content.replaceChildren();const db=snapshot.metrics.filter(m=>m.kind==='db');
-    const locks=db.reduce((n,m)=>n+(m.busy_errors||0),0),errors=db.reduce((n,m)=>n+(m.errors||0),0),failures=snapshot.metrics.filter(m=>m.kind==='http').reduce((n,m)=>n+(m.errors||0),0);
+    const locks=snapshot.error_totals?.busy??db.reduce((n,m)=>n+(m.busy_errors||0),0),errors=snapshot.error_totals?.database??db.reduce((n,m)=>n+(m.errors||0),0),failures=snapshot.error_totals?.server??snapshot.metrics.filter(m=>m.kind==='http').reduce((n,m)=>n+(m.errors||0),0);
     if(snapshot.coverage?.capacity_truncated){const w=node('p','Incomplete history: totals describe retained samples only; zero errors does not establish an error-free window.',content);w.className='status warning';w.setAttribute('role','alert');}
     if(snapshot.history_error)node('p',snapshot.history_error,content);
+    if(snapshot.response_coverage?.truncated){
+      const c=snapshot.response_coverage,w=node('p',`Response detail limited: ${c.omitted_spans} spans, ${c.omitted_traces} traces, ${c.omitted_trend} trend samples and ${c.omitted_metrics} metric rows omitted to stay within the response budget. Error totals cover the full retained aggregate sample; tables and charts show returned samples.`,content);
+      w.className='status warning';w.setAttribute('role','alert');
+    }
     if(selected==='Overview'){
       const k=node('div',undefined,content);k.className='monitor-kpis';
       [['Active HTTP requests',snapshot.active_requests],['Database errors',errors],['Busy / locked',locks],['Server failures',failures]].forEach(([label,value])=>{const c=node('div',undefined,k);c.className='monitor-kpi';node('span',label,c);node('strong',String(value),c);});

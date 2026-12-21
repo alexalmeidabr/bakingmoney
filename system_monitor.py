@@ -1,10 +1,12 @@
 """Bounded, passive request tracing. No SQL, payloads, account IDs or broker text."""
-from collections import deque
+from collections import deque, OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from functools import wraps
 import math
+import inspect
+import json
 import re
 import threading
 import time
@@ -18,6 +20,9 @@ MAX_ACTIVE = 128
 MAX_RECENT = 100
 MAX_SPANS = 100
 MAX_EVENTS = 100
+MAX_RESPONSE_BYTES = 2500000
+MAX_REQUEST_OWNERS = 2048
+REQUEST_OWNER_TTL = 900
 RETENTION = 7 * 86400
 PROFILES = {'live', 'paper', 'paper-execution', 'unknown'}
 STAGES = {'application.access', 'application.dispatch', 'response.prepare',
@@ -114,12 +119,13 @@ class Recorder:
         return trace
 
     @safe_call
-    def finish(self, trace, status):
+    def finish(self, trace, status, result=None):
         if not trace: return
         with self.lock:
             trace.update(finished_at=time.time(), status=status,
                          duration_ms=max(0, (time.perf_counter()-trace['_start'])*1000),
-                         outcome=('partial success' if status < 300 and
+                         outcome=(result if result in {'interrupted', 'superseded'} else
+                                  'partial success' if status < 300 and
                                   (trace['counters'].get('missing_quotes', 0) or
                                    trace['counters'].get('blocked_contracts', 0)) else outcome(status)))
             self.active.pop(trace['id'], None)
@@ -162,7 +168,7 @@ class Recorder:
                 if not transaction: entry['transaction_at'] = None
 
     @safe_call
-    def broker_event(self, connection, code):
+    def broker_event(self, connection, code, trace_id=None):
         connection = profile(connection)
         if type(code) is not int: return
         category = ('pacing' if code == 100 else 'subscription limit' if code == 101 else
@@ -172,10 +178,13 @@ class Recorder:
                     'delayed data' if code in {10167, 10090} else
                     'permission' if code in {354, 10089, 10168} else
                     'contract' if code == 200 else 'broker message')
-        trace = _trace.get()
+        # Protocol callbacks retain the connection-time ContextVar context.
+        # Only explicit broker-request ownership may attribute these events.
+        if not isinstance(trace_id, str) or not re.fullmatch(r'[a-f0-9]{32}', trace_id):
+            trace_id = None
         with self.lock:
             self.events.appendleft(dict(at=time.time(), kind='broker', profile=connection,
-                category=category, code=code, trace_id=trace['id'] if trace else None))
+                category=category, code=code, trace_id=trace_id))
             state = self.broker.setdefault(connection, {})
             state['last_event_at'] = time.time()
             # Farm events do not prove the entire upstream connection is healthy.
@@ -218,6 +227,121 @@ class Recorder:
 
 
 recorder = Recorder()
+
+
+def bound_response(data, max_bytes=MAX_RESPONSE_BYTES):
+    """Deduplicate details and enforce the budget on the complete HTTP payload."""
+    coverage = dict(max_bytes=max_bytes, truncated=False, deduplicated_traces=0,
+                    omitted_spans=0, omitted_trend=0, omitted_metrics=0, omitted_traces=0)
+    data['response_coverage'] = coverage
+    system = data.get('system') or {}
+    details = {}
+    for key in ('active', 'recent', 'slow'):
+        references = []
+        for trace in system.get(key, []):
+            trace_id = trace['id']
+            references.append(trace_id)
+            if trace_id in details: coverage['deduplicated_traces'] += 1
+            else: details[trace_id] = trace
+        system[key] = references
+    system['trace_details'] = details
+    data['system'] = system
+    metrics = data.get('metrics', [])
+    data['error_totals'] = dict(database=sum(m.get('errors', 0) for m in metrics if m.get('kind') == 'db'),
+        busy=sum(m.get('busy_errors', 0) for m in metrics if m.get('kind') == 'db'),
+        server=sum(m.get('errors', 0) for m in metrics if m.get('kind') == 'http'))
+    def fits():
+        return len(json.dumps(data, allow_nan=False).encode('utf-8')) <= max_bytes
+    if fits(): return data
+    coverage['truncated'] = True
+    # Keep every trace summary, reducing interval detail before aggregate history.
+    for keep in (50, 20, 5, 0):
+        for trace in details.values():
+            spans = trace.get('spans', [])
+            omitted = max(0, len(spans)-keep)
+            if omitted:
+                trace['spans'] = spans[:keep]
+                trace['dropped_spans'] = trace.get('dropped_spans', 0)+omitted
+                coverage['omitted_spans'] += omitted
+        if fits(): return data
+    for key in ('trend', 'metrics'):
+        # Preserve failing operations first if even the aggregate table must shrink.
+        if key == 'metrics':
+            data[key] = sorted(data.get(key, []), key=lambda m: (m.get('errors', 0), m.get('busy_errors', 0)), reverse=True)
+        while data.get(key):
+            length = len(data[key])
+            keep = length//2
+            data[key] = data[key][-keep:] if key == 'trend' and keep else data[key][:keep]
+            coverage['omitted_'+key] += length-keep
+            if fits(): return data
+    # Defensive fallback for unusually large trace summaries. Never leave dangling IDs.
+    for trace_id in reversed(list(details)):
+        del details[trace_id]
+        coverage['omitted_traces'] += 1
+        for key in ('active', 'recent', 'slow'):
+            system[key] = [ref for ref in system[key] if ref != trace_id]
+        if fits(): return data
+    raise ValueError('Diagnostics metadata exceeds the configured response budget')
+
+
+class BrokerRequestOwners:
+    """Per-session, bounded ID ownership; never trust an async callback context."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.requests = OrderedDict()
+
+    @safe_call
+    def remember(self, request_id):
+        if type(request_id) is not int or request_id < 0: return
+        trace = _trace.get()
+        with recorder.lock:
+            owner = trace['id'] if trace and trace['id'] in recorder.active and not _suspended.get() else None
+        with self.lock:
+            self.requests.pop(request_id, None)
+            self.requests[request_id] = (time.monotonic(), owner)
+            while len(self.requests) > MAX_REQUEST_OWNERS:
+                self.requests.popitem(last=False)
+
+    @safe_call
+    def resolve(self, request_id, code):
+        if type(request_id) is not int or request_id < 0 or code in {
+                1100, 1101, 1102, 1300, 2103, 2104, 2105, 2106, 2107, 2108, 2110, 2158}:
+            return None
+        with self.lock:
+            entry = self.requests.get(request_id)
+            if entry and time.monotonic()-entry[0] <= REQUEST_OWNER_TTL: return entry[1]
+            self.requests.pop(request_id, None)
+        return None
+
+    @safe_call
+    def clear(self):
+        with self.lock: self.requests.clear()
+
+    @safe_call
+    def attach(self, client):
+        allocate = getattr(client, 'getReqId', None)
+        if callable(allocate):
+            @wraps(allocate)
+            def get_id(*args, **kwargs):
+                value = allocate(*args, **kwargs)
+                self.remember(value)
+                return value
+            client.getReqId = get_id
+        # Explicit IDs, including existing order IDs, can bypass getReqId.
+        for name in dir(client):
+            if not name.startswith(('req', 'cancel', 'place')): continue
+            method = getattr(client, name, None)
+            if not callable(method): continue
+            try: first = next(iter(inspect.signature(method).parameters), None)
+            except (TypeError, ValueError): continue
+            if first not in {'reqId', 'orderId', 'tickerId'}: continue
+            def observe(function, parameter):
+                @wraps(function)
+                def send(*args, **kwargs):
+                    self.remember(args[0] if args else kwargs.get(parameter))
+                    return function(*args, **kwargs)
+                return send
+            setattr(client, name, observe(method, first))
 
 
 @safe_call
@@ -343,10 +467,15 @@ def attach_broker(ib, connection):
     connection = profile(connection)
     if getattr(ib, '_bakingmoney_telemetry', False): return
     ib._bakingmoney_telemetry = True
+    owners = BrokerRequestOwners()
+    if hasattr(ib, 'client'): owners.attach(ib.client)
     if hasattr(ib, 'errorEvent'):
-        ib.errorEvent += lambda req_id, code, message, *args: recorder.broker_event(connection, code)
+        ib.errorEvent += lambda req_id, code, message, *args: recorder.broker_event(connection, code, owners.resolve(req_id, code))
     if hasattr(ib, 'disconnectedEvent'):
-        ib.disconnectedEvent += lambda *args: recorder.connected(connection, False)
+        def disconnected(*args):
+            owners.clear()
+            recorder.connected(connection, False)
+        ib.disconnectedEvent += disconnected
     methods = {'connect': 'tws.connect', 'qualifyContracts': 'tws.contracts',
         'reqContractDetails': 'tws.contracts', 'reqMarketRule': 'tws.contracts',
         'reqMktData': 'tws.quotes', 'reqTickers': 'tws.quotes',
@@ -366,6 +495,7 @@ def attach_broker(ib, connection):
                 count('outbound_requests', 1)
                 recorder.broker_call(connection)
                 record('broker', connection+':'+name, 0)
+                if name == 'connect': owners.clear()
                 with span(stage, connection):
                     try:
                         result = function(*args, **kwargs)

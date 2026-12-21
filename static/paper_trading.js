@@ -4,8 +4,8 @@
   function createPaperDashboard(env) {
     const doc = env.document, root = doc.getElementById('paper-trading');
     const el = id => doc.getElementById(id);
-    const actions = ['preview', 'arm', 'run', 'reconcile', 'pause', 'stop', 'settings'];
-    const actionLabels = {preview: 'Preview', arm: 'Schedule activation', run: 'Paper execution', reconcile: 'Broker sync', pause: 'Pause', stop: 'Stop and cancel', settings: 'Settings'};
+    const actions = ['preview', 'arm', 'run', 'reconcile', 'recover', 'pause', 'stop', 'settings'];
+    const actionLabels = {preview: 'Preview', arm: 'Schedule activation', run: 'Paper execution', reconcile: 'Broker sync', recover:'Baseline recovery', pause: 'Pause', stop: 'Stop and cancel', settings: 'Settings'};
     // key, label, input type, group, min/options, max, explanation
     const fields = [
       ['schedule_mode', 'Trading mode', 'select', 'mode', ['manual','daily','interval'], null, 'Manual runs only when you click Execute action plan. Daily evaluates once in a 30-minute window after your chosen delay. Interval repeats during regular US market hours. Save changes to apply the mode; saving pauses execution.'],
@@ -38,7 +38,7 @@
     const dollars = v => Number.isFinite(v) ? new Intl.NumberFormat('en-US', {style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:2}).format(v) : '-';
     const price = v => Number.isFinite(v) ? new Intl.NumberFormat('en-US', {style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:8}).format(v) : '-';
     const percent = v => Number.isFinite(v) ? `${v.toFixed(2)}%` : '-';
-    const operation = () => ({preview:'Preparing preview',reconcile:'Syncing broker',run:'Executing plan',arm:'Enabling schedule',stop:'Cancelling orders',settings:'Saving settings'}[
+    const operation = () => ({preview:'Preparing preview',reconcile:'Syncing broker',recover:'Reconciling reviewed holdings',run:'Executing plan',arm:'Enabling schedule',stop:'Cancelling orders',settings:'Saving settings'}[
       pendingAction || data?.control?.operation || data?.control?.command?.name] || (data?.control?.busy ? 'Checking paper account' : data?.control?.state === 'manual' ? 'Executing plan' : ''));
     const shortReason = reason => {
       if (!reason) return '-';
@@ -49,6 +49,7 @@
     const permission = () => data?.permission || {};
     const exactAccount = () => /^DUR?[0-9]+$/.test(permission().account || '') && permission().account === data?.control?.account;
     const working = () => data?.activity?.working === true || !!data?.control?.busy || !!data?.control?.command || data?.control?.state === 'manual'
+      || data?.control?.preparation?.status === 'running'
       || (data?.orders || []).some(o => !terminal.has(o.state)) || (data?.cycles || []).some(c => c.state === 'active');
     function message(text, tone = 'info') {
       if (toastTimer) env.clearTimeout(toastTimer); toastTimer = null;
@@ -62,13 +63,16 @@
       if (['arm','run'].includes(action) && (read || !permission().allowed || !exactAccount() || permission().configured === false || dirty.size)) return false;
       if (action === 'arm' && data?.control?.settings?.schedule_mode === 'manual') return false;
       if (action === 'reconcile' && (data?.control?.busy || data?.control?.command)) return false;
+      if (action === 'recover' && (read || working() || dirty.size || !exactAccount() || data.control.state !== 'paused' || !data.control.baseline_recovery)) return false;
+      if (['arm','run','preview'].includes(action) && data?.control?.baseline_recovery) return false;
       if (['arm','run','preview'].includes(action) && working()) return false;
       return true;
     }
     function controls() {
       actions.forEach(a => { el(`paper-${a}`).disabled = !permitted(a); });
+      el('paper-recover').hidden = !data?.control?.baseline_recovery;
       el('paper-confirm-submit').disabled = !confirmation || !permitted(confirmation.action);
-      if (confirmation) el('paper-confirm-submit').textContent = read ? 'Refreshing status…' : confirmation.action === 'run' ? 'Execute on paper account' : 'Enable schedule';
+      if (confirmation) el('paper-confirm-submit').textContent = read ? 'Refreshing status…' : confirmation.action === 'recover' ? 'Accept reviewed holdings' : confirmation.action === 'run' ? 'Execute on paper account' : 'Enable schedule';
       const mode = el('paper-setting-schedule_mode').value || data?.control?.settings?.schedule_mode || 'manual';
       el('paper-schedule-fields').hidden = mode === 'manual';
       el('paper-field-interval_minutes').hidden = mode !== 'interval';
@@ -80,12 +84,23 @@
       else if (!data.csrf_token) readiness = 'Open the local BakingMoney dashboard to execute paper trades.';
       else if (!permission().allowed) readiness = 'Paper order access is disabled. See Connection setup.';
       else if (dirty.size) readiness = 'Save your changes before executing. Saving pauses the schedule.';
-      else if (working()) readiness = operation() ? `${operation()}. Follow progress in Plan & orders below.` : 'Orders are being checked. Follow their status below.';
+      else if (data.control.baseline_recovery) readiness = 'Review the broker holdings baseline before preparing or executing another plan.';
+      else if (working()) readiness = operation() ? `${operation()}. Follow progress in Plan & orders below.`
+        : data.control.state === 'paused' ? 'Execution is paused. Broker order status still needs reconciliation; see the pause reason below.'
+        : 'Orders are being checked. Follow their status below.';
       el('paper-readiness').textContent = readiness; el('paper-readiness').hidden = !readiness;
-      const pauseReason = valid && data?.control?.state === 'paused' && !working() ? data.control.reason : '';
+      const pauseReason = valid && data?.control?.state === 'paused' ? data.control.reason : '';
       el('paper-execution-message').textContent = pauseReason ? `Last pause reason: ${pauseReason}` : '';
       el('paper-execution-message').hidden = !pauseReason;
       el('paper-unsaved').hidden = !dirty.size;
+      const progress=data?.control?.preparation;
+      const stages={starting:'Starting preparation',market_data:'Collecting quotes',allocation_model:'Calculating allocations',order_checks:'Checking proposed trades'};
+      const seconds=Number.isFinite(progress?.elapsed_seconds) ? progress.elapsed_seconds.toFixed(1) : '-';
+      const count=Number.isInteger(progress?.total) ? `: ${progress.completed}/${progress.total}` : '';
+      el('paper-progress').textContent = progress?.status === 'running'
+        ? `${stages[progress.stage] || 'Preparing plan'}${count} · Elapsed ${seconds}s`
+        : progress ? `Last preparation ${progress.status === 'complete' ? 'completed' : progress.status} in ${seconds}s.` : '';
+      el('paper-progress').hidden = !progress;
       const currentSetting = key => dirty.has(key) ? el(`paper-setting-${key}`).value : data?.control?.settings?.[key];
       const modeLabel = {manual:'Manual only',daily:'Daily schedule',interval:'Interval schedule'}[currentSetting('schedule_mode')] || 'Manual only';
       el('paper-mode-summary').textContent = `${modeLabel} · ${data?.control?.state === 'running' ? 'Schedule enabled' : 'Schedule off'}${dirty.size ? ' · Unsaved changes' : ''}`;
@@ -131,7 +146,8 @@
         const result = results.find(r=>r.row_index === index);
         const block = (current.blocked || []).find(b=>b.row_index === index || (b.row_index == null && b.symbol === item.symbol));
         const reason = block?.reason || (result?.state === 'blocked' ? result.reason : '') || item.execution_blocked_reason;
-        let state = reason ? 'Blocked' : current.state === 'preview' ? 'Needs preview' : current.state === 'active' ? 'Awaiting execution' : 'Skipped';
+        let state = reason ? 'Blocked' : current.state === 'preview' ? 'Needs preview' : current.state === 'active' ? 'Awaiting execution'
+          : current.state === 'abandoned' ? 'Not attempted' : 'Skipped';
         if (current.state === 'preview' && !reason) {
           if (current.stale) state='Needs preview';
           else if (current.preview_status === 'checking') state='Checking';
@@ -141,12 +157,13 @@
         if (current.stale) state='Needs preview';
         return {...item,...(result || {}),side:result?.side === 'SELL' || /Trim|Sell/.test(item.action) ? 'Sell' : 'Buy',
           state,tone:state === 'Blocked' ? 'blocked' : state === 'Planned' ? 'planned' : 'neutral',
-          reason:reason || (state === 'Needs preview' ? 'Run a new preview to check this trade.' : state === 'Checking' ? 'Preview checks are in progress.' : state === 'Skipped' ? 'No order was submitted for this trade.' : null)};
+          reason:reason || (state === 'Not attempted' ? `Execution stopped before this trade was attempted. ${current.interruption_reason || 'Run a new preview before executing.'}`
+            : state === 'Needs preview' ? 'Run a new preview to check this trade.' : state === 'Checking' ? 'Preview checks are in progress.' : state === 'Skipped' ? 'No order was submitted for this trade.' : null)};
       });
       [...linked,...(data.open_orders || [])].forEach(order=>{if(!seen.has(order.id))entries.push(orderRow(order));});
       const summary=node('p','',parent); summary.id='paper-plan-summary'; summary.className='paper-plan-summary'; summary.setAttribute('role','status');
-      const counts = ['Planned','Blocked','Needs preview','Checking'].map(state=>[state,entries.filter(r=>r.state === state).length]).filter(([,n])=>n);
-      const stateNote = current?.stale ? 'Preview outdated. ' : current?.preview_status === 'incomplete' ? 'Preview incomplete. ' : current?.preview_status === 'checking' ? 'Preview checking. ' : current?.state === 'preview' && !current.preview_status ? 'Saved plan needs a new preview. ' : '';
+      const counts = ['Planned','Blocked','Needs preview','Checking','Not attempted'].map(state=>[state,entries.filter(r=>r.state === state).length]).filter(([,n])=>n);
+      const stateNote = current?.state === 'abandoned' ? 'Execution interrupted. ' : current?.stale ? 'Preview outdated. ' : current?.preview_status === 'incomplete' ? 'Preview incomplete. ' : current?.preview_status === 'checking' ? 'Preview checking. ' : current?.state === 'preview' && !current.preview_status ? 'Saved plan needs a new preview. ' : '';
       summary.textContent = stateNote + (current ? `${counts.map(([s,n])=>`${n} ${s.toLowerCase()}`).join(' · ') || 'Broker order status shown below'} · Updated ${new Date(current.created_at).toLocaleString()}` : 'Sync broker, then preview your action plan.');
       const note=node('p','Estimates only. Execution rebuilds the plan with fresh quotes and will skip blocked trades. Cash and turnover limits may reduce actual orders.',parent);
       note.id='paper-plan-note'; note.className='paper-hint';
@@ -175,6 +192,11 @@
       node('p',`Last execution message: ${value(c.reason)}`,setup);
       node('p',`Cash: ${money(snap.cash)} · Settled cash: ${money(snap.settled_cash)}`,setup);
       node('p',`Background service: ${data.monitor_running === true ? 'Available' : data.monitor_running === false ? 'Stopped' : 'Unavailable'}. Service availability does not verify broker connectivity or quote access.`,setup);
+      const metrics=c.preparation;
+      if(metrics?.timings_ms) {
+        const labels={market_data:'Quote collection',allocation_model:'Allocation calculation',order_checks:'Proposed trade checks'};
+        node('p','Last preparation timings: '+Object.entries(metrics.timings_ms).map(([stage,ms])=>`${labels[stage] || stage}: ${(ms/1000).toFixed(2)}s`).join(' · '),setup);
+      }
       fields.forEach(([key,,type]) => { if (dirty.has(key)) return; const input=el(`paper-setting-${key}`),v=c.settings?.[key]; if(type==='checkbox')input.checked=v===true;else input.value=v==null?'':String(v); });
       const history=el('paper-history'); history.replaceChildren();
       renderPlan(history);
@@ -244,6 +266,7 @@
         if (!payload.control || !payload.permission) throw new Error('Incomplete status response');
         const nextKey = `${payload.control.account}|${payload.permission.account}|${payload.csrf_token || ''}`;
         if (accountKey && accountKey !== nextKey) { closeConfirmation(); dirty.clear(); }
+        if (confirmation?.action === 'recover' && confirmation.recovery_id !== payload.control.baseline_recovery?.id) closeConfirmation();
         accountKey = nextKey; data = payload; valid = true; failures = 0; render();
         lastSuccessfulRefresh = new Date((env.now || Date.now)());
         if (statusFailed) message('Status refreshed.'); statusFailed = false;
@@ -263,23 +286,29 @@
         else if (approval) { closeConfirmation(); message('This action is no longer available. Review current status before confirming again.', 'error'); }
         return;
       }
-      if (['arm', 'run'].includes(action)) {
+      if (['arm', 'run', 'recover'].includes(action)) {
         if (!approval) {
           confirming = true; controls();
           await refresh();
           confirming = false; controls();
           if (!permitted(action)) return;
-          confirmation = {action, key: accountKey, revision: data.control.revision};
-          el('paper-confirm-title').textContent = action === 'run' ? 'Execute paper action plan?' : 'Enable scheduled paper trading?';
-          el('paper-confirm-description').textContent = action === 'run'
+          confirmation = {action, key: accountKey, revision: data.control.revision, recovery_id:data.control.baseline_recovery?.id};
+          el('paper-confirm-holdings').replaceChildren();
+          el('paper-confirm-title').textContent = action === 'recover' ? 'Review paper holdings baseline?' : action === 'run' ? 'Execute paper action plan?' : 'Enable scheduled paper trading?';
+          el('paper-confirm-description').textContent = action === 'recover'
+            ? `Review these current broker holdings for paper account ${permission().account}. Accepting initializes the reconciliation checkpoint for older saved records. Execution stays paused; interrupted trades will not resume. No orders will be sent. TWS holdings and execution evidence are checked again before saving.`
+            : action === 'run'
             ? `Rebuild and execute one fresh action plan on paper account ${permission().account}, using your saved limits. Quotes, quantities and eligibility may change from this preview. Blocked trades are skipped. ${data.control.state === 'running' ? 'Your schedule will stay enabled.' : 'Automatic trading will stay off.'}`
             : `Allow the saved schedule to submit paper orders on ${permission().account}, using your saved limits.`;
-          el('paper-confirm-submit').textContent = action === 'run' ? 'Execute on paper account' : 'Enable schedule';
+          if (action === 'recover') table('Current broker holdings', [['symbol','Symbol'],['sec_type','Type'],['currency','Currency'],['quantity','Shares']],
+            Object.values(data.control.baseline_recovery.snapshot.positions), el('paper-confirm-holdings'));
+          el('paper-confirm-submit').textContent = action === 'recover' ? 'Accept reviewed holdings' : action === 'run' ? 'Execute on paper account' : 'Enable schedule';
           el('paper-confirm-dialog').showModal();
           controls();
           return;
         }
-        if (approval.key !== accountKey || approval.revision !== data.control.revision || approval.action !== action) {
+        if (approval.key !== accountKey || approval.revision !== data.control.revision || approval.action !== action
+            || action === 'recover' && approval.recovery_id !== data.control.baseline_recovery?.id) {
           closeConfirmation();
           message('The account or execution state changed. Review current status and try again.', 'error'); return;
         }
@@ -287,6 +316,7 @@
       }
       let body = {};
       if (['arm', 'run'].includes(action)) body = {account: permission().account, expected_revision: approval.revision};
+      if (action === 'recover') body = {account:permission().account,expected_revision:approval.revision,recovery_id:approval.recovery_id};
       if (action === 'settings') {
         const patch = {};
         for (const [key, , type] of fields) {

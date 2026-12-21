@@ -90,7 +90,8 @@ class ReviewRunStore:
         if include_workflow:
             r['workflow'] = workflow(r, STAGES)
             for node in r['workflow']['nodes']:
-                node['elapsed_seconds'] = max(0, node.get('finished_at', now) - node.get('started_at', now))
+                node['elapsed_seconds'] = (None if node.get('phase') and 'started_at' not in node else
+                    max(0, node.get('finished_at', now) - node.get('started_at', now)))
                 if node['status'] == 'running':
                     age = max(0, now - node.get('progress_at', now))
                     node['health'] = 'blocked' if age >= r['blocked_seconds'] else 'warning' if age >= r['warning_seconds'] else 'ok'

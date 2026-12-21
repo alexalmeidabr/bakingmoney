@@ -103,6 +103,10 @@ distinct from a final dry run. Existing phase-less activities remain supported.
 `workflow.phase_timings` reports invocation IDs, unfinished counts and summed elapsed
 seconds for terminal invocations in each current phase. Missing measurements are
 `not_recorded` with null seconds. An unfinished-only phase has null seconds too.
+Cancelling a pending phase records its terminal status and finish time without a
+start timestamp. It is no longer unfinished, but its duration stays null and the
+inspector shows **Not recorded**. Phase totals sum only terminal invocations that
+actually have a recorded start; cancellation after a start retains that measured span.
 These are coordinator-recorded invocation spans, not CPU/model time. Concurrent
 invocations can overlap; do not sum them as total critical-path time. Invalidated
 invocations remain visible as history but are excluded from current phase totals.

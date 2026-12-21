@@ -70,7 +70,7 @@
   const requests = new WeakMap();
   const el = (tag,text,cls) => { const n=doc.createElement(tag); if (text !== undefined) n.textContent=text; if (cls) n.className=cls; return n; };
   const button = (text,fn) => {const n=el('button',text);n.type='button';n.addEventListener('click',fn);return n;};
-  const duration = seconds => {const n=Math.max(0,Math.floor(seconds||0));return n<60?n+'s':Math.floor(n/60)+'m '+n%60+'s';};
+  const duration = seconds => {if(seconds==null)return 'Not recorded';const n=Math.max(0,Math.floor(seconds));return n<60?n+'s':Math.floor(n/60)+'m '+n%60+'s';};
   const stamp = seconds => seconds ? new Date(seconds*1000).toLocaleString() : 'Not recorded';
   function closeDialog() { if (dialog?.open) dialog.close(); }
   function clear() {

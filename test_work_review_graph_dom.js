@@ -85,3 +85,21 @@ test('historical receipt view discloses missing graph instead of showing restart
  assert.doesNotMatch(b.host.textContent,/No recorded review produced/);
  b.renderer.clear();
 });
+
+test('cancelled unstarted phase inspector shows unmeasured duration while a measured zero stays zero',()=>{
+ const b=browser(async()=>new Response('{}'));const current=run();
+ current.workflow.nodes=[
+  {id:'queued',kind:'system',label:'Queued dry run',status:'cancelled',phase:'final_dry_run',
+   finished_at:1200,elapsed_seconds:null,artifacts:[]},
+  {id:'instant',kind:'system',label:'Immediate check',status:'completed',started_at:1200,
+   finished_at:1200,elapsed_seconds:0,artifacts:[]}
+ ];
+ b.renderer.render(current,{mode:'active',versionId:1});
+ b.button('Details and files for Queued dry run').click();
+ const openDialog=()=>b.doc.body.querySelectorAll('dialog').find(n=>n.open);
+ assert.match(openDialog().querySelector('p').textContent,/Not recorded/);
+ assert.doesNotMatch(openDialog().querySelector('p').textContent,/0s$/);
+ b.button('Details and files for Immediate check').click();
+ assert.match(openDialog().querySelector('p').textContent,/0s$/);
+ b.renderer.clear();
+});

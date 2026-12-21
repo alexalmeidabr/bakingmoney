@@ -54,8 +54,9 @@ def workflow(run, stages):
     for phase in VALIDATION_PHASES:
         measured = [node for node in nodes if node.get('phase') == phase and not node.get('historical')]
         finished = [node for node in measured if node.get('finished_at') is not None]
+        timed = [node for node in finished if node.get('started_at') is not None]
         timings[phase] = dict(status='recorded' if measured else 'not_recorded',
-            recorded_seconds=sum(max(0, n['finished_at'] - n['started_at']) for n in finished) if finished else None,
+            recorded_seconds=sum(max(0, n['finished_at'] - n['started_at']) for n in timed) if timed else None,
             invocation_ids=[node['id'] for node in measured],
             unfinished_count=len(measured) - len(finished))
     return dict(nodes=nodes, edges=edges, historical_gaps=True, phase_timings=timings)
@@ -86,7 +87,7 @@ def record_activity(run, event, now, stages):
         raise ValueError('Unknown activity stage')
     if 'phase' in node and (node['phase'] not in VALIDATION_PHASES or node.get('stage') != 'scenario_validation'):
         raise ValueError('Validation phase requires a known phase and scenario_validation stage')
-    if node.get('phase') and node['status'] in FINISHED and (not old or 'started_at' not in old):
+    if node.get('phase') and node['status'] in ('completed', 'failed') and (not old or 'started_at' not in old):
         raise ValueError('Record a validation phase start before its completion')
     if old and old['status'] in FINISHED:
         raise ValueError('Finished activities are immutable; use a new ID for follow-up work')
@@ -127,7 +128,7 @@ def record_activity(run, event, now, stages):
                 raise ValueError('Handoff file is not a recorded source output')
     node['inputs'] = copy.deepcopy(inputs)
     node.setdefault('created_at', now)
-    if node['status'] != 'pending':
+    if node['status'] != 'pending' and not (node.get('phase') and node['status'] == 'cancelled' and 'started_at' not in node):
         node.setdefault('started_at', now)
     node['progress_at'] = now
     node['updates'] = [*(old or {}).get('updates', []), dict(at=now, status=node['status'], message=node.get('message', ''))]

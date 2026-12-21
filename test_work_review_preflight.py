@@ -103,6 +103,52 @@ class StartupTests(unittest.TestCase):
 
 
 class TimingTests(unittest.TestCase):
+    def test_pending_phase_cancellation_keeps_duration_unmeasured_and_replays_safely(self):
+        with tempfile.TemporaryDirectory() as td:
+            now = [1000]
+            store = ReviewRunStore(Path(td)/'ops.db', clock=lambda: now[0])
+            run = store.create('TEST', 1, {'method': 'a'*64}, run_id='cancel-pending')
+            for phase in ('economic_challenge', 'payload_preparation', 'final_dry_run'):
+                run = store.update(run['id'], dict(expected_revision=run['revision'], event_id=phase+'-pending',
+                    action='activity', activity=dict(id=phase, label=phase, kind='system',
+                    stage='scenario_validation', phase=phase, status='pending')))
+                now[0] += 60
+                cancel = dict(expected_revision=run['revision'], event_id=phase+'-cancel',
+                              action='activity', activity=dict(id=phase,status='cancelled'))
+                run = store.update(run['id'], cancel)
+                self.assertEqual(store.update(run['id'], cancel)['revision'], run['revision'])
+                now[0] += 3600
+                run = store.get(run['id'])
+                node = next(n for n in run['workflow']['nodes'] if n['id']==phase)
+                self.assertEqual(node['status'], 'cancelled')
+                self.assertNotIn('started_at', node)
+                self.assertIsNone(node['elapsed_seconds'])
+                self.assertIsNone(run['workflow']['phase_timings'][phase]['recorded_seconds'])
+                self.assertEqual(run['workflow']['phase_timings'][phase]['unfinished_count'], 0)
+                with self.assertRaises(ValueError):
+                    store.update(run['id'],dict(expected_revision=run['revision'],action='activity',
+                        activity=dict(id=phase,status='running')))
+            self.assertEqual(run['stages']['scenario_validation']['status'], 'pending')
+            self.assertEqual(run['status'], 'running')
+
+    def test_phase_totals_include_started_cancellation_but_not_queued_cancellation(self):
+        with tempfile.TemporaryDirectory() as td:
+            now = [1000]
+            store = ReviewRunStore(Path(td)/'ops.db', clock=lambda: now[0])
+            run = store.create('TEST', 1, {'method': 'a'*64}, run_id='mixed-cancel')
+            for id, status in (('started','running'), ('queued','pending')):
+                run = store.update(run['id'],dict(expected_revision=run['revision'],action='activity',
+                    activity=dict(id=id,label=id,kind='system',stage='scenario_validation',
+                                  phase='payload_preparation',status=status)))
+                now[0] += 12
+                run = store.update(run['id'],dict(expected_revision=run['revision'],action='activity',
+                    activity=dict(id=id,status='cancelled')))
+            summary = run['workflow']['phase_timings']['payload_preparation']
+            self.assertEqual(summary['recorded_seconds'],12)
+            self.assertEqual(summary['unfinished_count'],0)
+            started = next(n for n in run['workflow']['nodes'] if n['id']=='started')
+            self.assertEqual(started['elapsed_seconds'],12)
+
     def test_phase_completion_requires_a_recorded_start_and_valid_scope(self):
         with tempfile.TemporaryDirectory() as td:
             store = ReviewRunStore(Path(td)/'ops.db')

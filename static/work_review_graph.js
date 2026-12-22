@@ -67,13 +67,20 @@
   const doc = win.document, NS='http://www.w3.org/2000/svg';
   let showSystem = true, showHistory = false, expanded = false, currentRun = null, context = {};
   let observer = null, dialog = null, stopPan = null;
+  let dragging = false, pendingRender = null, renderTimer = null;
   const requests = new WeakMap();
   const el = (tag,text,cls) => { const n=doc.createElement(tag); if (text !== undefined) n.textContent=text; if (cls) n.className=cls; return n; };
   const button = (text,fn) => {const n=el('button',text);n.type='button';n.addEventListener('click',fn);return n;};
   const duration = seconds => {if(seconds==null)return 'Not recorded';const n=Math.max(0,Math.floor(seconds));return n<60?n+'s':Math.floor(n/60)+'m '+n%60+'s';};
   const stamp = seconds => seconds ? new Date(seconds*1000).toLocaleString() : 'Not recorded';
   function closeDialog() { if (dialog?.open) dialog.close(); }
+  function discardPendingRender() {
+   pendingRender=null;
+   if(renderTimer!==null) win.clearTimeout(renderTimer);
+   renderTimer=null;
+  }
   function clear() {
+   discardPendingRender();
    stopPan?.();stopPan=null;
    observer?.disconnect(); observer=null; closeDialog();
    currentRun=null; host.replaceChildren(); host.classList.remove('wr-expanded'); expanded=false;
@@ -197,8 +204,15 @@
    let drag=null,suppressClick=false;
    function finish() {
     const pointerId=drag?.pointerId;drag=null;
+    dragging=false;
     viewport.classList.remove('wr-panning');
     if(pointerId!==undefined&&viewport.hasPointerCapture(pointerId)) viewport.releasePointerCapture(pointerId);
+    // Keep the viewport alive through pointerup/click and apply the newest poll next task.
+    if(pointerId!==undefined&&pendingRender&&renderTimer===null) renderTimer=win.setTimeout(()=>{
+     renderTimer=null;
+     const next=pendingRender;pendingRender=null;
+     if(next) render(next.run,next.context);
+    },0);
    }
    viewport.addEventListener('pointerdown',e=>{
     suppressClick=false;
@@ -208,6 +222,7 @@
     const rect=viewport.getBoundingClientRect(),left=rect.left+viewport.clientLeft,top=rect.top+viewport.clientTop;
     if(e.clientX<left||e.clientX>=left+viewport.clientWidth||e.clientY<top||e.clientY>=top+viewport.clientHeight) return;
     drag={pointerId:e.pointerId,x:e.clientX,y:e.clientY,left:viewport.scrollLeft,top:viewport.scrollTop,moved:false};
+    dragging=true;
     viewport.setPointerCapture(e.pointerId);viewport.focus({preventScroll:true});
     e.preventDefault();
    });
@@ -229,9 +244,12 @@
    return finish;
   }
   function render(run, nextContext) {
-   stopPan?.();stopPan=null;
    const sameView=currentRun?.id===run?.id&&context.mode===nextContext.mode&&context.versionId===nextContext.versionId;
+   if(sameView&&dragging){pendingRender={run,context:{...nextContext}};return;}
+   discardPendingRender();
+   stopPan?.();stopPan=null;
    const scroll=host.querySelector?.('.wr-viewport');
+   const viewportFocused=scroll&&doc.activeElement===scroll;
    const position=sameView?{top:scroll?.scrollTop||0,left:scroll?.scrollLeft||0}:{top:0,left:0};
    if (currentRun?.id!==run?.id) {closeDialog();expanded=false;}
    currentRun=run;context=nextContext;observer?.disconnect();
@@ -307,6 +325,7 @@
    }
    if(win.ResizeObserver){observer=new win.ResizeObserver(draw);observer.observe(drawing);}
    draw();viewport.scrollTop=position.top;viewport.scrollLeft=position.left;
+   if(viewportFocused) viewport.focus({preventScroll:true});
    if(focused) [...host.querySelectorAll('[data-workflow-node]')].find(n=>n.dataset.workflowNode===focused)?.focus({preventScroll:true});
   }
   doc.addEventListener('keydown',e=>{if(e.key==='Escape'&&expanded&&!dialog?.open){expanded=false;render(currentRun,context);}});

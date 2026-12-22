@@ -122,12 +122,79 @@ test('refresh, expansion and filters preserve both axes; review, mode and versio
  setPosition();b.renderer.render(run('different'),{mode:'viewed',versionId:2});assert.deepEqual(position(),[0,0]);
  b.renderer.clear();
 });
-test('refresh and clear release a captured drag before removing its viewport',()=>{
+test('navigation and clear release a captured drag before removing its viewport',()=>{
  const b=browser(async()=>new Response('{}'));b.renderer.render(run(),{mode:'active',versionId:1});
  let viewport=b.host.querySelector('.wr-viewport');pointer(viewport,'pointerdown');
- b.renderer.render(run(),{mode:'active',versionId:1});assert.equal(viewport.captured,null);
+ b.renderer.render(run('different'),{mode:'active',versionId:1});assert.equal(viewport.captured,null);
  viewport=b.host.querySelector('.wr-viewport');pointer(viewport,'pointerdown');
  b.renderer.clear();assert.equal(viewport.captured,null);assert.equal(b.host.children.length,0);
+});
+const flushRender=()=>new Promise(resolve=>setTimeout(resolve,0));
+test('progress refreshes preserve a held drag and apply only the latest update after its click',async()=>{
+ const b=browser(async()=>new Response('{}'));const current=run(),context={mode:'active',versionId:1};
+ b.renderer.render(current,context);const viewport=b.host.querySelector('.wr-viewport');
+ pointer(viewport,'pointerdown');pointer(viewport,'pointermove',{clientX:150,clientY:100});
+ const updated=label=>({...current,workflow:{...current.workflow,nodes:current.workflow.nodes.map((n,i)=>i===0?{...n,label}:n)}});
+ b.renderer.render(updated('Intermediate update'),context);b.renderer.render(updated('Latest update'),context);
+ assert.equal(b.host.querySelector('.wr-viewport'),viewport);assert.equal(viewport.captured,1);
+ assert.doesNotMatch(b.host.textContent,/update/);
+ pointer(viewport,'pointermove',{clientX:100,clientY:20});
+ assert.equal(viewport.scrollTop,160);assert.equal(viewport.scrollLeft,100);
+ pointer(viewport,'pointerup');assert.equal(viewport.captured,null);
+ assert.equal(b.host.querySelector('.wr-viewport'),viewport,'keep the old viewport through the pointer click');
+ assert.equal(pointer(viewport,'click').stopped,true);
+ await flushRender();const refreshed=b.host.querySelector('.wr-viewport');
+ assert.notEqual(refreshed,viewport);assert.equal(refreshed.scrollTop,160);assert.equal(refreshed.scrollLeft,100);
+ assert.equal(b.doc.activeElement,refreshed,'keep keyboard scrolling focused on the graph after applying progress');
+ assert.match(b.host.textContent,/Latest update/);assert.doesNotMatch(b.host.textContent,/Intermediate update/);
+ b.renderer.clear();
+});
+test('cancel, lost capture and released buttons flush deferred progress without leaving a stuck drag',async()=>{
+ for(const end of ['pointercancel','lostpointercapture','buttons']) {
+  const b=browser(async()=>new Response('{}'));const current=run(),context={mode:'active',versionId:1};
+  b.renderer.render(current,context);const viewport=b.host.querySelector('.wr-viewport');
+  pointer(viewport,'pointerdown');pointer(viewport,'pointermove',{clientY:100});
+  b.renderer.render({...current,status:'completed'},context);
+  if(end==='lostpointercapture') viewport.releasePointerCapture(1);
+  else pointer(viewport,end==='buttons'?'pointermove':end,{buttons:0});
+  assert.equal(viewport.captured,null);assert.doesNotMatch(viewport.className,/wr-panning/);
+  await flushRender();assert.notEqual(b.host.querySelector('.wr-viewport'),viewport);
+  assert.equal(b.host.querySelector('.wr-viewport').scrollTop,80);
+  b.renderer.clear();
+ }
+});
+test('navigation discards pending progress immediately, even for the same run in another mode or version',async()=>{
+ for(const next of [{run:run('different'),context:{mode:'active',versionId:1}},
+  {run:run(),context:{mode:'viewed',versionId:1}},{run:run(),context:{mode:'active',versionId:2}}]) {
+  const b=browser(async()=>new Response('{}'));const current=run(),context={mode:'active',versionId:1};
+  b.renderer.render(current,context);const viewport=b.host.querySelector('.wr-viewport');
+  pointer(viewport,'pointerdown');pointer(viewport,'pointermove',{clientY:100});
+  const stale={...current,workflow:{nodes:[{...current.workflow.nodes[0],label:'Stale update'}],edges:[]}};
+  b.renderer.render(stale,context);b.renderer.render(next.run,next.context);
+  const replacement=b.host.querySelector('.wr-viewport');
+  assert.equal(viewport.captured,null);assert.notEqual(replacement,viewport);assert.equal(replacement.scrollTop,0);
+  await flushRender();assert.equal(b.host.querySelector('.wr-viewport'),replacement);
+  assert.doesNotMatch(b.host.textContent,/Stale update/);b.renderer.clear();
+ }
+});
+test('clear discards deferred updates and scheduled renders without resurrecting the graph',async()=>{
+ for(const release of [false,true]) {
+  const b=browser(async()=>new Response('{}'));const current=run(),context={mode:'active',versionId:1};
+  b.renderer.render(current,context);const viewport=b.host.querySelector('.wr-viewport');
+  pointer(viewport,'pointerdown');b.renderer.render({...current,status:'completed'},context);
+  if(release) pointer(viewport,'pointerup');
+  b.renderer.clear();assert.equal(viewport.captured,null);
+  await flushRender();assert.equal(b.host.children.length,0);
+ }
+});
+test('a newer refresh after release supersedes the queued render',async()=>{
+ const b=browser(async()=>new Response('{}'));const current=run(),context={mode:'active',versionId:1};
+ b.renderer.render(current,context);const viewport=b.host.querySelector('.wr-viewport');pointer(viewport,'pointerdown');
+ b.renderer.render({...current,workflow:{nodes:[{...current.workflow.nodes[0],label:'Stale update'}],edges:[]}},context);
+ pointer(viewport,'pointerup');b.renderer.render(current,context);
+ const replacement=b.host.querySelector('.wr-viewport');
+ await flushRender();assert.equal(b.host.querySelector('.wr-viewport'),replacement);assert.doesNotMatch(b.host.textContent,/Stale update/);
+ b.renderer.clear();
 });
 test('a late close event from an old inspector cannot abort the next inspector',async()=>{
  const requests=[];const b=browser((url,options)=>new Promise(resolve=>requests.push({url,options,resolve})));

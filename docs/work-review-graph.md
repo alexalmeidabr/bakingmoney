@@ -10,6 +10,8 @@ Solid arrows are recorded handoffs with immutable filename, SHA-256 and byte-siz
 
 Drag the graph background or a card with the primary mouse button (or pen) to pan the viewport in either direction. A grab/grabbing cursor indicates the interaction. The ⓘ buttons and arrows remain clickable, and scrollbars, wheel/trackpad scrolling, keyboard scrolling and native touch scrolling remain available. Refreshing or expanding the same review preserves both scroll axes within the available scroll bounds; selecting a different review, mode or viewed version starts at the top left. Dragging only changes the viewport, never the recorded graph or card positions.
 
+Automatic updates for the same view wait until a held drag ends, then apply only the latest update while retaining the final pan position. Changing the review, display mode or version, or navigating away, cancels the drag and discards deferred updates immediately.
+
 ## Recording real invocations
 
 Record economic challenge, payload preparation and final dry run separately using

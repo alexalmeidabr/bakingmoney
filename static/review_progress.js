@@ -112,10 +112,10 @@
   if (Object.keys(pending).length) Promise.resolve().then(() => recoverPending());
   let timer = null; let generation = 0; let company = null; let polling = false;
   let request = null; let failures = 0;
-  let versionId = null, mode = 'active';
+  let versionId = null, mode = 'company', selectedRunId = null;
   const graphHost = win.document.getElementById('work-review-progress');
-  const graph = win.WorkReviewGraph && graphHost ? win.WorkReviewGraph.create(win, graphHost, next => {
-   pauseCompany(); mode = next; polling = true; failures = 0; void refreshCompany();
+  const graph = win.WorkReviewGraph && graphHost ? win.WorkReviewGraph.create(win, graphHost, (next,runId=null) => {
+   pauseCompany(); mode = next; selectedRunId = runId; polling = true; failures = 0; void refreshCompany();
   }) : null;
   const canPoll = () => visible() && (!graph || win.document.getElementById('work-review-details')?.open);
   const visible = () => {
@@ -145,28 +145,38 @@
    const timeout = win.setTimeout(() => controller.abort(), 15000);
    let delay = 5000;
    try {
-    const suffix = graph ? (mode === 'viewed' && versionId ? '&version_id=' + encodeURIComponent(versionId) : '&status=active') + '&limit=1&include_workflow=1' : '';
+    const suffix = graph ? (mode==='company'?'&summary=1&limit=100':
+     (mode === 'viewed' && versionId ? '&version_id=' + encodeURIComponent(versionId) : '&status=active') + '&limit=1&include_workflow=1') : '';
     const reply = await nativeFetch(`/api/review-runs?symbol=${encodeURIComponent(symbol)}${suffix}`, {signal: controller.signal});
     if (!reply.ok) throw new Error('Unable to read review progress');
     const runs = (await reply.json()).runs || [];
     if (current !== generation || !visible()) return;
-    failures = 0;
     // Failed/blocked journals are resumable, unlike completed/cancelled runs.
     const ongoing = run => ['running', 'blocked', 'failed'].includes(run.status);
-    const run = graph ? win.WorkReviewGraph.selectRun(runs, mode, versionId) : runs.find(ongoing) || runs[0];
+    let run = graph ? (mode==='company'&&selectedRunId ? runs.find(r=>r.id===selectedRunId) :
+     win.WorkReviewGraph.selectRun(runs, mode, versionId)) : runs.find(ongoing) || runs[0];
+    if (graph && mode==='company' && (selectedRunId || run) && !run?.workflow) {
+     const id=selectedRunId||run.id;
+     const detail=await nativeFetch('/api/review-runs/'+encodeURIComponent(id),{signal:controller.signal});
+     if(!detail.ok)throw new Error('Unable to read selected review');
+     run=(await detail.json()).run;
+     if(!run || run.id!==id || run.symbol!==symbol)throw new Error('Selected review does not match this company');
+    }
+    if(current!==generation || !visible())return;
     panel.hidden = !run && !graph;
     const details = win.document.getElementById('work-review-details');
     const summary = win.document.getElementById('work-review-summary');
     if (details) details.hidden = !run && !graph;
     if (summary) summary.textContent = run ? `Work review: ${run.status}` : 'Work review status';
-    if (graph) graph.render(run, {mode,versionId});
+    if (graph) graph.render(run, {mode,versionId,runs,selectedRunId});
     else panel.textContent = '';
     if (run && !graph) {
      const stages = Object.entries(run.stages || {}).filter(([,s]) => s.status !== 'pending');
      panel.textContent = `Work review ${run.status} — ${stages.map(([name,s]) => `${name.replaceAll('_',' ')}: ${s.health}${s.message ? ' (' + s.message + ')' : ''}`).join('; ')}. External workers are coordinated in Work.`;
     }
-    polling = Boolean(run && ongoing(run));
-    if (run?.status !== 'running') delay = 30000;
+    polling = Boolean(graph && mode==='company' || run && ongoing(run));
+    if (run?.status !== 'running') delay = mode==='company'&&graph?15000:30000;
+    failures = 0;
    } catch (error) {
     if (current !== generation || !visible()) return;
     panel.hidden = false;
@@ -174,7 +184,7 @@
     const summary = win.document.getElementById('work-review-summary');
     if (details) details.hidden = false;
     if (summary) summary.textContent = 'Work review: status unavailable';
-    panel.textContent = 'Review status unavailable; this does not mean the review stopped. Reopen company details to retry.';
+    panel.textContent = 'Review status unavailable: '+error.message+'. This does not mean the review stopped. Reopen company details to retry.';
     polling = ++failures < 3;
     delay = 5000 * (2 ** failures);
    } finally {
@@ -187,7 +197,7 @@
   }
   async function showCompany(symbol, selectedVersionId) {
    hideCompany(); company = symbol; versionId = selectedVersionId || null;
-   mode = versionId ? 'viewed' : 'active'; polling = Boolean(symbol);
+   mode = 'company'; selectedRunId=null; polling = Boolean(symbol);
    await refreshCompany();
   }
   win.document.addEventListener?.('visibilitychange', () => {

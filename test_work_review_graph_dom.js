@@ -5,7 +5,7 @@ const settle=()=>new Promise(resolve=>setImmediate(resolve));
 
 // Small DOM boundary double: callbacks, focus, asynchronous dialog close and
 // text/tree changes remain real behavior of the renderer under test.
-function browser(fetcher) {
+function browser(fetcher,onMode=()=>{}) {
  const doc={listeners:{},activeElement:null};
  class Element {
   constructor(tag){this.tagName=tag;this.children=[];this.attrs={};this.dataset={};this.className='';this.listeners={};this.open=false;this.parent=null;this.ownText='';this.scrollLeft=0;this.scrollTop=0;this.clientLeft=1;this.clientTop=1;this.clientWidth=600;this.clientHeight=400;this.captured=null;}
@@ -41,7 +41,7 @@ function browser(fetcher) {
  doc.body=new Element('body');doc.activeElement=doc.body;
  const host=new Element('div');doc.body.append(host);
  const win={document:doc,fetch:fetcher,crypto,setTimeout,clearTimeout};
- const renderer=create(win,host,()=>{});
+ const renderer=create(win,host,onMode);
  const button=name=>host.querySelectorAll('button').find(n=>n.textContent===name||n.getAttribute('aria-label')===name);
  return {doc,host,win,renderer,button};
 }
@@ -49,6 +49,32 @@ function run(id='run') {return {id,symbol:'MU',base_version_id:1,status:'running
  {id:'a',kind:'agent',label:'Author',status:'completed',artifacts:[]},
  {id:'b',kind:'system',label:'Save',status:'pending',artifacts:[]}
 ],edges:[]}};}
+
+test('company selector exposes unsaved challenge outcomes without calling them saved provenance',()=>{
+ const changes=[];const b=browser(async()=>new Response('{}'),(...args)=>changes.push(args));
+ const challenge={...run('challenge'),review_kind:'challenge',status:'completed',review_outcome:'awaiting_approval',elapsed_seconds:90};
+ b.renderer.render(challenge,{mode:'company',versionId:1,selectedRunId:null,runs:[challenge,{...run('old'),status:'cancelled'}]});
+ assert.match(b.host.textContent,/Awaiting approval/);assert.match(b.host.textContent,/1m 30s/);
+ const selector=b.host.querySelectorAll('select').find(s=>s.getAttribute('aria-label')==='Review run');
+ assert(selector);selector.value='old';selector.dispatch('change');assert.deepEqual(changes,[['company','old']]);
+ b.renderer.clear();
+});
+
+test('refresh preserves the pinned historical review',()=>{
+ const changes=[];const b=browser(async()=>new Response('{}'),(...args)=>changes.push(args));
+ b.renderer.render(run('old'),{mode:'company',versionId:1,selectedRunId:'old',runs:[run('old')]});
+ b.button('Refresh').click();assert.deepEqual(changes,[['company','old']]);b.renderer.clear();
+});
+
+test('cancelled challenge status takes precedence over its earlier continuation decision',()=>{
+ const b=browser(async()=>new Response('{}'));
+ const cancelled={...run('cancelled'),review_kind:'challenge',status:'cancelled',review_outcome:'re_evaluation_required'};
+ b.renderer.render(cancelled,{mode:'company',versionId:1,selectedRunId:null,runs:[cancelled]});
+ assert.match(b.host.querySelector('.wr-outcome').textContent,/cancelled/i);
+ const selector=b.host.querySelectorAll('select').find(s=>s.getAttribute('aria-label')==='Review run');
+ assert.match(selector.textContent,/cancelled/i);assert.doesNotMatch(b.host.textContent,/Re-evaluation in progress/);
+ b.renderer.clear();
+});
 test('real renderer toggles kinds and Escape exits expanded mode after toolbar focus changes',()=>{
  const b=browser(async()=>new Response('{}'));b.renderer.render(run(),{mode:'active',versionId:1});
  assert.match(b.host.textContent,/Author/);assert.match(b.host.textContent,/System step/);

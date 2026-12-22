@@ -2,6 +2,14 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { visibleGraph, levels, readArtifact, selectRun } = require('./static/work_review_graph');
 
+test('company history includes unsaved challenges while viewed-version provenance stays separate',()=>{
+ const closed={id:'challenge',status:'completed',review_outcome:'no_change',base_version_id:7,stages:{save:{}}};
+ const producer={id:'producer',status:'completed',stages:{save:{saved_version_id:7}}};
+ assert.equal(selectRun([closed,producer],'company',7).id,'challenge');
+ assert.equal(selectRun([closed,producer],'viewed',7).id,'producer');
+ assert.equal(selectRun([{id:'active',status:'running'},closed],'company',7).id,'active');
+});
+
 const fixture = {nodes:[
  {id:'a',kind:'agent'}, {id:'lead',kind:'coordinator'},
  {id:'gate',kind:'system'}, {id:'b',kind:'agent'}

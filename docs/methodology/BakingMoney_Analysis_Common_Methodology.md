@@ -356,6 +356,14 @@ EVIDENCE → KEY VARIABLES → CONFIDENCE → SCENARIOS → VALUATION → RATING
 
 ## 32A. MANDATORY ECONOMIC CHALLENGE BEFORE SAVE — 17 DECEMBER 2026
 
+For user challenges, follow `BakingMoney_Challenge_Review_Methodology.md`.
+The entry rule is distinct from the final economic-challenger role below.
+Accepted material findings continue through required refreshed evidence and
+variables, five independent scenario passes and final dry run without a second
+request to re-evaluate. Saving requires approval of the exact resulting proposal.
+Preserve the company review even if no new analysis version is saved. Scoped
+diagnosis is not full validation.
+
 Complete the trajectory, recovery, owner-cash, annual financing, downside-coverage, terminal cash and aggregate/outlier checks in the stage methodologies. These replace unsupported checklist assertions with inspectable model/evidence artifacts. An analyst independent of the scenario-model authors must challenge actual outputs after scenario construction; the existing challenger may perform this targeted second pass. The lead must not substitute self-attestation for that review or simulate a missing reviewer.
 
 Create an economic findings ledger. For each material finding retain the affected source/model/run/assumption, financial effect or sensitivity, reviewer identity, evidence, lead resolution, corrected-artifact hashes and any required rerun/reconciliation. Close issues as corrected, dismissed with evidence, or quantified and justified uncertainty. A disclosed uncertainty must have modeled consequences and explain why it is not an unresolved contradiction. Missing mandatory work, unfunded cash/share identities, unsupported material recovery, or unresolved source/model contradictions block save. Forecast uncertainty itself does not prohibit a defensible estimate.

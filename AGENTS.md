@@ -1,5 +1,13 @@
 # BakingMoney development and Work reviews
 
+For user challenges follow `docs/methodology/BakingMoney_Challenge_Review_Methodology.md`.
+Run independent impact reviews and record the disposition. Accepted material
+findings authorize read-only continuation through required re-evaluation, five
+independent scenario passes and final dry run; do not stop at recommending that
+work. Stop before saving for approval of the exact proposal. Record no-change
+and supplement outcomes without inventing a saved version. Report actual agent
+starts, milestones and outputs as work proceeds so Work Review can refresh.
+
 Before substantial new Work-review dispatch, follow `docs/work-review-preflight.md`:
 compare adopted contracts and ten methodology hashes with the read-only deployed
 capabilities, then run candidate structural readiness before the claim verifier.

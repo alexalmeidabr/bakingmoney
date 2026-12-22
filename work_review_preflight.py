@@ -8,6 +8,7 @@ from agentic_review_provenance import canonical_hash
 
 CAPABILITIES_VERSION = 'work_review_capabilities_v1'
 CANDIDATE_VERSION = 'evidence_candidate_v1'
+FEATURES = ('challenge_reviews_v1', 'company_review_history_v1')
 
 
 def capabilities(root=None):
@@ -22,7 +23,7 @@ def capabilities(root=None):
     return dict(capabilities_version=CAPABILITIES_VERSION, economic_review_version=VERSION,
         policy_version=POLICY, candidate_preflight_version=CANDIDATE_VERSION,
         economic_review_required_for='new_full_v2_work_submissions',
-        methodology_hashes=hashes,
+        methodology_hashes=hashes, features=list(FEATURES),
         endpoints=dict(candidate_preflight='/api/analysis/{symbol}/core-evidence/candidate-preflight',
                        evidence_preflight='/api/analysis/{symbol}/core-evidence/preflight',
                        economic_context='/api/analysis/{symbol}/economic-review/context',
@@ -46,6 +47,12 @@ def check_startup(deployed, requirements):
     actual = deployed.get('methodology_hashes')
     if not isinstance(actual, dict) or any(actual.get(name) != digest for name, digest in pins.items()):
         raise ValueError('Adopted methodology hashes differ from the deployed documents; reconcile before dispatch')
+    required_features = requirements.get('required_features', [])
+    available = deployed.get('features', [])
+    if (not isinstance(required_features,list) or not all(isinstance(x,str) for x in required_features)
+            or not isinstance(available,list) or not all(isinstance(x,str) for x in available)
+            or not set(required_features) <= set(FEATURES) or not set(required_features) <= set(available)):
+        raise ValueError('Required Work review features are not deployed')
     return dict(status='compatible', **{field: deployed[field] for field in versions},
                 methodology_hashes=dict(pins), capabilities_hash=canonical_hash(deployed),
                 scope='Startup compatibility only; no analytical stage completed.')

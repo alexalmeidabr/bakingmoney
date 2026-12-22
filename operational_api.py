@@ -92,6 +92,10 @@ def dispatch(handler, method, path, query, store_factory, jobs_factory, validate
                         options['status'] = query['status'][0]
                     if query.get('include_workflow'):
                         options['include_workflow'] = query['include_workflow'][0] == '1'
+                    if query.get('summary'):
+                        options['summary'] = query['summary'][0] == '1'
+                        if version is not None and options['summary']:
+                            raise ValueError('Summary history cannot claim saved-version provenance')
                     runs = store.list((query.get('symbol') or [None])[0], **options)
                     if version is not None:
                         for run in runs:
@@ -120,6 +124,8 @@ def dispatch(handler, method, path, query, store_factory, jobs_factory, validate
                     if not isinstance(activity, dict):
                         raise ValueError('Invalid activity')
                     validate_artifacts(store.get(match[1]), {'artifacts': activity.get('artifacts', [])})
+                if validate_artifacts and isinstance(body, dict) and body.get('action') == 'challenge_decision':
+                    validate_artifacts(store.get(match[1]), body)
                 handler._send_json({'run': store.update(match[1], body)})
             else:
                 raise KeyError('Unknown review route')

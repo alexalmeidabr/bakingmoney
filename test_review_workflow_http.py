@@ -13,6 +13,31 @@ class WorkflowHTTPTests(unittest.TestCase):
     tearDown = fixtures.ArchiveHTTPTests.tearDown
     request = fixtures.ArchiveHTTPTests.request
 
+    def test_challenge_no_change_is_visible_in_history_and_requires_registered_artifacts(self):
+        run='challenge-http'
+        self.assertEqual(self.request('/api/review-runs',dict(symbol='NVDA',base_version_id=1,
+            input_hashes={'method':'a'*64},run_id=run,review_kind='challenge',save_required=False))[0],201)
+        base='/api/evaluations/NVDA/'+run
+        self.assertEqual(self.request(base,dict(base_version_id=1,research_cutoff='2026-12-22T08:00:00Z'))[0],201)
+        raw=b'Independent review';pin=dict(path='review.md',sha256=hashlib.sha256(raw).hexdigest(),bytes=len(raw))
+        self.assertEqual(self.request(base+'/files',dict(path=pin['path'],role='audit',sha256=pin['sha256'],
+            total_bytes=len(raw),offset=0,content_base64=base64.b64encode(raw).decode()))[0],200)
+        route='/api/review-runs/'+run+'/events'
+        for i in range(3):
+            self.assertEqual(self.request(route,dict(expected_revision=i,action='activity',activity=dict(
+                id='r'+str(i),label='Review',kind='agent',agent_id='reviewer'+str(i),input_hash='b'*64,
+                status='completed',artifacts=[pin])))[0],200)
+        body=dict(expected_revision=3,action='challenge_decision',decision='no_change',reason='Covered by saved model.',
+                  reviewers=['r0','r1','r2'],artifacts=[dict(pin,sha256='f'*64)])
+        self.assertEqual(self.request(route,body)[0],400)
+        body['artifacts']=[pin]
+        self.assertEqual(self.request(route,body)[0],200)
+        rows=self.request('/api/review-runs?symbol=NVDA&summary=1')[1]['runs']
+        self.assertEqual((rows[0]['review_kind'],rows[0]['review_outcome']),('challenge','no_change'))
+        self.assertIsNone(rows[0]['saved_version_id']);self.assertNotIn('activities',rows[0])
+        self.assertEqual(self.request('/api/review-runs?symbol=NVDA&version_id=1')[1]['runs'],[])
+        self.assertEqual(self.request('/api/review-runs?symbol=NVDA&version_id=1&summary=1')[0],400)
+
     def test_activity_files_use_managed_archive_and_survive_backup(self):
         run = 'graph-http'
         self.assertEqual(self.request('/api/review-runs', dict(symbol='NVDA', base_version_id=1,

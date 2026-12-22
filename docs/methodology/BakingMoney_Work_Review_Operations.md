@@ -10,6 +10,17 @@ Operational protocol, 8 December 2026. Apply alongside the analytical methodolog
 
 ## News-triggered review handoff
 
+User challenges use [Challenge Review methodology](BakingMoney_Challenge_Review_Methodology.md).
+Register `review_kind: challenge`, `save_required: false`, and `parent_run_id`
+when continuing a closed earlier review. After three independent impact reviews,
+record `challenge_decision` with completed reviewer invocation IDs and archived
+disposition artifacts. `re_evaluate` keeps the run open and requires automatic
+continuation to final dry run; `no_change` and `supplement_only` finish a documented
+challenge without completing unused full-review stages. Stop before saving for
+approval. Report actual agent invocations and milestones during execution, not
+only in a final batch. Company review history is distinct from saved-version
+provenance; do not cancel successful work merely because it created no version.
+
 For the existing news-monitoring pilot, retain the adopted `BakingMoney_News_Monitoring.md` source. When a targeted review escalates, reuse the existing ticker Work chat, verify selected/latest, pin the actual cutoff and methodology, and check for a competing run. Monitoring artifacts do not waive analytical stages, typed economic review, final dry run, approval, readback or archive acceptance. Any approved-to-model key-variable change or material Core change to modeled inputs requires five independent full Bear/Base/Bull scenario passes. Source alignment alone neither schedules monitoring nor authorizes a valuation save.
 
 ## Begin and checkpoint a full review

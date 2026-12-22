@@ -6,6 +6,12 @@ allocation, trading or save authorization. They never start agents or an evaluat
 
 ## Startup before substantial work
 
+New challenge workflows declare `required_features` containing
+`challenge_reviews_v1` and `company_review_history_v1`. Compare with the deployed
+capabilities `features` list. Missing features fail startup even if new document
+bytes were copied into an older running application. Historical requirements
+without this optional declaration retain their original scope.
+
 Read `GET /api/work-review/capabilities` (MCP: `get_work_review_capabilities`).
 It reports the deployed capabilities version, economic-review version, policy,
 candidate-check version, supported routes and SHA256 hashes of the ten deployed

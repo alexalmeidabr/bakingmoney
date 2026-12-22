@@ -67,25 +67,26 @@ def atomic_json(path, value):
         if os.path.exists(tmp):
             os.unlink(tmp)
 
-def artifact_record(root, relative):
+def artifact_record(root, relative, *, require_json=True):
     relative_artifact(relative)
     root = Path(root).resolve()
     path = (root / relative).resolve()
     if not path.is_relative_to(root) or not path.is_file():
         raise ValueError('Artifact missing or outside run directory')
     data = path.read_bytes()
-    json.loads(data.decode('utf-8'))
+    if require_json:
+        json.loads(data.decode('utf-8'))
     return {'path': relative, 'sha256': hashlib.sha256(data).hexdigest(), 'bytes': len(data)}
 
-def verify_artifacts(root, records):
+def verify_artifacts(root, records, *, require_json=True):
     for record in records:
-        if artifact_record(root, record['path']) != record:
+        if artifact_record(root, record['path'], require_json=require_json) != record:
             raise ValueError('Accepted artifact changed: ' + record['path'])
     return True
 
 def reconcile_create(store, body):
     """An exact existing create is a status read, not new analytical dispatch."""
-    fields = {'symbol', 'base_version_id', 'input_hashes', 'run_id', 'save_required', 'warning_seconds', 'blocked_seconds'}
+    fields = {'symbol', 'base_version_id', 'input_hashes', 'run_id', 'save_required', 'warning_seconds', 'blocked_seconds', 'review_kind', 'parent_run_id'}
     if not isinstance(body, dict) or set(body) - fields:
         raise ValueError('Run create requires an object with supported fields')
     run_id = body.get('run_id')
@@ -100,6 +101,8 @@ def reconcile_create(store, body):
     expected = dict(symbol=body.get('symbol'), base_version_id=body.get('base_version_id'),
                     input_hashes=body.get('input_hashes'), save_required=body.get('save_required', True),
                     warning_seconds=body.get('warning_seconds', 180), blocked_seconds=body.get('blocked_seconds', 300))
+    expected.update(review_kind=body.get('review_kind','full'),parent_run_id=body.get('parent_run_id'))
+    existing = dict(existing,review_kind=existing.get('review_kind','full'),parent_run_id=existing.get('parent_run_id'))
     if isinstance(expected['symbol'], str):
         expected['symbol'] = expected['symbol'].upper()
     if existing.get('id') != run_id or any(type(existing.get(key)) is not type(value)
@@ -149,8 +152,9 @@ def main(argv=None):
         result = store.create(**body)
     elif args.command == 'event':
         event = json.loads(Path(args.file).read_text(encoding='utf-8'))
-        if event.get('action') == 'complete':
-            verify_artifacts(args.root, event.get('artifacts', []))
+        if event.get('action') in {'complete','challenge_decision'}:
+            verify_artifacts(args.root, event.get('artifacts', []),
+                             require_json=event['action'] != 'challenge_decision')
         result = store.update(args.run, event)
     else:
         result = store.get(args.run)

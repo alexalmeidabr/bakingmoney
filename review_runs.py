@@ -43,11 +43,21 @@ class ReviewRunStore:
         finally:
             c.close()
 
-    def create(self, symbol, base_version_id, input_hashes, run_id=None, save_required=True, warning_seconds=180, blocked_seconds=300):
+    def create(self, symbol, base_version_id, input_hashes, run_id=None, save_required=True, warning_seconds=180, blocked_seconds=300,
+               review_kind='full', parent_run_id=None):
         if not isinstance(symbol, str) or not re.fullmatch('[A-Za-z0-9._-]{1,30}', symbol):
             raise ValueError('Invalid symbol')
         if type(base_version_id) is not int or base_version_id <= 0:
             raise ValueError('Pinned base_version_id required')
+        if review_kind not in {'full', 'challenge'}:
+            raise ValueError('review_kind must be full or challenge')
+        if parent_run_id is not None:
+            if not isinstance(parent_run_id,str) or not re.fullmatch('[A-Za-z0-9_-]{1,100}',parent_run_id):
+                raise ValueError('Invalid parent review ID')
+            try: parent = self.get(parent_run_id)
+            except (KeyError, TypeError): raise ValueError('Parent review not found')
+            if parent['symbol'] != symbol.upper():
+                raise ValueError('Parent review must belong to the same company')
         if not isinstance(input_hashes, dict) or not input_hashes or (not all((valid_hash(v) for v in input_hashes.values()))):
             raise ValueError('Pinned input_hashes required')
         if type(save_required) is not bool or not (type(warning_seconds) is int and type(blocked_seconds) is int and (10 <= warning_seconds < blocked_seconds <= 86400)):
@@ -57,11 +67,14 @@ class ReviewRunStore:
             raise ValueError('Invalid run ID')
         now = self.clock()
         r = {'id': run_id, 'symbol': symbol.upper(), 'base_version_id': base_version_id, 'input_hashes': input_hashes, 'save_required': save_required, 'revision': 0, 'created_at': now, 'updated_at': now, 'status': 'running', 'warning_seconds': warning_seconds, 'blocked_seconds': blocked_seconds, 'stages': {k: {'status': 'pending', 'attempt': 0} for k in STAGES}}
+        r.update(review_kind=review_kind, parent_run_id=parent_run_id)
         with self.connect() as c:
             old = c.execute('SELECT data FROM work_review_runs WHERE id=?', (run_id,)).fetchone()
             if old:
                 data = json.loads(old[0])
                 if any((data[k] != r[k] for k in ('symbol', 'base_version_id', 'input_hashes', 'save_required', 'warning_seconds', 'blocked_seconds'))):
+                    raise RunConflict('Run ID already belongs to a different request')
+                if data.get('review_kind', 'full') != review_kind or data.get('parent_run_id') != parent_run_id:
                     raise RunConflict('Run ID already belongs to a different request')
                 return self.get(run_id)
             try:
@@ -159,7 +172,7 @@ class ReviewRunStore:
             r['events'] = [json.loads(x[0]) for x in c.execute('SELECT data FROM work_review_events WHERE run_id=? ORDER BY revision DESC LIMIT 100', (run_id,))][::-1]
         return r
 
-    def list(self, symbol=None, version_id=None, status=None, limit=30, include_workflow=False):
+    def list(self, symbol=None, version_id=None, status=None, limit=30, include_workflow=False, summary=False):
         if version_id is not None and (type(version_id) is not int or version_id <= 0):
             raise ValueError('Invalid version ID')
         if status not in {None, 'active'} or type(limit) is not int or not 1 <= limit <= 100:
@@ -179,8 +192,13 @@ class ReviewRunStore:
         params.append(limit)
         with self.connect() as c:
             rows = c.execute('SELECT data FROM work_review_runs ' + ('WHERE ' + ' AND '.join(conditions) + ' ' if conditions else '') + 'ORDER BY updated DESC LIMIT ?', params).fetchall()
-        return [self._version_snapshot(json.loads(x[0]), version_id, include_workflow)
-                if version_id is not None else self._snapshot(json.loads(x[0]), include_workflow) for x in rows]
+        results = [self._version_snapshot(json.loads(x[0]), version_id, include_workflow)
+                   if version_id is not None else self._snapshot(json.loads(x[0]), include_workflow) for x in rows]
+        if summary:
+            return [{**{key: r.get(key) for key in ('id','symbol','base_version_id','review_kind','parent_run_id',
+                        'status','review_outcome','created_at','updated_at','finished_at','elapsed_seconds')},
+                     'saved_version_id': r['stages'].get('save', {}).get('saved_version_id')} for r in results]
+        return results
 
     def update(self, run_id, event):
         if not isinstance(event, dict):
@@ -228,6 +246,33 @@ class ReviewRunStore:
             raise RunConflict('Reconcile restored run and artifacts before continuing')
         if action == 'activity':
             record_activity(r, e, now, STAGES)
+            return
+        if action == 'challenge_decision':
+            if r.get('review_kind') != 'challenge':
+                raise ValueError('Challenge decision requires a challenge review')
+            decision, reason, ids = e.get('decision'), e.get('reason'), e.get('reviewers')
+            if decision not in {'no_change','supplement_only','re_evaluate'} or not isinstance(reason,str) or not reason.strip() or len(reason)>2000:
+                raise ValueError('Challenge decision and evidence-backed reason required')
+            if not isinstance(ids,list) or len(ids)!=3 or not all(isinstance(x,str) for x in ids) or len(set(ids))!=3:
+                raise ValueError('Three completed independent reviewer invocations required')
+            reviewers = [r.get('activities',{}).get(id,{}) for id in ids]
+            if any(x.get('kind')!='agent' or x.get('status')!='completed' or x.get('historical') or not x.get('artifacts') for x in reviewers) or len({x.get('agent_id') for x in reviewers})!=3 or len({x.get('input_hash') for x in reviewers})!=1:
+                raise ValueError('Three completed distinct reviewers on identical inputs required')
+            artifacts = e.get('artifacts')
+            if not isinstance(artifacts,list) or not artifacts:
+                raise ValueError('Challenge disposition artifacts required')
+            for a in artifacts:
+                if not isinstance(a,dict) or not valid_hash(a.get('sha256')) or type(a.get('bytes')) is not int or a['bytes']<0:
+                    raise ValueError('Artifact digest/size required')
+                relative_artifact(a.get('path'))
+            record = dict(decision=decision,reason=reason,reviewers=ids,artifacts=artifacts,at=now)
+            r.setdefault('challenge_decisions',[]).append(record)
+            r['challenge_decision'] = record
+            r['review_outcome'] = 're_evaluation_required' if decision=='re_evaluate' else decision
+            if decision!='re_evaluate':
+                if any(s['status']=='running' for s in r['stages'].values()) or any(a.get('status')=='running' and not a.get('historical') for a in r.get('activities',{}).values()):
+                    raise RunConflict('Finish or reconcile running work before closing a challenge')
+                r.update(status='completed',finished_at=now)
             return
         if action == 'cancel':
             if not e.get('reason'):
@@ -333,3 +378,5 @@ class ReviewRunStore:
         if r['stages'][final]['status'] == 'completed':
             r['status'] = 'completed'
             r['finished_at'] = now
+            if not r['save_required']:
+                r['review_outcome'] = ('awaiting_approval' if r.get('review_kind')=='challenge' else 'dry_run_complete')

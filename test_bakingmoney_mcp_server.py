@@ -4,11 +4,40 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import bakingmoney_mcp_server
 
 
 class McpUnicodeTransportTests(unittest.TestCase):
+    def test_company_history_summary_reaches_http_through_both_mcp_tools(self):
+        query = {'symbol': 'RDDT', 'summary': '1', 'limit': '100'}
+        history = {'runs': [{'id': 'challenge', 'review_outcome': 'no_change'}]}
+        for name in ('call_bakingmoney_api', 'list_work_review_runs'):
+            with self.subTest(tool=name), patch.object(bakingmoney_mcp_server.http.client, 'HTTPConnection') as connect:
+                response = connect.return_value.getresponse.return_value
+                response.status = 200
+                response.getheader.return_value = 'application/json'
+                response.read.return_value = json.dumps(history).encode()
+                arguments = {'query': query}
+                if name == 'call_bakingmoney_api':
+                    arguments.update(method='GET', path='/api/review-runs')
+                result = bakingmoney_mcp_server.result_for(dict(jsonrpc='2.0', id=1, method='tools/call',
+                    params=dict(name=name, arguments=arguments)))['result']
+                self.assertFalse(result['isError'], result)
+                self.assertEqual(result['structuredContent']['data'], history)
+                self.assertEqual(connect.return_value.request.call_args.args,
+                                 ('GET', '/api/review-runs?symbol=RDDT&summary=1&limit=100'))
+                connect.return_value.close.assert_called_once()
+        tool = next(t for t in bakingmoney_mcp_server.TOOLS if t['name'] == 'list_work_review_runs')
+        self.assertIn('summary', tool['inputSchema']['properties']['query']['properties'])
+
+    def test_unknown_history_query_still_fails_before_http(self):
+        with patch.object(bakingmoney_mcp_server.http.client, 'HTTPConnection') as connect:
+            with self.assertRaisesRegex(ValueError, 'Unsupported query parameters'):
+                bakingmoney_mcp_server.call_api(dict(method='GET', path='/api/review-runs', query={'summry': '1'}))
+            connect.assert_not_called()
+
     def test_utf8_request_survives_windows_legacy_stdio_encoding(self):
         request = {
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",

@@ -5,6 +5,35 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 const reply = runs => new Response(JSON.stringify({runs}), {status:200});
 const run = status => ({status, stages:{lead:{status:'running',health:'ok',message:'Research'}}});
 
+test('company history is default and discovers new work while the graph is open',async()=>{
+ const api=require('./static/work_review_graph');let rendered,active=false;
+ const record=()=>({id:'challenge',symbol:'MU',base_version_id:7,status:active?'running':'completed',
+   review_outcome:active?'re_evaluation_required':'no_change',stages:{save:{}},workflow:{nodes:[],edges:[]}});
+ const graphAPI={...api,create:()=>({clear(){},render:(r,c)=>rendered={r,c}})};
+ const h=harness(async url=>url==='/api/review-runs/challenge'?new Response(JSON.stringify({run:record()})):
+   reply([{id:'challenge',symbol:'MU',status:record().status}]),graphAPI);
+ await h.controller.showCompany('MU',7);
+ assert.match(h.calls[0].url,/summary=1/);assert.doesNotMatch(h.calls[0].url,/version_id=/);
+ assert.equal(rendered.r.id,'challenge');assert.equal(rendered.c.mode,'company');assert.equal(h.timers.size,0);
+ await h.toggle(true);assert.equal([...h.timers.values()][0].delay,15000);
+ active=true;await h.tick();assert.equal(rendered.r.status,'running');
+ assert.equal([...h.timers.values()][0].delay,5000);
+ await h.toggle(false);assert.equal(h.timers.size,0);
+});
+
+test('a pinned history selection stays visible and rejects wrong-company detail',async()=>{
+ const api=require('./static/work_review_graph');let callback,rendered;
+ const old={id:'old',symbol:'MU',status:'completed',stages:{save:{}},workflow:{nodes:[],edges:[]}};
+ const h=harness(async url=>url==='/api/review-runs/old'?new Response(JSON.stringify({run:old})):
+   reply([{id:'new',symbol:'MU',status:'completed',workflow:{nodes:[],edges:[]}}]),
+   {...api,create:(w,p,cb)=>{callback=cb;return{clear(){},render:(r,c)=>rendered={r,c}};}});
+ await h.controller.showCompany('MU',7);callback('company','old');await settle();
+ assert.equal(rendered.r.id,'old');assert.equal(rendered.c.selectedRunId,'old');
+ old.symbol='OTHER';callback('company','old');await settle();
+ assert.match(h.panel.textContent,/does not match/);
+ h.controller.hideCompany();
+});
+
 function harness(fetcher=async()=>reply([run('running')]), graphAPI=null) {
  const timers=new Map(), listeners={}, calls=[];
  let next=0, active=true, detailHidden=false;
@@ -119,6 +148,17 @@ test('status failures back off and stop after three attempts without submitting 
  assert(h.calls.every(c=>!c.init.method));
 });
 
+test('selected detail failures back off even when every history summary succeeds',async()=>{
+ const api=require('./static/work_review_graph');
+ const h=harness(async url=>url==='/api/review-runs/old'?new Response('{}',{status:503}):
+  reply([{id:'old',symbol:'MU',status:'completed'}]),{...api,create:()=>({clear(){},render(){}})});
+ await h.controller.showCompany('MU');await h.toggle(true);
+ assert.equal([...h.timers.values()][0].delay,20000);await h.tick();
+ assert.equal(h.calls.length,6);assert.equal(h.timers.size,0);
+ assert.match(h.panel.textContent,/Unable to read selected review/);
+ h.controller.hideCompany();
+});
+
 test('a hung read is bounded and navigation prevents its timeout from rearming polling',async()=>{
  const h=harness(async(url,{signal})=>new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(Error('Aborted')))));
  const reading=h.controller.showCompany('NU');
@@ -127,18 +167,21 @@ test('a hung read is bounded and navigation prevents its timeout from rearming p
  h.controller.hideCompany();assert.equal(h.timers.size,0);
 });
 
-test('selected version binds polling and Active review explicitly switches to unfinished work',async()=>{
+test('company history defaults to ongoing work and Viewed version keeps saved provenance separate',async()=>{
  const api=require('./static/work_review_graph');let callback, rendered;
  const graphAPI={...api,create:(win,host,onMode)=>{callback=onMode;return {clear(){},render:(r,c)=>rendered={r,c}};}};
  const producer={id:'old',status:'completed',stages:{save:{saved_version_id:7}},workflow:{nodes:[],edges:[]}};
  const active={id:'new',status:'running',stages:{save:{}},workflow:{nodes:[],edges:[]}};
  const h=harness(async url=>reply(url.includes('version_id=')?[producer]:[active,producer]),graphAPI);
  await h.controller.showCompany('MU',7);
- assert.equal(h.calls[0].url,'/api/review-runs?symbol=MU&version_id=7&limit=1&include_workflow=1');
- assert.equal(rendered.r.id,'old');assert.equal(h.timers.size,0);
+ assert.equal(h.calls[0].url,'/api/review-runs?symbol=MU&summary=1&limit=100');
+ assert.equal(rendered.r.id,'new');assert.equal(h.timers.size,0);
+ callback('viewed');await settle();
+ assert.equal(h.calls[1].url,'/api/review-runs?symbol=MU&version_id=7&limit=1&include_workflow=1');
+ assert.equal(rendered.r.id,'old');
  await h.toggle(true);
  callback('active');await settle();
- assert.equal(h.calls[1].url,'/api/review-runs?symbol=MU&status=active&limit=1&include_workflow=1');
+ assert.equal(h.calls.at(-1).url,'/api/review-runs?symbol=MU&status=active&limit=1&include_workflow=1');
  assert.equal(rendered.r.id,'new');assert.equal(h.timers.size,1);
  callback('viewed');await settle();
  assert.equal(rendered.r.id,'old');assert.equal(h.timers.size,0);

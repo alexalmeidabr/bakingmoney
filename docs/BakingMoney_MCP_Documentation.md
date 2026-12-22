@@ -1,5 +1,24 @@
 # BakingMoney MCP: Functionality and Usage
 
+## User challenges and company review history
+
+Follow `BakingMoney_Challenge_Review_Methodology.md`. Create challenge journals
+with `review_kind: challenge`, `save_required: false` and optional same-company
+`parent_run_id`. Record `action: challenge_decision`, `decision` (`no_change`,
+`supplement_only`, `re_evaluate`), evidence-backed `reason`, three completed
+reviewer activity IDs in `reviewers`, and archived disposition `artifacts`.
+Material findings keep the run open for automatic analytical continuation to
+final dry run; saving still requires approval. These events never launch agents.
+Use normal stage/lease and activity events for actual runtime progress.
+
+GET `/api/review-runs?symbol=RDDT&summary=1&limit=100` lists bounded company
+history including reviews without saved versions. GET the selected run for its
+full graph and evidence links. Summary history does not assert saved-version
+provenance; `version_id` retains that separate verified query. Via MCP, use the
+generic API tool for the optional `summary` query if the named tool lacks it.
+Capabilities expose `challenge_reviews_v1` and `company_review_history_v1` in
+`features`; declare these independently in startup `required_features`.
+
 ## Work review startup and candidate readiness
 
 Use `get_work_review_capabilities` (`GET /api/work-review/capabilities`) before

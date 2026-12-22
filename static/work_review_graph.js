@@ -2,7 +2,12 @@
 (function (scope) {
  'use strict';
  const ongoing = run => ['running','blocked','failed'].includes(run.status);
+ const outcomes={no_change:'No change',supplement_only:'Evidence supplement only',awaiting_approval:'Awaiting approval',
+  re_evaluation_required:'Re-evaluation in progress',dry_run_complete:'Dry run complete'};
+ const outcomeLabel=run=>['cancelled','failed','blocked'].includes(run.status)?run.status:
+  outcomes[run.review_outcome]||run.status;
  function selectRun(runs, mode, version) {
+  if (mode === 'company') return runs.find(ongoing) || runs[0] || null;
   return (mode === 'active' ? runs.find(ongoing) : runs.find(r =>
    Number(r.stages?.save?.saved_version_id) === Number(version) &&
    (!r.version_view || Number(r.version_view.saved_version_id) === Number(version)))) || null;
@@ -257,18 +262,34 @@
    host.replaceChildren();host.classList.toggle('wr-expanded',expanded);
    const toolbar=el('div',undefined,'wr-toolbar');
    const selector=el('select');selector.setAttribute('aria-label','Review to display');
-   for(const [value,label] of [['viewed','Viewed version'],['active','Active review']]) {
+   for(const [value,label] of [['company','Company reviews'],['viewed','Viewed version'],['active','Active review']]) {
     const option=el('option',label);option.value=value;selector.append(option);
    }
    selector.value=context.mode;selector.addEventListener('change',()=>onModeChange(selector.value));
-   toolbar.append(selector,button('Refresh',()=>onModeChange(context.mode)));
+   toolbar.append(selector,button('Refresh',()=>onModeChange(context.mode,context.selectedRunId||null)));
+   if (context.mode === 'company') {
+    const reviews=el('select');reviews.setAttribute('aria-label','Review run');
+    const latest=el('option','Follow latest review');latest.value='';reviews.append(latest);
+    const choices=[...(context.runs||[])];
+    if(run && !choices.some(r=>r.id===run.id)) choices.push(run);
+    for (const item of choices) {
+     const option=el('option',item.id+' · '+outcomeLabel(item));
+     option.value=item.id;reviews.append(option);
+    }
+    reviews.value=context.selectedRunId||'';
+    reviews.addEventListener('change',()=>onModeChange('company',reviews.value||null));toolbar.append(reviews);
+   }
    const toggle=button(showSystem?'Hide coordinator & system steps':'Show coordinator & system steps',()=>{showSystem=!showSystem;render(currentRun,context);});
    toggle.setAttribute('aria-pressed',String(showSystem));toolbar.append(toggle);
    const history=button(showHistory?'Hide previous attempts':'Show previous attempts',()=>{showHistory=!showHistory;render(currentRun,context);});
    history.setAttribute('aria-pressed',String(showHistory));toolbar.append(history);
    toolbar.append(button(expanded?'Exit expanded view':'Expand graph',()=>{expanded=!expanded;render(currentRun,context);}));
    host.append(toolbar);
-   if (!run) {host.append(el('p',context.mode==='viewed'?'No recorded review produced this version. Select Active review to inspect work in progress.':'No active review is recorded for this company.','status'));return;}
+   if (!run) {host.append(el('p',context.mode==='viewed'?'No recorded review produced this version. Select Company reviews to inspect other work.':context.mode==='company'?'No reviews recorded yet. New work will appear while this section is open.':'No active review is recorded for this company.','status'));return;}
+   host.append(el('p',(run.review_kind==='challenge'?'Challenge review':'Review')+' · '+
+    outcomeLabel(run)+' · Runtime '+duration(run.elapsed_seconds),'wr-outcome'));
+   const reason=run.challenge_decision?.reason||run.events?.at(-1)?.reason;
+   if(reason) host.append(el('p',reason,'wr-legend'));
    host.append(el('p',run.id+' · Starting version ID '+run.base_version_id+
     (run.stages?.save?.saved_version_id?' → Saved version ID '+run.stages.save.saved_version_id:' · No saved result yet'),'wr-lineage'));
    if (run.version_binding_status === 'unverified') host.append(el('p','Saved-version binding could not be verified. This is historical activity, not confirmed provenance for the viewed version.','status error'));

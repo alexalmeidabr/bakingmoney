@@ -2,10 +2,20 @@
 
 Alignment reviewed 22 December 2026 against the implemented `economic_review_v1`,
 `economic_safeguards_2026_12_17` and `work_review_capabilities_v1` contracts.
-This document aligns instructions with existing behavior. It changes no scoring,
+This document aligns instructions with the deployed review contracts. It changes no scoring,
 scenario aggregation, rating, allocation, Frontier, trading or save authorization.
 
 ## Active workflow and scope
+
+User challenges follow [Challenge Review methodology](methodology/BakingMoney_Challenge_Review_Methodology.md).
+Accepted material findings automatically continue to required re-evaluation and
+final dry run; approval is needed before saving, not to prepare the proposal.
+No-change and supplement-only decisions remain company review history. Export
+and attach the Challenge Review methodology as an additional supporting source;
+it does not add an eleventh canonical hash. New `requirements.json` declares
+`challenge_reviews_v1` and `company_review_history_v1` in `required_features`.
+Merge, pull and restart the matching application before adopting the package.
+Update the Project instructions with the same entry rule.
 
 For new full v2 Work-agent reviews:
 
@@ -98,6 +108,8 @@ Include these supporting documents in the Project Sources as well:
 - [Agentic review provenance](agentic-review-provenance.md).
 - [Evaluation archive and acceptance](evaluation-archive.md).
 - [Work review graph and activities](work-review-graph.md).
+- [Challenge review continuation](methodology/BakingMoney_Challenge_Review_Methodology.md).
+- [Runtime semantics and duration assessment](work-review-runtime-and-performance.md).
 - This adoption guide.
 
 Retain the separately adopted `BakingMoney_News_Monitoring.md` pilot and any
@@ -107,7 +119,7 @@ adoption alone starts no monitoring schedule, company review or order execution.
 
 ## Adoption sequence
 
-1. Merge the documentation change through normal review. Pull it to the application
+1. Merge the matching code and documentation change through normal review. Pull it to the application
    checkout and restart the app and MCP connection so discovery reflects the same
    deployed revision.
 2. Export the ten canonical files and supporting documents from that revision as

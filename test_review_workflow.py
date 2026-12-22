@@ -79,6 +79,61 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual([n['agent_id'] for n in attempts if n.get('historical')], ['first'])
         self.assertEqual([n['attempt'] for n in attempts if not n.get('historical')], [2])
 
+    def test_invalidation_freezes_retired_stage_and_transitive_activity_without_claiming_completion(self):
+        self.event(stage='evidence_assembler', action='start', agent_id='first', input_hash='b' * 64)
+        source = next(n['id'] for n in self.run['workflow']['nodes'] if n['stage']=='evidence_assembler')
+        self.activity('child', label='Child', kind='agent', agent_id='child', input_hash='b'*64,
+                      status='running', depends_on=[source], artifacts=[FILE])
+        self.now = 1025
+        self.event(stage='evidence_assembler', action='invalidate', reason='Changed evidence', worker_stopped=True)
+        self.now = 2000
+        result = self.store.get('graph')
+        retired = [n for n in result['workflow']['nodes'] if n.get('historical')]
+        self.assertEqual(len(retired), 2)
+        for node in retired:
+            self.assertEqual(node['elapsed_seconds'], 25)
+            self.assertEqual(node['status'], 'superseded')
+            self.assertEqual(node['health'], 'superseded')
+            self.assertEqual(node['recorded_status'], 'running')
+        self.assertEqual(result['activities']['child']['artifacts'], [FILE])
+        self.assertEqual(result['stage_history'][0]['state']['status'], 'running')
+        self.assertEqual(result['stages']['evidence_assembler']['status'], 'pending')
+
+    def test_retry_freezes_stale_running_attempt_at_retirement(self):
+        self.event(stage='evidence_assembler', action='start', agent_id='first', input_hash='b'*64)
+        self.now = 1310
+        self.event(stage='evidence_assembler', action='retry', reason='Confirmed worker stopped', worker_stopped=True)
+        self.now = 2200
+        old = next(n for n in self.store.get('graph')['workflow']['nodes'] if n.get('historical'))
+        self.assertEqual((old['status'], old['health'], old['elapsed_seconds']), ('superseded','superseded',310))
+
+    def test_legacy_retirement_without_timestamp_discloses_unknown_duration(self):
+        import json
+        self.event(stage='evidence_assembler', action='start', agent_id='first', input_hash='b'*64)
+        self.event(stage='evidence_assembler', action='invalidate', reason='Changed evidence', worker_stopped=True)
+        with self.store.connect() as conn:
+            raw = json.loads(conn.execute('SELECT data FROM work_review_runs').fetchone()[0])
+            for history in raw['stage_history']: history.pop('retired_at', None)
+            conn.execute('UPDATE work_review_runs SET data=?', (json.dumps(raw),))
+        self.now = 2200
+        old = next(n for n in self.store.get('graph')['workflow']['nodes'] if n.get('historical'))
+        self.assertIsNone(old['elapsed_seconds'])
+        self.assertEqual(old['health'], 'superseded')
+
+    def test_later_invalidation_does_not_invent_retirement_time_for_legacy_activity(self):
+        import json
+        self.activity('legacy',label='Research',kind='agent',agent_id='worker',input_hash='b'*64,status='running')
+        self.now = 1020
+        self.event(action='invalidate',stage='all',input_hashes={'method':'e'*64},reason='New inputs',worker_stopped=True)
+        with self.store.connect() as conn:
+            raw = json.loads(conn.execute('SELECT data FROM work_review_runs').fetchone()[0])
+            raw['activities']['legacy'].pop('retired_at', None)
+            conn.execute('UPDATE work_review_runs SET data=?', (json.dumps(raw),))
+        self.now = 1100
+        self.event(action='invalidate',stage='all',input_hashes={'method':'f'*64},reason='Later inputs',worker_stopped=True)
+        old = next(n for n in self.store.get('graph')['workflow']['nodes'] if n['id']=='legacy')
+        self.assertIsNone(old['elapsed_seconds'])
+
     def test_selected_version_query_includes_producer_beyond_thirty_newer_runs(self):
         self.event(action='cancel', reason='Fixture only')
         # A saved-version binding would normally be set by the gated save transition.

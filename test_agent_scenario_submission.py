@@ -539,6 +539,33 @@ class AgentScenarioSubmissionTests(unittest.TestCase):
         self.assertIsNone(result["analysis"]["version"]["core_evidence_pack"])
         self.assertTrue(all(not item["justification"] for item in result["analysis"]["version"]["key_variables"]))
 
+    def test_aggregate_assumptions_preserve_all_retained_authors_and_exclude_outlier(self):
+        self.conn.execute('INSERT INTO app_settings (key,value,updated_at) VALUES (?,?,?)',
+            (web_server.SCENARIO_PROBABILITY_SETTING_SOURCE_MODE,'ai',web_server.utc_now_iso()))
+        self.conn.commit()
+        payload = self.payload()
+        payload['scenario_runs'] = [run(0), run(2), run(4), run(1000)]
+        notes = ['A assumes weak demand.', 'B assumes steady demand.', 'C assumes stronger demand.', 'OUTLIER assumes extraordinary demand.']
+        for item, note in zip(payload['scenario_runs'], notes): item['assumptions'] = note
+        preview = web_server.submit_agent_scenarios(self.conn, 'TEST', dict(payload, dry_run=True))
+        self.assertEqual(preview['retained_run_count'], 3)
+        self.assertEqual(preview['outlier_pass_indices'], [4])
+        self.assertAlmostEqual(preview['scenario_set_expected_price'], 40.75)
+        for note in notes[:3]: self.assertIn(note, preview['assumptions'])
+        self.assertNotIn(notes[3], preview['assumptions'])
+        saved = web_server.submit_agent_scenarios(self.conn, 'TEST', payload)
+        readback = web_server.get_analysis_detail(self.conn, 'TEST')['version']
+        self.assertEqual(readback['assumptions'], preview['assumptions'])
+        self.assertEqual(len(readback['scenario_passes']), 4)
+        self.assertEqual([x['parsed_json']['assumptions'] for x in readback['scenario_passes']], notes)
+        self.assertEqual(web_server.submit_agent_scenarios(self.conn,'TEST',payload)['version_id'],saved['version_id'])
+
+    def test_single_run_assumptions_are_preserved_verbatim(self):
+        payload = self.payload()
+        payload['scenario_runs'] = [dict(run(),assumptions='One author; no aggregate narrative.')]
+        preview = web_server.submit_agent_scenarios(self.conn, 'TEST', dict(payload,dry_run=True))
+        self.assertEqual(preview['assumptions'], 'One author; no aggregate narrative.')
+
     def test_identical_work_agent_save_reuses_version(self):
         payload = self.payload()
         first = web_server.submit_agent_scenarios(self.conn, "TEST", payload)

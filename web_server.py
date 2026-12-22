@@ -14413,7 +14413,9 @@ def _finish_linear_action_plan(rows, candidates, total_portfolio_value, cash_lik
 
 @sm.timed('plan.calculate')
 def build_action_plan(conn, account_id=None, include_manual_execution=False,
-                      additional_cash_usd=0, manual_trigger_preferences=None):
+                      additional_cash_usd=0, manual_trigger_preferences=None,
+                      detail_symbol=None):
+    detail_symbol = normalize_symbol(detail_symbol)
     additional_cash_usd = _validate_simulation_cash(additional_cash_usd)
     settings = get_action_plan_settings(conn)
     dynamic_mode = bool(settings.get("action_use_dynamic_bucket_sizing", True))
@@ -14519,7 +14521,12 @@ def build_action_plan(conn, account_id=None, include_manual_execution=False,
                                             frontier_max_boost_pct=settings.get('linear_frontier_optionality_max_boost_pct', 10.0))
             candidate['rating'] = evaluation['rating']
             candidate['rating_details'] = evaluation['rating_details']
-            if _is_action_plan_eligible(candidate, owned, settings) or evaluation['status'] == 'pending_data':
+            # A selected analysis can become an unowned Hold/Sell after a new
+            # version. Keep its non-allocatable row available to the detail
+            # endpoint without changing the table's filters or target pool.
+            detail_only = (symbol == detail_symbol and not owned and not evaluation['eligible'])
+            if (_is_action_plan_eligible(candidate, owned, settings)
+                    or evaluation['status'] == 'pending_data' or detail_only):
                 candidates.append(candidate)
             continue
         if not _is_action_plan_eligible(analysis, owned, settings):
@@ -14991,11 +14998,12 @@ def build_action_plan(conn, account_id=None, include_manual_execution=False,
         }
     return payload
 
-def build_simulation_action_plan(conn, account_id, simulation_id):
+def build_simulation_action_plan(conn, account_id, simulation_id, detail_symbol=None):
     simulation = get_action_plan_simulation(conn, account_id, simulation_id)
     triggers = {item["symbol"]: item for item in list_simulation_triggers(conn, simulation["account_id"], simulation["id"])}
     payload = build_action_plan(conn, account_id=simulation["account_id"], include_manual_execution=True,
-                                additional_cash_usd=simulation["additional_cash_usd"], manual_trigger_preferences=triggers)
+                                additional_cash_usd=simulation["additional_cash_usd"], manual_trigger_preferences=triggers,
+                                detail_symbol=detail_symbol)
     payload["simulation"] = simulation
     return payload
 
@@ -15009,7 +15017,7 @@ def _get_allocation_analysis_detail(conn, payload, symbol):
 
 def get_simulation_action_plan_details(conn, account_id, simulation_id, symbol):
     normalized = _manual_execution_symbol(symbol)
-    payload = build_simulation_action_plan(conn, account_id, simulation_id)
+    payload = build_simulation_action_plan(conn, account_id, simulation_id, detail_symbol=normalized)
     detail = _get_allocation_analysis_detail(conn, payload, normalized)
     variables = detail["version"].get("key_variables") or [] if detail and detail.get("version") else []
     manual_payload = {
@@ -15063,7 +15071,7 @@ def build_linear_action_plan_detail(payload, symbol, variables=None):
 
 def get_action_plan_detail(conn, symbol, account_id=None):
     normalized = normalize_symbol(symbol)
-    payload = build_action_plan(conn, account_id=account_id)
+    payload = build_action_plan(conn, account_id=account_id, detail_symbol=normalized)
     detail = _get_allocation_analysis_detail(conn, payload, normalized)
     variables = []
     if detail and detail.get("version"):
@@ -15073,7 +15081,8 @@ def get_action_plan_detail(conn, symbol, account_id=None):
 
 def get_manual_action_plan_details(conn, symbol, account_id=None):
     normalized = normalize_symbol(symbol)
-    payload = build_action_plan(conn, account_id=account_id, include_manual_execution=True)
+    payload = build_action_plan(conn, account_id=account_id, include_manual_execution=True,
+                                detail_symbol=normalized)
     detail = _get_allocation_analysis_detail(conn, payload, normalized)
     variables = detail["version"].get("key_variables") or [] if detail and detail.get("version") else []
     manual_payload = {

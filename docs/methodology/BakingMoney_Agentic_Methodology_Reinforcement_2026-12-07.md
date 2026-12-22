@@ -1,6 +1,6 @@
 # BakingMoney v2 agentic-methodology reinforcement
 
-**Server contract:** after deployment, new full v2 Work submissions must include the versioned `economic_review` contract in [../economic-review.md](../economic-review.md). The pre-contract coordinator-only language retained below is dated context; the deployed server additionally enforces typed models and bound review receipts.
+**Active server contract (alignment reviewed 22 December 2026):** new full v2 Work submissions must include the versioned `economic_review` contract in [../economic-review.md](../economic-review.md). The server enforces typed financial identities and bound review records in both dry run and save. Analysts remain responsible for source truth, real independence and economic realism. See the [Project Source adoption guide](../project-sources.md) for the current source set, compatibility check and historical-version rules.
 
 **Economic safeguards update: 17 December 2026 — `economic_safeguards_2026_12_17`.** These are mandatory analytical requirements for reviews using this revision. They do not change score rubrics, scenario aggregation, rating/Linear formulas or save authorization. The deployed server requires the typed `economic_review_v1` contract in addition to the coordinator's substantive review; follow the current economic-review contract and Work review startup protocol. Historical calibration/implementation statements below remain dated context; verify the live model and settings rather than treating an old snapshot as current.
 
@@ -54,7 +54,7 @@ The current latest base is NBIS v38/ID939. The 24-variable shadow draft is tied 
 - Saved Work prompt or coordinator instruction: explicit v2 mode and role orchestration; leave ordinary in-app legacy default intact during the pending rating/allocation transition.
 - BakingMoney server and Work-agent API documentation: v2 manifest, validation/readback and negative tests. Keep the API's existing 1–20 technical run capacity for legitimate exceptions; require five in the default coordinator gate.
 
-Rating and allocation calibration remain a separate later decision.
+**Historical decision (7 December):** rating and allocation calibration were separate later decisions. Both were subsequently approved on 16 December; the current references are [rating-v2.md](../rating-v2.md) and [linear-v2.md](../linear-v2.md). The provenance correction above remains a historical record.
 
 ## 17 December supplement: economic realism before submission
 
@@ -62,6 +62,6 @@ The historical NBIS decision above remains a record of the December 7 provenance
 
 The full workflow now also requires sourced growth/cash history, an annual provisional Base with supported recovery assumptions, one lead-finalized variable set, five agent-owned annual financial models, and an independent final economic challenge. Give every role the same relevant artifacts/hashes and preserve its original response. The challenger must test actual scenario outputs, cash/financing/share identities, persistent weakness, terminal cash valuation, expected-value concentration and economic effects of outlier removal. The lead closes findings before save under the Shared methodology and Work Review Operations artifact contract.
 
-Do not infer realism from a structural receipt, shared hashes or five-agent agreement. Do not replace current adverse trajectory with assumed normalization without evidence, timing, funding and falsifiers. Do not fix a high ranking by imposing a target or probability. Keep the current schema/aggregation unchanged unless separately implemented and tested; until then the coordinator enforces the economic gate through supported journal/archive artifacts.
+Do not infer realism from a structural receipt, shared hashes or five-agent agreement. Do not replace current adverse trajectory with assumed normalization without evidence, timing, funding and falsifiers. Do not fix a high ranking by imposing a target or probability. Use the deployed `economic_review_v1` contract in [economic-review.md](../economic-review.md), including the noncommitting context binding, typed financial models, independent challenge and final dry run/save/readback. The server validates numeric identities and bound review records; the coordinator still checks sources, real independence and economic realism. Preserve original companion artifacts through supported journal/archive routes and keep the aggregation algorithm unchanged.
 
 Publishing updated source copies requires replacing the Project's attached files; saving a Library revision alone does not change uploaded instructions. Synchronize repository/saved-prompt copies through a reviewed change and pin the actual adopted documents. Preserve in-flight run pins and historical analyses.

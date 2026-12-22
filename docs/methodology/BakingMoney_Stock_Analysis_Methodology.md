@@ -1,6 +1,6 @@
 # BakingMoney stock analysis methodology
 
-**Server contract:** after deployment, new full v2 Work submissions must include the versioned `economic_review` contract in [../economic-review.md](../economic-review.md). The pre-contract coordinator-only language retained below is dated context; the deployed server additionally enforces typed models and bound review receipts.
+**Active server contract (alignment reviewed 22 December 2026):** new full v2 Work submissions must include the versioned `economic_review` contract in [../economic-review.md](../economic-review.md). The server enforces typed financial identities and bound review records in both dry run and save. Analysts remain responsible for source truth, real independence and economic realism. See the [Project Source adoption guide](../project-sources.md) for the current source set, compatibility check and historical-version rules.
 
 **Economic safeguards update: 17 December 2026 — `economic_safeguards_2026_12_17`.** These are mandatory analytical requirements for reviews using this revision. They do not change score rubrics, scenario aggregation, rating/Linear formulas or save authorization. The deployed server requires the typed `economic_review_v1` contract in addition to the coordinator's substantive review; follow the current economic-review contract and Work review startup protocol. Historical calibration/implementation statements below remain dated context; verify the live model and settings rather than treating an old snapshot as current.
 
@@ -18,7 +18,7 @@ This update changes neither the confidence scale nor its additive support arithm
 
 Version: September 2026 · Reorganized November 29, 2026
 
-This is the entry point for the full BakingMoney company review methodology. The rules were reorganized into focused files in November; the December scoring proposal below adds a distinct rubric without changing live thresholds. Read the files for the stage you are performing.
+This is the entry point for the full BakingMoney company review methodology. The rules were reorganized into focused files in November. Tagged v2 reviews use the five-year-outcome rubric and additive support; the approved rating v2 and Linear v2 models are separate downstream calculations. Read [rating-v2.md](../rating-v2.md) and [linear-v2.md](../linear-v2.md), and verify saved settings rather than using historical thresholds. Read the files for the stage you are performing.
 
 December 8, 2026 update. Full v2 Work reviews use the five-year outcome Confidence and conditional per-share Importance rubric. Start with `BakingMoney_Core_Evidence_Pack_Methodology.md` for the independent evidence roles, claim verification and read-only evidence preflight. The frozen pack is the shared factual input for the later review stages. Existing scores remain tied to the rubric recorded on their version. Rating and allocation calibration is a separate step.
 
@@ -37,4 +37,4 @@ Pilot follow-up, December 7: reconcile the selected Base model with every variab
 2. **Independent five-year scenarios:** Give each analyst the same dated evidence and finalized variables. They read the purpose, principles and evidence sections of the shared methodology, then the scenario methodology. They may consult the key-variable file if a variable needs interpretation, but do not redefine the frozen set independently.
 3. **Consolidation and final review:** Reconcile different financial assumptions and validate the per-share bridge. Apply the final-review, rating and allocation sections in the shared methodology after the scenario analysis.
 
-The original section numbers remain in the new files to make existing references easy to follow. For a complete review, use all three files. Do not treat this index alone as the analytical rules.
+The original section numbers remain in the new files to make existing references easy to follow. For a complete review, use all four analytical stage files, Work Review Operations, [economic-review.md](../economic-review.md) and [work-review-preflight.md](../work-review-preflight.md). Do not treat this index alone as the analytical rules.

@@ -2,7 +2,7 @@
 
 **Economic safeguards update: 17 December 2026 — `economic_safeguards_2026_12_17`.** These are mandatory analytical requirements for reviews using this revision. They do not change score rubrics, scenario aggregation, rating/Linear formulas or save authorization. The deployed server requires the typed `economic_review_v1` contract in addition to the coordinator's substantive review; follow the current economic-review contract and Work review startup protocol. Historical calibration/implementation statements below remain dated context; verify the live model and settings rather than treating an old snapshot as current.
 
-**Server contract:** after deployment, new full v2 Work submissions must include the versioned `economic_review` contract in [../economic-review.md](../economic-review.md). The pre-contract coordinator-only language retained below is dated context; the deployed server additionally enforces typed models and bound review receipts.
+**Active server contract (alignment reviewed 22 December 2026):** new full v2 Work submissions must include the versioned `economic_review` contract in [../economic-review.md](../economic-review.md). The server enforces typed financial identities and bound review records in both dry run and save. Analysts remain responsible for source truth, real independence and economic realism. See the [Project Source adoption guide](../project-sources.md) for the current source set, compatibility check and historical-version rules.
 
 Version: September 2026
 Reorganized: November 29, 2026 (sections preserved; see index for reading order)
@@ -140,9 +140,9 @@ Do not manipulate confidence scores to force a preferred rating.
 
 December 16, 2026: tagged v2 analyses use the approved model in [rating-v2.md](../rating-v2.md). It combines five-year expected-price CAGR, Base CAGR, Bear midpoint loss limits and additive Core support. The separately approved [Linear v2 model](../linear-v2.md) now governs allocation when v2 analyses are present; it uses the latest versions and the resolved sizing-price basis. Historical legacy reads retain their own evaluator. Read both documents for exact rules and missing-data behavior.
 
-The thresholds below govern the legacy live score meaning. They have not been calibrated for the proposed preview and must not be applied to its support values.
+The thresholds below are a historical legacy reference. They apply only under the legacy evaluator and must not be applied to v2 additive support. Current v2 defaults, gate meanings and Pending data behavior are documented in [rating-v2.md](../rating-v2.md); verify the saved `rating_settings_v2` before reproducing a current rating.
 
-Current settings:
+Historical legacy settings:
 
 Min conviction hold threshold:
 4.2
@@ -192,14 +192,9 @@ Current Linear Allocation uses:
 - position caps;
 - a minimum Linear Score eligibility threshold.
 
-CURRENT MINIMUM LINEAR SCORE THRESHOLD (verify against saved BakingMoney settings before each review):
+For current v2 sizing, follow [linear-v2.md](../linear-v2.md). Use the latest analysis version and recompute its rating on the resolved sizing-price basis. The original component score must be strictly above the saved eligibility threshold (default 0.30); exactly 0.30 is ineligible. Frontier can multiply an eligible score but cannot rescue a failed allocation gate. Relative sizing, caps, reserve, funding and execution controls remain separate from the rating.
 
-0.30 as of December 3, 2026
-
-Rule:
-
-If Linear Score < the saved minimum threshold,
-target allocation = 0 before final target normalization / redistribution.
+Legacy-only portfolios retain the legacy engine. Its dated threshold observations are not the v2 eligibility contract. Verify current `linear_settings_v2` and shared execution settings before reproducing a plan.
 
 The threshold is intended as a portfolio-noise filter, not as a second high-conviction rating hurdle.
 
@@ -219,7 +214,7 @@ The old BakingMoney framework used concepts such as:
 
 These are no longer authoritative.
 
-The current Score Breakdown UI contains legacy/broken information and should NOT be used as the methodological source of truth until rebuilt.
+Earlier Score Breakdown UI revisions contained legacy or incomplete explanations. Use the versioned model documents and the current Action Plan calculation details, including their analysis/version and price basis; a legacy diagnostic does not explain a v2 target.
 
 In particular, do not use outdated:
 - Bucket Sizing;
@@ -229,7 +224,7 @@ In particular, do not use outdated:
 
 to explain current Linear Allocation actions.
 
-Future Score Breakdown should transparently show:
+Current calculation explanations should transparently show:
 
 1. raw analytical inputs;
 2. normalized components;
@@ -307,7 +302,7 @@ STEP 14 — APPLY OVERLAY SAFEGUARD
 Do not confuse new external value with old blended BakingMoney value.
 
 STEP 15 — DETERMINE RATING
-Apply the versioned v2 rating model to tagged v2 analyses and the legacy rating settings to legacy versions. V2 ratings use the effective saved valuation/scenario set and current price basis; invalid required data yields **Pending data**. The Action Plan still bases decisions on each symbol's latest legacy version until allocation is separately calibrated. Do not call that historical allocation-view rating a rating derived from the new analysis. See [rating-v2.md](../rating-v2.md).
+Apply the versioned v2 rating model to tagged v2 analyses and the legacy rating settings to legacy versions. V2 ratings use the effective saved valuation/scenario set and current price basis; invalid required data yields **Pending data**. When the universe contains v2 analyses, the Action Plan uses the separately approved Linear v2 model and `latest_analysis_linear_v2` decision basis. Incompatible or incomplete owned positions are protected as Pending data rather than being treated as valid zero targets. Legacy-only portfolios retain the legacy engine. See [rating-v2.md](../rating-v2.md) and [linear-v2.md](../linear-v2.md).
 
 STEP 16 — KEEP RATING SEPARATE FROM ALLOCATION
 Do not infer the portfolio action solely from Buy/Hold/Sell.

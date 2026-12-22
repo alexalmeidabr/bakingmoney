@@ -9,6 +9,7 @@
     // key, label, input type, group, min/options, max, explanation
     const fields = [
       ['schedule_mode', 'Trading mode', 'select', 'mode', ['manual','daily','interval'], null, 'Manual runs only when you click Execute action plan. Daily evaluates once in a 30-minute window after your chosen delay. Interval repeats during regular US market hours. Save changes to apply the mode; saving pauses execution.'],
+      ['trading_session', 'Trading hours', 'select', 'mode', ['regular','extended'], null, 'Regular hours only is the default. Extended hours is available for manual paper execution using fresh quotes and the instrument\'s IBKR trading calendar. It excludes weekends and the EARLY session (20:00-21:00 New York time). Saving pauses execution and applies to new orders; existing orders keep their original allowed hours. Use Stop & cancel to cancel owned open orders.'],
       ['minutes_after_open', 'Delay after market open', 'number', 'schedule', 0, 300, 'Minutes after the regular US market opens before the first evaluation. Uses New York time and daylight saving. Daily evaluations missed beyond the 30-minute window are not replayed.'],
       ['interval_minutes', 'Repeat every (minutes)', 'number', 'schedule', 15, 240, 'Time between action-plan evaluations in Interval mode. Orders are still restricted to the instrument’s regular trading session.'],
       ['min_trade_usd', 'Minimum trade · USD', 'number', 'sizing', 1, 100000, 'Skip a trade if its final whole-share value is below this amount. The action plan’s minimum also applies when it is higher.'],
@@ -38,6 +39,7 @@
     const dollars = v => Number.isFinite(v) ? new Intl.NumberFormat('en-US', {style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:2}).format(v) : '-';
     const price = v => Number.isFinite(v) ? new Intl.NumberFormat('en-US', {style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:8}).format(v) : '-';
     const percent = v => Number.isFinite(v) ? `${v.toFixed(2)}%` : '-';
+    const sessionName = v => v === 'extended' ? 'Extended' : 'Regular';
     const operation = () => ({preview:'Preparing preview',reconcile:'Syncing broker',recover:'Reconciling reviewed holdings',run:'Executing plan',arm:'Enabling schedule',stop:'Cancelling orders',settings:'Saving settings'}[
       pendingAction || data?.control?.operation || data?.control?.command?.name] || (data?.control?.busy ? 'Checking paper account' : data?.control?.state === 'manual' ? 'Executing plan' : ''));
     const shortReason = reason => {
@@ -61,7 +63,7 @@
     function permitted(action) {
       if (!visible() || !valid || !data?.csrf_token || busy || confirming) return false;
       if (['arm','run'].includes(action) && (read || !permission().allowed || !exactAccount() || permission().configured === false || dirty.size)) return false;
-      if (action === 'arm' && data?.control?.settings?.schedule_mode === 'manual') return false;
+      if (action === 'arm' && (data?.control?.settings?.schedule_mode === 'manual' || data?.control?.settings?.trading_session === 'extended')) return false;
       if (action === 'reconcile' && (data?.control?.busy || data?.control?.command)) return false;
       if (action === 'recover' && (read || working() || dirty.size || !exactAccount() || data.control.state !== 'paused' || !data.control.baseline_recovery)) return false;
       if (['arm','run','preview'].includes(action) && data?.control?.baseline_recovery) return false;
@@ -103,7 +105,9 @@
       el('paper-progress').hidden = !progress;
       const currentSetting = key => dirty.has(key) ? el(`paper-setting-${key}`).value : data?.control?.settings?.[key];
       const modeLabel = {manual:'Manual only',daily:'Daily schedule',interval:'Interval schedule'}[currentSetting('schedule_mode')] || 'Manual only';
-      el('paper-mode-summary').textContent = `${modeLabel} · ${data?.control?.state === 'running' ? 'Schedule enabled' : 'Schedule off'}${dirty.size ? ' · Unsaved changes' : ''}`;
+      const sessionText = currentSetting('trading_session') === 'extended' ? 'Extended hours' : 'Regular hours only';
+      el('paper-session-badge').textContent = sessionText;
+      el('paper-mode-summary').textContent = `${modeLabel} / ${sessionText} · ${data?.control?.state === 'running' ? 'Schedule enabled' : 'Schedule off'}${dirty.size ? ' · Unsaved changes' : ''}`;
       el('paper-sizing-summary').textContent = `Minimum trade ${money(Number(currentSetting('min_trade_usd')))} · Maximum order ${Number.isFinite(Number(currentSetting('max_order_pct'))) ? Number(currentSetting('max_order_pct')) + '%' : '-'}${dirty.size ? ' · Unsaved changes' : ''}`;
       el('paper-refresh').disabled = !!read || busy || !visible();
       el('paper-prev').disabled = !!read || busy || offset === 0;
@@ -156,6 +160,7 @@
         // Even a previous success needs review after settings or control changes.
         if (current.stale) state='Needs preview';
         return {...item,...(result || {}),side:result?.side === 'SELL' || /Trim|Sell/.test(item.action) ? 'Sell' : 'Buy',
+          trading_session:result?.trading_session || current.plan.settings?.trading_session || 'regular',
           state,tone:state === 'Blocked' ? 'blocked' : state === 'Planned' ? 'planned' : 'neutral',
           reason:reason || (state === 'Not attempted' ? `Execution stopped before this trade was attempted. ${current.interruption_reason || 'Run a new preview before executing.'}`
             : state === 'Needs preview' ? 'Run a new preview to check this trade.' : state === 'Checking' ? 'Preview checks are in progress.' : state === 'Skipped' ? 'No order was submitted for this trade.' : null)};
@@ -167,7 +172,7 @@
       summary.textContent = stateNote + (current ? `${counts.map(([s,n])=>`${n} ${s.toLowerCase()}`).join(' · ') || 'Broker order status shown below'} · Updated ${new Date(current.created_at).toLocaleString()}` : 'Sync broker, then preview your action plan.');
       const note=node('p','Estimates only. Execution rebuilds the plan with fresh quotes and will skip blocked trades. Cash and turnover limits may reduce actual orders.',parent);
       note.id='paper-plan-note'; note.className='paper-hint';
-      const t=table('Plan & orders',[['symbol','Symbol'],['side','Side'],['target_weight_mid','Target',percent],['quantity','Shares'],['estimated_value','Est. value · USD',dollars],['limit_price','Limit · USD',price],['filled','Filled'],['state','Status'],['reason','Details',shortReason]],entries,parent);
+      const t=table('Plan & orders',[['symbol','Symbol'],['side','Side'],['trading_session','Allowed hours',sessionName],['target_weight_mid','Target',percent],['quantity','Shares'],['estimated_value','Est. value · USD',dollars],['limit_price','Limit · USD',price],['filled','Filled'],['state','Status'],['reason','Details',shortReason]],entries,parent);
       t.id='paper-plan-table';
     }
     function render() {
@@ -183,7 +188,7 @@
       kpi('Pending orders',String(pending));
       kpi('Portfolio value',money(snap.nav)); kpi('Available funds',money(snap.available_funds));
       const modes = {manual:'Manual only',daily:'Daily schedule',interval:'Interval schedule'};
-      el('paper-mode-status').textContent = `${modes[c.settings?.schedule_mode] || 'Manual only'} · ${c.state === 'running' ? 'Enabled' : 'Schedule off'}`;
+      el('paper-mode-status').textContent = `${modes[c.settings?.schedule_mode] || 'Manual only'} / ${c.settings?.trading_session === 'extended' ? 'Extended hours' : 'Regular hours only'} · ${c.state === 'running' ? 'Enabled' : 'Schedule off'}`;
       el('paper-observed').textContent = snap.observed_at ? `Broker data: ${new Date(snap.observed_at).toLocaleString()}` : 'Broker data will appear after Preview or Sync broker.';
       el('paper-connection').replaceChildren();
       const setup = el('paper-connection');
@@ -202,7 +207,7 @@
       renderPlan(history);
       const orders=node('details',undefined,history); node('summary','Order history',orders);
       orders.open=expandedCycles.has('orders'); orders.addEventListener('toggle',()=>{if(orders.open)expandedCycles.add('orders');else expandedCycles.delete('orders');});
-      table('Submitted orders',[['symbol','Symbol'],['side','Side'],['quantity','Shares'],['filled','Filled'],['limit_price','Limit · USD',price],['state','Status'],['reason','Details']],data.orders || [],orders);
+      table('Submitted orders',[['symbol','Symbol'],['side','Side'],['trading_session','Allowed hours',sessionName],['quantity','Shares'],['filled','Filled'],['limit_price','Limit · USD',price],['state','Status'],['reason','Details']],data.orders || [],orders);
       const cycles=node('details',undefined,history); cycles.className='paper-history-detail'; node('summary','Plans and execution details',cycles);
       cycles.open=expandedCycles.has('plans'); cycles.addEventListener('toggle',()=>{if(cycles.open)expandedCycles.add('plans');else expandedCycles.delete('plans');});
       (data.cycles || []).forEach(cycle=>{
@@ -300,6 +305,7 @@
             : action === 'run'
             ? `Rebuild and execute one fresh action plan on paper account ${permission().account}, using your saved limits. Quotes, quantities and eligibility may change from this preview. Blocked trades are skipped. ${data.control.state === 'running' ? 'Your schedule will stay enabled.' : 'Automatic trading will stay off.'}`
             : `Allow the saved schedule to submit paper orders on ${permission().account}, using your saved limits.`;
+          if (action === 'run') el('paper-confirm-description').textContent += ` Allowed hours: ${data.control.settings?.trading_session === 'extended' ? 'Extended hours (manual paper execution)' : 'Regular hours only'}.`;
           if (action === 'recover') table('Current broker holdings', [['symbol','Symbol'],['sec_type','Type'],['currency','Currency'],['quantity','Shares']],
             Object.values(data.control.baseline_recovery.snapshot.positions), el('paper-confirm-holdings'));
           el('paper-confirm-submit').textContent = action === 'recover' ? 'Accept reviewed holdings' : action === 'run' ? 'Execute on paper account' : 'Enable schedule';
@@ -330,6 +336,10 @@
           }
         }
         if (!Object.keys(patch).length) { message('No settings changes to save.'); return; }
+        if ((patch.trading_session || data.control.settings?.trading_session) === 'extended'
+            && (patch.schedule_mode || data.control.settings?.schedule_mode) !== 'manual') {
+          message('Select Manual only before enabling extended-hours paper trading.', 'error'); return;
+        }
         body = {settings: patch};
       }
       busy = true; pendingAction=action;
@@ -373,7 +383,7 @@
       const toggle=()=>{explanation.hidden=!explanation.hidden;info.setAttribute('aria-expanded',String(!explanation.hidden));};
       info.addEventListener('click',toggle); info.addEventListener('keydown',e=>{if(e.key==='Escape'){explanation.hidden=true;info.setAttribute('aria-expanded','false');}});
       const input=node(type==='select'?'select':'input',undefined,wrapper); input.id=`paper-setting-${key}`;
-      if(type==='select')min.forEach(v=>{const option=node('option',({manual:'Manual only',daily:'Daily',interval:'Interval'})[v] || v,input);option.value=v;});
+      if(type==='select')min.forEach(v=>{const option=node('option',({manual:'Manual only',daily:'Daily',interval:'Interval',regular:'Regular hours only',extended:'Extended hours (manual)'})[v] || v,input);option.value=v;});
       else {input.type=type || 'number';input.step=['minutes_after_open','interval_minutes'].includes(key)?'1':'any';if(min!=null)input.min=min;if(max!=null)input.max=max;}
       const changed=()=>{dirty.add(key);controls();}; input.addEventListener('input',changed);input.addEventListener('change',changed);
     });

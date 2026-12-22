@@ -150,6 +150,23 @@ class ApiTests(unittest.TestCase):
         api.dispatch(web, h, 'POST'); self.assertEqual(h.response[0], 202)
         self.service.request.assert_called_once_with('preview', account=None)
 
+    def test_extended_hours_can_only_be_saved_with_manual_paper_mode(self):
+        from paper_execution import PaperStore
+        def save(settings):
+            h=Handler('/api/paper-trading/settings', {'settings':settings}, {'X-Paper-Token':api.CONTROL_TOKEN})
+            api.dispatch(web,h,'POST')
+            return h.response
+        self.assertEqual(save({'trading_session':'extended'})[0],409)
+        code,data=save({'schedule_mode':'manual','trading_session':'extended'})
+        self.assertEqual(code,200)
+        self.assertEqual(data['control']['state'],'paused')
+        self.assertEqual(data['control']['settings']['trading_session'],'extended')
+        revision=data['control']['revision']
+        self.assertEqual(save({'schedule_mode':'daily'})[0],409)
+        self.assertEqual(PaperStore(web.DB_PATH).control()['revision'],revision)
+        self.assertEqual(save({'schedule_mode':'daily','trading_session':'regular'})[0],200)
+        self.service.request.assert_not_called()
+
     def test_no_trading_mutation_is_exposed_through_mcp(self):
         import bakingmoney_mcp_server as mcp
         self.assertFalse(any(p.fullmatch('/api/paper-trading/run') for p in mcp.ROUTES['POST']))

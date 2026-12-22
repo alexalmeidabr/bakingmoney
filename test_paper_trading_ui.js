@@ -303,7 +303,36 @@ test('every parameter has keyboard-accessible explanatory help', async () => {
       info.events.keydown({key:'Escape'});assert.equal(target.hidden,true);
     }
   }
-  assert.equal(helpButtons.length,15);
+  assert.equal(helpButtons.length,16);
+});
+
+test('extended hours requires saved manual mode and is explicit in the execution confirmation',async()=>{
+  const data=status();const h=harness(()=>response(data));await h.app.refresh();
+  const hours=h.el('paper-setting-trading_session');hours.value='extended';hours.events.change();
+  await h.app.mutate('settings');
+  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+  assert.match(h.el('paper-message').textContent,/Select Manual only/);
+  const mode=h.el('paper-setting-schedule_mode');mode.value='manual';mode.events.change();
+  await h.app.mutate('settings');
+  const post=h.calls.find(([,o])=>o.method==='POST');
+  assert.deepEqual(JSON.parse(post[1].body),{settings:{trading_session:'extended',schedule_mode:'manual'}});
+  data.control.settings={schedule_mode:'manual',trading_session:'extended'};
+  await h.app.refresh();await h.app.mutate('run');
+  assert.match(h.el('paper-confirm-description').textContent,/Allowed hours: Extended hours/);
+  assert.equal(h.el('paper-arm').disabled,true);
+  assert.match(h.el('paper-session-badge').textContent,/Extended/);
+});
+
+test('order hours stay attached to their own intent when the selected policy changes',async()=>{
+  const order={id:'o1',cycle_id:'latest',row_index:0,symbol:'AAA',side:'BUY',quantity:7,filled:7,
+    limit_price:100,state:'FILLED',trading_session:'extended'};
+  const plan=currentPlan({orders:[order]});plan.plan.settings={trading_session:'extended'};
+  const data=status({current_plan:plan,orders:[order]});data.control.settings.trading_session='regular';
+  const h=harness(()=>response(data));await h.app.refresh();
+  assert.match(texts(h.el('paper-plan-table')),/AAA.*Buy.*Extended/);
+  assert.match(texts(h.el('paper-plan-table')),/BBB.*Sell.*Extended/);
+  assert.match(texts(h.el('paper-history')),/Submitted orders.*Allowed hours.*AAA.*BUY.*Extended/);
+  assert.match(h.el('paper-session-badge').textContent,/Regular/);
 });
 
 test('manual run confirms identified account without typing and posts only after approval', async () => {

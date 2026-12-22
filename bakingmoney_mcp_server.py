@@ -34,7 +34,7 @@ ROUTES['POST'] += [rf'/api/evaluations/{S}/{S}(?:/files|/accept)?']
 ROUTES['GET'] += [r'/api/company-news', rf'/api/company-news/{S}(?:/stories/{S}(?:/artifacts/{S}/{S})?)?']
 ROUTES['POST'] += [rf'/api/company-news/{S}/(?:scan|stories)/{S}']
 ROUTES = {method: [re.compile(pattern) for pattern in patterns] for method, patterns in ROUTES.items()}
-QUERY_KEYS = {"hours", "account_id", "refresh", "ownership", "execution_modes", "version_id", "include_env", "restore_env", "symbol", "compact_receipt", "request_id", "offset", "limit", "download", "revision", "status", "include_workflow", "development", "q"}
+QUERY_KEYS = {"hours", "account_id", "refresh", "ownership", "execution_modes", "version_id", "include_env", "restore_env", "symbol", "compact_receipt", "request_id", "offset", "limit", "download", "revision", "status", "include_workflow", "summary", "development", "q"}
 
 # One exact API operation per named MCP tool. Paths are checked by call_api's
 # allowlist as well, so an argument cannot turn a named tool into another route.

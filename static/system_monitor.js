@@ -3,6 +3,10 @@
   const root=document.getElementById('database-health'); if(!root)return;
   const content=document.getElementById('db-health-content'), tabs=document.getElementById('system-monitor-tabs'), status=document.getElementById('db-health-status');
   let busy=false,snapshot=null,controller=null,selected='Overview',profile='all';
+  let loadedAt=null,refreshFailed=false,copyBusy=false;
+  const copyButton=document.getElementById('db-health-copy'), exportStatus=document.getElementById('db-health-export-status');
+  const fallback=document.getElementById('db-health-chat-fallback'), reportText=document.getElementById('db-health-chat-text');
+  copyButton.disabled=true;
   const expanded=new Set();
   const node=(tag,text,parent)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(parent)parent.appendChild(e);return e;};
   const num=v=>Number(v||0).toLocaleString(undefined,{maximumFractionDigits:1});
@@ -110,12 +114,34 @@
   }
   async function refresh(){
     if(busy||document.hidden||!root.classList.contains('active'))return;busy=true;controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),10000);
-    try{const r=await fetch(`/api/admin/system-monitor?hours=${document.getElementById('db-health-hours').value}`,{signal:controller.signal}),data=await r.json();if(!r.ok)throw new Error(data.error||'Unable to load diagnostics');snapshot=data;render();status.textContent=`Updated ${new Date().toLocaleTimeString()}`;}
-    catch(e){status.textContent=`Could not refresh: ${e.message}. Previously loaded data may be stale.`;}
-    finally{clearTimeout(timeout);busy=false;controller=null;}
+    copyButton.disabled=true;
+    try{const r=await fetch(`/api/admin/system-monitor?hours=${document.getElementById('db-health-hours').value}`,{signal:controller.signal}),data=await r.json();if(!r.ok)throw new Error(data.error||'Unable to load diagnostics');snapshot=data;loadedAt=Date.now();refreshFailed=false;render();status.textContent=`Updated ${new Date().toLocaleTimeString()}`;}
+    catch(e){refreshFailed=true;status.textContent=`Could not refresh: ${e.message}. Previously loaded data may be stale.`;}
+    finally{clearTimeout(timeout);busy=false;controller=null;copyButton.disabled=!snapshot||copyBusy;}
   }
+  function saveFile(text,type,name){
+    const url=URL.createObjectURL(new Blob([text],{type})),a=node('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
+  copyButton.addEventListener('click',async()=>{
+    if(copyBusy||busy)return;
+    if(!snapshot){exportStatus.textContent='Load System Monitor data first.';return;}
+    const report=BakingMoneyMonitorReport.build(snapshot,{loadedAt,refreshFailed,selectedHours:document.getElementById('db-health-hours').value});
+    copyBusy=true;copyButton.disabled=true;exportStatus.textContent='Copying diagnostic report…';
+    try{
+      if(typeof navigator==='undefined'||!navigator.clipboard?.writeText)throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(report);
+      fallback.hidden=true;reportText.value='';exportStatus.textContent='Report copied. Paste it into ChatGPT. It includes the loaded snapshot time and any coverage limits.';
+    }catch(error){
+      reportText.value=report;fallback.hidden=false;reportText.focus?.();reportText.select?.();
+      exportStatus.textContent='Automatic copy is unavailable. Copy the selected report below, or save it as a text file.';
+    }finally{copyBusy=false;copyButton.disabled=!snapshot||busy;}
+  });
+  document.getElementById('db-health-save-report').addEventListener('click',()=>{
+    if(reportText.value)saveFile(reportText.value,'text/plain;charset=utf-8','BakingMoney_System_Monitor_Report.txt');
+  });
+  document.getElementById('db-health-close-report').addEventListener('click',()=>{fallback.hidden=true;reportText.value='';copyButton.focus?.();});
   choose('Overview');document.getElementById('db-health-refresh').addEventListener('click',refresh);document.getElementById('db-health-hours').addEventListener('change',refresh);
-  document.getElementById('db-health-download').addEventListener('click',()=>{if(!snapshot)return;const url=URL.createObjectURL(new Blob([JSON.stringify(snapshot,null,2)],{type:'application/json'})),a=node('a');a.href=url;a.download='BakingMoney_System_Monitor.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
+  document.getElementById('db-health-download').addEventListener('click',()=>{if(snapshot)saveFile(JSON.stringify(snapshot,null,2),'application/json','BakingMoney_System_Monitor.json');});
   new MutationObserver(()=>{if(root.classList.contains('active'))refresh();else controller?.abort();}).observe(root,{attributes:true,attributeFilter:['class']});
   document.addEventListener('visibilitychange',()=>{if(document.hidden)controller?.abort();else refresh();});
   setInterval(()=>{const active=snapshot&&(snapshot.active_requests||sys().active.length||(snapshot.tws_connections||[]).some(w=>w.queued||w.worker_state==='busy'));if(document.getElementById('db-health-auto').checked&&active)refresh();},30000);

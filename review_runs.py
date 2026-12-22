@@ -74,7 +74,13 @@ class ReviewRunStore:
         # Frozen versions are selected individually, never duplicated in status/list responses.
         r = json.loads(json.dumps({k: v for k, v in r.items() if k != 'saved_version_views'}))
         now = self.clock() if observed_at is None else observed_at
-        r['elapsed_seconds'] = max(0, now - r['created_at'])
+        end = r.get('finished_at')
+        if r['status'] == 'completed' and end is None:
+            # Old journals already recorded the final analytical stage's end.
+            final = 'readback' if r['save_required'] else 'scenario_validation'
+            end = r['stages'].get(final, {}).get('finished_at')
+        r['elapsed_seconds'] = (None if r['status'] in TERMINAL and end is None else
+                                max(0, (end if end is not None else now) - r['created_at']))
         for s in r['stages'].values():
             if s['status'] == 'running':
                 age = max(0, now - s['progress_at'])
@@ -90,9 +96,20 @@ class ReviewRunStore:
         if include_workflow:
             r['workflow'] = workflow(r, STAGES)
             for node in r['workflow']['nodes']:
-                node['elapsed_seconds'] = (None if node.get('phase') and 'started_at' not in node else
-                    max(0, node.get('finished_at', now) - node.get('started_at', now)))
-                if node['status'] == 'running':
+                node_end = node.get('finished_at')
+                if node.get('historical'):
+                    if node_end is None: node_end = node.get('retired_at')
+                    if node['status'] in {'running', 'blocked', 'pending'}:
+                        # Superseding a trace is not proof of worker completion/cancellation.
+                        node['recorded_status'] = node['status']
+                        node['status'] = 'superseded'
+                    node['health'] = node['status']
+                else:
+                    if node_end is None: node_end = now
+                node['elapsed_seconds'] = (None if node_end is None or
+                    ((node.get('phase') or node.get('historical')) and 'started_at' not in node) else
+                    max(0, node_end - node.get('started_at', node_end)))
+                if node['status'] == 'running' and not node.get('historical'):
                     age = max(0, now - node.get('progress_at', now))
                     node['health'] = 'blocked' if age >= r['blocked_seconds'] else 'warning' if age >= r['warning_seconds'] else 'ok'
         else:
@@ -216,6 +233,7 @@ class ReviewRunStore:
             if not e.get('reason'):
                 raise ValueError('Closing needs a reason; this does not cancel external workers')
             r['status'] = 'cancelled'
+            r['finished_at'] = now
             return
         if action == 'invalidate' and stage == 'all':
             hashes = e.get('input_hashes')
@@ -225,7 +243,7 @@ class ReviewRunStore:
                 raise RunConflict('Stop all affected workers before changing global inputs')
             self._remember_saved_view(r, now)
             r['input_hashes'] = hashes
-            preserve_attempts(r, list(STAGES), retire_all=True)
+            preserve_attempts(r, list(STAGES), now, retire_all=True)
             r['stages'] = {k: {'status': 'pending', 'attempt': 0} for k in STAGES}
             return
         if stage not in STAGES:
@@ -284,7 +302,7 @@ class ReviewRunStore:
                 raise RunConflict('Two-attempt budget exhausted')
             if not e.get('reason'):
                 raise ValueError('Retry reason required')
-            preserve_attempts(r, [stage])
+            preserve_attempts(r, [stage], now)
             r['stages'][stage] = {'status': 'pending', 'attempt': s['attempt']}
         elif action == 'invalidate':
             if not e.get('reason'):
@@ -303,7 +321,7 @@ class ReviewRunStore:
             if any((r['stages'][k]['status'] == 'running' for k in affected)) and e.get('worker_stopped') is not True:
                 raise RunConflict('Stop affected workers before invalidating')
             self._remember_saved_view(r, now)
-            preserve_attempts(r, affected)
+            preserve_attempts(r, affected, now)
             for k in affected:
                 r['stages'][k] = {'status': 'pending', 'attempt': 0 if changed else r['stages'][k]['attempt']}
             if changed:r['stages'][stage]['required_input_hash'] = changed
@@ -314,3 +332,4 @@ class ReviewRunStore:
         final = 'readback' if r['save_required'] else 'scenario_validation'
         if r['stages'][final]['status'] == 'completed':
             r['status'] = 'completed'
+            r['finished_at'] = now

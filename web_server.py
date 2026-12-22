@@ -7756,11 +7756,16 @@ def aggregate_scenario_runs(runs, symbol, current_price=None):
 
     final_scenarios = _normalize_probabilities(final_scenarios)
     final_scenarios = enrich_scenarios_with_midpoints(final_scenarios, current_price=current_price)
-    best = max(runs, key=lambda r: r.get("quality_score", 0.0))
+    assumptions = [
+        f"Aggregate of {len(runs)} retained scenario runs. Price bounds use medians; "
+        "author probability averages feed the configured final probability calculation. "
+        "The narratives below describe each author's own paths, not a single aggregate operating model."
+    ]
+    for index, run in enumerate(runs, 1):
+        assumptions.append(f"Retained run {run.get('pass_index', index)}:\n{run['parsed']['assumptions']}")
     return {
         "symbol": symbol,
-        # Keep assumptions from highest-quality retained run.
-        "assumptions": best["parsed"]["assumptions"],
+        "assumptions": "\n\n".join(assumptions),
         "scenarios": final_scenarios,
     }
 

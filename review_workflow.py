@@ -40,7 +40,8 @@ def workflow(run, stages):
     for old in run.get('stage_history', []):
         name, state = old['stage'], old['state']
         nodes.append(dict(state, id=stage_node_id(name, state), label=name.replace('_', ' ').capitalize(),
-                          stage=name, kind=current[name]['kind'], historical=True, origin='stage', inputs=[]))
+                          stage=name, kind=current[name]['kind'], historical=True, origin='stage', inputs=[],
+                          retired_at=old.get('retired_at')))
     for activity in run.get('activities', {}).values():
         nodes.append(dict(activity, origin='activity'))
         for parent in activity.get('depends_on', []):
@@ -147,19 +148,21 @@ def record_activity(run, event, now, stages):
         done |= ready
 
 
-def preserve_attempts(run, names, retire_all=False):
+def preserve_attempts(run, names, now, retire_all=False):
     history = run.setdefault('stage_history', [])
     retired = {stage_node_id(name, run['stages'][name]) for name in names}
     for name in names:
         state = run['stages'][name]
         if state.get('lease_id') and not any(x['state'].get('lease_id') == state['lease_id'] for x in history):
-            history.append(dict(stage=name, state=copy.deepcopy(state)))
+            history.append(dict(stage=name, state=copy.deepcopy(state), retired_at=now))
     while True:
         additions = set()
         for node in run.get('activities', {}).values():
             sources = set(node.get('depends_on', [])) | {x['node_id'] for x in node.get('inputs', [])}
             if retire_all or node.get('stage') in names or sources & retired:
-                node['historical'] = True
+                if not node.get('historical'):
+                    node['historical'] = True
+                    node['retired_at'] = now
                 additions.add(node['id'])
         if additions <= retired:
             break

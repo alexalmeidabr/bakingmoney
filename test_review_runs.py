@@ -93,5 +93,51 @@ class ReviewRunsTest(unittest.TestCase):
             self.event('evidence_assembler', 'complete', artifacts=[{'path': '../escape', 'sha256': 'a' * 64, 'bytes': 1}])
         with self.assertRaises(ValueError):
             self.event('evidence_assembler', 'complete', artifacts=[])
+
+    def test_completed_elapsed_stops_at_validation_even_after_later_trace_writes(self):
+        self.now = 1100
+        for stage in STAGES:
+            self.event(stage, 'start', agent_id='worker-' + stage, input_hash='b' * 64)
+            extra = dict(saved_version_id=945, submission_hash='d' * 64) if stage == 'save' else {}
+            self.event(stage, 'complete', artifacts=[{'path': stage + '.json', 'sha256': 'c' * 64, 'bytes': 20}], **extra)
+        self.now = 1500
+        self.event(None, 'activity', activity=dict(id='archive', label='Archive', kind='system', status='running'))
+        self.now = 1550
+        self.event(None, 'activity', activity=dict(id='archive', status='completed'))
+        self.assertEqual(self.r['elapsed_seconds'], 100)
+        self.assertEqual(self.s.list()[0]['elapsed_seconds'], 100)
+        self.assertEqual(self.r['activities']['archive']['finished_at'], 1550)
+        # Older completed journals have the final-stage timestamp but no root end timestamp.
+        with self.s.connect() as conn:
+            raw = json.loads(conn.execute('SELECT data FROM work_review_runs').fetchone()[0])
+            raw.pop('finished_at', None)
+            conn.execute('UPDATE work_review_runs SET data=?', (json.dumps(raw),))
+        self.now = 2000
+        self.assertEqual(self.s.get('test-run')['elapsed_seconds'], 100)
+
+    def test_readonly_completion_uses_scenario_validation_as_elapsed_endpoint(self):
+        self.event(None, 'cancel', reason='Use separate read-only journal')
+        self.r = self.s.create('MU', 100, {'method': 'a' * 64}, run_id='readonly', save_required=False)
+        for stage in STAGES:
+            if stage == 'save': break
+            self.r = self.s.update('readonly', dict(expected_revision=self.r['revision'], stage=stage,
+                action='start', agent_id='worker', input_hash='b' * 64))
+            self.now = 1060
+            self.r = self.s.update('readonly', dict(expected_revision=self.r['revision'], stage=stage,
+                action='complete', lease_id=self.r['stages'][stage]['lease_id'],
+                artifacts=[dict(path='review.json',sha256='c'*64,bytes=20)]))
+        self.now = 1900
+        result = self.s.get('readonly')
+        self.assertEqual(result['status'], 'completed')
+        self.assertEqual(result['elapsed_seconds'], 60)
+        self.assertEqual(result['stages']['save']['status'], 'pending')
+
+    def test_cancelled_elapsed_is_not_extended_by_post_close_trace(self):
+        self.now = 1040
+        self.event(None, 'cancel', reason='Journal closed; external workers reconciled separately')
+        self.now = 1500
+        self.event(None, 'activity', activity=dict(id='archive',label='Archive',kind='system',status='completed'))
+        self.assertEqual(self.r['status'], 'cancelled')
+        self.assertEqual(self.r['elapsed_seconds'], 40)
 if __name__ == '__main__':
     unittest.main()

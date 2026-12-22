@@ -10,6 +10,13 @@ Solid arrows are recorded handoffs with immutable filename, SHA-256 and byte-siz
 
 ## Recording real invocations
 
+Completed run timers stop at the final analytical stage; later trace writes do
+not extend them. Retired unfinished attempts display **Superseded**, preserve
+their original recorded status and stop accumulating stale-worker health.
+Older retired attempts without a trustworthy end time show **Not recorded**.
+See [runtime semantics and duration assessment](work-review-runtime-and-performance.md)
+for the compatibility rules and measured quality-preserving opportunities.
+
 Record economic challenge, payload preparation and final dry run separately using
 the optional immutable activity `phase` in [work-review-preflight.md](work-review-preflight.md).
 Each uses `stage: scenario_validation`; these are not new journal stages.

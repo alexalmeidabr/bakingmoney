@@ -8,6 +8,8 @@ Cards distinguish agents, coordinator work and system steps. **Hide coordinator 
 
 Solid arrows are recorded handoffs with immutable filename, SHA-256 and byte-size references. Dashed arrows show required sequencing. The ⓘ button displays task, agent ID, timing, progress history, input hash, received files and outputs. Markdown is displayed as a safe heading/paragraph/code subset; JSON is formatted as text. Raw HTML and executable content are never run. Text previews are limited to 2 MB; original downloads remain available for other types and larger files. The archive verifies the original bytes. An additional list exposes files without known individual ownership.
 
+Drag the graph background or a card with the primary mouse button (or pen) to pan the viewport in either direction. A grab/grabbing cursor indicates the interaction. The ⓘ buttons and arrows remain clickable, and scrollbars, wheel/trackpad scrolling, keyboard scrolling and native touch scrolling remain available. Refreshing or expanding the same review preserves both scroll axes within the available scroll bounds; selecting a different review, mode or viewed version starts at the top left. Dragging only changes the viewport, never the recorded graph or card positions.
+
 ## Recording real invocations
 
 Record economic challenge, payload preparation and final dry run separately using

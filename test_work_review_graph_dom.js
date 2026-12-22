@@ -8,7 +8,7 @@ const settle=()=>new Promise(resolve=>setImmediate(resolve));
 function browser(fetcher) {
  const doc={listeners:{},activeElement:null};
  class Element {
-  constructor(tag){this.tagName=tag;this.children=[];this.attrs={};this.dataset={};this.className='';this.listeners={};this.open=false;this.parent=null;this.ownText='';}
+  constructor(tag){this.tagName=tag;this.children=[];this.attrs={};this.dataset={};this.className='';this.listeners={};this.open=false;this.parent=null;this.ownText='';this.scrollLeft=0;this.scrollTop=0;this.clientLeft=1;this.clientTop=1;this.clientWidth=600;this.clientHeight=400;this.captured=null;}
   get textContent(){return this.ownText+this.children.map(n=>n.textContent).join('');}
   set textContent(text){this.ownText=String(text);this.children=[];}
   get isConnected(){return this===doc.body||Boolean(this.parent?.isConnected);}
@@ -23,7 +23,11 @@ function browser(fetcher) {
   remove(){if(this.parent){this.parent.children=this.parent.children.filter(n=>n!==this);this.parent=null;}}
   showModal(){this.open=true;}
   close(){this.open=false;queueMicrotask(()=>this.dispatch('close'));}
-  getBoundingClientRect(){return {width:0,height:0};}
+  getBoundingClientRect(){return {left:0,top:0,width:0,height:0};}
+  closest(selector){return selector.split(',').some(s=>s.trim()===this.tagName||s.trim()==='[role="button"]'&&this.attrs.role==='button'||s.trim()==='[contenteditable]'&&'contenteditable' in this.attrs)?this:this.parent?.closest(selector)||null;}
+  setPointerCapture(id){this.captured=id;}
+  hasPointerCapture(id){return this.captured===id;}
+  releasePointerCapture(id){if(this.captured===id){this.captured=null;this.dispatch('lostpointercapture',{pointerId:id});}}
   get classList(){return {add:n=>this.className+=' '+n,remove:n=>this.className=this.className.split(' ').filter(x=>x!==n).join(' '),toggle:(n,on)=>{this.classList.remove(n);if(on)this.classList.add(n);}};}
   querySelectorAll(selector){const match=n=>selector[0]==='.'?n.className.split(' ').includes(selector.slice(1)):
     selector==='[data-workflow-node]'?Boolean(n.dataset.workflowNode):n.tagName===selector;
@@ -53,6 +57,77 @@ test('real renderer toggles kinds and Escape exits expanded mode after toolbar f
  b.button('Expand graph').click();assert.match(b.host.className,/wr-expanded/);
  b.doc.dispatch('keydown',{key:'Escape'});assert.doesNotMatch(b.host.className,/wr-expanded/);
  b.renderer.clear();
+});
+
+function pointer(viewport,name,extra={}) {
+ const event={target:viewport,pointerId:1,isPrimary:true,pointerType:'mouse',button:0,buttons:1,clientX:200,clientY:180,
+  prevented:false,stopped:false,preventDefault(){this.prevented=true;},stopImmediatePropagation(){this.stopped=true;},...extra};
+ viewport.dispatch(name,event);return event;
+}
+test('dragging a card pans both axes, captures the pointer and suppresses only the drag click',()=>{
+ const b=browser(async()=>new Response('{}'));b.renderer.render(run(),{mode:'active',versionId:1});
+ const viewport=b.host.querySelector('.wr-viewport'),card=b.host.querySelector('.wr-node');
+ viewport.scrollLeft=120;viewport.scrollTop=250;
+ assert.equal(pointer(viewport,'pointerdown',{target:card}).prevented,true);
+ assert.equal(viewport.captured,1);
+ pointer(viewport,'pointermove',{clientX:198,clientY:179});
+ assert.equal(viewport.scrollTop,250);assert.doesNotMatch(viewport.className,/wr-panning/);
+ pointer(viewport,'pointermove',{clientX:150,clientY:100});
+ assert.equal(viewport.scrollLeft,170);assert.equal(viewport.scrollTop,330);assert.match(viewport.className,/wr-panning/);
+ pointer(viewport,'pointerup');assert.equal(viewport.captured,null);assert.doesNotMatch(viewport.className,/wr-panning/);
+ assert.equal(pointer(viewport,'click').stopped,true);assert.equal(pointer(viewport,'click').stopped,false);
+ b.renderer.clear();
+});
+test('info buttons, arrow controls, native touch, secondary buttons and scrollbar gutters do not start a drag',()=>{
+ const b=browser(async()=>new Response('{}'));b.renderer.render(run(),{mode:'active',versionId:1});
+ const viewport=b.host.querySelector('.wr-viewport'),info=b.button('Details and files for Author');
+ const arrow=b.doc.createElementNS('http://www.w3.org/2000/svg','path');arrow.setAttribute('role','button');
+ for(const extra of [{target:info},{target:arrow},{pointerType:'touch'},{button:2},{isPrimary:false},
+  {clientX:601},{clientY:401},{clientX:0},{clientY:0}]) {
+  assert.equal(pointer(viewport,'pointerdown',extra).prevented,false);assert.equal(viewport.captured,null);
+ }
+ b.renderer.clear();
+});
+test('cancellation, capture loss and released buttons end dragging; unrelated pointers cannot move it',()=>{
+ const b=browser(async()=>new Response('{}'));b.renderer.render(run(),{mode:'active',versionId:1});
+ const viewport=b.host.querySelector('.wr-viewport');
+ pointer(viewport,'pointerdown');pointer(viewport,'pointermove',{pointerId:2,clientY:100});
+ assert.equal(viewport.scrollTop,0);pointer(viewport,'pointerup',{pointerId:2});assert.equal(viewport.captured,1);
+ pointer(viewport,'pointermove',{clientY:100});pointer(viewport,'pointercancel');
+ assert.equal(viewport.captured,null);assert.doesNotMatch(viewport.className,/wr-panning/);
+ assert.equal(pointer(viewport,'click').stopped,false);
+ pointer(viewport,'pointerdown');pointer(viewport,'pointermove',{clientY:90});
+ viewport.releasePointerCapture(1);assert.doesNotMatch(viewport.className,/wr-panning/);
+ const top=viewport.scrollTop;pointer(viewport,'pointermove',{clientY:20});assert.equal(viewport.scrollTop,top);
+ pointer(viewport,'pointerdown');pointer(viewport,'pointermove',{buttons:0});assert.equal(viewport.captured,null);
+ b.renderer.clear();
+});
+test('a later pointerdown on a control still allows its click after a drag with no click event',()=>{
+ const b=browser(async()=>new Response('{}'));b.renderer.render(run(),{mode:'active',versionId:1});
+ const viewport=b.host.querySelector('.wr-viewport'),info=b.button('Details and files for Author');
+ pointer(viewport,'pointerdown');pointer(viewport,'pointermove',{clientY:100});pointer(viewport,'pointerup');
+ pointer(viewport,'pointerdown',{target:info});assert.equal(pointer(viewport,'click',{target:info}).stopped,false);
+ b.renderer.clear();
+});
+test('refresh, expansion and filters preserve both axes; review, mode and version changes reset them',()=>{
+ const b=browser(async()=>new Response('{}'));const current=run(),context={mode:'active',versionId:1};
+ b.renderer.render(current,context);
+ const setPosition=()=>{const v=b.host.querySelector('.wr-viewport');v.scrollLeft=80;v.scrollTop=240;};
+ const position=()=>{const v=b.host.querySelector('.wr-viewport');return [v.scrollLeft,v.scrollTop];};
+ setPosition();b.renderer.render(current,context);assert.deepEqual(position(),[80,240]);
+ b.button('Expand graph').click();assert.deepEqual(position(),[80,240]);
+ b.button('Hide coordinator & system steps').click();assert.deepEqual(position(),[80,240]);
+ b.renderer.render(run('different'),context);assert.deepEqual(position(),[0,0]);
+ setPosition();b.renderer.render(run('different'),{mode:'viewed',versionId:1});assert.deepEqual(position(),[0,0]);
+ setPosition();b.renderer.render(run('different'),{mode:'viewed',versionId:2});assert.deepEqual(position(),[0,0]);
+ b.renderer.clear();
+});
+test('refresh and clear release a captured drag before removing its viewport',()=>{
+ const b=browser(async()=>new Response('{}'));b.renderer.render(run(),{mode:'active',versionId:1});
+ let viewport=b.host.querySelector('.wr-viewport');pointer(viewport,'pointerdown');
+ b.renderer.render(run(),{mode:'active',versionId:1});assert.equal(viewport.captured,null);
+ viewport=b.host.querySelector('.wr-viewport');pointer(viewport,'pointerdown');
+ b.renderer.clear();assert.equal(viewport.captured,null);assert.equal(b.host.children.length,0);
 });
 test('a late close event from an old inspector cannot abort the next inspector',async()=>{
  const requests=[];const b=browser((url,options)=>new Promise(resolve=>requests.push({url,options,resolve})));

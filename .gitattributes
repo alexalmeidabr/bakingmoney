@@ -1,0 +1,4 @@
+# Keep hash-bound Project Source bytes stable across Windows and Unix checkouts.
+/docs/methodology/*.md text eol=lf
+/docs/BakingMoney_MCP_Documentation.md text eol=lf
+/docs/agent-scenario-api.md text eol=lf

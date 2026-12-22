@@ -1,0 +1,135 @@
+# BakingMoney Project Source adoption
+
+Alignment reviewed 22 December 2026 against the implemented `economic_review_v1`,
+`economic_safeguards_2026_12_17` and `work_review_capabilities_v1` contracts.
+This document aligns instructions with existing behavior. It changes no scoring,
+scenario aggregation, rating, allocation, Frontier, trading or save authorization.
+
+## Active workflow and scope
+
+For new full v2 Work-agent reviews:
+
+1. Compare independently adopted source-byte hashes and required contract versions
+   with `GET /api/work-review/capabilities` before substantial dispatch. Follow
+   [work-review-preflight.md](work-review-preflight.md); do not generate adopted
+   requirements by copying an unreviewed deployment response.
+2. Independently assemble and audit evidence, reconcile the candidate, run candidate
+   readiness, then independently verify claims and complete evidence preflight.
+   Preserve the exact verifier input and original independent outputs. Candidate
+   readiness is not source verification.
+3. Reconcile one annual provisional Base, complete the three score-blind variable
+   reviewer roles, and have the lead adjudicate exactly one variable set. Keep at
+   least six distinct material variables, with no fixed maximum. Complete the
+   key-variable preflight before dispatching five independent scenario agents.
+4. Each scenario agent independently supplies Bear, Base and Bull five-year paths
+   and its own annual financial models from the same frozen inputs. Preserve raw
+   outputs, including excluded runs. Confidence informs assessment of the complete
+   economic outcomes; it is not directly converted into scenario probabilities.
+5. Obtain the read-only economic-context binding after structural review. It has
+   `status: economic_context_only` and `save_permitted: false`; it is not the final
+   successful dry run. Follow [economic-review.md](economic-review.md) to submit the
+   typed `economic_review` contract with financial models, trajectory, cash
+   reconciliation, source-linked rationales, required funded downside tests and
+   the independent economic challenge of the actual outputs.
+6. Resolve material findings, reconcile the scoring Base with a coherent modeled
+   Base, and run the final Work-agent `dry_run: true`. Inspect the receipt. When a
+   save is authorized, submit the identical payload changing only `dry_run`.
+   Independently read the resulting saved version and complete managed-archive
+   acceptance. Read-only reviews stop without a valuation save.
+
+The server validates supplied financial identities, bindings and review records.
+`identities_validated_review_recorded` does not certify source truth, real agent
+independence, forecast realism or calibrated probabilities. Analysts retain those
+responsibilities. Missing models, unfunded paths, missing challenge coverage and
+unresolved material findings block the full-v2 dry run and save.
+
+Scenario-only updates and external overlays retain their documented scope. They
+cannot attach an economic receipt pretending to describe a new full review.
+Historical analyses retain their original rubric and validation meaning. Only
+the server-verified tracked pre-deployment continuation can use the explicit
+historical exception; its `grandfathered_original_pins` receipt does not claim
+new economic validation. Never change an existing run's pins silently.
+
+## Rating, allocation and Frontier references
+
+Tagged v2 analyses use [rating-v2.md](rating-v2.md). Invalid required inputs produce
+Pending data. The old Pending calibration and latest-legacy fallback descriptions
+are historical transition behavior, not the current v2 workflow.
+
+When v2 is active, [linear-v2.md](linear-v2.md) uses the latest analysis and
+`latest_analysis_linear_v2` decision basis. Ratings are recomputed on the sizing
+price; invalid owned positions are protected as pending, not valid zero targets.
+Legacy-only portfolios keep the legacy engine. Verify saved settings when
+reproducing a result; documented defaults are not a current configuration read.
+
+Frontier remains manual, 0-5, with default maximum boost 10%; existing saved
+values are retained. The score, Base-CAGR and Bear-loss allocation gates do not
+block the multiplier, and a multiplier cannot rescue failed allocation eligibility.
+See Linear v2 for the exact return/rating checks and sizing calculation.
+
+## Ten hash-bound canonical sources
+
+These are the ten filenames checked by startup compatibility. Use their exact
+adopted bytes, including line endings, in `requirements.json` and new run pins.
+The repository pins these files to LF through `.gitattributes`, including on
+Windows checkouts with `core.autocrlf=true`; export the checked-out bytes without
+opening and resaving them in an editor.
+Supporting documents below are required reading where relevant but do not add
+entries to the ten-file `methodology_hashes` contract.
+
+| Canonical filename | Repository path |
+| --- | --- |
+| BakingMoney_Stock_Analysis_Methodology.md | [Index](methodology/BakingMoney_Stock_Analysis_Methodology.md) |
+| BakingMoney_Analysis_Common_Methodology.md | [Shared methodology](methodology/BakingMoney_Analysis_Common_Methodology.md) |
+| BakingMoney_Core_Evidence_Pack_Methodology.md | [Evidence](methodology/BakingMoney_Core_Evidence_Pack_Methodology.md) |
+| BakingMoney_Key_Variables_Methodology.md | [Variables](methodology/BakingMoney_Key_Variables_Methodology.md) |
+| BakingMoney_Five_Year_Scenarios_Methodology.md | [Scenarios](methodology/BakingMoney_Five_Year_Scenarios_Methodology.md) |
+| BakingMoney_Work_Review_Operations.md | [Operations](methodology/BakingMoney_Work_Review_Operations.md) |
+| BakingMoney_Agentic_Methodology_Reinforcement_2026-12-07.md | [Historical decision and current supplement](methodology/BakingMoney_Agentic_Methodology_Reinforcement_2026-12-07.md) |
+| BakingMoney_Technical_Architecture_and_Calculations.md | [Versioned architecture](methodology/BakingMoney_Technical_Architecture_and_Calculations.md) |
+| BakingMoney_MCP_Documentation.md | [MCP](BakingMoney_MCP_Documentation.md) |
+| agent-scenario-api.md | [Submission API](agent-scenario-api.md) |
+
+Include these supporting documents in the Project Sources as well:
+
+- [Economic review contract](economic-review.md).
+- [Work startup and candidate readiness](work-review-preflight.md).
+- [Rating v2](rating-v2.md) and [Linear v2](linear-v2.md).
+- [Agentic review provenance](agentic-review-provenance.md).
+- [Evaluation archive and acceptance](evaluation-archive.md).
+- [Work review graph and activities](work-review-graph.md).
+- This adoption guide.
+
+Retain the separately adopted `BakingMoney_News_Monitoring.md` pilot and any
+company-specific evidence and reports. Do not silently substitute app-owned
+news transport documentation for the approved pilot instructions. Source
+adoption alone starts no monitoring schedule, company review or order execution.
+
+## Adoption sequence
+
+1. Merge the documentation change through normal review. Pull it to the application
+   checkout and restart the app and MCP connection so discovery reflects the same
+   deployed revision.
+2. Export the ten canonical files and supporting documents from that revision as
+   exact bytes. Replace the ten same-named attached Project Sources together, and
+   add the supporting sources. Preserve unrelated sources and company reports.
+   A Library save alone does not replace a Project attachment. Keep older copies
+   as history outside the active source set rather than mixing revisions.
+3. Compare the package's independently computed `requirements.json` with live
+   capabilities using the existing helper:
+
+   ```cmd
+   python tools/review_inputs.py startup --api http://127.0.0.1:8080 --file C:\path\to\requirements.json
+   ```
+
+   Require `status: compatible`. If bytes or contracts differ, reconcile them;
+   never copy the server's hashes into requirements merely to suppress a mismatch.
+4. A package generated before deployment is a candidate, not an adopted compatible
+   set. Wait for the matching deployment before starting the read-only pilot.
+   Pin successful compatibility receipts to new reviews. In-flight reviews keep
+   their original inputs unless formally invalidated under the recovery protocol.
+
+Source updates cannot be certified against an older deployment merely because
+the contract version names are unchanged. Test outcomes describe the revision
+actually tested; they are not evidence that new research or historical reviews
+passed the analytical gates.

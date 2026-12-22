@@ -2,13 +2,13 @@
 
 **Economic safeguards update: 17 December 2026 — `economic_safeguards_2026_12_17`.** These are mandatory analytical requirements for reviews using this revision. They do not change score rubrics, scenario aggregation, rating/Linear formulas or save authorization. The deployed server requires the typed `economic_review_v1` contract in addition to the coordinator's substantive review; follow the current economic-review contract and Work review startup protocol. Historical calibration/implementation statements below remain dated context; verify the live model and settings rather than treating an old snapshot as current.
 
-**Server contract:** after deployment, new full v2 Work submissions must include the versioned `economic_review` contract in [../economic-review.md](../economic-review.md). The pre-contract coordinator-only language retained below is dated context; the deployed server additionally enforces typed models and bound review receipts.
+**Active server contract (alignment reviewed 22 December 2026):** new full v2 Work submissions must include the versioned `economic_review` contract in [../economic-review.md](../economic-review.md). The server enforces typed financial identities and bound review records in both dry run and save. Analysts remain responsible for source truth, real independence and economic realism. See the [Project Source adoption guide](../project-sources.md) for the current source set, compatibility check and historical-version rules.
 
 ## Economic safeguards implementation boundary — 17 December 2026
 
 `economic_safeguards_2026_12_17` requires annual operating/owner-cash/financing models, trajectory/recovery and downside tests, terminal cash cross-checks and a resolved independent economic challenge. These analytical requirements do not alter any expected-value arithmetic, confidence support, probability aggregation, rating, Linear score, allocation or Frontier optionality formula/settings. Treat dated implementation/calibration snapshots below as historical and verify the live deployment.
 
-Current structural provenance and a boolean final Base reconciliation do not compute annual cash/debt/share identities. Typed economic-model validation, durable version-bound gate receipts, dry-run/save enforcement, readback/backup integration and compatibility tests require a separately reviewed code change. Before deployment the coordinator must enforce/archive the checks through existing supported routes and label structural validation separately from economic review. Mathematical consistency never establishes the truth of a forecast.
+The deployed full-v2 Work-agent boundary requires `economic_review_v1` in both dry run and save. It validates annual owner-cash, cash/debt/share and applicable capital identities; evidence/model/context bindings; coherent Base metrics; challenge coverage and recorded material resolutions. The version stores `economic_review`, `economic_review_receipt` and its status, exposed by independent GET and preserved through backup/restore. See [economic-review.md](../economic-review.md) for the exact contract, tolerances, receipt scope and narrowly verified historical-continuation exception. Mathematical consistency and recorded review do not establish source truth or forecast realism.
 
 **Reviewed:** 3 December 2026
 
@@ -93,13 +93,13 @@ The app records low/mid/high scenario CAGRs. The main expected CAGR is **CAGR(ex
 
 Each external scenario set has a weight 0–1, three named scenarios and probabilities summing to 1 or 100. On explicit overlay recalculation, total external weight must be ≤1 and internal residual weight is 1−Σexternal weights. For each name, independently blend low, high **and probability**: **final field = residual×internal field + Σ(external weight×external field)**. Normalize probabilities, recompute midpoints, expected price, expected CAGR and upside. Because prices and probabilities are both blended, the final expected price need not equal a simple weighted average of already computed expected prices. A stale overlay is ignored for effective valuation and allocation.
 
-### Rating order and live thresholds
+### Versioned ratings and historical legacy thresholds
 
 **December 16, 2026:** v2 analysis ratings use the separate `rating_v2_2026_12_16` model and `rating_v2.*` settings described in [rating-v2.md](../rating-v2.md). Evaluation order is Strong Sell, either Sell route, Strong Buy, Buy, Speculative Buy, Hold. Effective valuation and scenario risk must describe one coherent five-year set. Invalid required data yields Pending data. The separately calibrated [Linear v2 model](../linear-v2.md) uses the latest analysis and ratings on its sizing-price basis, with a separate `linear_v2.*` configuration. The legacy formulas below remain the reference for historical versions and legacy-only portfolios; they must not consume additive support points.
 
 The evaluation order is Strong Buy → Buy → Strong Sell → Sell → Speculative Buy → Hold. The main gates use Core means/net; Speculative Buy has additional Potential gates. Upside is percent; confidence and net differences are on the 0–10 scale.
 
-| Rating | Live gate |
+| Legacy rating | Historical gate |
 | --- | --- |
 | Strong Buy | Upside ≥60%, Core net ≥1, Core Bull ≥5.7 |
 | Buy | Upside ≥30%, Core net ≥0.25, Core Bull ≥5.2 |
@@ -118,7 +118,9 @@ The Action Plan quote resolver selects positive observations with matching accou
 
 For a current side-specific manual trigger quote, ask is used for buys and bid for sells when matching recent bid/ask evidence exists. Trigger verification has its own checks and does not change the historical valuation scenario.
 
-## 5. Current Linear Allocation calculation
+## 5. Legacy Linear Allocation reference
+
+For current v2 behavior, follow [linear-v2.md](../linear-v2.md): latest analysis, coherent effective scenarios, rating on the sizing-price basis, v2 components and eligibility, Frontier, caps, reserve and funding. The formulas and dated live settings in this section describe the legacy engine and must not consume additive v2 support.
 
 The Action Plan endpoint computes **both** a legacy bucket action_plan and a separate **linear_action_plan**. The current Linear view uses the latter. Some old bucket/automatic-trigger settings still appear in configuration and legacy API diagnostics; they are not the Linear target formula. Manual execution triggers are independent of the legacy automatic trigger diagnostics.
 
@@ -195,7 +197,13 @@ Both are clamped 0–5. At least 200 bars means OK, fewer valid bars Partial, mi
 
 The fixed 0→1 scaling anchors, in the same order as each component above, are: Trend **−10→10%, −20→20%, −10→10%, −5→5%**; relative strength **−10→10%, −15→15%, −20→20%**; volume ratios **0.75→1.50, 0.70→1.50**; distance from highs **−50→0%, −25→0%**, with consistency already 0–1; Extension Risk **10→30% above SMA50, 15→40% 20-bar return, 4→12% ATR/current close**. Outside an anchor range the component clamps to 0 or 1. The 20/60/120 return is 100×(latest close/prior close−1); relative return subtracts the benchmark return over the same bar count. ATR is the mean of the last 20 true ranges, where true range is the maximum of high−low and distances to the previous close.
 
-## 7. Configuration: behavior and complete live inventory
+## 7. Configuration behavior and historical inventory
+
+The inventory below records the earlier reviewed configuration snapshot. Current
+v2 settings are separately exposed as `rating_settings_v2` and
+`linear_settings_v2`, with their respective defaults and model version fields.
+Use the rating v2 and Linear v2 documents and a read-only live configuration
+response for current decisions; do not treat this dated inventory as exhaustive.
 
 General settings are stored as app_settings strings, read with type checking/default fallback and validated on write. Prompt template settings are separately stored for business model, key variables, Core evidence, scenarios, recent-event candidate/check and earnings watchpoint generation/analysis. They shape **future** AI output, not past saved versions. Environment settings choose IB host/port/client ID, OpenAI key/model/reasoning/temperature/timeouts and performance logging. Quote wait settings affect acquisition time/opportunity, not formula coefficients.
 
@@ -431,7 +439,7 @@ Code defaults are used when saved settings are missing/invalid. The live minimum
 
 ## 8. Source and verification map
 
-| Topic | Source on main after PR #65 merges (before merge, use [PR #65](https://github.com/alexalmeidabr/bakingmoney/pull/65)) |
+| Topic | Repository source (the historical review originated in PR #65) |
 | --- | --- |
 | Server, environment, settings and database | [web_server.py](https://github.com/alexalmeidabr/bakingmoney/blob/main/web_server.py) |
 | Confidence, expected price and upside | [analysis_service.py](https://github.com/alexalmeidabr/bakingmoney/blob/main/analysis_service.py) |

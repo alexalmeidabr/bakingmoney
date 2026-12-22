@@ -2110,7 +2110,9 @@ th.sortable[data-sort-direction='desc']::after {
 .wr-lineage { font-size: .85rem; color: #677489; }
 .wr-summary { font-weight: 600; }
 .wr-legend { font-size: .8rem; color: #677489; margin: .45rem 0; }
-.wr-viewport { max-height: 34rem; overflow: auto; border: 1px solid #e1e7f0; border-radius: .6rem; padding: 1rem; background: #f7f9fd; }
+.wr-viewport { max-height: 34rem; overflow: auto; border: 1px solid #e1e7f0; border-radius: .6rem; padding: 1rem; background: #f7f9fd; cursor: grab; }
+.wr-viewport.wr-panning, .wr-viewport.wr-panning * { cursor: grabbing; user-select: none; }
+.wr-info { cursor: pointer; }
 .wr-graph { position: relative; display: grid; gap: 3rem; padding: .5rem; }
 .wr-level { display: flex; flex-wrap: wrap; justify-content: center; align-items: stretch; gap: 1rem; }
 .wr-node { position: relative; z-index: 1; width: min(100%, 12.5rem); box-sizing: border-box; border: 1px solid #cbd6e5; border-top: 3px solid #9daabb; border-radius: .45rem; background: #fff; padding: .75rem; box-shadow: 0 2px 6px #24324908; }

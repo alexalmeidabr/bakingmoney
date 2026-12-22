@@ -66,14 +66,22 @@
  function create(win, host, onModeChange) {
   const doc = win.document, NS='http://www.w3.org/2000/svg';
   let showSystem = true, showHistory = false, expanded = false, currentRun = null, context = {};
-  let observer = null, dialog = null;
+  let observer = null, dialog = null, stopPan = null;
+  let dragging = false, pendingRender = null, renderTimer = null;
   const requests = new WeakMap();
   const el = (tag,text,cls) => { const n=doc.createElement(tag); if (text !== undefined) n.textContent=text; if (cls) n.className=cls; return n; };
   const button = (text,fn) => {const n=el('button',text);n.type='button';n.addEventListener('click',fn);return n;};
   const duration = seconds => {if(seconds==null)return 'Not recorded';const n=Math.max(0,Math.floor(seconds));return n<60?n+'s':Math.floor(n/60)+'m '+n%60+'s';};
   const stamp = seconds => seconds ? new Date(seconds*1000).toLocaleString() : 'Not recorded';
   function closeDialog() { if (dialog?.open) dialog.close(); }
+  function discardPendingRender() {
+   pendingRender=null;
+   if(renderTimer!==null) win.clearTimeout(renderTimer);
+   renderTimer=null;
+  }
   function clear() {
+   discardPendingRender();
+   stopPan?.();stopPan=null;
    observer?.disconnect(); observer=null; closeDialog();
    currentRun=null; host.replaceChildren(); host.classList.remove('wr-expanded'); expanded=false;
   }
@@ -192,11 +200,60 @@
    if (node.status==='running' && ['warning','blocked'].includes(node.health)) return 'Running · '+(node.health==='warning'?'progress overdue':'no recent progress');
    return node.status==='pending'?'Pending':node.status[0].toUpperCase()+node.status.slice(1);
   }
+  function enablePan(viewport) {
+   let drag=null,suppressClick=false;
+   function finish() {
+    const pointerId=drag?.pointerId;drag=null;
+    dragging=false;
+    viewport.classList.remove('wr-panning');
+    if(pointerId!==undefined&&viewport.hasPointerCapture(pointerId)) viewport.releasePointerCapture(pointerId);
+    // Keep the viewport alive through pointerup/click and apply the newest poll next task.
+    if(pointerId!==undefined&&pendingRender&&renderTimer===null) renderTimer=win.setTimeout(()=>{
+     renderTimer=null;
+     const next=pendingRender;pendingRender=null;
+     if(next) render(next.run,next.context);
+    },0);
+   }
+   viewport.addEventListener('pointerdown',e=>{
+    suppressClick=false;
+    if(drag||!e.isPrimary||e.button!==0||e.pointerType==='touch'||
+       e.target.closest('button, a, input, select, textarea, [role="button"], [contenteditable]')) return;
+    // Leave the native scrollbars usable, including their gutter and border.
+    const rect=viewport.getBoundingClientRect(),left=rect.left+viewport.clientLeft,top=rect.top+viewport.clientTop;
+    if(e.clientX<left||e.clientX>=left+viewport.clientWidth||e.clientY<top||e.clientY>=top+viewport.clientHeight) return;
+    drag={pointerId:e.pointerId,x:e.clientX,y:e.clientY,left:viewport.scrollLeft,top:viewport.scrollTop,moved:false};
+    dragging=true;
+    viewport.setPointerCapture(e.pointerId);viewport.focus({preventScroll:true});
+    e.preventDefault();
+   });
+   viewport.addEventListener('pointermove',e=>{
+    if(!drag||e.pointerId!==drag.pointerId) return;
+    if(!(e.buttons&1)){finish();return;}
+    const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+    if(!drag.moved&&Math.hypot(dx,dy)<4) return;
+    drag.moved=true;suppressClick=true;viewport.classList.add('wr-panning');
+    viewport.scrollLeft=drag.left-dx;viewport.scrollTop=drag.top-dy;
+    e.preventDefault();
+   });
+   viewport.addEventListener('pointerup',e=>{if(e.pointerId===drag?.pointerId) finish();});
+   viewport.addEventListener('pointercancel',e=>{if(e.pointerId===drag?.pointerId){suppressClick=false;finish();}});
+   viewport.addEventListener('lostpointercapture',e=>{if(e.pointerId===drag?.pointerId) finish();});
+   viewport.addEventListener('click',e=>{
+    if(suppressClick){suppressClick=false;e.preventDefault();e.stopImmediatePropagation();}
+   },true);
+   return finish;
+  }
   function render(run, nextContext) {
+   const sameView=currentRun?.id===run?.id&&context.mode===nextContext.mode&&context.versionId===nextContext.versionId;
+   if(sameView&&dragging){pendingRender={run,context:{...nextContext}};return;}
+   discardPendingRender();
+   stopPan?.();stopPan=null;
+   const scroll=host.querySelector?.('.wr-viewport');
+   const viewportFocused=scroll&&doc.activeElement===scroll;
+   const position=sameView?{top:scroll?.scrollTop||0,left:scroll?.scrollLeft||0}:{top:0,left:0};
    if (currentRun?.id!==run?.id) {closeDialog();expanded=false;}
    currentRun=run;context=nextContext;observer?.disconnect();
    const focused=doc.activeElement?.dataset?.workflowNode;
-   const scroll=host.querySelector?.('.wr-viewport');const position=scroll?.scrollTop||0;
    host.replaceChildren();host.classList.toggle('wr-expanded',expanded);
    const toolbar=el('div',undefined,'wr-toolbar');
    const selector=el('select');selector.setAttribute('aria-label','Review to display');
@@ -222,11 +279,12 @@
    const nodes=graph.nodes, count=s=>nodes.filter(n=>!n.historical&&n.status===s).length;
    host.append(el('p',count('running')+' running · '+count('completed')+' completed · '+count('pending')+' pending'+
     (showSystem?'':' · Coordinator/system steps hidden'),'wr-summary'));
-   host.append(el('p','Solid arrows: recorded file handoffs. Dashed arrows: workflow dependencies. Select a card’s ⓘ or an arrow for details.','wr-legend'));
+   host.append(el('p','Solid arrows: recorded file handoffs. Dashed arrows: workflow dependencies. Select a card’s ⓘ or an arrow for details. Drag the background or a card to pan.','wr-legend'));
    if (run.workflow?.historical_gaps) host.append(el('p','Only recorded activity is shown. Some agent invocations, older attempts or handoffs may not have been recorded.','wr-legend'));
    const viewport=el('div',undefined,'wr-viewport');viewport.setAttribute('tabindex','0');viewport.setAttribute('aria-label','Work review graph');
    const drawing=el('div',undefined,'wr-graph'),svg=doc.createElementNS(NS,'svg');svg.classList.add('wr-edges');
    drawing.append(svg);viewport.append(drawing);host.append(viewport);
+   stopPan=enablePan(viewport);
    let rows;
    try {rows=levels(graph);} catch(e) {drawing.append(el('p',e.message,'status error'));return;}
    const cards=new Map();
@@ -266,7 +324,8 @@
     }
    }
    if(win.ResizeObserver){observer=new win.ResizeObserver(draw);observer.observe(drawing);}
-   draw();viewport.scrollTop=position;
+   draw();viewport.scrollTop=position.top;viewport.scrollLeft=position.left;
+   if(viewportFocused) viewport.focus({preventScroll:true});
    if(focused) [...host.querySelectorAll('[data-workflow-node]')].find(n=>n.dataset.workflowNode===focused)?.focus({preventScroll:true});
   }
   doc.addEventListener('keydown',e=>{if(e.key==='Escape'&&expanded&&!dialog?.open){expanded=false;render(currentRun,context);}});

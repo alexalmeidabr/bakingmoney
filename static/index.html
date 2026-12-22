@@ -68,7 +68,15 @@
           <div class="table-actions"><label>Time window <select id="db-health-hours"><option value="1">Last hour</option><option value="24" selected>Last 24 hours</option><option value="168">Last 7 days</option></select></label>
             <button id="db-health-refresh" type="button">Refresh</button>
             <label><input id="db-health-auto" type="checkbox" >Refresh every 30 seconds while active</label>
+            <button id="db-health-copy" type="button" disabled title="Copies a compact report of the loaded snapshot across all monitor tabs. Refresh first for the latest data.">Copy for ChatGPT</button>
             <button id="db-health-download" type="button">Export diagnostics JSON</button></div>
+          <p id="db-health-export-status" class="status" role="status" aria-live="polite"></p>
+          <div id="db-health-chat-fallback" hidden>
+            <label for="db-health-chat-text">Diagnostic report — copy the selected text below, or save it as a text file.</label>
+            <textarea id="db-health-chat-text" rows="16" readonly style="width:100%;box-sizing:border-box"></textarea>
+            <button id="db-health-save-report" type="button">Save report (.txt)</button>
+            <button id="db-health-close-report" type="button">Close report</button>
+          </div>
           <p id="db-health-status" class="status" role="status"></p>
           <div id="system-monitor-tabs" role="tablist" aria-label="Monitor sections"></div>
             <div id="db-health-content" role="tabpanel"></div>
@@ -1265,8 +1273,8 @@
     <script src="/static/rating_v2.js?v=company-rating-tab-20261217"></script>
     <script src="/static/linear_v2.js?v=frontier-allocation-independent-20261217"></script>
     <script src="/static/app.js?v=news-monitor-20261218"></script>
-    <script src="/static/system_monitor.js?v=system-monitor-20261221"></script>
+    <script src="/static/system_monitor_report.js?v=monitor-copy-20261222"></script>
+    <script src="/static/system_monitor.js?v=monitor-copy-20261222"></script>
     <script src="/static/paper_trading.js?v=paper-baseline-review-20261221"></script>
   </body>
 </html>
-

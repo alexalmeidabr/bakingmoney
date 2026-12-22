@@ -2,6 +2,14 @@
 
 Open **System Monitor** after starting the new backend. Collection is automatic; `BAKINGMONEY_PERF_LOG` is not required. The view and its JSON endpoint use the same local-only application access boundary as the existing configuration and backup screens. This change does not add authentication or remote access.
 
+## Sharing diagnostics with ChatGPT
+
+Choose the time window, click **Refresh**, then **Copy for ChatGPT** and paste the report into a chat. Copy uses the last successfully loaded snapshot across all tabs and connections; it does not trigger API or broker operations. The report includes the browser load/export times in UTC, snapshot age, actual loaded window, monitoring coverage, SQLite/API/TWS metrics, and selected active/slow/failed traces and recent events. A changed window selector or failed refresh is explicitly flagged so older data cannot masquerade as the newly requested window.
+
+The plain-text report is capped at 24,000 characters, with section counts and explicit omission warnings. Snapshot/server capacity limits are carried into the report. Nested or concurrent timings are labelled as overlapping. Only diagnostic fields are selected; account IDs, tokens, request payloads and raw broker messages are not copied. The report covers the complete loaded snapshot, not only the visible tab or connection filter.
+
+If clipboard access is unavailable or denied, a read-only text panel opens with the report selected for manual copying, plus **Save report (.txt)**. **Export diagnostics JSON** remains available for deeper investigation with all returned snapshot details. Both formats retain any server response-budget omissions; the compact report does not reconstruct missing history. Clipboard copying and downloading do not transmit data to ChatGPT automatically.
+
 The dashboard includes 1-hour, 24-hour and 7-day windows; request timings by normalized endpoint and status; database calls by main/operations and statement category; busy/locked error counts; transaction duration; open connections; active HTTP requests; AI and TWS queue/execution timings and current worker activity; file and WAL sizes, journal mode, page/free-page counts; backup export/import timings and results; and the restore-recovery marker. HTTP and database trends use five-minute buckets. Tables and JSON export provide the values behind the charts. Percentiles are estimates from fixed histogram buckets.
 
 SQLite call duration includes execution and any lock wait, not an independently measured lock-wait duration. Transaction duration measures from BEGIN or first write until commit/rollback; it can include computation and is not exact write-lock occupancy. Backup/validation-only SQLite connections are not included in the live connection gauge. A successful export records package creation, not independent backup verification. The UI shows uncreated databases and unavailable metadata explicitly.
@@ -47,4 +55,3 @@ Tests use disposable databases and real overlapping loopback requests. Coverage 
 Validation on 2026-12-15: 62 Python tests passed across the new monitoring suite and concurrency/reliability/archive HTTP/backup suites; 57 JavaScript tests passed across dashboard rendering/export/error handling and browser navigation/races. Changed Python modules compiled successfully. The dashboard was verified with an automated DOM fixture; an interactive browser smoke test is a deployment check.
 
 After the review fixes, 19 monitoring/concurrency Python tests and the dashboard JavaScript test passed. The added regressions verify window-specific capacity warnings and loss counters across restart, and delay a background write past the former shutdown timeout to verify that final counts remain newest.
-

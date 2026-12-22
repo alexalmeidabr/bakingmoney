@@ -17,6 +17,7 @@ import action_plan_prices
 from linear_model_v2 import LINEAR_MODEL_V2
 from paper_execution import OrderNotSubmitted, is_paper_account_id
 from paper_preparation import Preparation, PreparationCancelled
+from paper_sessions import session_window
 
 
 def utcnow():
@@ -232,6 +233,7 @@ class PaperBroker:
         return dict(ref=o.orderRef, account=o.account, client_id=None if completed and o.clientId == 0 else o.clientId,
                     conid=int(c.conId), symbol=c.symbol, side=o.action,
                     quantity=quantity, filled=filled, status=s.status,
+                    outside_rth=bool(o.outsideRth),
                     perm_id=o.permId or s.permId, order_id=None if completed and o.orderId == 0 else o.orderId,
                     identity_source='completed' if completed else 'api',
                     limit_price=number(o.lmtPrice) if o.orderType == 'LMT' else None)
@@ -274,7 +276,7 @@ class PaperBroker:
                        (item['account'], 'api', item['client_id'], item['order_id'], item['ref']))
                 previous = orders.get(key)
                 if previous:
-                    for field in ('client_id', 'order_id', 'conid', 'side', 'quantity', 'limit_price'):
+                    for field in ('client_id', 'order_id', 'conid', 'side', 'quantity', 'limit_price', 'outside_rth'):
                         if previous[field] is not None and item[field] is not None and previous[field] != item[field]:
                             raise ValueError('Conflicting broker order identity or financial evidence')
                     for field in ('client_id', 'order_id'):
@@ -297,10 +299,15 @@ class PaperBroker:
                     if commission < 0: commission = None
                 except (ValueError, TypeError):
                     pass
+            execution_time = getattr(e, 'time', None)
+            if not execution_time or execution_time.utcoffset() is None or execution_time.year < 2000:
+                # ib_insync uses callback receipt time for live Fill.time. It
+                # cannot prove the trading date when Execution.time is absent.
+                execution_time = None
             fills[e.execId] = dict(exec_id=e.execId, ref=e.orderRef, account=e.acctNumber,
                 client_id=e.clientId, perm_id=e.permId, conid=int(f.contract.conId), quantity=number(e.shares),
                 cum_qty=number(e.cumQty), price=number(e.price, positive=True), commission=commission,
-                time=(f.time.astimezone(timezone.utc).isoformat() if f.time and f.time.utcoffset() is not None else None))
+                time=(execution_time.astimezone(timezone.utc).isoformat() if execution_time and execution_time.utcoffset() is not None else None))
         # Completed-order callbacks omit orderStatus.filled in ib_insync. Recover
         # cumulative execution evidence once by identity, never sum callback copies.
         for item in orders.values():
@@ -509,7 +516,18 @@ class PaperBroker:
             raise ValueError(f'IBKR market data error {code}: {message}')
         return len(stream.sides) == 2 and getattr(stream.ticker, 'halted', None) in (0, 1, 2)
 
-    def _quote_result(self, c, details, stream, tick=None):
+    def _session_fields(self, details, trading_session):
+        if trading_session not in {'regular', 'extended'}: raise ValueError('Unknown paper trading session')
+        result = dict(trading_session=trading_session,
+                      regular_hours=regular_hours(details.liquidHours, details.timeZoneId))
+        if trading_session == 'extended':
+            window = session_window(getattr(details, 'tradingHours', ''), details.timeZoneId, utcnow(), extended=True)
+            result.update(session_allowed=window is not None,
+                          session_start=window[0].isoformat() if window else None,
+                          session_end=window[1].isoformat() if window else None)
+        return result
+
+    def _quote_result(self, c, details, stream, tick=None, trading_session='regular'):
         self._quote_ready(stream)
         if len(stream.sides) != 2 or stream.ticker.marketDataType != 1:
             raise ValueError('Fresh real-time bid/ask receipt evidence unavailable')
@@ -521,26 +539,29 @@ class PaperBroker:
             raise ValueError('Crossed/stale bid/ask')
         result = self._contract(c)
         result.update(bid=bid, ask=ask, observed_at=observed.astimezone(timezone.utc).isoformat(),
-            live=True, halted=False, regular_hours=regular_hours(details.liquidHours, details.timeZoneId),
+            live=True, halted=False,
             min_tick=self._tick(details, max(bid, ask)) if tick is None else tick)
+        result.update(self._session_fields(details, trading_session))
         self._quote_evidence[c.conId] = result.copy()
         sm.first_quote()
         sm.count('fresh_quotes', 1)
         return result
 
     @sm.timed('tws.quotes', 'paper-execution')
-    def quote(self, row, snapshot):
+    def quote(self, row, snapshot, *, trading_session='regular'):
         self._identity()
         c = self._selected_contract(row, snapshot)
         self._check_preparation()
         cached = self._quote_evidence.get(c.conId)
-        if self._preparation is not None and cached and cached['live'] and not cached['halted']:
+        if (self._preparation is not None and cached and cached['live'] and not cached['halted']
+                and cached.get('trading_session', 'regular') == trading_session):
             age = (utcnow()-datetime.fromisoformat(cached['observed_at'])).total_seconds()
             if 0 <= age <= self._preparation.max_quote_age_seconds:
                 self._preparation.count('quote_cache_hits')
                 result = cached.copy()
                 details = self._details(c)
-                result['regular_hours'] = regular_hours(details.liquidHours, details.timeZoneId)
+                result.update(self._session_fields(details, trading_session))
+                self._quote_evidence[c.conId] = result.copy()
                 return result
         details = self._details(c)
         with self._quote_stream(c) as stream:
@@ -549,10 +570,10 @@ class PaperBroker:
                 self.ib.sleep(.25)
                 if self._quote_ready(stream): break
             self._check_preparation()
-            return self._quote_result(c, details, stream)
+            return self._quote_result(c, details, stream, trading_session=trading_session)
 
     @sm.timed_async('tws.quotes', 'paper-execution')
-    async def _quote_async(self, row, snapshot, details):
+    async def _quote_async(self, row, snapshot, details, trading_session='regular'):
         self._identity()
         c = self._selected_contract(row, snapshot)
         with self._quote_stream(c) as stream:
@@ -564,13 +585,13 @@ class PaperBroker:
                 try: await asyncio.wait_for(stream.updated.wait(), remaining)
                 except asyncio.TimeoutError: break
             if len(stream.sides) != 2 or stream.ticker.marketDataType != 1 or stream.ticker.halted != 0:
-                return self._quote_result(c, details, stream)
+                return self._quote_result(c, details, stream, trading_session=trading_session)
             await self._load_rule_async(details)
             # The quote may change during that await. Select its increment only
             # from the final sides; _tick now uses the completed rule cache.
-            return self._quote_result(c, details, stream)
+            return self._quote_result(c, details, stream, trading_session=trading_session)
 
-    async def _collect_universe(self, symbols, snapshot, selections):
+    async def _collect_universe(self, symbols, snapshot, selections, trading_session='regular'):
         progress = self._preparation
         progress.begin('market_data', len(symbols))
         quotes, contracts, blocked = {}, {}, {}
@@ -603,7 +624,7 @@ class PaperBroker:
                     self._contracts[c.conId] = c
                     self._detail_cache[c.conId] = detail
                     contracts[symbol] = self._contract(c)
-                    quotes[symbol] = await self._quote_async({'symbol':symbol, 'execution_contract':contracts[symbol]}, snapshot, detail)
+                    quotes[symbol] = await self._quote_async({'symbol':symbol, 'execution_contract':contracts[symbol]}, snapshot, detail, trading_session)
                 except PreparationCancelled:
                     raise
                 except Exception as exc:
@@ -628,10 +649,10 @@ class PaperBroker:
             if rule_tasks: await asyncio.gather(*rule_tasks, return_exceptions=True)
 
     @sm.timed('plan.calculate', 'paper-execution')
-    def plan(self, snapshot):
+    def plan(self, snapshot, *, trading_session='regular'):
         if self._preparation is None:
             with self.preparation(Preparation()):
-                return self.plan(snapshot)
+                return self.plan(snapshot, trading_session=trading_session)
         self._identity()
         if snapshot.get('account') != self.account:
             raise ValueError('Plan account mismatch')
@@ -649,7 +670,7 @@ class PaperBroker:
         symbols = sorted({a['symbol'] for a in analyses} | {p['symbol'] for p in snapshot['positions'].values()})
         from ib_insync.util import run
         sm.count('contracts', len(symbols))
-        quotes, contracts, blocked = run(self._collect_universe(symbols, snapshot, selections))
+        quotes, contracts, blocked = run(self._collect_universe(symbols, snapshot, selections, trading_session))
         sm.count('quotes_received', len(quotes))
         sm.count('blocked_contracts', len(blocked))
         self._check_preparation()
@@ -722,11 +743,15 @@ class PaperBroker:
         tick = self._tick(details, price)
         if Decimal(str(price)) % Decimal(str(tick)) != 0:
             raise ValueError('Limit price violates market increment')
-        if submission and not regular_hours(details.liquidHours, details.timeZoneId):
-            raise ValueError('Outside regular liquid session')
+        session = intent.get('trading_session', 'regular')
+        if session not in {'regular', 'extended'}: raise ValueError('Unknown paper trading session')
+        if submission:
+            fields = self._session_fields(details, session)
+            if not (fields.get('session_allowed') if session == 'extended' else fields['regular_hours']):
+                raise ValueError('Outside broker-reported paper trading session')
         from ib_insync import LimitOrder
         order = LimitOrder(intent['side'],int(qty),price,account=self.account,orderRef=ref,
-                           clientId=self.client_id,tif='DAY',outsideRth=False)
+                           clientId=self.client_id,tif='DAY',outsideRth=session == 'extended')
         c.exchange = 'SMART'
         return c,order
 
@@ -752,8 +777,16 @@ class PaperBroker:
             self._permission()
             c, order = self._intent(intent,submission=True)
             evidence = self._quote_evidence.get(c.conId)
-            if (not evidence or not evidence['live'] or evidence['halted'] or
-                    not evidence['regular_hours'] or not 0 <= (utcnow()-datetime.fromisoformat(evidence['observed_at'])).total_seconds() <= 10):
+            session = intent.get('trading_session', 'regular')
+            if (not evidence or not evidence['live'] or evidence['halted']
+                    or evidence.get('trading_session', 'regular') != session
+                    or not 0 <= (utcnow()-datetime.fromisoformat(evidence['observed_at'])).total_seconds() <= 10):
+                raise ValueError('Fresh live session quote expired or changed before submission')
+            if session == 'extended':
+                if (not evidence.get('session_allowed')
+                        or not datetime.fromisoformat(evidence['session_start']) <= utcnow() < datetime.fromisoformat(evidence['session_end'])):
+                    raise ValueError('Extended trading session closed before submission')
+            elif not evidence['regular_hours']:
                 raise ValueError('Fresh live regular-session quote expired before submission')
             if ((intent['side'] == 'BUY' and order.lmtPrice < evidence['ask']) or
                     (intent['side'] == 'SELL' and order.lmtPrice > evidence['bid'])):

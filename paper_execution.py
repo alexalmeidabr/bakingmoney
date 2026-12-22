@@ -17,10 +17,12 @@ import uuid
 from zoneinfo import ZoneInfo
 from request_concurrency import MaintenanceBusy
 from paper_preparation import Preparation, PreparationCancelled
+from paper_sessions import broker_trade_date
 
 TERMINAL = {'FILLED', 'CANCELLED', 'REJECTED'}
 EXECUTING = {'running', 'manual'}
 DEFAULTS = dict(schedule_mode='daily', minutes_after_open=30, interval_minutes=30,
+                trading_session='regular',
                 min_trade_usd=300., max_order_pct=10., max_position_pct=10., daily_turnover_pct=20.,
                 initial_deployment_enabled=False, initial_turnover_pct=100., cash_buffer_usd=100.,
                 max_spread_pct=.5, max_quote_age_seconds=10., max_price_drift_pct=1.,
@@ -73,8 +75,11 @@ def date(value):
 
 def settings_patch(current, patch):
     if not isinstance(patch, dict) or set(patch) - set(DEFAULTS): raise TradingBlocked('Unknown execution settings.')
-    result = {**current, **patch}
+    result = {**DEFAULTS, **current, **patch}
     if result['schedule_mode'] not in {'manual', 'daily', 'interval'}: raise TradingBlocked('Choose manual, daily or interval evaluation.')
+    if result['trading_session'] not in {'regular', 'extended'}: raise TradingBlocked('Choose regular or extended paper trading hours.')
+    if result['trading_session'] == 'extended' and result['schedule_mode'] != 'manual':
+        raise TradingBlocked('Extended-hours paper trading requires manual mode.')
     if not isinstance(result['initial_deployment_enabled'], bool): raise TradingBlocked('Initial deployment must be a boolean.')
     for key, (low, high) in BOUNDS.items():
         value = number(result[key])
@@ -109,7 +114,16 @@ def evaluate_order(row, quote, snapshot, settings, *, reserve, daily_used, fee, 
         raise TradingBlocked('An action-plan execution guardrail is active.')
     if quote.get('currency') != 'USD' or quote.get('sec_type') != 'STK':
         raise TradingBlocked('Only USD stocks and stock-type ETFs are supported.')
-    if not quote.get('live') or quote.get('halted') or not quote.get('regular_hours'):
+    mode = settings.get('trading_session', 'regular')
+    if mode not in {'regular', 'extended'}: raise TradingBlocked('Unknown paper trading session.')
+    if not quote.get('live') or quote.get('halted'):
+        raise TradingBlocked('A live, unhalted quote is required.')
+    if mode == 'extended':
+        if settings['schedule_mode'] != 'manual': raise TradingBlocked('Extended-hours paper trading requires manual mode.')
+        if (quote.get('trading_session') != mode or not quote.get('session_allowed')
+                or not date(quote.get('session_start')) <= now < date(quote.get('session_end'))):
+            raise TradingBlocked('Broker-reported extended trading session is closed or unavailable.')
+    elif quote.get('trading_session', 'regular') != mode or not quote.get('regular_hours'):
         raise TradingBlocked('A live, unhalted quote during regular hours is required.')
     age = (now - date(quote.get('observed_at'))).total_seconds()
     if not 0 <= age <= settings['max_quote_age_seconds']: raise TradingBlocked('Execution quote is stale or future-dated.')
@@ -152,7 +166,8 @@ def evaluate_order(row, quote, snapshot, settings, *, reserve, daily_used, fee, 
     minimum = max(settings['min_trade_usd'], number(row.get('minimum_execution_amount', 0)))
     if quantity <= 0 or quantity * limit < minimum: raise TradingBlocked('Trade below minimum after cash, reserve, share or turnover limits.')
     return dict(account=snapshot['account'], conid=conid, symbol=row['symbol'], side='BUY' if buy else 'SELL',
-                quantity=quantity, limit_price=limit, estimated_fee=fee)
+                quantity=quantity, limit_price=limit, estimated_fee=fee,
+                trading_session=mode, trade_date=broker_trade_date(now))
 
 
 class ExecutionLock:
@@ -191,6 +206,12 @@ class PaperStore:
                 CREATE TABLE IF NOT EXISTS paper_fills (exec_id TEXT PRIMARY KEY,ref TEXT,account TEXT,client_id INTEGER,conid INTEGER,quantity REAL,cum_qty REAL,price REAL,commission REAL,time TEXT);
                 CREATE TABLE IF NOT EXISTS paper_events (id INTEGER PRIMARY KEY,time TEXT,kind TEXT,message TEXT);
             ''')
+            c.execute('BEGIN IMMEDIATE')
+            columns = {r['name'] for r in c.execute('PRAGMA table_info(paper_orders)')}
+            if 'trading_session' not in columns:
+                c.execute("ALTER TABLE paper_orders ADD COLUMN trading_session TEXT NOT NULL DEFAULT 'regular'")
+            if 'trade_date' not in columns:
+                c.execute('ALTER TABLE paper_orders ADD COLUMN trade_date TEXT')
             c.execute('INSERT OR IGNORE INTO paper_control VALUES (1,?)', (encode(dict(state='paused', reason='Not enabled', settings=DEFAULTS, revision=0,
                        account=None, last_snapshot=None, last_cycle_id=None, command=None, busy=False, cancel_requested=False)),))
     @contextmanager
@@ -201,11 +222,14 @@ class PaperStore:
             with c: yield c
         finally: c.close()
     def control(self):
-        with self.db() as c: return json.loads(c.execute('SELECT data FROM paper_control WHERE id=1').fetchone()[0])
+        with self.db() as c: value = json.loads(c.execute('SELECT data FROM paper_control WHERE id=1').fetchone()[0])
+        value['settings'] = {**DEFAULTS, **value['settings']}
+        return value
     def change(self, function, bump=False):
         with self.db() as c:
             c.execute('BEGIN IMMEDIATE')
             value = json.loads(c.execute('SELECT data FROM paper_control WHERE id=1').fetchone()[0])
+            value['settings'] = {**DEFAULTS, **value['settings']}
             function(value)
             if bump: value['revision'] += 1
             c.execute('UPDATE paper_control SET data=? WHERE id=1', (encode(value),))
@@ -334,16 +358,20 @@ class PaperStore:
                 c.execute('UPDATE paper_fills SET commission=? WHERE exec_id=?', (value['commission'], value['exec_id']))
             return cursor.rowcount == 1
     def daily_used(self, now):
-        local = now.astimezone(ZoneInfo('America/New_York'))
-        start = datetime.combine(local.date(), datetime.min.time(), local.tzinfo).astimezone(timezone.utc)
+        trading_day = broker_trade_date(now)
+        shares, total = {}, 0.
         with self.db() as c:
-            fills = {r['ref']: (r['shares'], r['notional']) for r in c.execute(
-                'SELECT ref,sum(quantity) shares,sum(quantity*price) notional FROM paper_fills GROUP BY ref')}
-        total = 0.
+            fills = c.execute('SELECT ref,quantity,price,time FROM paper_fills').fetchall()
+        for fill in fills:
+            quantity = number(fill['quantity'])
+            shares[fill['ref']] = shares.get(fill['ref'], 0) + quantity
+            try: same_day = broker_trade_date(date(fill['time'])) == trading_day
+            except TradingBlocked: same_day = True  # Unknown timing must not release turnover.
+            if same_day: total += quantity * number(fill['price'])
         for order in self.orders():
-            if date(order['created_at']) < start: continue
-            shares, notional = fills.get(order['ref'], (0, 0))
-            total += notional + max(0, order['filled'] - shares) * order['limit_price']
+            # Unwitnessed fills and unresolved commitments remain reserved even
+            # if the order was created before midnight or in a previous session.
+            total += max(0, order['filled'] - shares.get(order['ref'], 0)) * order['limit_price']
             if order['state'] not in TERMINAL: total += max(0, order['quantity'] - order['filled']) * order['limit_price']
         return total
 
@@ -455,6 +483,9 @@ class PaperEngine:
             if any(str(remote.get(k)) != str(local[k]) for k in identity_fields) or number(remote.get('quantity')) != local['quantity']:
                 self.store.pause('Broker order identity differs from its durable intent.')
                 raise TradingBlocked('Broker order identity differs from its durable intent.')
+            if bool(remote.get('outside_rth', False)) != (local.get('trading_session', 'regular') == 'extended'):
+                self.store.pause('Broker order trading session differs from its durable intent.')
+                raise TradingBlocked('Broker order trading session differs from its durable intent.')
             changed_price = number(remote.get('limit_price')) != local['limit_price']
             changed_ids = ((local['perm_id'] not in (None, 0) and remote.get('perm_id') not in (None, 0)
                             and remote['perm_id'] != local['perm_id']) or
@@ -571,6 +602,8 @@ class PaperEngine:
                     if v['state'] == 'paused' and v['revision'] == revision else None)
             return data
         if name == 'arm':
+            if self.store.control()['settings'].get('trading_session', 'regular') == 'extended':
+                raise TradingBlocked('Extended-hours paper trading requires manual mode.')
             if self.store.control()['settings']['schedule_mode'] == 'manual':
                 raise TradingBlocked('Manual mode disables the schedule. Choose daily or interval before enabling automatic trading.')
             if not self.broker.allowed or account != self.broker.account:
@@ -644,7 +677,10 @@ class PaperEngine:
         active = self.store.cycle(control.get('last_cycle_id'))
         if active and active['state'] == 'active': raise TradingBlocked('A paper cycle is already active; pause it before previewing another plan.')
         self._preparation.begin('market_data')
-        plan = self.broker.plan(data)
+        session = control['settings'].get('trading_session', 'regular')
+        if session == 'extended' and not preview and not manual:
+            raise TradingBlocked('Extended-hours paper trading requires manual mode.')
+        plan = self.broker.plan(data, trading_session=session) if session == 'extended' else self.broker.plan(data)
         self._preparation.check()
         if plan.get('account') != self.broker.account or not isinstance(plan.get('rows'), list) or not plan.get('fingerprint'):
             raise TradingBlocked('Incomplete paper action plan.')
@@ -678,7 +714,7 @@ class PaperEngine:
                             if item.get('execution_blocked_reason'): raise TradingBlocked(item['execution_blocked_reason'])
                             intent, _, _ = self._intent(cycle, item, data)
                             result = dict(row_index=index, state='planned', reason=None,
-                                          **{k: intent[k] for k in ('side', 'quantity', 'limit_price', 'estimated_fee')})
+                                          **{k: intent[k] for k in ('side', 'quantity', 'limit_price', 'estimated_fee', 'trading_session', 'trade_date')})
                             result['estimated_value'] = intent['quantity'] * intent['limit_price']
                         except (TradingBlocked, ValueError) as exc:
                             result = dict(row_index=index, state='blocked', reason=str(exc))
@@ -698,7 +734,8 @@ class PaperEngine:
             return identity
     def _intent(self, cycle, item, data):
         settings = cycle['plan']['settings']
-        quote = self.broker.quote(item, data)
+        session = settings.get('trading_session', 'regular')
+        quote = self.broker.quote(item, data, trading_session=session) if session == 'extended' else self.broker.quote(item, data)
         linear = cycle['plan'].get('summary', {}).get('linear_summary', {})
         reserve = number(linear.get('protected_cash_after_release', linear.get('target_reserve_amount', 0)))
         reserve = max(0, reserve, number(linear.get('minimum_cash_reserve_amount', 0)))
@@ -774,6 +811,8 @@ class PaperEngine:
                         remote = self.broker.submit(intent)
                         if any(str(remote.get(k)) != str(intent[k]) for k in ('ref', 'account', 'client_id', 'conid', 'side')):
                             raise TradingBlocked('Submission receipt identity mismatch.')
+                        if bool(remote.get('outside_rth', False)) != (intent['trading_session'] == 'extended'):
+                            raise TradingBlocked('Submission receipt trading session mismatch.')
                         filled = number(remote.get('filled', 0))
                         if not 0 <= filled <= intent['quantity'] or number(remote.get('quantity')) != intent['quantity'] or number(remote.get('limit_price')) != intent['limit_price']:
                             raise TradingBlocked('Submission receipt quantity or price mismatch.')

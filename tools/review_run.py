@@ -67,19 +67,20 @@ def atomic_json(path, value):
         if os.path.exists(tmp):
             os.unlink(tmp)
 
-def artifact_record(root, relative):
+def artifact_record(root, relative, *, require_json=True):
     relative_artifact(relative)
     root = Path(root).resolve()
     path = (root / relative).resolve()
     if not path.is_relative_to(root) or not path.is_file():
         raise ValueError('Artifact missing or outside run directory')
     data = path.read_bytes()
-    json.loads(data.decode('utf-8'))
+    if require_json:
+        json.loads(data.decode('utf-8'))
     return {'path': relative, 'sha256': hashlib.sha256(data).hexdigest(), 'bytes': len(data)}
 
-def verify_artifacts(root, records):
+def verify_artifacts(root, records, *, require_json=True):
     for record in records:
-        if artifact_record(root, record['path']) != record:
+        if artifact_record(root, record['path'], require_json=require_json) != record:
             raise ValueError('Accepted artifact changed: ' + record['path'])
     return True
 
@@ -152,7 +153,8 @@ def main(argv=None):
     elif args.command == 'event':
         event = json.loads(Path(args.file).read_text(encoding='utf-8'))
         if event.get('action') in {'complete','challenge_decision'}:
-            verify_artifacts(args.root, event.get('artifacts', []))
+            verify_artifacts(args.root, event.get('artifacts', []),
+                             require_json=event['action'] != 'challenge_decision')
         result = store.update(args.run, event)
     else:
         result = store.get(args.run)

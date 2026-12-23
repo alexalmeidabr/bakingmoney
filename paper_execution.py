@@ -43,6 +43,10 @@ class PreparationSuperseded(TradingBlocked):
     pass
 
 
+class SnapshotPending(TradingBlocked):
+    """Position and execution reads need another completed broker snapshot."""
+
+
 class OrderNotSubmitted(TradingBlocked):
     """The broker adapter proves this intent never entered the socket boundary."""
 
@@ -440,22 +444,32 @@ class PaperEngine:
 
     def reconcile(self, strict=True, recovery_id=None, expected_revision=None):
         revision = self.store.control()['revision']
-        if expected_revision is not None and revision != expected_revision:
-            raise PreparationSuperseded('A newer control change superseded broker reconciliation.')
-        try: data = self.broker.snapshot()
-        except Exception:
-            if self.store.control()['revision'] != revision:
-                raise PreparationSuperseded('A newer control change superseded broker reconciliation.') from None
-            raise
-        # Broker IO must allow Pause/Stop. Once it finishes, validate and record
-        # the snapshot under the control lock without any further broker calls.
-        with self.action_lock:
+        for attempt in range(3):
             if self.store.control()['revision'] != revision:
                 raise PreparationSuperseded('A newer control change superseded broker reconciliation.')
-            self._identity(data)
-            return self._reconcile_snapshot(data, strict, recovery_id, expected_revision, revision)
+            if expected_revision is not None and revision != expected_revision:
+                raise PreparationSuperseded('A newer control change superseded broker reconciliation.')
+            try: data = self.broker.snapshot()
+            except Exception:
+                if self.store.control()['revision'] != revision:
+                    raise PreparationSuperseded('A newer control change superseded broker reconciliation.') from None
+                raise
+            # Broker IO must allow Pause/Stop. The reads are not atomic: a fill
+            # can land between positions, account balances and executions. Retry
+            # only transient consistency failures, before pausing or advancing
+            # the position checkpoint. Never retry a submission or adopt a new
+            # baseline. The final attempt retains the original fail-closed guard.
+            with self.action_lock:
+                if self.store.control()['revision'] != revision:
+                    raise PreparationSuperseded('A newer control change superseded broker reconciliation.')
+                self._identity(data)
+                try:
+                    return self._reconcile_snapshot(data, strict, recovery_id, expected_revision, revision,
+                                                    defer_transient=attempt < 2)
+                except SnapshotPending:
+                    sm.count('reconciliation_rechecks', 1)
 
-    def _reconcile_snapshot(self, data, strict, recovery_id, expected_revision, revision):
+    def _reconcile_snapshot(self, data, strict, recovery_id, expected_revision, revision, defer_transient=False):
         saved = {o['ref']: o for o in self.store.orders()}
         previous = self.store.control().get('last_snapshot') or {}
         expected = previous.get('positions')
@@ -519,9 +533,6 @@ class PaperEngine:
             self.store.update_order(local['ref'], state=state, filled=filled, perm_id=remote.get('perm_id') or local['perm_id'],
                                     order_id=remote.get('order_id') if remote.get('order_id') is not None else local['order_id'], updated_at=stamp(self.clock()))
             local.update(state=state, filled=filled)
-            witnessed = max([0, *[number(f.get('cum_qty')) for f in data['fills'] if f.get('ref') == local['ref']]])
-            if filled > witnessed:
-                problem = 'Broker filled quantity awaits execution evidence; reconcile before enabling.'
             if state == 'UNCERTAIN': problem = 'Broker order state is uncertain; no automatic replay is allowed.'
         for local in self.store.orders(active=True):
             if local['ref'] not in observed:
@@ -530,6 +541,16 @@ class PaperEngine:
                 else:
                     self.store.update_order(local['ref'], state='UNCERTAIN', reason='Not found in broker open/completed orders.')
                     problem = 'An order is missing from broker history; reconcile before enabling. It will not be resent.'
+        # A terminal receipt can disappear from the next completed-order query.
+        # Keep its filled quantity blocked until durable, deduplicated execution
+        # shares prove it; a missing callback must never release the reservation.
+        with self.store.db() as c:
+            witnessed = {r['ref']: number(r['shares']) for r in c.execute(
+                'SELECT ref,SUM(quantity) AS shares FROM paper_fills GROUP BY ref')}
+        pending_execution = any(number(o['filled']) > witnessed.get(o['ref'], 0) for o in saved.values())
+        execution_wait = 'Broker filled quantity awaits execution evidence; reconcile before enabling.'
+        holdings_mismatch = 'Paper holdings changed outside verified executions; review and reconcile before enabling.'
+        if not problem and pending_execution: problem = execution_wait
         actual = {str(k): number(v['quantity']) for k, v in data['positions'].items()}
         totals = self.store.execution_totals()
         if expected is not None:
@@ -537,8 +558,10 @@ class PaperEngine:
                 expected[key] = expected.get(key, 0) + totals.get(key, 0) - number(baseline_totals.get(key, 0))
         positions_verified = expected is None or all(abs(expected.get(k, 0) - actual.get(k, 0)) <= .000001
                                                     for k in expected.keys() | actual.keys())
-        if not positions_verified and not (legacy and totals):
-            problem = 'Paper holdings changed outside verified executions; review and reconcile before enabling.'
+        if not problem and not positions_verified and not (legacy and totals):
+            problem = holdings_mismatch
+        if defer_transient and not legacy and problem in {execution_wait, holdings_mismatch}:
+            raise SnapshotPending(problem)
         public = {k: data[k] for k in ('account', 'nav', 'cash', 'settled_cash', 'available_funds', 'positions', 'observed_at')}
         public['execution_totals'] = totals
         if legacy and totals:
@@ -587,7 +610,7 @@ class PaperEngine:
             raise TradingBlocked('No legacy baseline review is pending. Sync broker before continuing.')
         # Snapshot positions and their execution checkpoint advance together.
         # A failed reconciliation must not acknowledge fills against stale holdings.
-        if positions_verified:
+        if positions_verified and not problem:
             self.store.change(lambda v: v.update(last_snapshot=public, account=self.broker.account))
         if problem:
             self.store.pause(problem)

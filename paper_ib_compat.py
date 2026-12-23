@@ -35,6 +35,15 @@ def install_execution_clock(ib):
     if decoder is None: return evidence  # Mock IB boundary.
     if ib.TimezoneTWS: ZoneInfo(ib.TimezoneTWS)
     original = decoder.handlers[11]
+    original_callback = decoder.wrapper.execDetails
+    active = []
+    def observe(req_id, contract, execution):
+        # SDK fills() retains the first Execution object, while reqExecutions
+        # returns a new one. Keep raw clock proof on its actual observation.
+        if active and execution.execId == active[-1][0]:
+            execution._paper_time_evidence = dict(active[-1][1])
+        original_callback(req_id, contract, execution)
+    decoder.wrapper.execDetails = observe
     def decode(fields):
         # Protocol versions 157-176 supported by ib_insync use these 31 fields.
         if len(fields) != 31: raise ValueError('Unsupported execution callback layout')
@@ -50,6 +59,10 @@ def install_execution_clock(ib):
             record.update(normalized=None, source='unknown', reason=str(exc))
         if len(evidence) >= 1000 and exec_id not in evidence: evidence.pop(next(iter(evidence)))
         evidence[exec_id] = record
-        original(fields)
+        active.append((exec_id, record))
+        try:
+            original(fields)
+        finally:
+            active.pop()
     decoder.handlers[11] = decode
     return evidence

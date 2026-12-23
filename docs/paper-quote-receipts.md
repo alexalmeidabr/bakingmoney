@@ -59,6 +59,14 @@ The migration adds a nullable column and keeps fill identity/deduplication and
 commission updates intact. Deploy with the app stopped; older application versions
 using positional fill inserts are not compatible with the new schema.
 
+Each decoded Execution object retains its own raw clock evidence. Snapshot replay
+prefers a newer requested observation over a cached first callback, while retaining
+a verified cached clock if the newer report has unknown time. The chosen execution
+time and raw proof always come from the same observation. Duplicate financial or
+identity conflicts block reconciliation; cached commission evidence is retained
+when a new query has no commission report. This resolves clocks before first
+journal insertion and does not rewrite existing durable timestamps.
+
 Tests exercise the real installed SDK callback/decoder with synthetic data and
 temporary databases, as well as bounded concurrency and control-change cancellation.
 They never connect to TWS, submit a broker order, read production data or call models.

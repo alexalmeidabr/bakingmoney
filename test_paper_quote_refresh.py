@@ -196,6 +196,88 @@ class ClockTests(unittest.TestCase):
             self.assertEqual(json.loads(new['time_evidence'])['source'],'broker_utc')
 
 
+class ExecutionReplayTests(BrokerFixture):
+    def setUp(self):
+        super().setUp()
+        self.loop=asyncio.new_event_loop();asyncio.set_event_loop(self.loop)
+        self.addCleanup(self.loop.close);self.addCleanup(asyncio.set_event_loop,None)
+        self.b=self.broker();self.native=IB();self.native.TimezoneTWS=''
+        self.b._execution_time_evidence=install_execution_clock(self.native)
+        self.requested=[]
+        self.ib.reqExecutions=lambda *args:self.requested
+        self.ib.fills=lambda:self.native.fills()
+
+    def callback(self, raw, *, live=False, quantity='15'):
+        fields=ClockTests().fields(raw)
+        fields[1]='-1' if live else '900'
+        fields[16]='DU123';fields[19]=quantity;fields[24]=quantity
+        self.native.wrapper.lastTime=utcnow()
+        if not live:self.native.wrapper.startReq(900)
+        self.native.client.decoder.handlers[11](fields)
+        if not live:
+            self.requested=list(self.native.wrapper._results[900])
+            self.native.wrapper.execDetailsEnd(900)
+
+    def test_verified_request_time_beats_unknown_first_live_fill_and_turnover_expires(self):
+        self.callback('20261223  07:21:37',live=True)
+        self.callback('20261223-07:21:37')
+        self.assertEqual(self.native.fills()[0].execution.time.year,1970)
+        item=self.b.snapshot()['fills'][0]
+        self.assertEqual(item['time'],'2026-12-23T07:21:37+00:00')
+        self.assertEqual(item['time_evidence']['normalized'],item['time'])
+        self.assertEqual(item['time_evidence']['source'],'broker_utc')
+        store=PaperStore(Path(self.tmp.name)/'journal.db');store.fill(item)
+        self.assertAlmostEqual(store.daily_used(datetime(2026,12,23,12,tzinfo=timezone.utc)),2018.1)
+        self.assertEqual(store.daily_used(datetime(2026,12,24,12,tzinfo=timezone.utc)),0)
+
+    def test_unknown_request_keeps_verified_live_clock_and_its_original_raw_evidence(self):
+        self.callback('20261223-07:21:37',live=True)
+        self.callback('20261223  07:21:37')
+        item=self.b.snapshot()['fills'][0]
+        self.assertEqual(item['time'],'2026-12-23T07:21:37+00:00')
+        self.assertEqual(item['time_evidence']['raw'],'20261223-07:21:37')
+        self.assertEqual(item['time_evidence']['normalized'],item['time'])
+
+    def test_two_verified_observations_prefer_request_and_pair_its_evidence(self):
+        self.callback('20261223-07:21:37',live=True)
+        self.callback('20261223 09:21:37 Europe/Madrid')
+        item=self.b.snapshot()['fills'][0]
+        self.assertEqual(item['time'],'2026-12-23T08:21:37+00:00')
+        self.assertEqual(item['time_evidence']['raw'],'20261223 09:21:37 Europe/Madrid')
+        self.assertEqual(item['time_evidence']['normalized'],item['time'])
+
+    def test_duplicate_financial_evidence_cannot_be_hidden_by_cached_fill(self):
+        self.callback('20261223-07:21:37',live=True)
+        self.callback('20261223-07:21:37',quantity='16')
+        with self.assertRaisesRegex(ValueError,'Conflicting execution'):
+            self.b.snapshot()
+
+    def test_cached_commission_survives_verified_request_without_a_report(self):
+        self.callback('20261223  07:21:37',live=True)
+        report=self.native.fills()[0].commissionReport
+        report.execId='TEST_EXEC';report.currency='USD';report.commission=1.25
+        self.callback('20261223-07:21:37')
+        item=self.b.snapshot()['fills'][0]
+        self.assertEqual(item['commission'],1.25)
+        self.assertEqual(item['time_evidence']['normalized'],item['time'])
+
+    def test_two_unknown_reports_remain_unknown_and_keep_conservative_turnover(self):
+        self.callback('20261223  07:21:37',live=True)
+        self.callback('invalid')
+        item=self.b.snapshot()['fills'][0]
+        self.assertIsNone(item['time'])
+        self.assertEqual(item['time_evidence']['raw'],'invalid')
+        self.assertIsNone(item['time_evidence']['normalized'])
+        store=PaperStore(Path(self.tmp.name)/'unknown.db');store.fill(item)
+        self.assertAlmostEqual(store.daily_used(datetime(2026,12,24,12,tzinfo=timezone.utc)),2018.1)
+
+    def test_mismatched_execution_time_and_attached_evidence_is_rejected(self):
+        self.callback('20261223-07:21:37',live=True)
+        self.native.fills()[0].execution._paper_time_evidence['normalized']='2026-12-23T08:21:37+00:00'
+        with self.assertRaisesRegex(ValueError,'raw clock evidence'):
+            self.b.snapshot()
+
+
 class EngineWaveTests(unittest.TestCase):
     def test_preview_batches_only_candidate_rows_and_retains_all_individual_checks(self):
         with tempfile.TemporaryDirectory() as folder:

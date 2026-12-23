@@ -293,7 +293,9 @@ class PaperBroker:
                 orders[key] = item
         fills = {}
         from ib_insync import ExecutionFilter
-        for f in [*self.ib.reqExecutions(ExecutionFilter(acctCode=self.account)), *self.ib.fills()]:
+        # Cached fills retain the first callback. Prefer the completed query's
+        # newer observation, but never downgrade a known clock to an unknown one.
+        for f in [*self.ib.fills(), *self.ib.reqExecutions(ExecutionFilter(acctCode=self.account))]:
             e = f.execution
             if e.acctNumber != self.account:
                 continue
@@ -312,11 +314,24 @@ class PaperBroker:
                 # ib_insync uses callback receipt time for live Fill.time. It
                 # cannot prove the trading date when Execution.time is absent.
                 execution_time = None
-            fills[e.execId] = dict(exec_id=e.execId, ref=e.orderRef, account=e.acctNumber,
+            item = dict(exec_id=e.execId, ref=e.orderRef, account=e.acctNumber,
                 client_id=e.clientId, perm_id=e.permId, conid=int(f.contract.conId), quantity=number(e.shares),
                 cum_qty=number(e.cumQty), price=number(e.price, positive=True), commission=commission,
                 time=(execution_time.astimezone(timezone.utc).isoformat() if execution_time and execution_time.utcoffset() is not None else None),
-                time_evidence=self._execution_time_evidence.get(e.execId))
+                time_evidence=getattr(e, '_paper_time_evidence', None))
+            if item['time_evidence'] and item['time_evidence'].get('normalized') != item['time']:
+                raise ValueError('Execution timestamp differs from its raw clock evidence')
+            previous = fills.get(e.execId)
+            if previous:
+                if (any(item[k] != previous[k] for k in ('ref', 'account', 'client_id', 'conid', 'quantity', 'cum_qty', 'price'))
+                        or (item['perm_id'] not in (None, 0) and previous['perm_id'] not in (None, 0)
+                            and item['perm_id'] != previous['perm_id'])):
+                    raise ValueError('Conflicting execution identity or financial evidence')
+                if item['time'] is None and previous['time'] is not None:
+                    item.update(time=previous['time'], time_evidence=previous['time_evidence'])
+                if item['commission'] is None: item['commission'] = previous['commission']
+                if item['perm_id'] in (None, 0): item['perm_id'] = previous['perm_id']
+            fills[e.execId] = item
         # Completed-order callbacks omit orderStatus.filled in ib_insync. Recover
         # cumulative execution evidence once by identity, never sum callback copies.
         for item in orders.values():

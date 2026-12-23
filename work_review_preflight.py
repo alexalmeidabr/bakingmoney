@@ -8,7 +8,7 @@ from agentic_review_provenance import canonical_hash
 
 CAPABILITIES_VERSION = 'work_review_capabilities_v1'
 CANDIDATE_VERSION = 'evidence_candidate_v1'
-FEATURES = ('challenge_reviews_v1', 'company_review_history_v1')
+FEATURES = ('challenge_reviews_v1', 'company_review_history_v1', 'review_preparation_v1', 'review_measurements_v1')
 
 
 def capabilities(root=None):

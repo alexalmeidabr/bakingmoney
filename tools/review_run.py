@@ -152,9 +152,9 @@ def main(argv=None):
         result = store.create(**body)
     elif args.command == 'event':
         event = json.loads(Path(args.file).read_text(encoding='utf-8'))
-        if event.get('action') in {'complete','challenge_decision'}:
+        if event.get('action') in {'complete','challenge_decision','measurement'}:
             verify_artifacts(args.root, event.get('artifacts', []),
-                             require_json=event['action'] != 'challenge_decision')
+                             require_json=event['action'] == 'complete')
         result = store.update(args.run, event)
     else:
         result = store.get(args.run)

@@ -20,6 +20,14 @@ Automatic updates for the same view wait until a held drag ends, then apply only
 
 ## Recording real invocations
 
+The inspector also displays explicit execution measurements from
+`action: measurement`, with coordinator observations distinct from archived
+host/tool-reported timestamps. Ready/dispatch/host/validation/archive/delivery
+intervals remain unknown if required markers are missing or clocks conflict.
+These timings do not change analytical stage status, completed runtime or worker
+liveness. File handoffs are not proof of agent reading. Follow
+[preparation and measurement controls](work-review-preparation.md).
+
 Completed run timers stop at the final analytical stage; later trace writes do
 not extend them. Retired unfinished attempts display **Superseded**, preserve
 their original recorded status and stop accumulating stale-worker health.

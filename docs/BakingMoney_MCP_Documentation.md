@@ -1,5 +1,20 @@
 # BakingMoney MCP: Functionality and Usage
 
+## Mechanical preparation and execution measurements
+
+Follow `work-review-preparation.md`. The local `tools/review_prepare.py` helper
+checks pinned files, complete candidate structure and explicit lossless JSON
+bindings; it never submits or saves. Capabilities advertise
+`review_preparation_v1` and `review_measurements_v1`; require both when adopting
+this tranche. All independent review and existing compatibility gates remain.
+
+The existing event tool accepts `action: measurement`, an exact current workflow
+`node_id`, `milestone` and `source`. Coordinator observations use server time.
+Host/tool-reported times require `occurred_at` and archived evidence `artifacts`;
+observed and reported times are distinct. These trace-only events never complete
+a stage or certify agent reading. The Work Review inspector displays available
+intervals; missing data and inconsistent clocks stay unknown.
+
 ## User challenges and company review history
 
 Follow `BakingMoney_Challenge_Review_Methodology.md`. Create challenge journals

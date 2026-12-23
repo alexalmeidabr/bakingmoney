@@ -7,6 +7,14 @@ scenario aggregation, rating, allocation, Frontier, trading or save authorizatio
 
 ## Active workflow and scope
 
+The first duration-optimization tranche adds only
+[mechanical preparation, execution measurements and quality risk controls](work-review-preparation.md).
+When adopting it, require `review_preparation_v1` and `review_measurements_v1`
+in addition to the existing required features and ten canonical source hashes.
+Keep full current role-reading and independent gates. Role-context reduction,
+new semantic evidence reuse, Project migration and additional host capacity are
+separate proposed changes, not features activated by this export.
+
 User challenges follow [Challenge Review methodology](methodology/BakingMoney_Challenge_Review_Methodology.md).
 Accepted material findings automatically continue to required re-evaluation and
 final dry run; approval is needed before saving, not to prepare the proposal.
@@ -110,6 +118,7 @@ Include these supporting documents in the Project Sources as well:
 - [Work review graph and activities](work-review-graph.md).
 - [Challenge review continuation](methodology/BakingMoney_Challenge_Review_Methodology.md).
 - [Runtime semantics and duration assessment](work-review-runtime-and-performance.md).
+- [Mechanical preparation and quality risk controls](work-review-preparation.md).
 - This adoption guide.
 
 Retain the separately adopted `BakingMoney_News_Monitoring.md` pilot and any

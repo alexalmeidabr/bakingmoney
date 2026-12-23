@@ -1,5 +1,6 @@
 """Recorded workflow activity. This is trace data, never an execution/save gate."""
 import copy
+import math
 import re
 
 KINDS = {'agent', 'coordinator', 'system'}
@@ -8,6 +9,58 @@ FINISHED = {'completed', 'failed', 'cancelled'}
 SYSTEM_STAGES = {'evidence_preflight', 'variables_preflight', 'save'}
 COORDINATOR_STAGES = {'lead', 'scenario_validation'}
 VALIDATION_PHASES = ('economic_challenge', 'payload_preparation', 'final_dry_run')
+MILESTONES = {'dependencies_ready', 'dispatch_requested', 'host_started', 'host_finished',
+              'output_written', 'local_validated', 'archive_verified', 'delivered'}
+
+
+def execution_timings(markers):
+    result = {}
+    for name, first, last in (
+            ('ready_to_dispatch', 'dependencies_ready', 'dispatch_requested'),
+            ('dispatch_to_host_start', 'dispatch_requested', 'host_started'),
+            ('observed_host_span', 'host_started', 'host_finished'),
+            ('host_finish_to_archive', 'host_finished', 'archive_verified'),
+            ('local_validation_to_archive', 'local_validated', 'archive_verified'),
+            ('archive_to_delivery', 'archive_verified', 'delivered')):
+        a, b = markers.get(first), markers.get(last)
+        if a is None or b is None:
+            result[name] = dict(status='not_recorded', seconds=None)
+        elif b['occurred_at'] < a['occurred_at']:
+            result[name] = dict(status='clock_inconsistent', seconds=None)
+        else:
+            result[name] = dict(status='recorded', seconds=b['occurred_at']-a['occurred_at'],
+                                sources=[a['source'], b['source']])
+    return result
+
+
+def record_measurement(run, event, now, stages):
+    allowed = {'expected_revision', 'event_id', 'action', 'node_id', 'milestone', 'source', 'occurred_at', 'artifacts'}
+    if set(event) - allowed:
+        raise ValueError('Unsupported measurement fields')
+    target = next((node for node in workflow(run, stages)['nodes'] if node['id'] == event.get('node_id')), None)
+    if not target or target.get('historical') or (target['origin'] == 'stage' and not target.get('lease_id')):
+        raise ValueError('Measurement requires an existing current invocation or leased stage')
+    name, source = event.get('milestone'), event.get('source')
+    if (not isinstance(name, str) or not isinstance(source, str)
+            or name not in MILESTONES or source not in {'coordinator_observation', 'host_receipt', 'tool_receipt'}):
+        raise ValueError('Known milestone and observation source required')
+    artifacts = event.get('artifacts', [])
+    if not isinstance(artifacts, list) or len(artifacts) > 500:
+        raise ValueError('Invalid measurement artifacts')
+    artifacts = [receipt(pin) for pin in artifacts]
+    if source == 'coordinator_observation':
+        if 'occurred_at' in event:
+            raise ValueError('Coordinator observations use server time; do not reconstruct historical timings')
+        occurred = now
+    else:
+        occurred = event.get('occurred_at')
+        if (not artifacts or type(occurred) not in (int, float) or not math.isfinite(occurred)
+                or occurred < run['created_at'] or occurred > now + 300):
+            raise ValueError('Receipt-reported time requires archived evidence and a plausible timestamp')
+    markers = run.setdefault('execution_measurements', {}).setdefault(target['id'], {})
+    if name in markers:
+        raise ValueError('Measurement is immutable; reconcile exact event replay instead')
+    markers[name] = dict(occurred_at=occurred, observed_at=now, source=source, artifacts=artifacts)
 
 
 def stage_node_id(name, stage):
@@ -51,6 +104,9 @@ def workflow(run, stages):
         # A phase association is a dependency, never evidence of a file transfer.
         if activity.get('stage') and not activity.get('historical'):
             edges.append(dict(source=activity['id'], target=current[activity['stage']]['id'], kind='dependency', artifacts=[]))
+    for node in nodes:
+        node['execution_measurements'] = copy.deepcopy(run.get('execution_measurements', {}).get(node['id'], {}))
+        node['execution_timings'] = execution_timings(node['execution_measurements'])
     timings = {}
     for phase in VALIDATION_PHASES:
         measured = [node for node in nodes if node.get('phase') == phase and not node.get('historical')]

@@ -25,6 +25,13 @@ For the existing news-monitoring pilot, retain the adopted `BakingMoney_News_Mon
 
 ## Begin and checkpoint a full review
 
+For the first duration-optimization tranche, follow
+[mechanical preparation and quality risk controls](../work-review-preparation.md).
+Use pinned, lossless local preparation to catch structural problems before
+dispatch, and record available execution milestones separately from stage spans.
+Missing host/read/queue observations remain unknown. This does not shorten role
+reading, reuse semantic verification, remove roles or replace any preflight.
+
 Before substantial work, follow [../work-review-preflight.md](../work-review-preflight.md).
 Read deployed capabilities and compare contract versions and all ten exact adopted
 methodology hashes. Reconcile mismatches before dispatch; never silently change

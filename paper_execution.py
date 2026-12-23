@@ -212,6 +212,8 @@ class PaperStore:
                 c.execute("ALTER TABLE paper_orders ADD COLUMN trading_session TEXT NOT NULL DEFAULT 'regular'")
             if 'trade_date' not in columns:
                 c.execute('ALTER TABLE paper_orders ADD COLUMN trade_date TEXT')
+            if 'time_evidence' not in {r['name'] for r in c.execute('PRAGMA table_info(paper_fills)')}:
+                c.execute('ALTER TABLE paper_fills ADD COLUMN time_evidence TEXT')
             c.execute('INSERT OR IGNORE INTO paper_control VALUES (1,?)', (encode(dict(state='paused', reason='Not enabled', settings=DEFAULTS, revision=0,
                        account=None, last_snapshot=None, last_cycle_id=None, command=None, busy=False, cancel_requested=False)),))
     @contextmanager
@@ -352,7 +354,8 @@ class PaperStore:
                 raise TradingBlocked('An execution ID was reused with a different order identity.')
             if old and any(number(old[k]) != number(value.get(k)) for k in ('quantity', 'cum_qty', 'price')):
                 raise TradingBlocked('An execution correction requires manual reconciliation; original evidence was retained.')
-            cursor = c.execute('INSERT OR IGNORE INTO paper_fills VALUES (?,?,?,?,?,?,?,?,?,?)', tuple(value.get(k) for k in fields))
+            cursor = c.execute('INSERT OR IGNORE INTO paper_fills (' + ','.join(fields) + ',time_evidence) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                               (*[value.get(k) for k in fields], encode(value['time_evidence']) if value.get('time_evidence') else None))
             # Commission reports can arrive after executions; preserve identity/quantity.
             if value.get('commission') is not None:
                 c.execute('UPDATE paper_fills SET commission=? WHERE exec_id=?', (value['commission'], value['exec_id']))
@@ -710,6 +713,7 @@ class PaperEngine:
                 try:
                     for index, item in enumerate(rows):
                         self._preparation.check()
+                        if index % 6 == 0: self._warm_quotes(cycle, data, index)
                         try:
                             if item.get('execution_blocked_reason'): raise TradingBlocked(item['execution_blocked_reason'])
                             intent, _, _ = self._intent(cycle, item, data)
@@ -732,6 +736,17 @@ class PaperEngine:
                     self.store.change(lambda v: v.update(reason='Preview ready; execution remains paused.')
                         if v['state'] == 'paused' and v['revision'] == control['revision'] else None)
             return identity
+    def _warm_quotes(self, cycle, data, index):
+        if not hasattr(self.broker, 'refresh_quotes'): return
+        settings = cycle['plan']['settings']
+        try:
+            self.broker.refresh_quotes(cycle['plan']['rows'][index:index+6], data,
+                trading_session=settings.get('trading_session', 'regular'),
+                max_quote_age_seconds=settings['max_quote_age_seconds'],
+                cancelled=lambda:self.store.control()['revision'] != cycle['revision'])
+        except PreparationCancelled as exc:
+            raise PreparationSuperseded(str(exc)) from exc
+
     def _intent(self, cycle, item, data):
         settings = cycle['plan']['settings']
         session = settings.get('trading_session', 'regular')
@@ -786,7 +801,11 @@ class PaperEngine:
             if not cycle: return
             if cycle['revision'] != self.store.control()['revision'] or cycle['plan']['fingerprint'] != self.broker.fingerprint():
                 raise TradingBlocked('Plan inputs or execution settings changed; preview and rearm required.')
+            warm_until = cycle['next_index']
             while cycle['next_index'] < len(cycle['plan']['rows']):
+                if cycle['next_index'] >= warm_until:
+                    self._warm_quotes(cycle, data, cycle['next_index'])
+                    warm_until = cycle['next_index'] + 6
                 item = cycle['plan']['rows'][cycle['next_index']]
                 item = {**item, 'minimum_execution_amount': max(number(item.get('minimum_execution_amount') or 0),
                             number(cycle['plan'].get('settings_min_trade_usd') or 0))}

@@ -784,16 +784,28 @@ class PaperEngine:
         intent['client_id'] = self.broker.client_id
         return intent, quote, reserve
 
-    def _cancel_due_orders(self):
+    def _cancel_due_orders(self, expected_revision):
         control = self.store.control()
+        if control['revision'] != expected_revision:
+            raise PreparationSuperseded('A newer control change superseded order cancellation monitoring.')
         active = self.store.orders(active=True)
-        for order in active:
-            expired = (self.clock() - date(order['created_at'])).total_seconds() >= control['settings']['order_timeout_seconds']
-            if (control.get('cancel_requested') or expired) and order['state'] != 'CANCEL_REQUESTED':
-                if not self.broker.allowed: raise TradingBlocked('Paper trading permission is required to cancel the owned order.')
-                if self.broker.cancel(order):
-                    self.store.update_order(order['ref'], state='CANCEL_REQUESTED', reason='Awaiting broker cancellation acknowledgement.')
-                    self.store.event('cancel_requested', order['ref'])
+        try:
+            for order in active:
+                expired = (self.clock() - date(order['created_at'])).total_seconds() >= control['settings']['order_timeout_seconds']
+                if (control.get('cancel_requested') or expired) and order['state'] != 'CANCEL_REQUESTED':
+                    if not self.broker.allowed: raise TradingBlocked('Paper trading permission is required to cancel the owned order.')
+                    if self.broker.cancel(order):
+                        self.store.update_order(order['ref'], state='CANCEL_REQUESTED', reason='Awaiting broker cancellation acknowledgement.')
+                        self.store.event('cancel_requested', order['ref'])
+        except Exception as exc:
+            if self.store.control()['revision'] != expected_revision:
+                raise PreparationSuperseded('A newer control change superseded order cancellation monitoring.') from exc
+            raise
+        # Cancellation performs broker IO. A newer Pause/Stop/settings change
+        # wins on both success and failure, retaining its reason and any command
+        # queued afterwards instead of letting stale work pause the engine again.
+        if self.store.control()['revision'] != expected_revision:
+            raise PreparationSuperseded('A newer control change superseded order cancellation monitoring.')
         return active
 
     def step(self, monitor=False):
@@ -802,7 +814,8 @@ class PaperEngine:
             if not monitor and not self.store.orders(active=True) and control['state'] not in EXECUTING and not control.get('cancel_requested'): return
             data = self.reconcile(strict=False)
             control = self.store.control()
-            active = self._cancel_due_orders()
+            active = self._cancel_due_orders(control['revision'])
+            control = self.store.control()
             if control.get('cancel_requested'):
                 if active: return  # Keep reservations until cancellation is acknowledged.
                 self.store.change(lambda v: v.update(cancel_requested=False))
@@ -829,7 +842,7 @@ class PaperEngine:
                     raise PreparationSuperseded('A newer control change stopped order dispatch.')
                 # Slow quote checks for blocked rows must not starve earlier
                 # working orders of their individual cancellation timeouts.
-                self._cancel_due_orders()
+                self._cancel_due_orders(cycle['revision'])
                 if len(self.store.orders(active=True)) >= int(cycle['plan']['settings'].get('max_working_orders', 5)):
                     return
                 if cycle['next_index'] >= warm_until:
@@ -844,7 +857,7 @@ class PaperEngine:
                     # What-if can wait on the network. Refresh cash, positions and
                     # all open orders again before committing any broker instruction.
                     fresh = self.reconcile()
-                    self._cancel_due_orders()
+                    self._cancel_due_orders(cycle['revision'])
                     updated = evaluate_order(item, quote, fresh, cycle['plan']['settings'],
                         reserve=reserve + self.store.buy_commitments(fresh['account']),
                         daily_used=self.store.daily_used(self.clock()), fee=intent['estimated_fee'], now=self.clock(),
@@ -885,7 +898,7 @@ class PaperEngine:
                 # broker calls still belong to this single owner thread. Refresh
                 # holdings/cash and prove executions before using the next slot.
                 data = self.reconcile()
-                self._cancel_due_orders()
+                self._cancel_due_orders(cycle['revision'])
                 cycle = self.store.cycle(cycle['id'])
             if self.store.orders(active=True): return
             with self.action_lock:

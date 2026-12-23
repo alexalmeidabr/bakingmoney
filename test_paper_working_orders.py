@@ -177,6 +177,65 @@ class WorkingOrderTests(unittest.TestCase):
         self.assertEqual(self.store.control()['reason'], 'Paused by user during dispatch.')
         self.assertEqual(self.store.status()['current_plan']['next_index'], 1)
 
+    def control_during_cancellation(self, name, *, queue=False, fail=False, during_dispatch=False):
+        expected=[]
+        original=self.broker.cancel
+        def cancel(order):
+            if name == 'settings': self.store.configure({'max_working_orders':3})
+            else: self.engine.command(name)
+            if queue:
+                self.store.change(lambda v:v.update(command=dict(name='reconcile',
+                    revision=v['revision'], request_id='newer-sync')))
+            expected.append(self.store.control())
+            if fail: raise ValueError('Broker cancellation failed after control change.')
+            return original(order)
+        self.broker.cancel=cancel
+        if during_dispatch:
+            def delay(order): self.broker.now += timedelta(seconds=121)
+            self.broker.after_submit=delay
+            self.run_cycle(cap=1)
+        else:
+            self.run_cycle(cap=1)
+            self.broker.now += timedelta(seconds=121)
+            self.engine.step()
+        self.assertEqual(len(expected), 1)
+        current=self.store.control()
+        for field in ('state','reason','revision','command','cancel_requested','settings'):
+            self.assertEqual(current.get(field), expected[0].get(field), field)
+        self.assertEqual(current['state'], 'paused')
+        self.assertEqual(len(self.broker.sent), 1)
+        self.assertEqual(len(self.store.orders(active=True)), 1)
+        self.assertEqual(self.store.status()['current_plan']['next_index'], 1)
+
+    def test_pause_during_timeout_cancellation_retains_newer_control(self):
+        self.control_during_cancellation('pause')
+
+    def test_stop_during_timeout_cancellation_retains_newer_control(self):
+        self.control_during_cancellation('stop')
+
+    def test_stop_during_timeout_cancellation_preserves_newer_queued_sync(self):
+        self.control_during_cancellation('stop', queue=True)
+
+    def test_cancellation_failure_cannot_overwrite_newer_stop_or_queued_sync(self):
+        self.control_during_cancellation('stop', queue=True, fail=True)
+
+    def test_cancellation_failure_during_dispatch_preserves_newer_stop(self):
+        self.control_during_cancellation('stop', queue=True, fail=True, during_dispatch=True)
+
+    def test_settings_change_during_timeout_cancellation_retains_newer_control(self):
+        self.control_during_cancellation('settings')
+
+    def test_cancellation_failure_without_newer_control_still_pauses(self):
+        self.run_cycle(cap=1)
+        self.broker.now += timedelta(seconds=121)
+        def cancel(order): raise ValueError('Broker cancellation failed.')
+        self.broker.cancel=cancel
+        self.engine.step()
+        self.assertEqual(self.store.control()['state'], 'paused')
+        self.assertEqual(self.store.control()['reason'], 'Broker cancellation failed.')
+        self.assertEqual(len(self.broker.sent), 1)
+        self.assertEqual(len(self.store.orders(active=True)), 1)
+
     def test_pause_during_what_if_leaves_row_not_attempted(self):
         def pause(intent):
             if len(self.broker.sent)==1: self.store.pause('User pause while checking second order.')

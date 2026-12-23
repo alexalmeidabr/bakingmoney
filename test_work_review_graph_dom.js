@@ -50,6 +50,24 @@ function run(id='run') {return {id,symbol:'MU',base_version_id:1,status:'running
  {id:'b',kind:'system',label:'Save',status:'pending',artifacts:[]}
 ],edges:[]}};}
 
+test('inspector separates observed execution intervals from unknown readings',()=>{
+ const b=browser(async()=>new Response('{}'));const current=run();
+ current.workflow.nodes[0].execution_timings={ready_to_dispatch:{status:'recorded',seconds:3},
+  observed_host_span:{status:'not_recorded',seconds:null},host_finish_to_archive:{status:'clock_inconsistent',seconds:null}};
+ current.workflow.nodes[0].execution_measurements={dispatch_requested:{occurred_at:1003,observed_at:1005,source:'host_receipt',artifacts:[]}};
+ b.renderer.render(current,{mode:'company',versionId:1});b.button('Details and files for Author').click();
+ const dialog=b.doc.body.querySelector('dialog');assert.match(dialog.textContent,/Execution measurements/);
+ assert.match(dialog.textContent,/Ready to dispatch: 3s/);assert.match(dialog.textContent,/Observed host span: Not recorded/);
+ assert.match(dialog.textContent,/Clock inconsistent/);assert.match(dialog.textContent,/host_receipt/);
+ assert.match(dialog.textContent,/File availability and handoffs do not prove agent reading/);b.renderer.clear();
+});
+
+test('legacy inspector does not fabricate execution measurements',()=>{
+ const b=browser(async()=>new Response('{}'));b.renderer.render(run(),{mode:'company',versionId:1});
+ b.button('Details and files for Author').click();
+ assert.match(b.doc.body.querySelector('dialog').textContent,/Execution milestones were not recorded/);b.renderer.clear();
+});
+
 test('company selector exposes unsaved challenge outcomes without calling them saved provenance',()=>{
  const changes=[];const b=browser(async()=>new Response('{}'),(...args)=>changes.push(args));
  const challenge={...run('challenge'),review_kind:'challenge',status:'completed',review_outcome:'awaiting_approval',elapsed_seconds:90};

@@ -124,7 +124,7 @@ def dispatch(handler, method, path, query, store_factory, jobs_factory, validate
                     if not isinstance(activity, dict):
                         raise ValueError('Invalid activity')
                     validate_artifacts(store.get(match[1]), {'artifacts': activity.get('artifacts', [])})
-                if validate_artifacts and isinstance(body, dict) and body.get('action') == 'challenge_decision':
+                if validate_artifacts and isinstance(body, dict) and body.get('action') in {'challenge_decision', 'measurement'}:
                     validate_artifacts(store.get(match[1]), body)
                 handler._send_json({'run': store.update(match[1], body)})
             else:

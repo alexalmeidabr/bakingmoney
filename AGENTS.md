@@ -1,5 +1,12 @@
 # BakingMoney development and Work reviews
 
+For mechanical review preparation and optional execution measurements, follow
+`docs/work-review-preparation.md`. Keep exact file pins, lossless explicit
+bindings, original outputs and all independent analytical gates. Record unknown
+host/file-read timings as unknown; a receipt or helper never certifies source
+truth or author independence. Context trimming and new verification reuse remain
+separate proposals requiring approval and quality validation.
+
 For user challenges follow `docs/methodology/BakingMoney_Challenge_Review_Methodology.md`.
 Run independent impact reviews and record the disposition. Accepted material
 findings authorize read-only continuation through required re-evaluation, five

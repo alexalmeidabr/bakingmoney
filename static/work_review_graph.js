@@ -188,6 +188,19 @@
     box.append(history);
    }
    box.append(el('p','Started: '+stamp(node.started_at)+' · Finished: '+stamp(node.finished_at)));
+   box.append(el('h4','Execution measurements'));
+   const labels={ready_to_dispatch:'Ready to dispatch',dispatch_to_host_start:'Dispatch to host start',
+    observed_host_span:'Observed host span',host_finish_to_archive:'Host finish to archive',
+    local_validation_to_archive:'Local validation to archive',archive_to_delivery:'Archive to delivery'};
+   if(!Object.keys(node.execution_measurements||{}).length) box.append(el('p','Execution milestones were not recorded.'));
+   for(const [key,value] of Object.entries(node.execution_timings||{})) {
+    const measured=value.status==='recorded'?duration(value.seconds):value.status==='clock_inconsistent'?'Clock inconsistent':'Not recorded';
+    box.append(el('p',(labels[key]||key)+': '+measured));
+   }
+   for(const [name,value] of Object.entries(node.execution_measurements||{}))
+    box.append(el('p',name.replaceAll('_',' ')+': '+stamp(value.occurred_at)+' · '+value.source+
+     ' · Recorded '+stamp(value.observed_at)));
+   box.append(el('p','Intervals reflect recorded observations or receipt-reported times, not model CPU time. File availability and handoffs do not prove agent reading.'));
    if (node.input_hash) box.append(el('p','Input SHA-256: '+node.input_hash,'wr-hash'));
    if (!node.inputs?.length) box.append(el('p','Exact incoming file handoffs were not recorded. Workflow dependencies appear as dashed arrows.'));
    void files(box,run,node.artifacts||[],node.inputs||[]);

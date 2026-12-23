@@ -8,7 +8,7 @@ import uuid
 from database_monitoring import connect as monitored_connect
 from contextlib import contextmanager
 from pathlib import PurePosixPath
-from review_workflow import workflow, record_activity, preserve_attempts, stage_node_id
+from review_workflow import workflow, record_activity, preserve_attempts, stage_node_id, record_measurement
 STAGES = {'evidence_assembler': [], 'omission_auditor': [], 'evidence_verifier': ['evidence_assembler', 'omission_auditor'], 'evidence_preflight': ['evidence_verifier'], **{k: ['evidence_preflight'] for k in ('variable_evidence', 'variable_challenger', 'variable_impact')}, 'lead': ['variable_evidence', 'variable_challenger', 'variable_impact'], 'variables_preflight': ['lead'], **{'scenario_' + k: ['variables_preflight'] for k in 'abcde'}, 'scenario_validation': ['scenario_' + k for k in 'abcde'], 'save': ['scenario_validation'], 'readback': ['save']}
 TERMINAL = {'completed', 'cancelled'}
 
@@ -221,7 +221,7 @@ class ReviewRunStore:
             now = self.clock()
             if type(event.get('expected_revision')) is not int or event['expected_revision'] != r['revision']:
                 raise RunConflict('Revision changed; refresh before updating')
-            if r['status'] in TERMINAL and event.get('action') != 'activity':
+            if r['status'] in TERMINAL and event.get('action') not in {'activity', 'measurement'}:
                 raise RunConflict('Review is closed')
             self._transition(r, event, now)
             r['revision'] += 1
@@ -246,6 +246,9 @@ class ReviewRunStore:
             raise RunConflict('Reconcile restored run and artifacts before continuing')
         if action == 'activity':
             record_activity(r, e, now, STAGES)
+            return
+        if action == 'measurement':
+            record_measurement(r, e, now, STAGES)
             return
         if action == 'challenge_decision':
             if r.get('review_kind') != 'challenge':

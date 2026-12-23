@@ -13,6 +13,28 @@ class WorkflowHTTPTests(unittest.TestCase):
     tearDown = fixtures.ArchiveHTTPTests.tearDown
     request = fixtures.ArchiveHTTPTests.request
 
+    def test_receipt_reported_execution_measurement_requires_managed_archive_bytes(self):
+        run='measure-http'
+        self.assertEqual(self.request('/api/review-runs',dict(symbol='NVDA',base_version_id=1,
+            input_hashes={'method':'a'*64},run_id=run,save_required=False))[0],201)
+        base='/api/evaluations/NVDA/'+run
+        self.assertEqual(self.request(base,dict(base_version_id=1,research_cutoff='2026-12-23T08:00:00Z'))[0],201)
+        raw=b'{"host_receipt":"fixture"}'
+        pin=dict(path='host.json',sha256=hashlib.sha256(raw).hexdigest(),bytes=len(raw))
+        self.assertEqual(self.request(base+'/files',dict(path=pin['path'],role='audit',sha256=pin['sha256'],
+            total_bytes=len(raw),offset=0,content_base64=base64.b64encode(raw).decode()))[0],200)
+        route='/api/review-runs/'+run+'/events'
+        self.assertEqual(self.request(route,dict(expected_revision=0,action='activity',activity=dict(
+            id='author',label='Author',kind='agent',agent_id='host-fixture',input_hash='b'*64,status='running')))[0],200)
+        actual=self.request('/api/review-runs/'+run)[1]['run']
+        event=dict(expected_revision=1,action='measurement',node_id='author',milestone='host_started',
+                   source='host_receipt',occurred_at=actual['created_at'],artifacts=[dict(pin,sha256='f'*64)])
+        self.assertEqual(self.request(route,event)[0],400)
+        event['artifacts']=[pin]
+        status,result=self.request(route,event);self.assertEqual(status,200)
+        self.assertEqual(result['run']['execution_measurements']['author']['host_started']['artifacts'],[pin])
+        self.assertEqual(result['run']['stages']['scenario_validation']['status'],'pending')
+
     def test_challenge_no_change_is_visible_in_history_and_requires_registered_artifacts(self):
         run='challenge-http'
         self.assertEqual(self.request('/api/review-runs',dict(symbol='NVDA',base_version_id=1,

@@ -165,6 +165,36 @@ test('operation labels distinguish preview sync execution and idle monitoring',a
   await h.app.refresh();assert.match(texts(h.el('paper-summary')),/Stopped/);
 });
 
+test('working order slots and final monitoring have distinct status labels',async()=>{
+  const plan=currentPlan({state:'active',next_index:1});
+  plan.plan.settings={max_working_orders:2};
+  const data=status({current_plan:plan,activity:{pending_orders:2,working:true},monitor_running:true});
+  data.control.state='manual';
+  const h=harness(()=>response(data));await h.app.refresh();
+  assert.match(texts(h.el('paper-summary')),/Waiting for an order slot/);
+  plan.next_index=2;
+  await h.app.refresh();
+  assert.match(texts(h.el('paper-summary')),/Monitoring submitted orders/);
+  data.control.state='paused';data.control.reason='Reconciliation needs review.';
+  await h.app.refresh();
+  assert.doesNotMatch(texts(h.el('paper-summary')),/Waiting for an order slot/);
+  assert.match(h.el('paper-execution-message').textContent,/Reconciliation needs review/);
+});
+
+test('working order setting is typed and execution confirmation discloses the limit',async()=>{
+  const data=status();data.control.settings.max_working_orders=3;
+  const h=harness(()=>response(data));await h.app.refresh();
+  const input=h.el('paper-setting-max_working_orders');
+  assert.equal(input.step,'1');assert.equal(input.min,1);assert.equal(input.max,10);
+  await h.app.mutate('run');
+  assert.match(h.el('paper-confirm-description').textContent,/Up to 3 working orders.*reserve cash and estimated fees/);
+  h.el('paper-confirm-cancel').events.click();
+  input.value='4';input.events.change();
+  await h.app.mutate('settings');
+  const post=h.calls.find(([url,o])=>url.endsWith('/settings') && o.method==='POST');
+  assert.deepEqual(JSON.parse(post[1].body),{settings:{max_working_orders:4}});
+});
+
 test('broker sync waits for current commands but remains available for unresolved orders', async () => {
   let data=status(); const h=harness(()=>response(data));
   for(const control of [{busy:true},{command:{name:'preview'}}]) {
@@ -303,7 +333,7 @@ test('every parameter has keyboard-accessible explanatory help', async () => {
       info.events.keydown({key:'Escape'});assert.equal(target.hidden,true);
     }
   }
-  assert.equal(helpButtons.length,16);
+  assert.equal(helpButtons.length,17);
 });
 
 test('extended hours requires saved manual mode and is explicit in the execution confirmation',async()=>{

@@ -17,6 +17,7 @@
       ['max_position_pct', 'Maximum position · % NAV', 'number', 'sizing', .1, 10, 'Limits buys toward this maximum portfolio weight. A tighter company cap from the action plan still applies.'],
       ['daily_turnover_pct', 'Daily turnover · % NAV', 'number', 'sizing', .1, 100, 'Maximum gross trading value for the New York trading day. Buys and sells both count, including fills and outstanding order commitments.'],
       ['cash_buffer_usd', 'Extra cash buffer · USD', 'number', 'sizing', 100, 1000000, 'Extra USD cash kept in addition to the model’s protected reserve and estimated fees. Purchases require settled cash and available funds.'],
+      ['max_working_orders', 'Maximum working orders', 'number', 'sizing', 1, 10, 'Maximum number of owned orders awaiting a final broker outcome at once. Later eligible trades can be submitted while earlier orders wait for fills. Pending buys reserve cash and fees; all orders reserve turnover. Cancellations keep their slot until acknowledged. Set 1 to wait for each order.'],
       ['initial_deployment_enabled', 'Allow first cash deployment', 'checkbox', 'initial', null, null, 'Allow a separate turnover limit for the first cycle of an empty paper portfolio with no prior executor orders. Other order, position, cash and price limits still apply.'],
       ['initial_turnover_pct', 'First deployment · % NAV', 'number', 'initial', .1, 100, 'Gross turnover limit for that first empty-portfolio cycle, when the option above is enabled. It replaces the regular daily turnover limit for that cycle only.'],
       ['max_spread_pct', 'Maximum bid–ask spread · %', 'number', 'market', .01, 1, 'Skip a quote when ask minus bid, divided by their midpoint, exceeds this percentage. This helps avoid expensive execution in wide markets.'],
@@ -40,8 +41,18 @@
     const price = v => Number.isFinite(v) ? new Intl.NumberFormat('en-US', {style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:8}).format(v) : '-';
     const percent = v => Number.isFinite(v) ? `${v.toFixed(2)}%` : '-';
     const sessionName = v => v === 'extended' ? 'Extended' : 'Regular';
-    const operation = () => ({preview:'Preparing preview',reconcile:'Syncing broker',recover:'Reconciling reviewed holdings',run:'Executing plan',arm:'Enabling schedule',stop:'Cancelling orders',settings:'Saving settings'}[
-      pendingAction || data?.control?.operation || data?.control?.command?.name] || (data?.control?.busy ? 'Checking paper account' : data?.control?.state === 'manual' ? 'Executing plan' : ''));
+    function operation() {
+      const command = pendingAction || data?.control?.operation || data?.control?.command?.name;
+      if (command) return ({preview:'Preparing preview',reconcile:'Syncing broker',recover:'Reconciling reviewed holdings',run:'Executing plan',arm:'Enabling schedule',stop:'Cancelling orders',settings:'Saving settings'})[command] || '';
+      if (data?.control?.busy) return 'Checking paper account';
+      if (!['manual','running'].includes(data?.control?.state)) return '';
+      const plan=data?.current_plan, count=data?.activity?.pending_orders || 0;
+      if (plan?.state === 'active' && count) {
+        if (plan.next_index >= (plan.plan?.rows?.length || 0)) return 'Monitoring submitted orders';
+        if (count >= (plan.plan?.settings?.max_working_orders || 5)) return 'Waiting for an order slot';
+      }
+      return data.control.state === 'manual' ? 'Executing plan' : '';
+    }
     const shortReason = reason => {
       if (!reason) return '-';
       if (/market data error (354|2186)/i.test(reason)) return 'Real-time API market data unavailable';
@@ -306,6 +317,7 @@
             ? `Rebuild and execute one fresh action plan on paper account ${permission().account}, using your saved limits. Quotes, quantities and eligibility may change from this preview. Blocked trades are skipped. ${data.control.state === 'running' ? 'Your schedule will stay enabled.' : 'Automatic trading will stay off.'}`
             : `Allow the saved schedule to submit paper orders on ${permission().account}, using your saved limits.`;
           if (action === 'run') el('paper-confirm-description').textContent += ` Allowed hours: ${data.control.settings?.trading_session === 'extended' ? 'Extended hours (manual paper execution)' : 'Regular hours only'}.`;
+          if (['run','arm'].includes(action)) el('paper-confirm-description').textContent += ` Up to ${data.control.settings?.max_working_orders || 5} working orders at once. Pending buys reserve cash and estimated fees.`;
           if (action === 'recover') table('Current broker holdings', [['symbol','Symbol'],['sec_type','Type'],['currency','Currency'],['quantity','Shares']],
             Object.values(data.control.baseline_recovery.snapshot.positions), el('paper-confirm-holdings'));
           el('paper-confirm-submit').textContent = action === 'recover' ? 'Accept reviewed holdings' : action === 'run' ? 'Execute on paper account' : 'Enable schedule';
@@ -384,7 +396,7 @@
       info.addEventListener('click',toggle); info.addEventListener('keydown',e=>{if(e.key==='Escape'){explanation.hidden=true;info.setAttribute('aria-expanded','false');}});
       const input=node(type==='select'?'select':'input',undefined,wrapper); input.id=`paper-setting-${key}`;
       if(type==='select')min.forEach(v=>{const option=node('option',({manual:'Manual only',daily:'Daily',interval:'Interval',regular:'Regular hours only',extended:'Extended hours (manual)'})[v] || v,input);option.value=v;});
-      else {input.type=type || 'number';input.step=['minutes_after_open','interval_minutes'].includes(key)?'1':'any';if(min!=null)input.min=min;if(max!=null)input.max=max;}
+      else {input.type=type || 'number';input.step=['minutes_after_open','interval_minutes','max_working_orders'].includes(key)?'1':'any';if(min!=null)input.min=min;if(max!=null)input.max=max;}
       const changed=()=>{dirty.add(key);controls();}; input.addEventListener('input',changed);input.addEventListener('change',changed);
     });
     actions.forEach(action=>el(`paper-${action}`).addEventListener('click',()=>mutate(action)));

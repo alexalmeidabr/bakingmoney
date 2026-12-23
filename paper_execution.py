@@ -26,12 +26,12 @@ DEFAULTS = dict(schedule_mode='daily', minutes_after_open=30, interval_minutes=3
                 min_trade_usd=300., max_order_pct=10., max_position_pct=10., daily_turnover_pct=20.,
                 initial_deployment_enabled=False, initial_turnover_pct=100., cash_buffer_usd=100.,
                 max_spread_pct=.5, max_quote_age_seconds=10., max_price_drift_pct=1.,
-                limit_buffer_pct=.1, order_timeout_seconds=120.)
+                limit_buffer_pct=.1, order_timeout_seconds=120., max_working_orders=5)
 BOUNDS = dict(minutes_after_open=(0, 300), interval_minutes=(15, 240), min_trade_usd=(1, 100000),
               max_order_pct=(.1, 10), max_position_pct=(.1, 10), daily_turnover_pct=(.1, 100),
               initial_turnover_pct=(.1, 100), cash_buffer_usd=(100, 1000000), max_spread_pct=(.01, 1),
               max_quote_age_seconds=(1, 10), max_price_drift_pct=(.01, 2),
-              limit_buffer_pct=(0, .25), order_timeout_seconds=(30, 600))
+              limit_buffer_pct=(0, .25), order_timeout_seconds=(30, 600), max_working_orders=(1, 10))
 
 
 class TradingBlocked(ValueError):
@@ -86,6 +86,8 @@ def settings_patch(current, patch):
         if not low <= value <= high: raise TradingBlocked(f'{key} must be between {low} and {high}.')
         if key in {'minutes_after_open', 'interval_minutes'} and int(value) != value:
             raise TradingBlocked(f'{key} must be whole minutes.')
+        if key == 'max_working_orders' and int(value) != value:
+            raise TradingBlocked('max_working_orders must be a whole number.')
         result[key] = value
     return result
 
@@ -378,6 +380,17 @@ class PaperStore:
             if order['state'] not in TERMINAL: total += max(0, order['quantity'] - order['filled']) * order['limit_price']
         return total
 
+    def buy_commitments(self, account):
+        """Keep unresolved buy cash reserved until verified fills/cancellation.
+
+        Broker balances may already include some reservations; subtracting ours
+        again is conservative. Never count proceeds from pending sells as cash.
+        Retain the full fee estimate for partial fills until the order is terminal.
+        """
+        return sum(max(0, number(o['quantity']) - number(o['filled'])) * number(o['limit_price'])
+                   + number(o['estimated_fee']) for o in self.orders(active=True)
+                   if o['account'] == account and o['side'] == 'BUY')
+
     def execution_totals(self):
         """Signed, deduplicated fills included in a verified position snapshot."""
         with self.db() as c:
@@ -501,6 +514,8 @@ class PaperEngine:
             if not 0 <= filled <= local['quantity']: raise TradingBlocked('Invalid broker filled quantity.')
             state = native_state(remote.get('status'), filled, local['quantity'])
             if local['state'] in TERMINAL and state not in TERMINAL: state = local['state']
+            if local['state'] == 'CANCEL_REQUESTED' and state not in TERMINAL | {'UNCERTAIN'}:
+                state = 'CANCEL_REQUESTED'
             self.store.update_order(local['ref'], state=state, filled=filled, perm_id=remote.get('perm_id') or local['perm_id'],
                                     order_id=remote.get('order_id') if remote.get('order_id') is not None else local['order_id'], updated_at=stamp(self.clock()))
             local.update(state=state, filled=filled)
@@ -756,7 +771,8 @@ class PaperEngine:
         reserve = max(0, reserve, number(linear.get('minimum_cash_reserve_amount', 0)))
         if item.get('minimum_execution_amount') is None:
             item = {**item, 'minimum_execution_amount': cycle['plan'].get('settings_min_trade_usd', 0)}
-        args = dict(reserve=reserve, daily_used=self.store.daily_used(self.clock()), now=self.clock(),
+        args = dict(reserve=reserve + self.store.buy_commitments(data['account']),
+                    daily_used=self.store.daily_used(self.clock()), now=self.clock(),
                     turnover_pct=settings['initial_turnover_pct'] if cycle['bootstrap'] else settings['daily_turnover_pct'])
         intent = evaluate_order(item, quote, data, settings, fee=0, **args)
         intent.update(client_id=self.broker.client_id, ref='bm-paper-preview')
@@ -767,23 +783,41 @@ class PaperEngine:
         intent = evaluate_order(item, quote, data, settings, fee=number(estimate.get('commission')), **args)
         intent['client_id'] = self.broker.client_id
         return intent, quote, reserve
+
+    def _cancel_due_orders(self, expected_revision):
+        control = self.store.control()
+        if control['revision'] != expected_revision:
+            raise PreparationSuperseded('A newer control change superseded order cancellation monitoring.')
+        active = self.store.orders(active=True)
+        try:
+            for order in active:
+                expired = (self.clock() - date(order['created_at'])).total_seconds() >= control['settings']['order_timeout_seconds']
+                if (control.get('cancel_requested') or expired) and order['state'] != 'CANCEL_REQUESTED':
+                    if not self.broker.allowed: raise TradingBlocked('Paper trading permission is required to cancel the owned order.')
+                    if self.broker.cancel(order):
+                        self.store.update_order(order['ref'], state='CANCEL_REQUESTED', reason='Awaiting broker cancellation acknowledgement.')
+                        self.store.event('cancel_requested', order['ref'])
+        except Exception as exc:
+            if self.store.control()['revision'] != expected_revision:
+                raise PreparationSuperseded('A newer control change superseded order cancellation monitoring.') from exc
+            raise
+        # Cancellation performs broker IO. A newer Pause/Stop/settings change
+        # wins on both success and failure, retaining its reason and any command
+        # queued afterwards instead of letting stale work pause the engine again.
+        if self.store.control()['revision'] != expected_revision:
+            raise PreparationSuperseded('A newer control change superseded order cancellation monitoring.')
+        return active
+
     def step(self, monitor=False):
         try:
             control = self.store.control()
             if not monitor and not self.store.orders(active=True) and control['state'] not in EXECUTING and not control.get('cancel_requested'): return
             data = self.reconcile(strict=False)
             control = self.store.control()
-            active = self.store.orders(active=True)
-            if active:
-                for order in active:
-                    expired = (self.clock() - date(order['created_at'])).total_seconds() >= control['settings']['order_timeout_seconds']
-                    if (control.get('cancel_requested') or expired) and order['state'] != 'CANCEL_REQUESTED':
-                        if not self.broker.allowed: raise TradingBlocked('Paper trading permission is required to cancel the owned order.')
-                        if self.broker.cancel(order):
-                            self.store.update_order(order['ref'], state='CANCEL_REQUESTED', reason='Awaiting broker cancellation acknowledgement.')
-                            self.store.event('cancel_requested', order['ref'])
-                return
+            active = self._cancel_due_orders(control['revision'])
+            control = self.store.control()
             if control.get('cancel_requested'):
+                if active: return  # Keep reservations until cancellation is acknowledged.
                 self.store.change(lambda v: v.update(cancel_requested=False))
             if control['state'] not in EXECUTING: return
             if not self.broker.allowed: raise TradingBlocked('Paper execution environment permission is disabled.')
@@ -803,6 +837,14 @@ class PaperEngine:
                 raise TradingBlocked('Plan inputs or execution settings changed; preview and rearm required.')
             warm_until = cycle['next_index']
             while cycle['next_index'] < len(cycle['plan']['rows']):
+                current = self.store.control()
+                if current['revision'] != cycle['revision'] or current['state'] not in EXECUTING:
+                    raise PreparationSuperseded('A newer control change stopped order dispatch.')
+                # Slow quote checks for blocked rows must not starve earlier
+                # working orders of their individual cancellation timeouts.
+                self._cancel_due_orders(cycle['revision'])
+                if len(self.store.orders(active=True)) >= int(cycle['plan']['settings'].get('max_working_orders', 5)):
+                    return
                 if cycle['next_index'] >= warm_until:
                     self._warm_quotes(cycle, data, cycle['next_index'])
                     warm_until = cycle['next_index'] + 6
@@ -815,16 +857,24 @@ class PaperEngine:
                     # What-if can wait on the network. Refresh cash, positions and
                     # all open orders again before committing any broker instruction.
                     fresh = self.reconcile()
-                    updated = evaluate_order(item, quote, fresh, cycle['plan']['settings'], reserve=reserve,
+                    self._cancel_due_orders(cycle['revision'])
+                    updated = evaluate_order(item, quote, fresh, cycle['plan']['settings'],
+                        reserve=reserve + self.store.buy_commitments(fresh['account']),
                         daily_used=self.store.daily_used(self.clock()), fee=intent['estimated_fee'], now=self.clock(),
                         turnover_pct=cycle['plan']['settings']['initial_turnover_pct'] if cycle['bootstrap'] else None)
                     intent['quantity'] = min(intent['quantity'], updated['quantity'])
                 except (TradingBlocked, ValueError) as exc:
+                    current = self.store.control()
+                    if current['revision'] != cycle['revision'] or current['state'] not in EXECUTING:
+                        raise PreparationSuperseded('A newer pause or control change stopped order dispatch.') from exc
                     self.store.skip_row(cycle, exc); cycle = self.store.cycle(cycle['id']); continue
                 # Network-bound quote/what-if completed. Check again immediately
                 # before the write-ahead record and nonblocking socket dispatch.
                 if cycle['plan']['fingerprint'] != self.broker.fingerprint(): raise TradingBlocked('Analysis changed before submission.')
                 with self.action_lock:
+                    current = self.store.control()
+                    if current['revision'] != cycle['revision'] or current['state'] not in EXECUTING:
+                        raise PreparationSuperseded('A newer control change stopped order dispatch.')
                     intent = self.store.claim(cycle, intent, self.clock())
                     try:
                         remote = self.broker.submit(intent)
@@ -844,7 +894,13 @@ class PaperEngine:
                         self.store.update_order(intent['ref'], state='UNCERTAIN', reason=str(exc)[:1000])
                         raise TradingBlocked('Submission outcome uncertain; reconcile broker history. No automatic replay.') from exc
                 self.store.event('submitted', f"{intent['side']} {intent['quantity']} {intent['symbol']} paper shares at limit {intent['limit_price']}.")
-                return
+                # Submit distinct orders without waiting for earlier fills. All
+                # broker calls still belong to this single owner thread. Refresh
+                # holdings/cash and prove executions before using the next slot.
+                data = self.reconcile()
+                self._cancel_due_orders(cycle['revision'])
+                cycle = self.store.cycle(cycle['id'])
+            if self.store.orders(active=True): return
             with self.action_lock:
                 current = self.store.control()
                 if current['revision'] != cycle['revision']: return

@@ -7,6 +7,7 @@ import math
 import os
 import re
 import threading
+import time
 from contextlib import contextmanager
 from types import SimpleNamespace
 from datetime import datetime, timezone
@@ -141,6 +142,10 @@ class PaperBroker:
         self._closed = False
         self._sent_refs = set()
         self._quote_evidence = {}
+        self._quote_failures = {}
+        self._quote_age_limit = 10
+        self._refresh_cancelled = lambda: False
+        self._quote_wave = False
         self._preparation = None
         self._detail_cache = {}
         self._rule_cache = {}
@@ -167,6 +172,9 @@ class PaperBroker:
             asyncio.set_event_loop(asyncio.new_event_loop())
         from ib_insync import IB
         self.ib = IB()
+        from paper_ib_compat import install_execution_clock
+        self.ib.TimezoneTWS = os.getenv('IB_PAPER_TWS_TIMEZONE', '').strip()
+        self._execution_time_evidence = install_execution_clock(self.ib)
         sm.attach_broker(self.ib, 'paper-execution')
         self.ib.RequestTimeout = 15
         self.ib.RaiseRequestErrors = True
@@ -307,7 +315,8 @@ class PaperBroker:
             fills[e.execId] = dict(exec_id=e.execId, ref=e.orderRef, account=e.acctNumber,
                 client_id=e.clientId, perm_id=e.permId, conid=int(f.contract.conId), quantity=number(e.shares),
                 cum_qty=number(e.cumQty), price=number(e.price, positive=True), commission=commission,
-                time=(execution_time.astimezone(timezone.utc).isoformat() if execution_time and execution_time.utcoffset() is not None else None))
+                time=(execution_time.astimezone(timezone.utc).isoformat() if execution_time and execution_time.utcoffset() is not None else None),
+                time_evidence=self._execution_time_evidence.get(e.execId))
         # Completed-order callbacks omit orderStatus.filled in ib_insync. Recover
         # cumulative execution evidence once by identity, never sum callback copies.
         for item in orders.values():
@@ -391,6 +400,8 @@ class PaperBroker:
         self._preparation = progress
         self._detail_cache, self._rule_cache, self._rule_tasks = {}, {}, {}
         self._quote_evidence.clear()
+        self._quote_failures.clear()
+        self._quote_age_limit = progress.max_quote_age_seconds
         try:
             yield
         finally:
@@ -398,6 +409,7 @@ class PaperBroker:
             self._detail_cache, self._rule_cache, self._rule_tasks = {}, {}, {}
 
     def _check_preparation(self):
+        if self._refresh_cancelled(): raise PreparationCancelled('Quote refresh superseded by a newer control.')
         if self._preparation is not None: self._preparation.check()
 
     def _details(self, c):
@@ -435,9 +447,9 @@ class PaperBroker:
     def _tick(self, details, price):
         self._check_preparation()
         rule = self._rule_id(details)
-        if self._preparation is not None and rule in self._rule_cache:
+        if (self._preparation is not None or self._quote_wave) and rule in self._rule_cache:
             increments = self._rule_cache[rule]
-            self._preparation.count('rule_cache_hits')
+            if self._preparation is not None: self._preparation.count('rule_cache_hits')
         else:
             if self._preparation is not None: self._preparation.count('market_rule_requests')
             increments = self.ib.reqMarketRule(rule)
@@ -449,7 +461,7 @@ class PaperBroker:
         rule = self._rule_id(details)
         if rule not in self._rule_cache:
             if rule not in self._rule_tasks:
-                self._preparation.count('market_rule_requests')
+                if self._preparation is not None: self._preparation.count('market_rule_requests')
                 self._rule_tasks[rule] = asyncio.ensure_future(self.ib.reqMarketRuleAsync(rule))
             # ib_insync keys this response by rule ID; never launch two requests for that ID.
             task = self._rule_tasks[rule]
@@ -462,11 +474,15 @@ class PaperBroker:
                 raise
             self._rule_cache[rule] = increments
         else:
-            self._preparation.count('rule_cache_hits')
+            if self._preparation is not None: self._preparation.count('rule_cache_hits')
         return self._rule_cache[rule]
 
     @contextmanager
     def _quote_stream(self, c):
+        # A new contract object gives ib_insync a request-local ticker. Reusing
+        # its cached ticker suppresses freshly received unchanged price/size.
+        from ib_insync import Contract, util
+        c = Contract.create(**util.dataclassAsDict(c))
         sides, failures = {}, []
         updated = asyncio.Event()
         ticker = request_id = None
@@ -507,7 +523,15 @@ class PaperBroker:
         finally:
             self.ib.pendingTickersEvent -= observe
             self.ib.errorEvent -= rejected
-            if ticker is not None: self.ib.cancelMktData(c)
+            if ticker is not None:
+                try:
+                    self.ib.cancelMktData(c)
+                finally:
+                    # These ticker/contract objects are private to this request.
+                    # Do not accumulate cancelled subscriptions on the long-lived IB.
+                    getattr(self.ib.wrapper, 'tickers', {}).pop(id(c), None)
+                    getattr(self.ib.wrapper, 'reqId2Ticker', {}).pop(request_id, None)
+                    getattr(self.ib.wrapper, 'pendingTickers', set()).discard(ticker)
 
     @staticmethod
     def _quote_ready(stream):
@@ -530,7 +554,9 @@ class PaperBroker:
     def _quote_result(self, c, details, stream, tick=None, trading_session='regular'):
         self._quote_ready(stream)
         if len(stream.sides) != 2 or stream.ticker.marketDataType != 1:
-            raise ValueError('Fresh real-time bid/ask receipt evidence unavailable')
+            missing = ','.join(side for side in ('bid', 'ask') if side not in stream.sides) or 'none'
+            raise ValueError('Fresh real-time bid/ask receipt evidence unavailable'
+                             f' (missing sides: {missing}; market data type: {stream.ticker.marketDataType})')
         if getattr(stream.ticker, 'halted', None) != 0:
             raise ValueError('Halt status unknown or halted')
         bid, ask = stream.sides['bid'][0], stream.sides['ask'][0]
@@ -553,11 +579,14 @@ class PaperBroker:
         c = self._selected_contract(row, snapshot)
         self._check_preparation()
         cached = self._quote_evidence.get(c.conId)
-        if (self._preparation is not None and cached and cached['live'] and not cached['halted']
+        failure = self._quote_failures.get((c.conId, trading_session))
+        if failure and 0 <= time.monotonic() - failure[0] <= self.QUOTE_TIMEOUT_SECONDS:
+            raise ValueError(failure[1])
+        if (cached and cached['live'] and not cached['halted']
                 and cached.get('trading_session', 'regular') == trading_session):
             age = (utcnow()-datetime.fromisoformat(cached['observed_at'])).total_seconds()
-            if 0 <= age <= self._preparation.max_quote_age_seconds:
-                self._preparation.count('quote_cache_hits')
+            if 0 <= age <= self._quote_age_limit:
+                if self._preparation is not None: self._preparation.count('quote_cache_hits')
                 result = cached.copy()
                 details = self._details(c)
                 result.update(self._session_fields(details, trading_session))
@@ -571,6 +600,59 @@ class PaperBroker:
                 if self._quote_ready(stream): break
             self._check_preparation()
             return self._quote_result(c, details, stream, trading_session=trading_session)
+
+    def refresh_quotes(self, rows, snapshot, *, trading_session='regular', max_quote_age_seconds=10,
+                       cancelled=lambda:False):
+        """Refresh one bounded lookahead wave; orders/what-if stay serialized."""
+        self._identity()
+        self._quote_age_limit = min(10, max_quote_age_seconds)
+        previous = self._refresh_cancelled
+        previous_wave = self._quote_wave
+        self._refresh_cancelled = cancelled
+        self._quote_wave = True
+        async def collect(row):
+            c = None
+            try:
+                self._check_preparation()
+                c = self._selected_contract(row, snapshot)
+                details = self._detail_cache.get(c.conId) if self._preparation is not None else None
+                if details is None:
+                    result = await asyncio.wait_for(self.ib.reqContractDetailsAsync(c), 15)
+                    if len(result) != 1 or result[0].contract.conId != c.conId:
+                        raise ValueError('Ambiguous/missing contract details')
+                    details = result[0]
+                self._quote_failures.pop((c.conId, trading_session), None)
+                await self._quote_async(row, snapshot, details, trading_session)
+            except PreparationCancelled:
+                raise
+            except Exception as exc:
+                if c is not None:
+                    self._quote_evidence.pop(c.conId, None)
+                    self._quote_failures[(c.conId, trading_session)] = (time.monotonic(), str(exc))
+        async def run_wave():
+            tasks = [asyncio.create_task(collect(r)) for r in rows[:self.PREPARATION_CONCURRENCY]
+                     if not r.get('execution_blocked_reason')]
+            try:
+                pending = set(tasks)
+                while pending:
+                    self._check_preparation()
+                    done, pending = await asyncio.wait(pending, timeout=.05, return_when=asyncio.FIRST_COMPLETED)
+                    for task in done: task.result()
+                self._check_preparation()
+            finally:
+                for task in tasks:
+                    if not task.done(): task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                for task in self._rule_tasks.values():
+                    if not task.done(): task.cancel()
+                await asyncio.gather(*self._rule_tasks.values(), return_exceptions=True)
+                self._rule_tasks.clear()
+        try:
+            from ib_insync.util import run
+            run(run_wave())
+        finally:
+            self._refresh_cancelled = previous
+            self._quote_wave = previous_wave
 
     @sm.timed_async('tws.quotes', 'paper-execution')
     async def _quote_async(self, row, snapshot, details, trading_session='regular'):

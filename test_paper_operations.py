@@ -12,6 +12,54 @@ from test_paper_execution import FakeBroker,NOW
 
 
 class OperationReceiptTests(unittest.TestCase):
+    def test_connection_evidence_is_ephemeral_owner_observed_and_expires(self):
+        self.assertEqual(self.service.connection_status()['state'], 'unknown')
+        with patch('paper_execution.time.monotonic', return_value=100):
+            self.service._observe_connection(SimpleNamespace(connection_state=lambda:True))
+            self.assertEqual(self.service.connection_status()['state'], 'connected')
+        with patch('paper_execution.time.monotonic', return_value=116):
+            self.assertEqual(self.service.connection_status()['state'], 'unknown')
+        self.service._observe_connection(SimpleNamespace(connection_state=lambda:False))
+        self.assertEqual(self.service.connection_status()['state'], 'disconnected')
+        restarted=PaperService(self.store, lambda:None)
+        self.assertEqual(restarted.connection_status()['state'], 'unknown')
+
+    def test_disconnect_invalidates_sync_evidence_without_erasing_receipt(self):
+        command=self.queued()
+        self.store.record_operation(command, 'completed')
+        broker=SimpleNamespace(connection_state=lambda:True)
+        self.service._observe_connection(broker, sync_id=command['request_id'])
+        self.assertEqual(self.service.connection_status()['sync_id'], command['request_id'])
+        self.service._observe_connection(SimpleNamespace(connection_state=lambda:False))
+        self.service._observe_connection(broker)
+        self.assertIsNone(self.service.connection_status()['sync_id'])
+        self.assertEqual(self.store.control()['operation_receipts']['reconcile']['status'], 'completed')
+
+    def test_idle_worker_observes_disconnect_on_owner_thread_without_resync(self):
+        broker=FakeBroker();connected=[True];owners=[];observations=[]
+        def connection_state():
+            owners.append(threading.get_ident())
+            return connected[0]
+        broker.connection_state=connection_state
+        self.service.factory=lambda:broker
+        self.service.ready.set=lambda:self.service.request('reconcile')
+        def wait(_):
+            observations.append(self.service.connection_status())
+            if connected[0]:
+                connected[0]=False
+                return False
+            self.service.stop_event.set()
+            return True
+        self.service.stop_event.wait=wait
+        with patch('paper_execution.PaperEngine',side_effect=lambda *a,**kw:PaperEngine(*a,clock=lambda:NOW,**kw)):
+            self.run_service()
+        self.assertEqual([o['state'] for o in observations], ['connected','disconnected'])
+        receipt=self.store.control()['operation_receipts']['reconcile']
+        self.assertEqual(observations[0]['sync_id'], receipt['id'])
+        self.assertIsNone(observations[1]['sync_id'])
+        self.assertNotIn(threading.get_ident(),owners)
+        self.assertEqual(broker.sent,[])
+
     def setUp(self):
         temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
         self.store=PaperStore(Path(temp.name)/'paper.db')

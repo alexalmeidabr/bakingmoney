@@ -112,6 +112,64 @@ test('route departure while the document is hidden still discards the settings d
   assert.equal(h.el('paper-unsaved').hidden,true);
 });
 
+test('completed sync ages locally and disconnected or restarted TWS cannot look current',async()=>{
+  let now=Date.parse('2026-12-24T08:01:00Z');
+  const data=status();
+  data.control.operation_receipts={reconcile:{id:'r1',status:'completed',finished_at:'2026-12-24T08:00:04Z'}};
+  data.broker_connection={state:'connected',age_seconds:0,sync_id:'r1',server_time:new Date(now).toISOString()};
+  const h=harness(()=>response(data),{now:()=>now});await h.app.refresh();
+  assert.match(h.el('paper-sync-status').textContent,/Synced/);
+  assert.match(h.el('paper-sync-connection').textContent,/TWS connected/);
+  const ageTimer=[...h.timers.values()].find(t=>t.ms===15000);
+  assert.ok(ageTimer);
+  now+=6*60000;ageTimer.fn();
+  assert.doesNotMatch(h.el('paper-sync-status').className,/completed/);
+  assert.match(h.el('paper-sync-status').textContent,/Outdated/);
+  assert.equal(h.calls.length,1,'Local aging must not perform broker or HTTP requests');
+  data.broker_connection={state:'disconnected',age_seconds:0,server_time:new Date(now).toISOString()};
+  await h.app.refresh();assert.match(h.el('paper-sync-connection').textContent,/TWS disconnected/);
+  data.broker_connection={state:'unknown',server_time:new Date(now).toISOString()};
+  await h.app.refresh();assert.match(h.el('paper-sync-status').textContent,/Sync required|Outdated/);
+  assert.match(h.el('paper-sync-detail').textContent,/Last successful sync/);
+  assert.doesNotMatch(h.el('paper-sync-status').className,/completed/);
+});
+
+test('idle connection checks only read status once per minute and stop when hidden',async()=>{
+  const data=status({broker_connection:{state:'disconnected',age_seconds:0}});
+  const h=harness(()=>response(data));await h.app.refresh();
+  assert.ok(![...h.timers.values()].some(t=>t.ms===5000));
+  const [id,poll]=[...h.timers.entries()].find(([,t])=>t.ms===60000);
+  h.timers.delete(id);poll.fn();await new Promise(setImmediate);
+  assert.equal(h.calls.length,2);
+  assert.ok(h.calls.every(([,options])=>options.method==='GET'));
+  h.document.hidden=true;h.app.syncVisibility();
+  assert.equal(h.timers.size,0);
+});
+
+test('expanded order explanations stay open across minute status checks',async()=>{
+  const plan=currentPlan({state:'abandoned',interruption_reason:'Paper holdings changed outside verified executions; review and reconcile before enabling.'});
+  const h=harness(()=>response(status({current_plan:plan,broker_connection:{state:'disconnected',age_seconds:0}})));
+  await h.app.refresh();
+  const reasons=()=>{const result=[];const walk=e=>{if(e.className==='paper-row-reason')result.push(e);e.children.forEach(walk);};walk(h.el('paper-history'));return result;};
+  const before=reasons()[0];before.open=true;before.events.toggle?.();
+  await h.app.refresh();
+  assert.notEqual(reasons()[0],before);
+  assert.equal(reasons()[0].open,true);
+  assert.match(texts(reasons()[0]),/reconcile before enabling/);
+});
+
+test('fresh sync uses server time and loses its green status when connection evidence expires',async()=>{
+  let now=Date.parse('2030-01-01T10:00:00Z');
+  const data=status({broker_connection:{state:'connected',age_seconds:0,sync_id:'r1',server_time:'2026-12-24T08:00:04Z'}});
+  data.control.operation_receipts={reconcile:{id:'r1',status:'completed',finished_at:'2026-12-24T08:00:04Z'}};
+  const h=harness(()=>response(data),{now:()=>now});await h.app.refresh();
+  assert.match(h.el('paper-sync-status').textContent,/Synced/);
+  now+=80000;[...h.timers.values()].find(t=>t.ms===15000).fn();
+  assert.match(h.el('paper-sync-status').textContent,/Sync required/);
+  assert.match(h.el('paper-sync-connection').textContent,/not checked recently/);
+  assert.doesNotMatch(h.el('paper-sync-status').className,/completed/);
+});
+
 test('a later accepted request replaces local failure with its own server receipt',async()=>{
   let data=status();data.control.operation_receipts={reconcile:{id:'old',status:'completed'}};
   const h=harness((url,options)=>{if(options.method==='POST')throw Error('offline');return response(data);});
@@ -120,7 +178,7 @@ test('a later accepted request replaces local failure with its own server receip
   data.control.operation_receipts.reconcile={id:'new',status:'running'};
   await h.app.refresh();assert.match(h.el('paper-sync-status').textContent,/Syncing broker/);
   data.control.operation_receipts.reconcile={id:'new',status:'completed',finished_at:'2026-12-24T08:03:00Z'};
-  await h.app.refresh();assert.match(h.el('paper-sync-status').textContent,/Completed/);
+  await h.app.refresh();assert.match(h.el('paper-sync-status').textContent,/Sync required/);
 });
 
 test('a completed but stale preview asks for another preview with a warning',async()=>{
@@ -147,11 +205,12 @@ test('queued broker sync never claims completion merely from HTTP acceptance',as
   assert.equal(h.el('paper-reconcile').disabled,true);
 });
 
-test('server completion remains visible on refresh without idle polling',async()=>{
+test('historical completion stays visible as history without claiming current connectivity',async()=>{
   const data=status();data.control.operation_receipts={reconcile:{id:'r1',status:'completed',finished_at:'2026-12-24T08:00:04Z'}};
   const h=harness(()=>response(data));await h.app.refresh();await h.app.refresh();
-  assert.match(h.el('paper-sync-status').textContent,/Completed/);
-  assert.ok(h.el('paper-sync-status').textContent.includes(new Date('2026-12-24T08:00:04Z').toLocaleTimeString()));
+  assert.match(h.el('paper-sync-status').textContent,/Sync required/);
+  assert.match(h.el('paper-sync-detail').textContent,/Last successful sync/);
+  assert.ok(h.el('paper-sync-detail').textContent.includes(new Date('2026-12-24T08:00:04Z').toLocaleString()));
   assert.ok(![...h.timers.values()].some(t=>t.ms===5000));
 });
 

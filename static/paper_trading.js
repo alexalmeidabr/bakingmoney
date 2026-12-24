@@ -28,7 +28,8 @@
     let data = null, valid = false, busy = false, read = null, write = null, timer = null, pendingAction = null;
     let generation = 0, failures = 0, offset = 0, accountKey = '', dirty = new Set(), active = false;
     let statusFailed = false, expandedCycles = new Set(), confirmation = null, confirming = false, toastTimer = null, lastSuccessfulRefresh = null;
-    let localOperations = {};
+    let localOperations = {}, connectionReceivedAt = null, ageTimer = null, ageGeneration = 0;
+    const expandedReasons = new Set();
     const terminal = new Set(['FILLED','CANCELLED','REJECTED']);
     const visible = () => !doc.hidden && root.classList.contains('active');
     const node = (tag, text, parent) => {
@@ -90,9 +91,25 @@
         let text=({sending:'Sending request',unknown:'Outcome unknown',queued:'Queued',running:action==='reconcile'?'Syncing broker':'Preparing preview',completed:'Completed',failed:'Failed',interrupted:'Interrupted'})[status] || `Ready to ${label}`;
         if (status==='completed' && receipt.finished_at) text+=` · ${new Date(receipt.finished_at).toLocaleTimeString()}`;
         if (action==='preview' && status==='completed' && data?.current_plan?.stale) text='Outdated — preview again';
-        el(`paper-${prefix}-status`).textContent=text;
-        el(`paper-${prefix}-status`).className=`paper-operation-status ${action==='preview' && status==='completed' && data?.current_plan?.stale ? 'interrupted' : status || 'idle'}`;
+        let tone=action==='preview' && status==='completed' && data?.current_plan?.stale ? 'interrupted' : status || 'idle';
         let detail=receipt?.message || '';
+        if(action==='reconcile') {
+          const connection=data?.broker_connection;
+          const elapsed=connectionReceivedAt===null?Infinity:Math.max(0,((env.now || Date.now)()-connectionReceivedAt)/1000);
+          const connectionKnown=valid && Number.isFinite(connection?.age_seconds) && connection.age_seconds+elapsed<=75;
+          const state=connectionKnown?connection.state:'unknown';
+          el('paper-sync-connection').textContent=state==='connected'?'TWS connected':state==='disconnected'?'TWS disconnected':'TWS connection not checked recently';
+          if(status==='completed') {
+            const finished=Date.parse(receipt.finished_at), server=Date.parse(connection?.server_time);
+            const age=(server-finished)/1000+elapsed;
+            const current=Number.isFinite(age) && age>=0 && age<=300 && state==='connected' && connection.sync_id===receipt.id;
+            text=current?'Synced':Number.isFinite(age) && age>300?'Outdated — sync again':'Sync required';
+            tone=current?'completed':'interrupted';
+            detail=`Last successful sync: ${Number.isFinite(finished)?new Date(finished).toLocaleString():'time unavailable'}. ${current?'Sync completed in this connection.':'Run Sync broker to refresh broker data.'}`;
+          }
+        }
+        el(`paper-${prefix}-status`).textContent=text;
+        el(`paper-${prefix}-status`).className=`paper-operation-status ${tone}`;
         if(action==='preview' && status==='completed' && data?.current_plan && receipt.cycle_id===data.current_plan.id && !data.current_plan.stale){
           const results=data.current_plan.preview_results || [];
           detail=`${results.filter(r=>r.state==='planned').length} planned · ${results.filter(r=>r.state==='blocked').length} blocked`;
@@ -160,6 +177,13 @@
       el('paper-next').disabled = !!read || busy || !data || !counts.some(n => offset + 50 < n);
       fields.forEach(([key]) => { el(`paper-setting-${key}`).disabled = busy || !valid || !data?.csrf_token; });
     }
+    function reasonDetails(cell, row) {
+      const detail=node('details',undefined,cell);detail.className='paper-row-reason';
+      const key=JSON.stringify([data?.current_plan?.id,row.id,row.symbol,row.reason]);
+      detail.open=expandedReasons.has(key);
+      detail.addEventListener('toggle',()=>{if(detail.open)expandedReasons.add(key);else expandedReasons.delete(key);});
+      return detail;
+    }
     function table(title, columns, rows, parent) {
       node('h3', title, parent);
       const wrap = node('div', undefined, parent); wrap.className = 'table-wrap';
@@ -174,7 +198,7 @@
           const badge = node('span',text,cell); badge.className = `paper-state ${row.tone || 'neutral'}`;
         } else if (key === 'reason' && row.check) {
           const check=row.check, broker=check.broker_preview, q=check.quote;
-          const detail=node('details',undefined,cell);detail.className='paper-row-reason';
+          const detail=reasonDetails(cell,row);
           node('summary',row[key] ? text : broker?.warningText || broker?.messages?.length ? 'Broker warning / check details' : 'Check details',detail);
           if(row[key])node('p',row[key],detail);
           if(q){
@@ -192,7 +216,7 @@
             if(broker.error)node('p',`Broker error${broker.error_code!=null?' '+broker.error_code:''}: ${broker.error}`,detail);
           }
         } else if (key === 'reason' && row[key] && text !== row[key]) {
-          const detail = node('details',undefined,cell); detail.className='paper-row-reason';
+          const detail = reasonDetails(cell,row);
           node('summary',text,detail); node('p',row[key],detail);
         } else cell.textContent = text;
       }); });
@@ -280,10 +304,18 @@
     }
     function schedule() {
       if(timer)env.clearTimeout(timer); timer=null;
-      const delay = failures ? Math.min(60000,5000*(2**failures)) : working() ? 5000 : data?.control?.state==='running' ? 60000 : null;
+      if(ageTimer)env.clearTimeout(ageTimer);ageTimer=null;
+      const delay = failures ? Math.min(60000,5000*(2**failures)) : working() ? 5000 : data?.broker_connection || data?.control?.state==='running' ? 60000 : null;
       const updated = lastSuccessfulRefresh ? `Updated ${lastSuccessfulRefresh.toLocaleTimeString()}` : 'Not updated yet';
-      el('paper-updated').textContent=`${updated} · ${delay===5000?'Live updates':delay===60000?'Idle schedule · checks each minute':delay?'Reconnecting':'Idle · refresh on demand'}`;
+      el('paper-updated').textContent=`${updated} · ${failures?'Reconnecting':delay===5000?'Live updates':'Idle · status checked each minute'}`;
       if(visible() && delay)timer=env.setTimeout(()=>{timer=null;refresh();},delay);
+      const seq=++ageGeneration;
+      function ageStatus(){
+        if(seq!==ageGeneration)return;
+        ageTimer=null;
+        if(visible()) {workflowStatus();ageTimer=env.setTimeout(ageStatus,15000);}
+      }
+      if(visible() && valid && data?.broker_connection)ageTimer=env.setTimeout(ageStatus,15000);
     }
     function startRequest(milliseconds, seq) {
       const controller = new env.AbortController();
@@ -323,9 +355,10 @@
         if (seq !== generation || request.signal.aborted || !visible()) return;
         if (!payload.control || !payload.permission) throw new Error('Incomplete status response');
         const nextKey = `${payload.control.account}|${payload.permission.account}|${payload.csrf_token || ''}`;
-        if (accountKey && accountKey !== nextKey) { closeConfirmation(); dirty.clear();localOperations={};if(el('paper-settings-dialog').open)el('paper-settings-dialog').close(); }
+        if (accountKey && accountKey !== nextKey) { closeConfirmation(); dirty.clear();localOperations={};expandedReasons.clear();if(el('paper-settings-dialog').open)el('paper-settings-dialog').close(); }
         if (confirmation?.action === 'recover' && confirmation.recovery_id !== payload.control.baseline_recovery?.id) closeConfirmation();
-        accountKey = nextKey; data = payload; valid = true; failures = 0; render();
+        accountKey = nextKey; data = payload; valid = true; failures = 0;
+        connectionReceivedAt=(env.now || Date.now)();render();
         lastSuccessfulRefresh = new Date((env.now || Date.now)());
         if (statusFailed) message('Status refreshed.'); statusFailed = false;
       } catch (error) {
@@ -425,6 +458,8 @@
       const now = visible();
       if (!now) {
         ++generation; if (timer) env.clearTimeout(timer); timer = null;
+        if(ageTimer)env.clearTimeout(ageTimer);ageTimer=null;
+        ++ageGeneration;
         if (toastTimer) env.clearTimeout(toastTimer); toastTimer = null;
         if (read) read.abort(); read = null;
         if (write) { if(localOperations[pendingAction])localOperations[pendingAction].status='unknown';write.abort(); message('Command outcome unknown after leaving the view. Read status and reconcile before another command.', 'error'); }

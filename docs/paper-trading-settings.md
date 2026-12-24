@@ -12,7 +12,28 @@ request. HTTP acceptance means queued, never completed. The worker records start
 and completion times; failures, interruption, settings changes and restart must
 not leave a stale Running label or allow an older completion to replace a newer
 request. The page shows these statuses and times alongside preparation progress,
-and retains completion after refresh without idle five-second polling.
+and retains completion history after refresh without idle five-second polling.
+
+A successful sync receipt is historical, not a connection indicator. The sync
+card separately shows the execution worker's current TWS connection and the full
+local date/time of the last successful sync. Green Synced requires that receipt
+to belong to the current connection and be at most five minutes old; older
+receipts show Outdated. Restart, disconnect, unavailable worker or expired
+connection evidence cannot keep an old sync green. The account badge describes
+account configuration, not socket connectivity.
+
+Connection observations stay in process memory, are produced only on the broker
+owner thread, and expire after a 15-second worker heartbeat gap. Status requests
+read copied metadata without calling IB or opening a connection. While visible,
+the paused page reads status once per minute and ages the display locally every
+15 seconds; cached connection evidence older than 75 seconds becomes unknown.
+Hidden views stop both timers and refresh on return. Sync display age uses server
+time plus elapsed browser time, rather than assuming matching machine clocks.
+These are display freshness thresholds, not execution permissions or quote-age
+limits. No automatic sync, reconnect, baseline acceptance or rearming is added.
+
+Order explanations wrap within the Details column, including expanded text and
+broker diagnostics. Expanded explanations remain open across status refreshes.
 
 New sessions use automatic hours. For each instrument, the broker's liquid-hours
 calendar takes priority while open; otherwise manual execution may use a supported

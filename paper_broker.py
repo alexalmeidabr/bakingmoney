@@ -970,6 +970,10 @@ class PaperBroker:
                 return True  # request accepted, never means broker cancellation confirmation
         return False
 
+    def connection_state(self):
+        self._thread()
+        return self.ib.isConnected()
+
     def pump(self, seconds):
         self._thread()
         self.ib.sleep(max(0,min(float(seconds),5)))

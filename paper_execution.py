@@ -1031,6 +1031,31 @@ class PaperService:
         self.lease = ExecutionLock(store.path.with_suffix('.paper-executor.lock'))
         self.owns_process = False
         self.monitor_parent = (None, None)
+        # Process-local evidence only: durable operation receipts are history,
+        # never proof that this worker still has a broker connection.
+        self._connection_lock = threading.Lock()
+        self._connection = dict(state='unknown', checked_at=None, sync_id=None)
+        self._connection_tick = None
+        self._connection_broker = None
+    def _observe_connection(self, broker, sync_id=None):
+        """Owner-thread observation of cached socket state; performs no broker IO."""
+        try: state = 'connected' if broker.connection_state() is True else 'disconnected'
+        except Exception: state = 'unknown' if broker is not None else 'disconnected'
+        with self._connection_lock:
+            previous = self._connection
+            same_session = broker is self._connection_broker and previous['state'] == 'connected'
+            self._connection = dict(state=state, checked_at=now_utc().isoformat(),
+                sync_id=(sync_id or (previous['sync_id'] if same_session else None)) if state == 'connected' else None)
+            self._connection_tick = time.monotonic()
+            self._connection_broker = broker
+    def connection_status(self):
+        """HTTP reads copied metadata, never the thread-owned IB client."""
+        with self._connection_lock:
+            result = dict(self._connection)
+            age = None if self._connection_tick is None else max(0, time.monotonic()-self._connection_tick)
+        if not (self.thread and self.thread.is_alive() and self.owns_process) or age is None or age > 15:
+            result.update(state='unknown', sync_id=None)
+        return dict(result, age_seconds=age, server_time=now_utc().isoformat())
     def start(self):
         if self.thread and self.thread.is_alive(): return
         self.owns_process = self.lease.acquire()
@@ -1116,6 +1141,7 @@ class PaperService:
                                 needed = command or control['state'] in EXECUTING or control.get('cancel_requested') or self.store.orders(active=True)
                                 if needed and engine is None:
                                     broker = self.factory()
+                                    self._observe_connection(broker)
                                     engine = PaperEngine(self.store, broker, action_lock=self.actions)
                                 if command:
                                     claimed = [False]
@@ -1132,6 +1158,7 @@ class PaperService:
                                             self.store.record_operation(command, 'completed',
                                                 'Broker sync complete.' if command['name'] == 'reconcile' else 'Preview ready.',
                                                 result if command['name'] == 'preview' else None)
+                                            self._observe_connection(broker, command['request_id'] if command['name'] == 'reconcile' else None)
                                         finally: self.store.change(lambda v: v.update(busy=False, operation=None))
                                     elif completion is not None:
                                         completion.update(status=409, outcome='superseded')
@@ -1140,7 +1167,9 @@ class PaperService:
                                     if completion is not None:
                                         completion.update(status=500, outcome='interrupted')
                                     broker.close(); broker = engine = None
+                                    self._observe_connection(None)
                                 if broker: broker.pump(.05)
+                                if engine: self._observe_connection(broker)
                 except PreparationSuperseded:
                     if command: self.store.record_operation(command, 'interrupted', self.store.control().get('reason'))
                     # The newer Pause/Stop/settings change is authoritative. Do
@@ -1149,6 +1178,7 @@ class PaperService:
                         try: broker.close()
                         except Exception: pass
                     broker = engine = None
+                    self._observe_connection(None)
                 except Exception as exc:
                     with self.actions:
                         current = self.store.control()
@@ -1160,14 +1190,19 @@ class PaperService:
                         try: broker.close()
                         except Exception: pass
                     broker = engine = None
+                    self._observe_connection(None)
                 # Pump while idle; blocking time.sleep would starve IB events.
                 for _ in range(10):
                     if self.stop_event.wait(.5): break
                     try:
                         with self.gate.enter() if self.gate else nullcontext():
-                            if broker: broker.pump(0)
-                    except Exception: pass
+                            if broker:
+                                broker.pump(0)
+                            self._observe_connection(broker)
+                    except Exception:
+                        self._observe_connection(None)
         finally:
+            self._observe_connection(None)
             if broker: broker.close()
             loop.close()
             self.lease.close(); self.owns_process = False

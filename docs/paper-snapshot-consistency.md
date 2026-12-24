@@ -1,0 +1,27 @@
+# Position and execution snapshot consistency
+
+TWS does not return positions, balances, open/completed orders and executions as
+one atomic snapshot. A fill can arrive after the position request completed, or
+an updated position can arrive before its execution report. Treating the first
+inconsistent sample as an unexplained holdings change abandons a valid cycle.
+
+Reconciliation now takes up to three completed snapshots when the only failure
+is a holdings/execution discrepancy or a filled quantity awaiting execution
+proof. No new order is submitted between those reads. Accepted execution reports
+remain durably deduplicated, while the paired positions/execution checkpoint
+does not advance until the fresh snapshot agrees with the existing baseline and
+the verified execution deltas. There is no sleep, submission retry, inferred
+fill, automatic baseline recovery or re-enabling of interrupted cycles.
+
+Account/contract/order identity errors, external open orders, uncertain states
+and missing orders remain hard failures. They take precedence over a concurrent
+position discrepancy and do not enter the consistency retry. Legacy baseline
+review retains its explicit confirmation flow. Persistent discrepancies still
+pause execution after the bounded reads; a later successful sync does not resume
+an abandoned cycle. Newer Pause, Stop and settings revisions supersede all reads.
+
+The system monitor records `reconciliation_rechecks` so the frequency is visible
+without interpreting a repeated broker read as a submitted order. Tests reproduce
+both directions of the position/execution race using temporary journals and
+mocked broker snapshots. They also retain the genuine-mismatch, unknown-fill,
+identity, partial-fill, cash-reservation and control-interruption protections.

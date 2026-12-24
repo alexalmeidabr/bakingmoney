@@ -6,6 +6,7 @@ from types import SimpleNamespace as N
 import unittest
 
 from ib_insync import IB, OrderState, LimitOrder, Stock
+from ib_insync.wrapper import RequestError
 from eventkit import Event
 from paper_broker import PaperBroker
 from paper_execution import PaperEngine, PaperStore, TradingBlocked
@@ -59,6 +60,16 @@ class CommissionDiagnosticsTests(unittest.TestCase):
             broker.preview_order({})
         self.assertEqual(raised.exception.diagnostics['broker_preview']['error_code'],201)
         self.assertIn('Order rejected',raised.exception.diagnostics['broker_preview']['error'])
+
+    def test_native_request_error_keeps_its_structured_code(self):
+        broker=self.broker(None)
+        error=RequestError(77,201,'Order rejected by TWS')
+        def rejected(*args):raise error
+        broker.ib.whatIfOrder=rejected
+        with self.assertRaises(RequestError) as raised:broker.preview_order({})
+        self.assertIs(raised.exception,error)
+        self.assertEqual(raised.exception.diagnostics['broker_preview']['error_code'],201)
+        self.assertIn('Order rejected by TWS',raised.exception.diagnostics['broker_preview']['error'])
 
     def test_connection_failure_keeps_its_hard_failure_type(self):
         broker=self.broker(None)

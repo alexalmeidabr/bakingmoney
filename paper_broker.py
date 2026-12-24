@@ -895,7 +895,9 @@ class PaperBroker:
         except PreparationCancelled: raise
         except Exception as exc:
             self._check_preparation()
-            response = dict(error=diagnostic_value(exc), error_code=diagnostic_value(getattr(exc, 'errorCode', None)), messages=messages)
+            code = getattr(exc, 'code', None)
+            if code is None: code = getattr(exc, 'errorCode', None)
+            response = dict(error=diagnostic_value(exc), error_code=diagnostic_value(code), messages=messages)
             # Keep disconnections/timeouts as hard failures, and preserve
             # control cancellation. Evidence must not change error policy.
             exc.diagnostics = {'broker_preview':response}

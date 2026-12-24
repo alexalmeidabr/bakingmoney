@@ -6,6 +6,15 @@ from zoneinfo import ZoneInfo
 NEW_YORK = ZoneInfo('America/New_York')
 
 
+def automatic_session(liquid_hours, trading_hours, zone, now):
+    """Select an open regular session before a supported extended session."""
+    regular = session_window(liquid_hours, zone, now)
+    if regular: return 'regular', regular
+    extended = session_window(trading_hours, zone, now, extended=True)
+    if extended: return 'extended', extended
+    return None
+
+
 def broker_trade_date(now):
     if now.utcoffset() is None: raise ValueError('A timezone-aware trading clock is required')
     local = now.astimezone(NEW_YORK)

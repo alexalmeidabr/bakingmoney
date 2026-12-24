@@ -16,14 +16,14 @@ class WorkingBroker(FakeBroker):
         self.before_preview = None
         self.after_submit = None
 
-    def plan(self, data):
+    def plan(self, data, *, trading_session='regular'):
         return {**super().plan(data), 'rows': self.rows}
 
     def snapshot(self):
         self.data['observed_at']=self.now.isoformat()
         return super().snapshot()
 
-    def quote(self, item, data):
+    def quote(self, item, data, *, trading_session='regular'):
         return quote(conid=int(item['symbol'][3:]), symbol=item['symbol'], observed_at=self.now.isoformat())
 
     def preview_order(self, intent):
@@ -142,11 +142,11 @@ class WorkingOrderTests(unittest.TestCase):
 
     def test_slow_blocked_quote_checks_do_not_starve_earlier_order_timeouts(self):
         original=self.broker.quote
-        def slow_quote(item, data):
+        def slow_quote(item, data, *, trading_session='regular'):
             if item['symbol']!='STK1':
                 self.broker.now += timedelta(seconds=25)
                 raise TradingBlocked('Fresh real-time bid/ask receipt evidence unavailable')
-            return original(item, data)
+            return original(item, data, trading_session=trading_session)
         self.broker.quote=slow_quote
         self.run_cycle()
         self.assertEqual(len(self.broker.sent), 1)

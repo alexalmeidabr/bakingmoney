@@ -22,6 +22,118 @@ function harness(fetcher, options = {}) {
 }
 const texts = e => [e.textContent || '', ...e.children.flatMap(texts)].join(' ');
 
+test('settings open in a dedicated dialog and Cancel discards unsaved edits',async()=>{
+  const data=status();data.control.settings.max_order_pct=8;
+  const h=harness(()=>response(data));await h.app.refresh();
+  assert.equal(typeof h.el('paper-open-settings').events.click,'function');
+  assert.equal(h.el('paper-settings-dialog').open,false);
+  h.el('paper-open-settings').events.click();
+  assert.equal(h.el('paper-settings-dialog').open,true);
+  const field=h.el('paper-setting-max_order_pct');field.value='5';field.events.change();
+  assert.equal(h.el('paper-run').disabled,true);
+  h.el('paper-settings-cancel').events.click();
+  assert.equal(h.el('paper-settings-dialog').open,false);
+  assert.equal(field.value,'8');
+  assert.equal(h.el('paper-run').disabled,false);
+  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+});
+
+test('settings save closes only on success and keeps rejected edits and error visible',async()=>{
+  let accept=false;
+  const h=harness((url,options)=>options.method==='POST'
+    ?{ok:accept,status:accept?200:400,json:async()=>({error:'Invalid trading limit'})}:response(status()));
+  await h.app.refresh();h.el('paper-open-settings').events.click();
+  const field=h.el('paper-setting-max_order_pct');field.value='5';field.events.change();
+  await h.app.mutate('settings');
+  assert.equal(h.el('paper-settings-dialog').open,true);
+  assert.equal(field.value,'5');
+  assert.equal(h.el('paper-settings-feedback').hidden,false);
+  assert.match(h.el('paper-settings-feedback').textContent,/Invalid trading limit/);
+  accept=true;await h.app.mutate('settings');
+  assert.equal(h.el('paper-settings-dialog').open,false);
+});
+
+test('Escape discards edits and leaving the view closes the native settings modal',async()=>{
+  const h=harness();await h.app.refresh();
+  h.el('paper-open-settings').events.click();
+  const field=h.el('paper-setting-max_order_pct');field.value='5';field.events.change();
+  let prevented=false;
+  h.el('paper-settings-dialog').events.cancel({preventDefault(){prevented=true;}});
+  assert.equal(prevented,true);assert.equal(h.el('paper-settings-dialog').open,false);
+  h.el('paper-open-settings').events.click();
+  h.document.hidden=true;h.app.syncVisibility();
+  assert.equal(h.el('paper-settings-dialog').open,false);
+});
+
+test('a later accepted request replaces local failure with its own server receipt',async()=>{
+  let data=status();data.control.operation_receipts={reconcile:{id:'old',status:'completed'}};
+  const h=harness((url,options)=>{if(options.method==='POST')throw Error('offline');return response(data);});
+  await h.app.refresh();await h.app.mutate('reconcile');
+  assert.match(h.el('paper-sync-status').textContent,/unknown/i);
+  data.control.operation_receipts.reconcile={id:'new',status:'running'};
+  await h.app.refresh();assert.match(h.el('paper-sync-status').textContent,/Syncing broker/);
+  data.control.operation_receipts.reconcile={id:'new',status:'completed',finished_at:'2026-12-24T08:03:00Z'};
+  await h.app.refresh();assert.match(h.el('paper-sync-status').textContent,/Completed/);
+});
+
+test('a completed but stale preview asks for another preview with a warning',async()=>{
+  const data=status({current_plan:currentPlan({stale:true})});
+  data.control.operation_receipts={preview:{id:'preview-1',status:'completed',cycle_id:'latest'}};
+  const h=harness(()=>response(data));await h.app.refresh();
+  assert.match(h.el('paper-preview-status').textContent,/Outdated/);
+  assert.match(h.el('paper-preview-status').className,/interrupted/);
+});
+
+test('queued broker sync never claims completion merely from HTTP acceptance',async()=>{
+  let data=status();
+  const h=harness((url,options)=>{
+    if(options.method==='POST'){
+      data=status();data.control.command={name:'reconcile'};
+      data.control.operation_receipts={reconcile:{id:'r1',status:'queued',requested_at:'2026-12-24T08:00:00Z'}};
+      return {...response({}),status:202};
+    }
+    return response(data);
+  });
+  await h.app.refresh();await h.app.mutate('reconcile');
+  assert.match(h.el('paper-sync-status').textContent,/Queued/);
+  assert.doesNotMatch(h.el('paper-sync-status').textContent,/Completed/);
+  assert.equal(h.el('paper-reconcile').disabled,true);
+});
+
+test('server completion remains visible on refresh without idle polling',async()=>{
+  const data=status();data.control.operation_receipts={reconcile:{id:'r1',status:'completed',finished_at:'2026-12-24T08:00:04Z'}};
+  const h=harness(()=>response(data));await h.app.refresh();await h.app.refresh();
+  assert.match(h.el('paper-sync-status').textContent,/Completed/);
+  assert.ok(h.el('paper-sync-status').textContent.includes(new Date('2026-12-24T08:00:04Z').toLocaleTimeString()));
+  assert.ok(![...h.timers.values()].some(t=>t.ms===5000));
+});
+
+test('a rejected new sync cannot keep showing the previous Completed result',async()=>{
+  const data=status();data.control.operation_receipts={reconcile:{id:'old',status:'completed',finished_at:'2026-12-24T08:00:04Z'}};
+  const h=harness((url,options)=>options.method==='POST'
+    ?{ok:false,status:409,json:async()=>({error:'Broker operation already queued.'})}:response(data));
+  await h.app.refresh();await h.app.mutate('reconcile');
+  assert.match(h.el('paper-sync-status').textContent,/Failed/);
+  assert.match(h.el('paper-sync-detail').textContent,/already queued/);
+});
+
+test('a network-uncertain new sync cannot be presented as completed',async()=>{
+  const data=status();data.control.operation_receipts={reconcile:{id:'old',status:'completed',finished_at:'2026-12-24T08:00:04Z'}};
+  const h=harness((url,options)=>{if(options.method==='POST')throw Error('connection lost');return response(data);});
+  await h.app.refresh();await h.app.mutate('reconcile');
+  assert.match(h.el('paper-sync-status').textContent,/Outcome unknown/);
+});
+
+test('failed and interrupted operations retain their reason instead of showing success',async()=>{
+  const data=status();const h=harness(()=>response(data));
+  for(const state of ['failed','interrupted']){
+    data.control.operation_receipts={preview:{id:'r1',status:state,message:'Broker evidence needs review.'}};
+    await h.app.refresh();
+    assert.match(h.el('paper-preview-status').textContent,state==='failed'?/Failed/:/Interrupted/);
+    assert.match(h.el('paper-preview-detail').textContent,/Broker evidence needs review/);
+  }
+});
+
 test('baseline recovery displays reviewed holdings and requires a separate confirmation',async()=>{
   const data=status(); data.control.baseline_recovery={id:'a'.repeat(32),snapshot:{positions:{'1':{symbol:'AAA',quantity:7}}}};
   const h=harness(()=>response(data));await h.app.refresh();
@@ -333,24 +445,17 @@ test('every parameter has keyboard-accessible explanatory help', async () => {
       info.events.keydown({key:'Escape'});assert.equal(target.hidden,true);
     }
   }
-  assert.equal(helpButtons.length,17);
+  assert.equal(helpButtons.length,16);
 });
 
-test('extended hours requires saved manual mode and is explicit in the execution confirmation',async()=>{
-  const data=status();const h=harness(()=>response(data));await h.app.refresh();
-  const hours=h.el('paper-setting-trading_session');hours.value='extended';hours.events.change();
-  await h.app.mutate('settings');
-  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
-  assert.match(h.el('paper-message').textContent,/Select Manual only/);
-  const mode=h.el('paper-setting-schedule_mode');mode.value='manual';mode.events.change();
-  await h.app.mutate('settings');
-  const post=h.calls.find(([,o])=>o.method==='POST');
-  assert.deepEqual(JSON.parse(post[1].body),{settings:{trading_session:'extended',schedule_mode:'manual'}});
-  data.control.settings={schedule_mode:'manual',trading_session:'extended'};
-  await h.app.refresh();await h.app.mutate('run');
-  assert.match(h.el('paper-confirm-description').textContent,/Allowed hours: Extended hours/);
+test('hours are automatic without a selector and are explained before execution',async()=>{
+  const data=status();data.control.settings={schedule_mode:'manual',trading_session:'auto'};
+  const h=harness(()=>response(data));await h.app.refresh();
+  assert.equal(h.elements.has('paper-setting-trading_session'),false);
+  await h.app.mutate('run');
+  assert.match(h.el('paper-confirm-description').textContent,/Trading hours are automatic/);
   assert.equal(h.el('paper-arm').disabled,true);
-  assert.match(h.el('paper-session-badge').textContent,/Extended/);
+  assert.match(h.el('paper-session-badge').textContent,/Automatic/);
 });
 
 test('order hours stay attached to their own intent when the selected policy changes',async()=>{
@@ -362,7 +467,7 @@ test('order hours stay attached to their own intent when the selected policy cha
   assert.match(texts(h.el('paper-plan-table')),/AAA.*Buy.*Extended/);
   assert.match(texts(h.el('paper-plan-table')),/BBB.*Sell.*Extended/);
   assert.match(texts(h.el('paper-history')),/Submitted orders.*Allowed hours.*AAA.*BUY.*Extended/);
-  assert.match(h.el('paper-session-badge').textContent,/Regular/);
+  assert.match(h.el('paper-session-badge').textContent,/Automatic/);
 });
 
 test('manual run confirms identified account without typing and posts only after approval', async () => {
@@ -383,8 +488,7 @@ test('disabled execution explains environment permission without authorizing aut
   const data = status(); data.permission.allowed = false;
   const h = harness(() => response(data)); await h.app.refresh();
   assert.equal(h.el('paper-run').disabled, true);
-  assert.match(h.el('paper-readiness').textContent, /Connection setup/);
-  assert.match(texts(h.el('paper-connection')), /IB_PAPER_TRADING_ALLOWED=true/);
+  assert.match(h.el('paper-readiness').textContent, /Paper order access is disabled/);
   assert.equal(h.calls.filter(([, o]) => o.method === 'POST').length, 0);
 });
 

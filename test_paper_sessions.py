@@ -3,6 +3,7 @@ from types import SimpleNamespace as N
 import unittest
 
 from paper_sessions import broker_trade_date, session_window
+import paper_sessions
 
 
 def at(value): return datetime.fromisoformat(value)
@@ -10,6 +11,24 @@ def at(value): return datetime.fromisoformat(value)
 
 class SessionTests(unittest.TestCase):
     hours = '20261222:20261221:2100-20261222:2000'
+
+    def test_automatic_hours_prefer_regular_then_supported_extended(self):
+        choose=getattr(paper_sessions,'automatic_session',None)
+        self.assertIsNotNone(choose,'Automatic selection must use the broker calendars')
+        regular='20261224:0930-1300'
+        extended='20261224:0400-1700'
+        self.assertEqual(choose(regular,extended,'America/New_York',at('2026-12-24T11:00:00-05:00'))[0],'regular')
+        mode,window=choose(regular,extended,'America/New_York',at('2026-12-24T13:00:00-05:00'))
+        self.assertEqual(mode,'extended')
+        self.assertEqual(window[1],at('2026-12-24T22:00:00+00:00'))
+        self.assertIsNone(choose(regular,extended,'America/New_York',at('2026-12-24T17:00:00-05:00')))
+
+    def test_automatic_hours_do_not_invent_missing_or_closed_calendars(self):
+        choose=getattr(paper_sessions,'automatic_session',None)
+        self.assertIsNotNone(choose)
+        now=at('2026-12-24T08:00:00-05:00')
+        self.assertIsNone(choose('20261224:CLOSED','20261224:CLOSED','America/New_York',now))
+        self.assertIsNone(choose('','','America/New_York',now))
 
     def test_european_morning_is_allowed_only_by_reported_extended_hours(self):
         now = at('2026-12-22T08:39:00+01:00')

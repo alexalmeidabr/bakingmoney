@@ -7,7 +7,7 @@ from types import SimpleNamespace as N
 import unittest
 from unittest.mock import patch
 
-from paper_execution import DEFAULTS, PaperEngine, PaperStore, TradingBlocked, evaluate_order, settings_patch
+from paper_execution import DEFAULTS, PaperEngine, PaperStore, TradingBlocked, evaluate_order, settings_patch, quote_session
 from paper_preparation import Preparation
 from test_paper_execution import FakeBroker, quote, row, snapshot
 from test_paper_broker import BrokerFixture
@@ -27,6 +27,18 @@ class ExtendedPolicyTests(unittest.TestCase):
     def evaluate(self, q=None, config=None, now=NOW):
         return evaluate_order(row(), q or extended_quote(), snapshot(), config or settings(),
                               reserve=0, daily_used=0, fee=1, now=now)
+
+    def test_automatic_policy_uses_verified_resolved_session(self):
+        config=settings_patch(DEFAULTS,dict(schedule_mode='manual',trading_session='auto'))
+        self.assertEqual(self.evaluate(config=config)['trading_session'],'extended')
+        for change in ({'session_allowed':False},{'session_end':NOW.isoformat()},{'trading_session':'auto'}):
+            with self.subTest(change=change),self.assertRaises(TradingBlocked):
+                self.evaluate(q={**extended_quote(),**change},config=config)
+        with self.assertRaises(TradingBlocked):
+            self.evaluate(config={**config,'schedule_mode':'daily'})
+        self.assertEqual(quote_session(config),'auto')
+        for mode in ('daily','interval'):
+            self.assertEqual(quote_session({**config,'schedule_mode':mode}),'regular')
 
     def test_explicit_manual_policy_is_required(self):
         result = self.evaluate()
@@ -97,7 +109,7 @@ class TurnoverTests(unittest.TestCase):
             c.execute('ALTER TABLE paper_orders DROP COLUMN trade_date')
         self.store.change(lambda v:v['settings'].pop('trading_session',None))
         migrated=PaperStore(self.store.path)
-        self.assertEqual(migrated.control()['settings']['trading_session'],'regular')
+        self.assertEqual(migrated.control()['settings']['trading_session'],'auto')
         saved=migrated.orders()[0]
         self.assertEqual((saved['ref'],saved['quantity'],saved['state']),(order['ref'],7,'SUBMITTING'))
         self.assertEqual(saved['trading_session'],'regular')
@@ -122,6 +134,44 @@ class ExtendedBrokerTests(BrokerFixture):
         self.snap=dict(account='DU123',positions={})
 
     def intent(self): return {**super().intent(), 'trading_session':'extended','trade_date':'2026-12-22'}
+
+    def test_automatic_broker_selection_changes_at_broker_calendar_boundaries(self):
+        fields=self.b._session_fields(self.ib.details,'auto')
+        self.assertEqual(fields['trading_session'],'extended')
+        self.assertTrue(fields['session_allowed'])
+        self.now=NOW.replace(hour=15)
+        self.assertEqual(self.b._session_fields(self.ib.details,'auto')['trading_session'],'regular')
+        self.ib.details.liquidHours='20261222:0930-1000'
+        self.assertEqual(self.b._session_fields(self.ib.details,'auto')['trading_session'],'extended')
+        self.ib.details.tradingHours='20261222:CLOSED'
+        with self.assertRaisesRegex(ValueError,'closed|unavailable'):
+            self.b._session_fields(self.ib.details,'auto')
+
+    def test_auto_quote_cache_is_reused_within_session_but_not_across_regular_open(self):
+        self.now=NOW.replace(hour=14,minute=29,second=59)
+        first=self.b.quote(self.item,self.snap,trading_session='auto')
+        again=self.b.quote(self.item,self.snap,trading_session='auto')
+        self.assertEqual(first,again)
+        self.assertEqual(len([c for c in self.ib.calls if c[0]=='cancelMktData']),1)
+        self.now+=timedelta(seconds=1)
+        regular=self.b.quote(self.item,self.snap,trading_session='auto')
+        self.assertEqual(regular['trading_session'],'regular')
+        self.assertEqual(len([c for c in self.ib.calls if c[0]=='cancelMktData']),2)
+
+    def test_auto_resolved_regular_intent_sets_native_regular_flag(self):
+        self.now=NOW.replace(hour=15)
+        evidence=self.b.quote(self.item,self.snap,trading_session='auto')
+        intent={**self.intent(),'trading_session':evidence['trading_session']}
+        self.b.preview_order(intent)
+        self.assertFalse(self.ib.preview.outsideRth)
+        self.assertFalse(self.b.submit(intent)['outside_rth'])
+
+    def test_auto_closed_calendar_blocks_before_subscribing_for_quotes(self):
+        self.ib.details.liquidHours='20261222:CLOSED'
+        self.ib.details.tradingHours='20261222:CLOSED'
+        with self.assertRaisesRegex(ValueError,'closed|unavailable'):
+            self.b.quote(self.item,self.snap,trading_session='auto')
+        self.assertFalse(any(c[0]=='cancelMktData' for c in self.ib.calls))
 
     def test_extended_preview_and_submission_set_the_native_flag(self):
         evidence=self.b.quote(self.item,self.snap,trading_session='extended')
@@ -220,6 +270,17 @@ class ExtendedEngineTests(unittest.TestCase):
         self.assertEqual((saved['trading_session'],saved['trade_date'],saved['state']),('extended','2026-12-22','SUBMITTED'))
         self.assertEqual(self.broker.requested_session,'extended')
 
+    def test_auto_policy_creates_a_resolved_extended_intent_without_manual_selection(self):
+        self.store.configure(dict(trading_session='auto'))
+        self.broker.quote=lambda *a,**kw:{**extended_quote(),'observed_at':self.broker.now.isoformat()}
+        self.engine.command('preview')
+        self.assertEqual(self.broker.requested_session,'auto')
+        self.assertEqual(self.store.status()['current_plan']['preview_results'][0]['trading_session'],'extended')
+        self.engine.command('run',account=self.broker.account);self.engine.step()
+        self.assertEqual(len(self.broker.sent),1)
+        self.assertEqual(self.store.orders()[0]['trading_session'],'extended')
+        self.assertEqual(self.store.control()['settings']['trading_session'],'auto')
+
     def test_changed_native_session_is_uncertain_and_never_replayed(self):
         self.broker.correct_session=False
         self.engine.command('run',account=self.broker.account);self.engine.step()
@@ -245,7 +306,7 @@ class ExtendedEngineTests(unittest.TestCase):
         saved=self.store.orders()[0]
         self.assertEqual((saved['state'],saved['filled'],saved['trading_session']),('FILLED',qty,'extended'))
         self.assertEqual(self.store.control()['state'],'paused')
-        self.assertEqual(self.store.control()['settings']['trading_session'],'extended')
+        self.assertEqual(self.store.control()['settings']['trading_session'],'auto')
         self.assertEqual(len(self.broker.sent),1)
 
     def test_changed_broker_session_pauses_before_any_further_order(self):

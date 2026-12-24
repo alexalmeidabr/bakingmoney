@@ -7,6 +7,13 @@ host/file-read timings as unknown; a receipt or helper never certifies source
 truth or author independence. Context trimming and new verification reuse remain
 separate proposals requiring approval and quality validation.
 
+Use the optional local `dispatch`/`handoff` operations in that document to check
+complete pinned inputs and supply full accepted output contracts before work.
+Handle each finished original promptly while ready authors continue; keep all
+role-specific validation and archive gates. Record available invocation milestones
+through the existing journal without per-file telemetry. Administrative reports
+never prove agent reading, independence, analytical completeness or stage completion.
+
 For user challenges follow `docs/methodology/BakingMoney_Challenge_Review_Methodology.md`.
 Run independent impact reviews and record the disposition. Accepted material
 findings authorize read-only continuation through required re-evaluation, five

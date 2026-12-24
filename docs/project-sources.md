@@ -15,6 +15,14 @@ Keep full current role-reading and independent gates. Role-context reduction,
 new semantic evidence reuse, Project migration and additional host capacity are
 separate proposed changes, not features activated by this export.
 
+The narrow administrative extension is documented in the same preparation file:
+use the matching local helper's `dispatch` and `handoff` commands to pin complete
+inputs, supply full existing output contracts early, and check completed originals.
+Keep full reading/discovery, ready-author priority, existing archive gates and
+invocation-level measurements. This changes supporting instructions and local CLI
+formats only; it adds no server feature or canonical methodology hash. Capabilities
+alone cannot detect an older installed helper that lacks these commands.
+
 User challenges follow [Challenge Review methodology](methodology/BakingMoney_Challenge_Review_Methodology.md).
 Accepted material findings automatically continue to required re-evaluation and
 final dry run; approval is needed before saving, not to prepare the proposal.

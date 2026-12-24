@@ -173,3 +173,154 @@ Do not use production evaluations as regression fixtures.
 This tranche makes no measured end-to-end speed claim. A new company evaluation,
 historical replay or dry run still needs the separately approved experiment.
 Adoption retains the full existing role reading and independent analytical gates.
+
+## Narrow administrative dispatch and completed-file handoffs
+
+24 December 2026: optional local `dispatch` and `handoff` operations add file
+readiness, early full output-contract references and handling of completed
+originals. Full current reading, independent discovery, first-pass isolation,
+one finalized variable set and five actual scenario authors remain required.
+No shortened role brief, source-summary layer, scheduler, semantic cache or
+conversion adapter is added.
+
+These are local CLI formats, not new server capabilities. Use the matching helper
+revision; the live capability response alone does not establish CLI support. The
+ten canonical methodology files and server contracts are unchanged.
+
+### Prepare a dispatch
+
+Perform the existing live startup check before substantial dispatch. Pin the
+actual response and requirements independently declared from the adopted release.
+The local command compares those retained files; it cannot refresh observation
+freshness, inspect journal dependencies, certify full input coverage or launch work.
+
+```powershell
+python tools/review_prepare.py dispatch --root C:\run --file dispatch-a-plan.json --output dispatch-a.json
+```
+
+Use the exact plan shape below, replacing all placeholders with actual receipts.
+`methodology` requires **all ten complete adopted canonical files**, not the one
+illustrative entry. All paths remain beneath `--root`.
+
+```json
+{
+  "version": "review_dispatch_v1",
+  "run_id": "EXISTING_RUN_ID",
+  "role": "scenario_a",
+  "requirements": {"path":"requirements.json","sha256":"<digest>","bytes":123},
+  "capabilities": {"path":"observed-capabilities.json","sha256":"<digest>","bytes":123},
+  "methodology": [
+    {"path":"BakingMoney_Stock_Analysis_Methodology.md","sha256":"<digest>","bytes":123}
+  ],
+  "input": {"path":"scenario-input.json","sha256":"<digest>","bytes":123},
+  "contracts": [
+    {"path":"economic-review.md","sha256":"<digest>","bytes":123}
+  ],
+  "outputs": [
+    {"path":"scenario_a.json","format":"json"},
+    {"path":"scenario_a_financials.json","format":"json"},
+    {"path":"scenario_a.md","format":"text"}
+  ]
+}
+```
+
+Supply the complete current role input object unchanged. Compare the returned
+canonical `input_hash` with the actual invocation's journal/input binding. The
+five scenario authors must receive the same complete input. Hash equality or a
+dispatch report does not prove reading or independence. For required files
+referenced inside that input, explicitly check/supply them through existing
+inventory; the helper does not follow arbitrary nested references automatically.
+
+The command checks all four declared required features, startup compatibility,
+methodology bytes, pinned inputs/contracts and distinct safe output destinations.
+Expected outputs and new dispatch/handoff report destinations use portable flat
+managed-archive filenames (ASCII letters, digits, dot, underscore and hyphen, up
+to 240 characters). Trailing dots/spaces, Windows device names, directories and
+subdirectories are rejected. Existing hard-link aliases to protected files are
+rejected by file identity. Input and contract receipts may still use safe relative
+subdirectories; the output restriction does not shorten or filter their content.
+It retains the complete plan and receipts, and reads each distinct file once per
+operation with no cache between operations. The CLI pins the original plan file
+and protects it, inputs and the report against expected-output collisions.
+
+### Supply full existing output contracts before dispatch
+
+This table states the **additional supporting reference** required by the local
+operation. It is not an exhaustive reading list. Full canonical methodology and
+all other current role-reading obligations remain authoritative.
+
+| Existing role names | Full canonical output authority | Required additional contract |
+| --- | --- | --- |
+| `evidence_assembler`, `omission_auditor`, `evidence_verifier` | Core Evidence Pack methodology: original first passes, eight-topic audit, full claims/source manifest and verifier checks | [work-review-preflight.md](work-review-preflight.md) |
+| `variable_evidence`, `variable_challenger`, `variable_impact`, `lead` | Key Variables methodology: complete predecessor coverage, blind reviews, bridges and one finalized set | [agentic-review-provenance.md](agentic-review-provenance.md) |
+| `scenario_a` through `scenario_e` | Scenarios methodology and agent-scenario API: original responses, annual models, stresses, rationales and per-share reasoning | [economic-review.md](economic-review.md) |
+| `economic_challenger` | Scenario methodology: all-five original models, actual aggregation context and final independent challenge | [economic-review.md](economic-review.md) |
+
+Contracts must come from the matching adopted release. Their supplied pins do not
+independently establish that the caller chose the right text. Include exact field
+names, units, periods and companion requirements from the full accepted contract.
+Existing examples illustrate structure, not suggested financial assumptions. No
+partial schema or populated financial template is generated here. Preserve
+unexpected findings, dissent, source additions, original narrative and gaps;
+never coerce missing information to zero or discard findings outside a template.
+
+### Check completed originals promptly
+
+```powershell
+python tools/review_prepare.py handoff --root C:\run --file handoff-a-plan.json --output handoff-a.json
+```
+
+```json
+{
+  "version": "review_handoff_v1",
+  "dispatch": {"path":"dispatch-a.json","sha256":"<digest>","bytes":123},
+  "outputs": [
+    {"path":"scenario_a.json","sha256":"<digest>","bytes":123},
+    {"path":"scenario_a_financials.json","sha256":"<digest>","bytes":123},
+    {"path":"scenario_a.md","sha256":"<digest>","bytes":123},
+    {"path":"additional_findings.json","sha256":"<digest>","bytes":123}
+  ]
+}
+```
+
+The helper rechecks the dispatch report, original plan where recorded and current
+input/methodology/contract pins. Every expected output is required; all supplied
+additional originals are retained. JSON receives strict syntax/finite-value
+checking, text must decode as UTF-8, and binary companions receive identity checks.
+Additional `.json` files are parsed too. Conflicting files, edited inputs and
+malformed JSON are rejected without repairing or rewriting originals.
+Additional original outputs use the same portable naming rule; use an explicit
+mapping to flat original filenames rather than silently dropping a companion.
+
+`files_ready_for_role_validation` is not passed role-schema or financial validation,
+factual approval, author completion or archive verification. Run the existing full
+role-specific structural and substantive checks, resolve findings, upload originals
+and verify archive receipts before ordinary stage completion. Financial problems
+return to their author; no balancing values or automatic economic repairs are
+introduced. Missing expected files require explicit existing recovery/revision,
+not removal from the declared contract to make a handoff pass.
+
+### Coordinate ready work and measure useful milestones
+
+Prioritize ready independent authors over optional packaging. After actual host
+completion is confirmed, a free slot may run the next ready author while the
+coordinator checks/archives finished originals. A free slot does not complete the
+previous journal stage. Retain all dependencies and archive gates; the final
+economic verdict still requires all five originals and actual context. No new
+scheduler, capacity increase or research deadline is introduced.
+
+Use the existing journal for available invocation-level `dependencies_ready`,
+`dispatch_requested`, `host_started`, `host_finished`, `output_written`,
+`local_validated`, `archive_verified` and `delivered` observations. Add no per-field
+or routine per-file measurement events. Continue required stage/progress events.
+Serialize journal mutations with current revisions and reconcile conflicts.
+Coordinator observations use server time; actual host/tool timestamps require
+archived receipt evidence. Leave absent markers unknown and separate validation,
+archive and delivery from host time.
+
+Reported helper elapsed time starts inside CLI main, excluding Python/import
+startup; it is not model time or end-to-end review duration. File checks and
+journal transport add overhead. Measure critical-path duration, format repairs
+and handoff delay before claiming a benefit. Material evidence discovery is useful
+analytical work even if it extends a review. These local checks establish neither
+a speed gain nor equal analytical quality.

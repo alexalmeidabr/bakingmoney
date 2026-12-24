@@ -4,12 +4,27 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import time
 
 from agentic_review_provenance import canonical_hash
 from evidence_provenance import validate_evidence_candidate
 from review_runs import relative_artifact, valid_hash
+from work_review_preflight import check_startup, FEATURES
+
+
+DISPATCH_ROLES = {
+    'evidence_assembler': 'work-review-preflight.md',
+    'omission_auditor': 'work-review-preflight.md',
+    'evidence_verifier': 'work-review-preflight.md',
+    'variable_evidence': 'agentic-review-provenance.md',
+    'variable_challenger': 'agentic-review-provenance.md',
+    'variable_impact': 'agentic-review-provenance.md',
+    'lead': 'agentic-review-provenance.md',
+    **{f'scenario_{letter}': 'economic-review.md' for letter in 'abcde'},
+    'economic_challenger': 'economic-review.md',
+}
 
 
 def _path(root, name):
@@ -19,6 +34,28 @@ def _path(root, name):
     if not path.is_relative_to(root):
         raise ValueError('File escapes preparation root')
     return path
+
+
+def _output_path(root, name):
+    # Managed archive originals use flat names. Reject Win32 aliases even on Unix.
+    if (not isinstance(name, str) or re.fullmatch(r'[A-Za-z0-9._-]{1,240}', name) is None
+            or name.endswith('.') or name.split('.')[0].upper() in
+            {'CON', 'PRN', 'AUX', 'NUL', *('COM'+str(i) for i in range(1, 10)),
+             *('LPT'+str(i) for i in range(1, 10))}):
+        raise ValueError('Output requires a portable flat filename without Windows aliases')
+    path = _path(root, name)
+    if path.exists() and not path.is_file():
+        raise ValueError('Output destination must be a file')
+    return path
+
+
+def _conflicts(path, others):
+    for other in others:
+        if str(path).casefold() == str(other).casefold():
+            return True
+        if path.exists() and other.exists() and path.samefile(other):
+            return True
+    return False
 
 
 def _pin(name, raw):
@@ -101,6 +138,143 @@ def assemble(root, plan):
                 payload_hash=canonical_hash(payload), transformations='Explicit top-level bindings only; no analytical edits.'))
 
 
+class _InputFiles:
+    """One read per exact file within an operation; no cross-operation cache."""
+    def __init__(self, root):
+        self.root, self.items = root, {}
+
+    def read(self, pin):
+        if (not isinstance(pin, dict) or set(pin) != {'path', 'sha256', 'bytes'}
+                or not valid_hash(pin.get('sha256')) or type(pin.get('bytes')) is not int or pin['bytes'] < 0):
+            raise ValueError('Exact file path, SHA256 and byte size required')
+        path = _path(self.root, pin['path'])
+        if path not in self.items:
+            self.items[path] = (dict(pin), _read(self.root, pin))
+        prior, raw = self.items[path]
+        if prior != pin:
+            raise ValueError('Conflicting file receipts or aliases')
+        return raw
+
+    def report(self):
+        return dict(version='review_preparation_v1', files=[p for p, _ in self.items.values()],
+            reader='preparation_tool', agent_read_status='not_recorded', evidence_verified=False,
+            stage_completion_permitted=False, archive_status='not_recorded',
+            analytical_validation='required',
+            reading_scope='Full current mandatory reading and independent discovery remain required.')
+
+
+def _dispatch(root, plan, files):
+    fields = {'version', 'run_id', 'role', 'requirements', 'capabilities', 'methodology', 'input', 'contracts', 'outputs'}
+    if not isinstance(plan, dict) or set(plan) != fields or plan['version'] != 'review_dispatch_v1':
+        raise ValueError('Explicit review_dispatch_v1 plan required')
+    if (not isinstance(plan['run_id'], str) or re.fullmatch(r'[A-Za-z0-9_-]{1,100}', plan['run_id']) is None
+            or not isinstance(plan['role'], str) or plan['role'] not in DISPATCH_ROLES):
+        raise ValueError('Existing run ID and supported analytical role required')
+    requirements = _json(files.read(plan['requirements']))
+    deployed = _json(files.read(plan['capabilities']))
+    startup = check_startup(deployed, requirements)
+    if not set(FEATURES) <= set(requirements.get('required_features', [])):
+        raise ValueError('Declare all four adopted required features')
+    methods = plan['methodology']
+    if not isinstance(methods, list):
+        raise ValueError('All ten complete methodology files required')
+    actual = {}
+    for pin in methods:
+        raw = files.read(pin)
+        name = Path(pin['path']).name
+        if name in actual:
+            raise ValueError('Duplicate methodology filename')
+        actual[name] = hashlib.sha256(raw).hexdigest()
+    if actual != startup['methodology_hashes']:
+        raise ValueError('Methodology file bytes differ from adopted startup requirements')
+    contracts = plan['contracts']
+    if not isinstance(contracts, list) or not contracts:
+        raise ValueError('Pinned full supporting output contracts required')
+    contract_names = set()
+    for pin in contracts:
+        if not files.read(pin).decode('utf-8-sig').strip():
+            raise ValueError('Supporting output contract must contain complete readable text')
+        contract_names.add(Path(pin['path']).name)
+    if DISPATCH_ROLES[plan['role']] not in contract_names:
+        raise ValueError('Required supporting output contract is missing for this role')
+    role_input = _json(files.read(plan['input']))
+    if not isinstance(role_input, dict) or not role_input:
+        raise ValueError('Complete role input must be a nonempty JSON object')
+    if not isinstance(plan['outputs'], list) or not plan['outputs']:
+        raise ValueError('Expected original output files required')
+    destinations = set()
+    for output in plan['outputs']:
+        if (not isinstance(output, dict) or set(output) != {'path', 'format'}
+                or output['format'] not in ('json', 'text', 'binary')):
+            raise ValueError('Output requires a path and json/text/binary format')
+        path = _output_path(root, output['path'])
+        if path.suffix.lower() == '.json' and output['format'] != 'json':
+            raise ValueError('JSON outputs require JSON syntax checking')
+        if _conflicts(path, destinations) or _conflicts(path, files.items):
+            raise ValueError('Output duplicates another output or conflicts with an input')
+        destinations.add(path)
+    report = files.report()
+    report.update(version='review_dispatch_v1', plan=plan,
+        startup_receipt=startup, methodology_hashes=actual, input_hash=canonical_hash(role_input),
+        status='files_ready_for_coordinator_checks',
+        scope='Local file readiness only; live observation freshness, stage dependencies, full role input coverage and independence require coordinator checks.')
+    return report
+
+
+def dispatch_report(root, plan):
+    return _dispatch(root, plan, _InputFiles(root))
+
+
+def handoff_report(root, plan):
+    if (not isinstance(plan, dict) or set(plan) != {'version', 'dispatch', 'outputs'}
+            or plan['version'] != 'review_handoff_v1'):
+        raise ValueError('Explicit review_handoff_v1 plan required')
+    dispatch_raw = _read(root, plan['dispatch'])
+    saved = _json(dispatch_raw)
+    if not isinstance(saved, dict) or not isinstance(saved.get('plan'), dict):
+        raise ValueError('Pinned dispatch report required')
+    files = _InputFiles(root)
+    expected = _dispatch(root, saved['plan'], files)
+    original = {key: value for key, value in saved.items() if key != 'plan_file'}
+    if canonical_hash(original) != canonical_hash(expected):
+        raise ValueError('Dispatch report differs from its verified plan')
+    dispatch_path = _path(root, plan['dispatch']['path'])
+    if dispatch_path in files.items:
+        raise ValueError('Dispatch report conflicts with an input')
+    files.items[dispatch_path] = (dict(plan['dispatch']), dispatch_raw)
+    if 'plan_file' in saved:
+        if canonical_hash(_json(files.read(saved['plan_file']))) != canonical_hash(saved['plan']):
+            raise ValueError('Original dispatch plan differs from its report')
+    formats = {_path(root, item['path']): item['format'] for item in saved['plan']['outputs']}
+    if not isinstance(plan['outputs'], list) or not plan['outputs']:
+        raise ValueError('Completed original output receipts required')
+    seen, checks = set(), []
+    protected_inputs = set(files.items)
+    for pin in plan['outputs']:
+        # Read through the common receipt validator before consulting the path.
+        raw = files.read(pin)
+        path = _output_path(root, pin['path'])
+        if _conflicts(path, protected_inputs) or _conflicts(path, seen):
+            raise ValueError('Output duplicates another output or conflicts with an input')
+        seen.add(path)
+        kind = formats.get(path, 'json' if path.suffix.lower() == '.json' else
+                           'text' if path.suffix.lower() in ('.md', '.txt') else 'binary')
+        check = dict(file=dict(pin), format=kind, additional=path not in formats)
+        if kind == 'json':
+            check['canonical_output_hash'] = canonical_hash(_json(raw))
+        elif kind == 'text':
+            raw.decode('utf-8-sig')
+        checks.append(check)
+    if not set(formats) <= seen:
+        raise ValueError('Expected original output files are missing')
+    report = files.report()
+    report.update(version='review_handoff_v1', dispatch=dict(plan['dispatch']),
+        run_id=saved['plan']['run_id'], role=saved['plan']['role'], input_hash=expected['input_hash'],
+        outputs=plan['outputs'], output_checks=checks, status='files_ready_for_role_validation',
+        scope='Original file identity and syntax only; full role validation, real authorship, archive verification and ordinary stage events remain required.')
+    return report
+
+
 def write_once(root, name, value):
     path = _path(root, name)
     raw = (json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, indent=2) + '\n').encode('utf-8')
@@ -129,7 +303,7 @@ def write_once(root, name, value):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['inventory', 'candidate', 'assemble'])
+    parser.add_argument('command', choices=['inventory', 'candidate', 'assemble', 'dispatch', 'handoff'])
     parser.add_argument('--root', required=True)
     parser.add_argument('--file', required=True, help='Relative JSON plan filename')
     parser.add_argument('--output', required=True, help='New relative output filename')
@@ -145,6 +319,10 @@ def main(argv=None):
         if not isinstance(plan, dict) or set(plan) != {'candidate'}:
             raise ValueError('Plan requires candidate receipt')
         report = value = candidate_report(args.root, plan['candidate'])
+    elif args.command == 'dispatch':
+        report = value = dispatch_report(args.root, plan)
+    elif args.command == 'handoff':
+        report = value = handoff_report(args.root, plan)
     else:
         if not isinstance(plan, dict) or set(plan) != {'files'}:
             raise ValueError('Plan requires file receipts')
@@ -154,6 +332,14 @@ def main(argv=None):
         value = report
     names = [args.output] + ([args.output + '.manifest.json'] if args.command == 'assemble' else [])
     protected = {plan_path} | {_path(args.root, f['path']) for f in report['files']}
+    if args.command in ('dispatch', 'handoff'):
+        destination = _output_path(args.root, args.output)
+        if _conflicts(destination, protected):
+            raise ValueError('Report conflicts with an input, plan or original output')
+    if args.command == 'dispatch':
+        future = {_path(args.root, item['path']) for item in plan['outputs']}
+        if any(_conflicts(path, protected | {destination}) for path in future):
+            raise ValueError('Expected outputs conflict with a dispatch plan, input or report')
     if any(_path(args.root, name) in protected for name in names):
         raise ValueError('Output cannot replace an input or plan')
     output = write_once(args.root, args.output, value)

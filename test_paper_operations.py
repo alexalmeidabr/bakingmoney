@@ -1,6 +1,8 @@
 """Durable user-visible completion for queued paper read commands."""
 from pathlib import Path
+import asyncio
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -20,6 +22,22 @@ class OperationReceiptTests(unittest.TestCase):
     def queued(self,name='reconcile'):
         self.service.request(name)
         return self.store.control()['command']
+
+    def run_service(self):
+        errors=[]
+        def target():
+            try:self.service._run()
+            except BaseException as exc:errors.append(exc)
+        worker=threading.Thread(target=target)
+        self.service.thread=worker
+        worker.start()
+        try:
+            worker.join(3)
+            self.assertFalse(worker.is_alive(),'Synthetic worker did not finish')
+        finally:
+            self.service.stop_event.set()
+            worker.join(3)
+        if errors:raise errors[0]
 
     def test_queue_acceptance_is_not_completion_and_survives_reload(self):
         command=self.queued()
@@ -90,7 +108,7 @@ class OperationReceiptTests(unittest.TestCase):
             return True
         self.service.stop_event.wait=finish
         with patch('paper_execution.PaperEngine',side_effect=lambda *a,**kw:PaperEngine(*a,clock=lambda:NOW,**kw)):
-            self.service._run()
+            self.run_service()
         return self.store.control()['operation_receipts'][name]
 
     def test_worker_sync_completes_only_after_running_broker_reconciliation(self):
@@ -101,6 +119,20 @@ class OperationReceiptTests(unittest.TestCase):
         self.assertTrue(receipt['finished_at'])
         self.assertEqual(self.store.control()['last_snapshot']['account'],self.broker.account)
         self.assertEqual(self.broker.sent,[])
+
+    def test_worker_preserves_the_callers_event_loop(self):
+        previous=asyncio.get_event_loop_policy()
+        asyncio.set_event_loop_policy(asyncio.DefaultEventLoopPolicy())
+        loop=asyncio.new_event_loop()
+        try:
+            asyncio.set_event_loop(loop)
+            self.run_worker_once()
+            self.assertIs(asyncio.get_event_loop(),loop)
+            self.assertFalse(loop.is_closed())
+            self.assertEqual(loop.run_until_complete(asyncio.sleep(0,result=7)),7)
+        finally:
+            loop.close()
+            asyncio.set_event_loop_policy(previous)
 
     def test_worker_preview_binds_completion_to_the_prepared_cycle(self):
         receipt=self.run_worker_once('preview')
@@ -119,7 +151,7 @@ class OperationReceiptTests(unittest.TestCase):
     def test_restart_interrupts_stored_work_without_replaying_it(self):
         self.queued('preview')
         self.service.stop_event.set()
-        self.service._run()
+        self.run_service()
         receipt=self.store.control()['operation_receipts']['preview']
         self.assertEqual(receipt['status'],'interrupted')
         self.assertIn('restarted',receipt['message'])

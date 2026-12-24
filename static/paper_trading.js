@@ -408,7 +408,9 @@
         if (toastTimer) env.clearTimeout(toastTimer); toastTimer = null;
         if (read) read.abort(); read = null;
         if (write) { if(localOperations[pendingAction])localOperations[pendingAction].status='unknown';write.abort(); message('Command outcome unknown after leaving the view. Read status and reconcile before another command.', 'error'); }
-        if (el('paper-settings-dialog').open) { el('paper-settings-dialog').close(); dirty.clear(); }
+        if (!root.classList.contains('active') && el('paper-settings-dialog').open) {
+          el('paper-settings-dialog').close(); dirty.clear();
+        }
         valid = false; closeConfirmation(); active = false; controls();
       } else if (!active) { active = true; refresh(); }
     }

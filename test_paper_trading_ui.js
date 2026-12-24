@@ -61,8 +61,40 @@ test('Escape discards edits and leaving the view closes the native settings moda
   h.el('paper-settings-dialog').events.cancel({preventDefault(){prevented=true;}});
   assert.equal(prevented,true);assert.equal(h.el('paper-settings-dialog').open,false);
   h.el('paper-open-settings').events.click();
-  h.document.hidden=true;h.app.syncVisibility();
+  h.el('paper-trading').active=false;h.app.syncVisibility();
   assert.equal(h.el('paper-settings-dialog').open,false);
+});
+
+test('switching browser tabs preserves the open settings draft without saving it',async()=>{
+  const data=status();data.control.settings.max_order_pct=8;
+  const h=harness(()=>response(data));await h.app.refresh();
+  h.el('paper-open-settings').events.click();
+  const field=h.el('paper-setting-max_order_pct');field.value='5';field.events.change();
+  h.document.hidden=true;h.app.syncVisibility();
+  assert.equal(h.el('paper-settings-dialog').open,true);
+  assert.equal(field.value,'5');
+  h.document.hidden=false;h.app.syncVisibility();await new Promise(setImmediate);
+  assert.equal(h.el('paper-settings-dialog').open,true);
+  assert.equal(field.value,'5');
+  assert.equal(h.el('paper-unsaved').hidden,false);
+  assert.equal(h.el('paper-run').disabled,true);
+  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+  h.el('paper-settings-cancel').events.click();
+  assert.equal(field.value,'8');
+});
+
+test('route departure while the document is hidden still discards the settings draft',async()=>{
+  const data=status();data.control.settings.max_order_pct=8;
+  const h=harness(()=>response(data));await h.app.refresh();
+  h.el('paper-open-settings').events.click();
+  const field=h.el('paper-setting-max_order_pct');field.value='5';field.events.change();
+  h.document.hidden=true;h.app.syncVisibility();
+  h.el('paper-trading').active=false;h.app.syncVisibility();
+  assert.equal(h.el('paper-settings-dialog').open,false);
+  h.el('paper-trading').active=true;h.document.hidden=false;h.app.syncVisibility();await new Promise(setImmediate);
+  h.el('paper-open-settings').events.click();
+  assert.equal(field.value,'8');
+  assert.equal(h.el('paper-unsaved').hidden,true);
 });
 
 test('a later accepted request replaces local failure with its own server receipt',async()=>{

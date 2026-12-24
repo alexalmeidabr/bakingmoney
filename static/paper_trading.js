@@ -172,6 +172,25 @@
         const cell = node('td',undefined,tr);
         if (key === 'state') {
           const badge = node('span',text,cell); badge.className = `paper-state ${row.tone || 'neutral'}`;
+        } else if (key === 'reason' && row.check) {
+          const check=row.check, broker=check.broker_preview, q=check.quote;
+          const detail=node('details',undefined,cell);detail.className='paper-row-reason';
+          node('summary',row[key] ? text : broker?.warningText || broker?.messages?.length ? 'Broker warning / check details' : 'Check details',detail);
+          if(row[key])node('p',row[key],detail);
+          if(q){
+            node('p',`Bid ${price(q.bid)} · Ask ${price(q.ask)}`,detail);
+            if(q.observed_at)node('p',`Quote received ${new Date(q.observed_at).toLocaleString()}`,detail);
+          }
+          if(Number.isFinite(check.spread_pct))node('p',`Spread ${value(check.spread_pct)}% · Limit ${value(check.max_spread_pct)}%`,detail);
+          if(broker){
+            const supplied=v=>v==null?'Not supplied':Math.abs(Number(v))>=1e100?'Not supplied (IBKR unset)':value(v);
+            node('p',`TWS preview status: ${supplied(broker.status)}`,detail);
+            node('p',`Commission estimate: ${supplied(broker.commission)} · Currency: ${supplied(broker.commissionCurrency)}`,detail);
+            node('p',`Minimum commission: ${supplied(broker.minCommission)} · Maximum commission: ${supplied(broker.maxCommission)}`,detail);
+            if(broker.warningText)node('p',`Broker warning: ${broker.warningText}`,detail);
+            for(const item of (broker.messages || []).slice(0,20))node('p',`Broker message ${value(item.code)}: ${value(item.message)}`,detail);
+            if(broker.error)node('p',`Broker error${broker.error_code!=null?' '+broker.error_code:''}: ${broker.error}`,detail);
+          }
         } else if (key === 'reason' && row[key] && text !== row[key]) {
           const detail = node('details',undefined,cell); detail.className='paper-row-reason';
           node('summary',text,detail); node('p',row[key],detail);
@@ -186,6 +205,7 @@
         seen.add(order.id);
         const labels = {SUBMITTING:'Submitting',SUBMITTED:'Submitted',PARTIAL:'Partially filled',FILLED:'Filled',CANCELLED:'Cancelled',REJECTED:'Rejected',CANCEL_REQUESTED:'Cancellation requested',UNCERTAIN:'Outcome unknown'};
         return {...order,side:order.side === 'BUY' ? 'Buy' : 'Sell',target_weight_mid:item.target_weight_mid,
+          check:order.cycle_id===current?.id ? current.checks?.[String(order.row_index)] : null,
           estimated_value:Number.isFinite(order.quantity) && Number.isFinite(order.limit_price) ? order.quantity*order.limit_price : null,
           state:labels[order.state] || order.state,tone:order.state === 'UNCERTAIN' || order.state === 'REJECTED' ? 'blocked' : 'submitted'};
       };
@@ -204,7 +224,7 @@
         }
         // Even a previous success needs review after settings or control changes.
         if (current.stale) state='Needs preview';
-        return {...item,...(result || {}),side:result?.side === 'SELL' || /Trim|Sell/.test(item.action) ? 'Sell' : 'Buy',
+        return {...item,...(result || {}),check:current.checks?.[String(index)],side:result?.side === 'SELL' || /Trim|Sell/.test(item.action) ? 'Sell' : 'Buy',
           trading_session:result?.trading_session || current.plan.settings?.trading_session || 'regular',
           state,tone:state === 'Blocked' ? 'blocked' : state === 'Planned' ? 'planned' : 'neutral',
           reason:reason || (state === 'Not attempted' ? `Execution stopped before this trade was attempted. ${current.interruption_reason || 'Run a new preview before executing.'}`

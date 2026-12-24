@@ -22,6 +22,21 @@ function harness(fetcher, options = {}) {
 }
 const texts = e => [e.textContent || '', ...e.children.flatMap(texts)].join(' ');
 
+test('order details show the actual spread check and retain broker warnings as text',async()=>{
+  const plan=currentPlan();
+  plan.checks={'0':{quote:{bid:100,ask:100.1,observed_at:'2026-12-24T09:00:00Z'},spread_pct:.09995,max_spread_pct:.5,
+    broker_preview:{status:'PreSubmitted',commission:1.25,minCommission:1,maxCommission:3,commissionCurrency:'USD',warningText:'<img src=x onerror=alert(1)>',messages:[{code:399,message:'Request warning'}]}},
+    '1':{quote:{bid:99,ask:101},spread_pct:2,max_spread_pct:.5}};
+  const h=harness(()=>response(status({current_plan:plan})));await h.app.refresh();
+  const text=texts(h.el('paper-plan-table'));
+  assert.match(text,/Bid.*100.*Ask.*100\.10/);
+  assert.match(text,/Spread.*2%.*Limit.*0\.5%/);
+  assert.match(text,/Commission estimate.*1\.25.*USD/);
+  assert.match(text,/Minimum commission.*1.*Maximum commission.*3/);
+  assert.ok(text.includes('<img src=x onerror=alert(1)>'));
+  assert.match(text,/Broker message 399: Request warning/);
+});
+
 test('settings open in a dedicated dialog and Cancel discards unsaved edits',async()=>{
   const data=status();data.control.settings.max_order_pct=8;
   const h=harness(()=>response(data));await h.app.refresh();

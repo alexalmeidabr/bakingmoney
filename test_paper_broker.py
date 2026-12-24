@@ -523,7 +523,7 @@ class DispatchTests(BrokerFixture):
         self.assertEqual((o.orderType,o.tif,o.outsideRth,o.account),('LMT','DAY',False,'DU123'))
         with self.session(), self.assertRaises(ValueError): b.submit(self.intent())
     def test_whatif_commission_and_no_submit(self):
-        b=self.prepared(); self.assertEqual(b.preview_order(self.intent()),{'commission':1.25})
+        b=self.prepared(); self.assertEqual(b.preview_order(self.intent())['commission'],1.25)
         self.assertFalse(any(c[0]=='place' for c in self.ib.calls))
     def test_whatif_unknown_currency_rejected(self):
         b=self.prepared(); self.ib.whatIfOrder=lambda c,o:N(commission=1,commissionCurrency='EUR')

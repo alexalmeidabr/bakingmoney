@@ -22,7 +22,7 @@ from paper_sessions import broker_trade_date
 TERMINAL = {'FILLED', 'CANCELLED', 'REJECTED'}
 EXECUTING = {'running', 'manual'}
 DEFAULTS = dict(schedule_mode='daily', minutes_after_open=30, interval_minutes=30,
-                trading_session='regular',
+                trading_session='auto',
                 min_trade_usd=300., max_order_pct=10., max_position_pct=10., daily_turnover_pct=20.,
                 initial_deployment_enabled=False, initial_turnover_pct=100., cash_buffer_usd=100.,
                 max_spread_pct=.5, max_quote_age_seconds=10., max_price_drift_pct=1.,
@@ -81,7 +81,7 @@ def settings_patch(current, patch):
     if not isinstance(patch, dict) or set(patch) - set(DEFAULTS): raise TradingBlocked('Unknown execution settings.')
     result = {**DEFAULTS, **current, **patch}
     if result['schedule_mode'] not in {'manual', 'daily', 'interval'}: raise TradingBlocked('Choose manual, daily or interval evaluation.')
-    if result['trading_session'] not in {'regular', 'extended'}: raise TradingBlocked('Choose regular or extended paper trading hours.')
+    if result['trading_session'] not in {'auto', 'regular', 'extended'}: raise TradingBlocked('Unknown paper trading hours policy.')
     if result['trading_session'] == 'extended' and result['schedule_mode'] != 'manual':
         raise TradingBlocked('Extended-hours paper trading requires manual mode.')
     if not isinstance(result['initial_deployment_enabled'], bool): raise TradingBlocked('Initial deployment must be a boolean.')
@@ -108,6 +108,12 @@ def schedule_slot(now, settings):
     return f"{local.date()}:interval:{(minute - start) // int(settings['interval_minutes'])}"
 
 
+def quote_session(settings):
+    policy = settings.get('trading_session', 'auto')
+    # Automatic scheduling keeps its existing regular-hours-only scope.
+    return 'regular' if policy == 'auto' and settings['schedule_mode'] != 'manual' else policy
+
+
 def evaluate_order(row, quote, snapshot, settings, *, reserve, daily_used, fee, now, turnover_pct=None):
     if not is_paper_account_id(snapshot.get('account')):
         raise TradingBlocked('Execution is restricted to the verified DU paper account.')
@@ -120,7 +126,8 @@ def evaluate_order(row, quote, snapshot, settings, *, reserve, daily_used, fee, 
         raise TradingBlocked('An action-plan execution guardrail is active.')
     if quote.get('currency') != 'USD' or quote.get('sec_type') != 'STK':
         raise TradingBlocked('Only USD stocks and stock-type ETFs are supported.')
-    mode = settings.get('trading_session', 'regular')
+    policy = settings.get('trading_session', 'auto')
+    mode = quote.get('trading_session') if policy == 'auto' else policy
     if mode not in {'regular', 'extended'}: raise TradingBlocked('Unknown paper trading session.')
     if not quote.get('live') or quote.get('halted'):
         raise TradingBlocked('A live, unhalted quote is required.')
@@ -131,6 +138,9 @@ def evaluate_order(row, quote, snapshot, settings, *, reserve, daily_used, fee, 
             raise TradingBlocked('Broker-reported extended trading session is closed or unavailable.')
     elif quote.get('trading_session', 'regular') != mode or not quote.get('regular_hours'):
         raise TradingBlocked('A live, unhalted quote during regular hours is required.')
+    if policy == 'auto' and (not quote.get('session_allowed')
+            or not date(quote.get('session_start')) <= now < date(quote.get('session_end'))):
+        raise TradingBlocked('Broker-reported trading session is closed or unavailable.')
     age = (now - date(quote.get('observed_at'))).total_seconds()
     if not 0 <= age <= settings['max_quote_age_seconds']: raise TradingBlocked('Execution quote is stale or future-dated.')
     bid, ask = number(quote.get('bid')), number(quote.get('ask'))
@@ -232,23 +242,50 @@ class PaperStore:
     def control(self):
         with self.db() as c: value = json.loads(c.execute('SELECT data FROM paper_control WHERE id=1').fetchone()[0])
         value['settings'] = {**DEFAULTS, **value['settings']}
+        value.setdefault('operation_receipts', {})
         return value
     def change(self, function, bump=False):
         with self.db() as c:
             c.execute('BEGIN IMMEDIATE')
             value = json.loads(c.execute('SELECT data FROM paper_control WHERE id=1').fetchone()[0])
             value['settings'] = {**DEFAULTS, **value['settings']}
+            value.setdefault('operation_receipts', {})
             function(value)
             if bump: value['revision'] += 1
             c.execute('UPDATE paper_control SET data=? WHERE id=1', (encode(value),))
             return value
     def event(self, kind, message):
         with self.db() as c: c.execute('INSERT INTO paper_events(time,kind,message) VALUES (?,?,?)', (stamp(), kind, str(message)[:2000]))
-    def pause(self, reason, force=False):
+    @staticmethod
+    def _record_operation(value, command, status, message=None, cycle_id=None):
+        name = command.get('name')
+        if name not in {'reconcile', 'preview'}: return
+        receipts = value.setdefault('operation_receipts', {})
+        if status == 'queued':
+            receipts[name] = dict(id=command['request_id'], status=status, requested_at=stamp(),
+                                  started_at=None, finished_at=None, message=None, cycle_id=None)
+            return
+        receipt = receipts.get(name)
+        if not receipt or receipt['id'] != command['request_id'] or receipt['status'] not in {'queued', 'running'}: return
+        if status == 'completed' and command['revision'] != value['revision']:
+            status, message = 'interrupted', value.get('reason')
+        receipt.update(status=status, message=message)
+        if status == 'running': receipt['started_at'] = stamp()
+        else: receipt.update(finished_at=stamp(), cycle_id=cycle_id)
+
+    def record_operation(self, command, status, message=None, cycle_id=None):
+        if command.get('name') not in {'reconcile', 'preview'}: return
+        return self.change(lambda v:self._record_operation(v, command, status, message, cycle_id))
+
+    def pause(self, reason, force=False, failure=False):
         current = self.control()
-        if not force and current['state'] == 'paused' and current['reason'] == reason and current.get('command') is None: return
+        inflight = any(r['status'] in {'queued', 'running'} for r in current.get('operation_receipts', {}).values())
+        if not force and not inflight and current['state'] == 'paused' and current['reason'] == reason and current.get('command') is None: return
         def revoke(v):
             v.update(state='paused', reason=reason, command=None, baseline_recovery=None)
+            for receipt in v.setdefault('operation_receipts', {}).values():
+                if receipt['status'] in {'queued', 'running'}:
+                    receipt.update(status='failed' if failure else 'interrupted', message=str(reason), finished_at=stamp())
             if (v.get('preparation') or {}).get('status') == 'running':
                 v['preparation'] = {**v['preparation'], 'status':'cancelled'}
         self.change(revoke, bump=True)
@@ -264,6 +301,11 @@ class PaperStore:
         values = settings_patch(self.control()['settings'], patch)
         self.pause('Execution settings changed; preview and rearm required.')
         return self.change(lambda v: v.update(settings=values), bump=True)
+    def use_automatic_hours(self):
+        # Startup already revoked execution. Migrate new-plan policy only; never
+        # change frozen plans or the native flags of owned pending orders.
+        if self.control()['settings'].get('trading_session') != 'auto':
+            self.change(lambda v:v['settings'].update(trading_session='auto'), bump=True)
     def orders(self, active=False):
         with self.db() as c:
             return [dict(r) for r in c.execute("SELECT * FROM paper_orders" + (" WHERE state NOT IN ('FILLED','CANCELLED','REJECTED')" if active else '') + ' ORDER BY created_at,id')]
@@ -425,7 +467,8 @@ class PaperEngine:
         self.store, self.broker, self.clock = store, broker, clock
         self.action_lock = action_lock or threading.RLock()
     def startup(self):
-        self.store.pause('App restarted; reconcile and explicitly enable paper execution.')
+        self.store.pause('App restarted; reconcile and explicitly enable paper execution.', force=True)
+        self.store.use_automatic_hours()
         self.store.change(lambda v: v.update(busy=False, command=None))
     def _identity(self, data):
         if (not is_paper_account_id(self.broker.account)
@@ -507,21 +550,21 @@ class PaperEngine:
                     f.get('perm_id') == permanent_id and all(str(f.get(k)) == str(local[k])
                     for k in ('ref', 'account', 'client_id', 'conid')) for f in data['fills'])))
             if missing_api_ids and not proven_completed:
-                self.store.pause('Completed order lacks verified permanent identity; reconcile before enabling.')
+                self.store.pause('Completed order lacks verified permanent identity; reconcile before enabling.', failure=True)
                 raise TradingBlocked('Completed order lacks verified permanent identity; reconcile before enabling.')
             identity_fields = ('account', 'conid', 'side') + (() if remote.get('client_id') is None else ('client_id',))
             if any(str(remote.get(k)) != str(local[k]) for k in identity_fields) or number(remote.get('quantity')) != local['quantity']:
-                self.store.pause('Broker order identity differs from its durable intent.')
+                self.store.pause('Broker order identity differs from its durable intent.', failure=True)
                 raise TradingBlocked('Broker order identity differs from its durable intent.')
             if bool(remote.get('outside_rth', False)) != (local.get('trading_session', 'regular') == 'extended'):
-                self.store.pause('Broker order trading session differs from its durable intent.')
+                self.store.pause('Broker order trading session differs from its durable intent.', failure=True)
                 raise TradingBlocked('Broker order trading session differs from its durable intent.')
             changed_price = number(remote.get('limit_price')) != local['limit_price']
             changed_ids = ((local['perm_id'] not in (None, 0) and remote.get('perm_id') not in (None, 0)
                             and remote['perm_id'] != local['perm_id']) or
                            (local['order_id'] is not None and remote.get('order_id') is not None and remote['order_id'] != local['order_id']))
             if changed_price or changed_ids:
-                self.store.pause('Broker order price or permanent identity changed; review the order in TWS.')
+                self.store.pause('Broker order price or permanent identity changed; review the order in TWS.', failure=True)
                 raise TradingBlocked('Broker order price or permanent identity changed; review the order in TWS.')
             observed[local['ref']] = remote
             filled = max(local['filled'], number(remote.get('filled')))
@@ -592,7 +635,7 @@ class PaperEngine:
                     if current['revision'] != revision:
                         raise PreparationSuperseded('A newer control change superseded baseline review.')
                     if current['state'] != 'paused' or current['reason'] != message:
-                        self.store.pause(message)
+                        self.store.pause(message, failure=True)
                     revision = self.store.control()['revision']
                     key = self._baseline_key(data, totals)
                     existing = self.store.control().get('baseline_recovery')
@@ -613,7 +656,7 @@ class PaperEngine:
         if positions_verified and not problem:
             self.store.change(lambda v: v.update(last_snapshot=public, account=self.broker.account))
         if problem:
-            self.store.pause(problem)
+            self.store.pause(problem, failure=True)
             if strict: raise TradingBlocked(problem)
         return data
     def command(self, name, account=None, expected_revision=None, recovery_id=None):
@@ -718,10 +761,10 @@ class PaperEngine:
         active = self.store.cycle(control.get('last_cycle_id'))
         if active and active['state'] == 'active': raise TradingBlocked('A paper cycle is already active; pause it before previewing another plan.')
         self._preparation.begin('market_data')
-        session = control['settings'].get('trading_session', 'regular')
+        session = quote_session(control['settings'])
         if session == 'extended' and not preview and not manual:
             raise TradingBlocked('Extended-hours paper trading requires manual mode.')
-        plan = self.broker.plan(data, trading_session=session) if session == 'extended' else self.broker.plan(data)
+        plan = self.broker.plan(data, trading_session=session) if session != 'regular' else self.broker.plan(data)
         self._preparation.check()
         if plan.get('account') != self.broker.account or not isinstance(plan.get('rows'), list) or not plan.get('fingerprint'):
             raise TradingBlocked('Incomplete paper action plan.')
@@ -779,7 +822,7 @@ class PaperEngine:
         settings = cycle['plan']['settings']
         try:
             self.broker.refresh_quotes(cycle['plan']['rows'][index:index+6], data,
-                trading_session=settings.get('trading_session', 'regular'),
+                trading_session=quote_session(settings),
                 max_quote_age_seconds=settings['max_quote_age_seconds'],
                 cancelled=lambda:self.store.control()['revision'] != cycle['revision'])
         except PreparationCancelled as exc:
@@ -787,8 +830,8 @@ class PaperEngine:
 
     def _intent(self, cycle, item, data):
         settings = cycle['plan']['settings']
-        session = settings.get('trading_session', 'regular')
-        quote = self.broker.quote(item, data, trading_session=session) if session == 'extended' else self.broker.quote(item, data)
+        session = quote_session(settings)
+        quote = self.broker.quote(item, data, trading_session=session) if session != 'regular' else self.broker.quote(item, data)
         linear = cycle['plan'].get('summary', {}).get('linear_summary', {})
         reserve = number(linear.get('protected_cash_after_release', linear.get('target_reserve_amount', 0)))
         reserve = max(0, reserve, number(linear.get('minimum_cash_reserve_amount', 0)))
@@ -933,7 +976,7 @@ class PaperEngine:
         except PreparationSuperseded:
             return False
         except Exception as exc:
-            self.store.pause(str(exc))
+            self.store.pause(str(exc), failure=True)
             return False
 
 
@@ -974,6 +1017,7 @@ class PaperService:
                         or (value.get('baseline_recovery') or {}).get('id') != recovery_id):
                     raise TradingBlocked('This baseline review is stale. Sync broker and review again.')
                 value['command'] = dict(name=name, account=account, revision=value['revision'], request_id=uuid.uuid4().hex)
+                self.store._record_operation(value, value['command'], 'queued')
                 if name == 'recover': value['command']['recovery_id'] = recovery_id
             self.store.change(enqueue)
             self.monitor_parent = (sm.current_id(), time.perf_counter())
@@ -1017,7 +1061,8 @@ class PaperService:
         broker = None
         engine = None
         try:
-            self.store.pause('App restarted; reconcile and explicitly enable paper execution.')
+            self.store.pause('App restarted; reconcile and explicitly enable paper execution.', force=True)
+            self.store.use_automatic_hours()
             self.store.change(lambda v: v.update(busy=False, command=None, operation=None, preparation=None))
             self.ready.set()
             while not self.stop_event.is_set():
@@ -1037,21 +1082,27 @@ class PaperService:
                                     def claim_command(value):
                                         if value.get('command') == command and value['revision'] == command.get('revision'):
                                             value.update(command=None, busy=True, operation=command['name']); claimed[0] = True
+                                            self.store._record_operation(value, command, 'running')
                                     with self.actions: self.store.change(claim_command)
                                     if claimed[0]:
                                         try:
                                             arguments = dict(account=command.get('account'), expected_revision=command['revision'])
                                             if command['name'] == 'recover': arguments['recovery_id'] = command.get('recovery_id')
-                                            engine.command(command['name'], **arguments)
+                                            result = engine.command(command['name'], **arguments)
+                                            self.store.record_operation(command, 'completed',
+                                                'Broker sync complete.' if command['name'] == 'reconcile' else 'Preview ready.',
+                                                result if command['name'] == 'preview' else None)
                                         finally: self.store.change(lambda v: v.update(busy=False, operation=None))
                                     elif completion is not None:
                                         completion.update(status=409, outcome='superseded')
+                                        self.store.record_operation(command, 'interrupted', 'Superseded by newer controls.')
                                 if engine and engine.step(monitor=True) is False:
                                     if completion is not None:
                                         completion.update(status=500, outcome='interrupted')
                                     broker.close(); broker = engine = None
                                 if broker: broker.pump(.05)
                 except PreparationSuperseded:
+                    if command: self.store.record_operation(command, 'interrupted', self.store.control().get('reason'))
                     # The newer Pause/Stop/settings change is authoritative. Do
                     # not overwrite its reason or clear a newly queued command.
                     if broker:
@@ -1064,7 +1115,7 @@ class PaperService:
                         # The command may already have paused itself, or a newer
                         # user control may have won while its broker IO failed.
                         if not (command and current['state'] == 'paused' and current['revision'] != command['revision']):
-                            self.store.pause(str(exc))
+                            self.store.pause(str(exc), failure=True)
                     if broker:
                         try: broker.close()
                         except Exception: pass

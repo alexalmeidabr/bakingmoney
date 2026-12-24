@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>BakingMoney Dashboard</title>
     <link rel="stylesheet" href="/static/styles.css?v=news-controls-20261218" />
-    <link rel="stylesheet" href="/static/paper_trading.css?v=paper-performance-20261221" />
+    <link rel="stylesheet" href="/static/paper_trading.css?v=paper-settings-workflow-20261224" />
   </head>
   <body>
     <p id="review-job-status" class="status" role="status" hidden></p>
@@ -36,25 +36,20 @@
         <section id="paper-trading" class="view" aria-labelledby="paper-title">
           <header class="paper-header">
             <div><p class="paper-eyebrow">Portfolio execution</p><h2 id="paper-title">Paper Trading</h2><span id="paper-mode-status" class="paper-mode-status">Loading status</span></div>
-            <div class="paper-account-badge"><span class="paper-sandbox-dot"></span><div><strong id="paper-account">Paper account</strong><small id="paper-account-state">Checking setup</small></div></div>
+            <div class="paper-header-actions"><div class="paper-account-badge"><span class="paper-sandbox-dot"></span><div><strong id="paper-account">Paper account</strong><small id="paper-account-state">Checking setup</small></div></div><button type="button" id="paper-open-settings" aria-haspopup="dialog" aria-controls="paper-settings-dialog"><span aria-hidden="true">&#9881;</span> Settings</button></div>
           </header>
           <div id="paper-summary" class="paper-kpis" aria-live="polite"></div>
           <div class="paper-toolbar">
             <div class="paper-controls paper-workflow" role="group" aria-label="Manual paper trading steps"><button type="button" id="paper-reconcile" disabled><span class="paper-step">1</span> Sync broker</button><button type="button" id="paper-preview" disabled><span class="paper-step">2</span> Preview plan</button><button type="button" id="paper-run" class="paper-primary" disabled><span class="paper-step">3</span> Execute action plan</button></div>
             <div class="paper-controls" role="group" aria-label="Execution controls"><button type="button" id="paper-arm" disabled>Enable schedule</button><button type="button" id="paper-pause" disabled>Pause</button><button type="button" id="paper-stop" class="paper-stop" disabled>Stop &amp; cancel</button><button type="button" id="paper-refresh">Refresh</button><button type="button" id="paper-recover" hidden disabled>Review holdings baseline</button></div>
           </div>
+          <div class="paper-workflow-status" aria-label="Workflow progress" aria-live="polite"><div class="paper-step-status"><div><strong>Sync broker</strong><span id="paper-sync-status" class="paper-operation-status">Ready to sync</span></div><p id="paper-sync-detail" class="paper-hint"></p></div><div class="paper-step-status"><div><strong>Preview plan</strong><span id="paper-preview-status" class="paper-operation-status">Ready to preview</span></div><p id="paper-preview-detail" class="paper-hint"></p></div></div>
+          <p id="paper-progress" class="paper-progress" role="status" hidden></p>
           <p id="paper-readiness" class="paper-notice" role="status" hidden></p>
-          <p id="paper-progress" class="paper-progress" role="status" aria-live="polite" hidden></p>
           <p id="paper-execution-message" class="paper-notice" role="status" hidden></p>
           <div class="paper-freshness"><span id="paper-observed"></span><span id="paper-updated"></span></div>
-          <div class="paper-settings-layout">
-            <details class="paper-card paper-settings-detail" id="paper-mode-panel"><summary><span>Execution mode</span><small id="paper-mode-summary">Manual only · Schedule off</small></summary><div class="paper-card-heading"><span class="paper-tag" id="paper-session-badge">Regular hours only</span></div><div id="paper-mode-fields"></div><div id="paper-schedule-fields" class="paper-fields"></div><p class="paper-hint">Manual mode keeps the schedule off. Use Execute action plan for a single cycle.</p></details>
-            <details class="paper-card paper-settings-detail" id="paper-sizing-panel"><summary><span>Trade size &amp; cash</span><small id="paper-sizing-summary">Saved trading limits</small></summary><div id="paper-sizing-fields" class="paper-fields"></div></details>
-          </div>
-          <details class="paper-card paper-advanced"><summary>Market protection &amp; first deployment</summary><div class="paper-settings-layout"><div><h3>Execution safeguards</h3><div id="paper-market-fields" class="paper-fields"></div></div><div><h3>First deployment</h3><div id="paper-initial-fields" class="paper-fields"></div></div></div></details>
-          <div class="paper-settings-footer"><span id="paper-unsaved" class="paper-hint" hidden>Unsaved changes · saving pauses execution.</span><button type="button" id="paper-settings" disabled>Save mode &amp; limits</button></div>
-          <details class="paper-card paper-connection-detail"><summary>Connection setup</summary><div id="paper-connection"></div></details>
           <section class="paper-card" aria-label="Paper activity"><div id="paper-history"></div><div class="paper-pagination"><button type="button" id="paper-prev" disabled>Previous</button><span id="paper-page"></span><button type="button" id="paper-next" disabled>Next</button></div></section>
+          <dialog id="paper-settings-dialog" class="paper-settings-dialog" aria-labelledby="paper-settings-title"><div class="paper-settings-heading"><div><p class="paper-eyebrow">Paper account</p><h3 id="paper-settings-title">Trading settings</h3></div><button type="button" id="paper-settings-close" aria-label="Close trading settings">&#215;</button></div><div class="paper-settings-body"><div class="paper-settings-layout"><section class="paper-card" id="paper-mode-panel"><h3>Execution mode</h3><p id="paper-mode-summary" class="paper-hint"></p><div id="paper-mode-fields"></div><div id="paper-schedule-fields" class="paper-fields"></div><div class="paper-auto-hours"><span class="paper-tag" id="paper-session-badge">Automatic hours</span><p class="paper-hint">Each instrument uses its open regular session, or a supported extended session for manual execution. Broker holidays, early closes and session breaks are respected. Closed or unknown sessions block new orders.</p></div></section><section class="paper-card" id="paper-sizing-panel"><h3>Trade size &amp; cash</h3><p id="paper-sizing-summary" class="paper-hint"></p><div id="paper-sizing-fields" class="paper-fields"></div></section></div><details class="paper-card paper-advanced"><summary>Market protection &amp; first deployment</summary><div class="paper-settings-layout"><div><h3>Execution safeguards</h3><div id="paper-market-fields" class="paper-fields"></div></div><div><h3>First deployment</h3><div id="paper-initial-fields" class="paper-fields"></div></div></div></details></div><p id="paper-settings-feedback" class="paper-notice" role="status" hidden></p><div class="paper-settings-footer"><span id="paper-unsaved" class="paper-hint" hidden>Unsaved changes — saving pauses execution.</span><button type="button" id="paper-settings-cancel">Cancel</button><button type="button" id="paper-settings" class="paper-primary" disabled>Save settings</button></div></dialog>
           <dialog id="paper-confirm-dialog" class="paper-confirm" aria-labelledby="paper-confirm-title" aria-describedby="paper-confirm-description"><span class="paper-tag">Paper account only</span><h3 id="paper-confirm-title"></h3><p id="paper-confirm-description"></p><div id="paper-confirm-holdings"></div><div class="paper-controls"><button type="button" id="paper-confirm-cancel" autofocus>Cancel</button><button type="button" id="paper-confirm-submit" class="paper-primary">Confirm</button></div></dialog>
           <div id="paper-toast" class="paper-toast" hidden><span id="paper-message" role="status" aria-live="polite"></span><button type="button" id="paper-toast-dismiss" aria-label="Dismiss notification">×</button></div>
         </section>
@@ -1275,6 +1270,6 @@
     <script src="/static/app.js?v=news-monitor-20261218"></script>
     <script src="/static/system_monitor_report.js?v=monitor-copy-20261222"></script>
     <script src="/static/system_monitor.js?v=monitor-copy-20261222"></script>
-    <script src="/static/paper_trading.js?v=paper-extended-hours-20261222"></script>
+    <script src="/static/paper_trading.js?v=paper-settings-workflow-20261224"></script>
   </body>
 </html>

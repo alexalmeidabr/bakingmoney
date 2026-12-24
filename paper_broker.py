@@ -18,7 +18,7 @@ import action_plan_prices
 from linear_model_v2 import LINEAR_MODEL_V2
 from paper_execution import OrderNotSubmitted, is_paper_account_id
 from paper_preparation import Preparation, PreparationCancelled
-from paper_sessions import session_window
+from paper_sessions import session_window, automatic_session
 
 
 def utcnow():
@@ -556,15 +556,19 @@ class PaperBroker:
         return len(stream.sides) == 2 and getattr(stream.ticker, 'halted', None) in (0, 1, 2)
 
     def _session_fields(self, details, trading_session):
-        if trading_session not in {'regular', 'extended'}: raise ValueError('Unknown paper trading session')
-        result = dict(trading_session=trading_session,
-                      regular_hours=regular_hours(details.liquidHours, details.timeZoneId))
-        if trading_session == 'extended':
-            window = session_window(getattr(details, 'tradingHours', ''), details.timeZoneId, utcnow(), extended=True)
-            result.update(session_allowed=window is not None,
-                          session_start=window[0].isoformat() if window else None,
-                          session_end=window[1].isoformat() if window else None)
-        return result
+        if trading_session not in {'auto', 'regular', 'extended'}: raise ValueError('Unknown paper trading session')
+        now = utcnow()
+        regular = session_window(details.liquidHours, details.timeZoneId, now)
+        if trading_session == 'auto':
+            selected = automatic_session(details.liquidHours, getattr(details, 'tradingHours', ''), details.timeZoneId, now)
+            if selected is None: raise ValueError('Broker-reported trading session is closed or unavailable')
+            trading_session, window = selected
+        else:
+            window = (regular if trading_session == 'regular' else
+                      session_window(getattr(details, 'tradingHours', ''), details.timeZoneId, now, extended=True))
+        return dict(trading_session=trading_session, regular_hours=regular is not None,
+                    session_allowed=window is not None, session_start=window[0].isoformat() if window else None,
+                    session_end=window[1].isoformat() if window else None)
 
     def _quote_result(self, c, details, stream, tick=None, trading_session='regular'):
         self._quote_ready(stream)
@@ -593,21 +597,21 @@ class PaperBroker:
         self._identity()
         c = self._selected_contract(row, snapshot)
         self._check_preparation()
+        details = self._details(c)
+        fields = self._session_fields(details, trading_session)
         cached = self._quote_evidence.get(c.conId)
         failure = self._quote_failures.get((c.conId, trading_session))
         if failure and 0 <= time.monotonic() - failure[0] <= self.QUOTE_TIMEOUT_SECONDS:
             raise ValueError(failure[1])
         if (cached and cached['live'] and not cached['halted']
-                and cached.get('trading_session', 'regular') == trading_session):
+                and cached.get('trading_session', 'regular') == fields['trading_session']):
             age = (utcnow()-datetime.fromisoformat(cached['observed_at'])).total_seconds()
             if 0 <= age <= self._quote_age_limit:
                 if self._preparation is not None: self._preparation.count('quote_cache_hits')
                 result = cached.copy()
-                details = self._details(c)
-                result.update(self._session_fields(details, trading_session))
+                result.update(fields)
                 self._quote_evidence[c.conId] = result.copy()
                 return result
-        details = self._details(c)
         with self._quote_stream(c) as stream:
             for _ in range(20):
                 self._check_preparation()
@@ -673,6 +677,7 @@ class PaperBroker:
     async def _quote_async(self, row, snapshot, details, trading_session='regular'):
         self._identity()
         c = self._selected_contract(row, snapshot)
+        self._session_fields(details, trading_session)
         with self._quote_stream(c) as stream:
             deadline = asyncio.get_running_loop().time() + self.QUOTE_TIMEOUT_SECONDS
             while not self._quote_ready(stream):

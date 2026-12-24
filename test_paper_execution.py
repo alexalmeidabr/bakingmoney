@@ -24,7 +24,9 @@ def row(**changes):
 
 def quote(**changes):
     result = dict(conid=1, symbol='AAA', sec_type='STK', currency='USD', bid=99.99, ask=100,
-                  observed_at=NOW.isoformat(), live=True, halted=False, regular_hours=True, min_tick=.01)
+                  observed_at=NOW.isoformat(), live=True, halted=False, regular_hours=True, min_tick=.01,
+                  trading_session='regular', session_allowed=True,
+                  session_start='2026-12-16T14:30:00+00:00', session_end='2026-12-16T21:00:00+00:00')
     result.update(changes)
     return result
 
@@ -74,10 +76,10 @@ class FakeBroker:
         self.hash = 'frozen'
     def snapshot(self): return json.loads(json.dumps(self.data))
     def fingerprint(self): return self.hash
-    def plan(self, data):
+    def plan(self, data, *, trading_session='regular'):
         return dict(account=self.account, fingerprint=self.hash, observed_at=NOW.isoformat(), rows=[row()],
                     summary={'linear_summary': {'protected_cash_after_release': 1000}})
-    def quote(self, item, data): return quote()
+    def quote(self, item, data, *, trading_session='regular'): return quote()
     def preview_order(self, intent): return {'commission': 1}
     def submit(self, intent):
         self.sent.append(dict(intent))

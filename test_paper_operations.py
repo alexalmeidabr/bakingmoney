@@ -1,0 +1,162 @@
+"""Durable user-visible completion for queued paper read commands."""
+from pathlib import Path
+import asyncio
+import tempfile
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from paper_execution import PaperEngine,PaperService,PaperStore
+from test_paper_execution import FakeBroker,NOW
+
+
+class OperationReceiptTests(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
+        self.store=PaperStore(Path(temp.name)/'paper.db')
+        self.service=PaperService(self.store,lambda:None)
+        self.service.thread=SimpleNamespace(is_alive=lambda:True)
+        self.service.owns_process=True
+
+    def queued(self,name='reconcile'):
+        self.service.request(name)
+        return self.store.control()['command']
+
+    def run_service(self):
+        errors=[]
+        def target():
+            try:self.service._run()
+            except BaseException as exc:errors.append(exc)
+        worker=threading.Thread(target=target)
+        self.service.thread=worker
+        worker.start()
+        try:
+            worker.join(3)
+            self.assertFalse(worker.is_alive(),'Synthetic worker did not finish')
+        finally:
+            self.service.stop_event.set()
+            worker.join(3)
+        if errors:raise errors[0]
+
+    def test_queue_acceptance_is_not_completion_and_survives_reload(self):
+        command=self.queued()
+        receipt=PaperStore(self.store.path).control().get('operation_receipts',{}).get('reconcile')
+        self.assertIsNotNone(receipt)
+        self.assertEqual(receipt['id'],command['request_id'])
+        self.assertEqual(receipt['status'],'queued')
+        self.assertIsNone(receipt['finished_at'])
+
+    def test_running_then_completed_preserves_request_identity_and_server_times(self):
+        command=self.queued()
+        self.store.record_operation(command,'running')
+        receipt=self.store.control()['operation_receipts']['reconcile']
+        self.assertEqual(receipt['status'],'running')
+        self.assertTrue(receipt['started_at'])
+        self.assertIsNone(receipt['finished_at'])
+        self.store.record_operation(command,'completed')
+        receipt=self.store.control()['operation_receipts']['reconcile']
+        self.assertEqual(receipt['status'],'completed')
+        self.assertTrue(receipt['finished_at'])
+
+    def test_pause_interrupts_inflight_receipt_and_late_success_cannot_replace_it(self):
+        command=self.queued('preview')
+        self.store.record_operation(command,'running')
+        self.store.pause('Paused locally.',force=True)
+        self.store.record_operation(command,'completed')
+        receipt=self.store.control()['operation_receipts']['preview']
+        self.assertEqual(receipt['status'],'interrupted')
+        self.assertEqual(receipt['message'],'Paused locally.')
+
+    def test_operation_failure_is_distinct_from_user_interruption(self):
+        command=self.queued()
+        self.store.record_operation(command,'running')
+        self.store.pause('Broker evidence is missing.',failure=True)
+        receipt=self.store.control()['operation_receipts']['reconcile']
+        self.assertEqual(receipt['status'],'failed')
+        self.assertEqual(receipt['message'],'Broker evidence is missing.')
+
+    def test_old_completion_cannot_replace_newer_queued_receipt(self):
+        old=self.queued()
+        self.store.pause('Stop',force=True)
+        newer=self.queued()
+        self.store.record_operation(old,'completed')
+        receipt=self.store.control()['operation_receipts']['reconcile']
+        self.assertEqual(receipt['id'],newer['request_id'])
+        self.assertEqual(receipt['status'],'queued')
+
+    def test_repeated_same_failure_finishes_the_new_request(self):
+        self.store.pause('Broker evidence is missing.',failure=True)
+        command=self.queued()
+        self.store.record_operation(command,'running')
+        self.store.change(lambda v:v.update(command=None,busy=True,operation='reconcile'))
+        self.store.pause('Broker evidence is missing.',failure=True)
+        self.assertEqual(self.store.control()['operation_receipts']['reconcile']['status'],'failed')
+
+    def run_worker_once(self,name='reconcile',factory=None):
+        self.broker=FakeBroker()
+        self.seen=[]
+        snapshot=self.broker.snapshot
+        def observed_snapshot():
+            self.seen.append(self.store.control()['operation_receipts'][name]['status'])
+            return snapshot()
+        self.broker.snapshot=observed_snapshot
+        self.service.factory=factory or (lambda:self.broker)
+        self.service.ready.set=lambda:self.service.request(name)
+        def finish(_):
+            self.service.stop_event.set()
+            return True
+        self.service.stop_event.wait=finish
+        with patch('paper_execution.PaperEngine',side_effect=lambda *a,**kw:PaperEngine(*a,clock=lambda:NOW,**kw)):
+            self.run_service()
+        return self.store.control()['operation_receipts'][name]
+
+    def test_worker_sync_completes_only_after_running_broker_reconciliation(self):
+        receipt=self.run_worker_once()
+        self.assertIn('running',self.seen)
+        self.assertEqual(receipt['status'],'completed')
+        self.assertTrue(receipt['started_at'])
+        self.assertTrue(receipt['finished_at'])
+        self.assertEqual(self.store.control()['last_snapshot']['account'],self.broker.account)
+        self.assertEqual(self.broker.sent,[])
+
+    def test_worker_preserves_the_callers_event_loop(self):
+        previous=asyncio.get_event_loop_policy()
+        asyncio.set_event_loop_policy(asyncio.DefaultEventLoopPolicy())
+        loop=asyncio.new_event_loop()
+        try:
+            asyncio.set_event_loop(loop)
+            self.run_worker_once()
+            self.assertIs(asyncio.get_event_loop(),loop)
+            self.assertFalse(loop.is_closed())
+            self.assertEqual(loop.run_until_complete(asyncio.sleep(0,result=7)),7)
+        finally:
+            loop.close()
+            asyncio.set_event_loop_policy(previous)
+
+    def test_worker_preview_binds_completion_to_the_prepared_cycle(self):
+        receipt=self.run_worker_once('preview')
+        self.assertEqual(receipt['status'],'completed')
+        self.assertEqual(receipt['cycle_id'],self.store.control()['last_cycle_id'])
+        self.assertEqual(self.store.cycle(receipt['cycle_id'])['plan']['preview_status'],'complete')
+        self.assertEqual(self.broker.sent,[])
+
+    def test_worker_connection_failure_finishes_queued_receipt(self):
+        def unavailable():raise ConnectionError('TWS unavailable')
+        receipt=self.run_worker_once(factory=unavailable)
+        self.assertEqual(receipt['status'],'failed')
+        self.assertIsNone(receipt['started_at'])
+        self.assertIn('TWS unavailable',receipt['message'])
+
+    def test_restart_interrupts_stored_work_without_replaying_it(self):
+        self.queued('preview')
+        self.service.stop_event.set()
+        self.run_service()
+        receipt=self.store.control()['operation_receipts']['preview']
+        self.assertEqual(receipt['status'],'interrupted')
+        self.assertIn('restarted',receipt['message'])
+        self.assertFalse(self.store.control()['busy'])
+        self.assertIsNone(self.store.control()['command'])
+
+
+if __name__=='__main__':unittest.main()

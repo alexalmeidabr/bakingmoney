@@ -512,7 +512,9 @@ class DispatchTests(BrokerFixture):
         with self.session():
             b.quote(dict(symbol='ABC',execution_contract=dict(conid=123)),dict(account='DU123',positions={}))
         return b
-    def session(self): return patch('paper_broker.regular_hours', return_value=True)
+    def session(self):
+        return patch('paper_broker.session_window',return_value=(
+            datetime(2000,1,1,tzinfo=timezone.utc),datetime(2100,1,1,tzinfo=timezone.utc)))
     def test_submit_limit_day_exact_account_and_no_repeat(self):
         b=self.prepared()
         with self.session(): result=b.submit(self.intent())

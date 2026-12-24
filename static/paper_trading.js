@@ -9,7 +9,6 @@
     // key, label, input type, group, min/options, max, explanation
     const fields = [
       ['schedule_mode', 'Trading mode', 'select', 'mode', ['manual','daily','interval'], null, 'Manual runs only when you click Execute action plan. Daily evaluates once in a 30-minute window after your chosen delay. Interval repeats during regular US market hours. Save changes to apply the mode; saving pauses execution.'],
-      ['trading_session', 'Trading hours', 'select', 'mode', ['regular','extended'], null, 'Regular hours only is the default. Extended hours is available for manual paper execution using fresh quotes and the instrument\'s IBKR trading calendar. It excludes weekends and the EARLY session (20:00-21:00 New York time). Saving pauses execution and applies to new orders; existing orders keep their original allowed hours. Use Stop & cancel to cancel owned open orders.'],
       ['minutes_after_open', 'Delay after market open', 'number', 'schedule', 0, 300, 'Minutes after the regular US market opens before the first evaluation. Uses New York time and daylight saving. Daily evaluations missed beyond the 30-minute window are not replayed.'],
       ['interval_minutes', 'Repeat every (minutes)', 'number', 'schedule', 15, 240, 'Time between action-plan evaluations in Interval mode. Orders are still restricted to the instrument’s regular trading session.'],
       ['min_trade_usd', 'Minimum trade · USD', 'number', 'sizing', 1, 100000, 'Skip a trade if its final whole-share value is below this amount. The action plan’s minimum also applies when it is higher.'],
@@ -29,6 +28,7 @@
     let data = null, valid = false, busy = false, read = null, write = null, timer = null, pendingAction = null;
     let generation = 0, failures = 0, offset = 0, accountKey = '', dirty = new Set(), active = false;
     let statusFailed = false, expandedCycles = new Set(), confirmation = null, confirming = false, toastTimer = null, lastSuccessfulRefresh = null;
+    let localOperations = {};
     const terminal = new Set(['FILLED','CANCELLED','REJECTED']);
     const visible = () => !doc.hidden && root.classList.contains('active');
     const node = (tag, text, parent) => {
@@ -40,7 +40,7 @@
     const dollars = v => Number.isFinite(v) ? new Intl.NumberFormat('en-US', {style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:2}).format(v) : '-';
     const price = v => Number.isFinite(v) ? new Intl.NumberFormat('en-US', {style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:8}).format(v) : '-';
     const percent = v => Number.isFinite(v) ? `${v.toFixed(2)}%` : '-';
-    const sessionName = v => v === 'extended' ? 'Extended' : 'Regular';
+    const sessionName = v => v === 'auto' ? 'Automatic' : v === 'extended' ? 'Extended' : 'Regular';
     function operation() {
       const command = pendingAction || data?.control?.operation || data?.control?.command?.name;
       if (command) return ({preview:'Preparing preview',reconcile:'Syncing broker',recover:'Reconciling reviewed holdings',run:'Executing plan',arm:'Enabling schedule',stop:'Cancelling orders',settings:'Saving settings'})[command] || '';
@@ -68,13 +68,43 @@
       if (toastTimer) env.clearTimeout(toastTimer); toastTimer = null;
       el('paper-message').textContent = text; el('paper-toast').hidden = !text;
       el('paper-toast').className = `paper-toast ${tone}`;
+      if(el('paper-settings-dialog').open){
+        el('paper-settings-feedback').textContent=text;
+        el('paper-settings-feedback').hidden=!text;
+      }
       if (text && tone !== 'error') toastTimer = env.setTimeout(() => { el('paper-toast').hidden = true; toastTimer = null; }, 6000);
     }
     function closeConfirmation() { confirmation = null; if (el('paper-confirm-dialog').open) el('paper-confirm-dialog').close(); }
+    function discardSettings() {
+      if (busy) return;
+      dirty.clear();
+      if (el('paper-settings-dialog').open) el('paper-settings-dialog').close();
+      if (data) render();
+    }
+    function workflowStatus() {
+      for (const [action,prefix,label] of [['reconcile','sync','sync'],['preview','preview','preview']]) {
+        const saved=data?.control?.operation_receipts?.[action];
+        if(localOperations[action] && (saved?.id || null)!==localOperations[action].baseline)delete localOperations[action];
+        const receipt=localOperations[action] || saved;
+        const status=receipt?.status;
+        let text=({sending:'Sending request',unknown:'Outcome unknown',queued:'Queued',running:action==='reconcile'?'Syncing broker':'Preparing preview',completed:'Completed',failed:'Failed',interrupted:'Interrupted'})[status] || `Ready to ${label}`;
+        if (status==='completed' && receipt.finished_at) text+=` · ${new Date(receipt.finished_at).toLocaleTimeString()}`;
+        if (action==='preview' && status==='completed' && data?.current_plan?.stale) text='Outdated — preview again';
+        el(`paper-${prefix}-status`).textContent=text;
+        el(`paper-${prefix}-status`).className=`paper-operation-status ${action==='preview' && status==='completed' && data?.current_plan?.stale ? 'interrupted' : status || 'idle'}`;
+        let detail=receipt?.message || '';
+        if(action==='preview' && status==='completed' && data?.current_plan && receipt.cycle_id===data.current_plan.id && !data.current_plan.stale){
+          const results=data.current_plan.preview_results || [];
+          detail=`${results.filter(r=>r.state==='planned').length} planned · ${results.filter(r=>r.state==='blocked').length} blocked`;
+        }
+        el(`paper-${prefix}-detail`).textContent=detail;
+        el(`paper-${prefix}-detail`).hidden=!detail;
+      }
+    }
     function permitted(action) {
       if (!visible() || !valid || !data?.csrf_token || busy || confirming) return false;
       if (['arm','run'].includes(action) && (read || !permission().allowed || !exactAccount() || permission().configured === false || dirty.size)) return false;
-      if (action === 'arm' && (data?.control?.settings?.schedule_mode === 'manual' || data?.control?.settings?.trading_session === 'extended')) return false;
+      if (action === 'arm' && data?.control?.settings?.schedule_mode === 'manual') return false;
       if (action === 'reconcile' && (data?.control?.busy || data?.control?.command)) return false;
       if (action === 'recover' && (read || working() || dirty.size || !exactAccount() || data.control.state !== 'paused' || !data.control.baseline_recovery)) return false;
       if (['arm','run','preview'].includes(action) && data?.control?.baseline_recovery) return false;
@@ -82,8 +112,12 @@
       return true;
     }
     function controls() {
+      workflowStatus();
       actions.forEach(a => { el(`paper-${a}`).disabled = !permitted(a); });
       el('paper-recover').hidden = !data?.control?.baseline_recovery;
+      el('paper-open-settings').disabled=busy;
+      el('paper-settings-cancel').disabled=busy;
+      el('paper-settings-close').disabled=busy;
       el('paper-confirm-submit').disabled = !confirmation || !permitted(confirmation.action);
       if (confirmation) el('paper-confirm-submit').textContent = read ? 'Refreshing status…' : confirmation.action === 'recover' ? 'Accept reviewed holdings' : confirmation.action === 'run' ? 'Execute on paper account' : 'Enable schedule';
       const mode = el('paper-setting-schedule_mode').value || data?.control?.settings?.schedule_mode || 'manual';
@@ -93,9 +127,9 @@
       el('paper-arm').hidden = data?.control?.settings?.schedule_mode === 'manual';
       let readiness = '';
       if (!valid) readiness = 'Status unavailable. Refresh to reconnect.';
-      else if (!permission().configured || !exactAccount()) readiness = 'Verify the paper account in Connection setup.';
+      else if (!permission().configured || !exactAccount()) readiness = 'The paper account needs configuration or verification.';
       else if (!data.csrf_token) readiness = 'Open the local BakingMoney dashboard to execute paper trades.';
-      else if (!permission().allowed) readiness = 'Paper order access is disabled. See Connection setup.';
+      else if (!permission().allowed) readiness = 'Paper order access is disabled.';
       else if (dirty.size) readiness = 'Save your changes before executing. Saving pauses the schedule.';
       else if (data.control.baseline_recovery) readiness = 'Review the broker holdings baseline before preparing or executing another plan.';
       else if (working()) readiness = operation() ? `${operation()}. Follow progress in Plan & orders below.`
@@ -116,7 +150,7 @@
       el('paper-progress').hidden = !progress;
       const currentSetting = key => dirty.has(key) ? el(`paper-setting-${key}`).value : data?.control?.settings?.[key];
       const modeLabel = {manual:'Manual only',daily:'Daily schedule',interval:'Interval schedule'}[currentSetting('schedule_mode')] || 'Manual only';
-      const sessionText = currentSetting('trading_session') === 'extended' ? 'Extended hours' : 'Regular hours only';
+      const sessionText = 'Automatic hours';
       el('paper-session-badge').textContent = sessionText;
       el('paper-mode-summary').textContent = `${modeLabel} / ${sessionText} · ${data?.control?.state === 'running' ? 'Schedule enabled' : 'Schedule off'}${dirty.size ? ' · Unsaved changes' : ''}`;
       el('paper-sizing-summary').textContent = `Minimum trade ${money(Number(currentSetting('min_trade_usd')))} · Maximum order ${Number.isFinite(Number(currentSetting('max_order_pct'))) ? Number(currentSetting('max_order_pct')) + '%' : '-'}${dirty.size ? ' · Unsaved changes' : ''}`;
@@ -199,20 +233,8 @@
       kpi('Pending orders',String(pending));
       kpi('Portfolio value',money(snap.nav)); kpi('Available funds',money(snap.available_funds));
       const modes = {manual:'Manual only',daily:'Daily schedule',interval:'Interval schedule'};
-      el('paper-mode-status').textContent = `${modes[c.settings?.schedule_mode] || 'Manual only'} / ${c.settings?.trading_session === 'extended' ? 'Extended hours' : 'Regular hours only'} · ${c.state === 'running' ? 'Enabled' : 'Schedule off'}`;
+      el('paper-mode-status').textContent = `${modes[c.settings?.schedule_mode] || 'Manual only'} / Automatic hours · ${c.state === 'running' ? 'Enabled' : 'Schedule off'}`;
       el('paper-observed').textContent = snap.observed_at ? `Broker data: ${new Date(snap.observed_at).toLocaleString()}` : 'Broker data will appear after Preview or Sync broker.';
-      el('paper-connection').replaceChildren();
-      const setup = el('paper-connection');
-      node('p',p.allowed ? 'Paper API orders are permitted.' : 'To permit paper orders, set IB_PAPER_TRADING_ALLOWED=true, restart BakingMoney, and allow API orders in the paper TWS session. Keep live TWS read-only.',setup);
-      node('p',`Account verification: ${p.configured ? 'Verified' : 'Required'} · Local dashboard access: ${data.csrf_token ? 'Available' : 'Required'} · Execution client: ${value(p.client_id)}`,setup);
-      node('p',`Last execution message: ${value(c.reason)}`,setup);
-      node('p',`Cash: ${money(snap.cash)} · Settled cash: ${money(snap.settled_cash)}`,setup);
-      node('p',`Background service: ${data.monitor_running === true ? 'Available' : data.monitor_running === false ? 'Stopped' : 'Unavailable'}. Service availability does not verify broker connectivity or quote access.`,setup);
-      const metrics=c.preparation;
-      if(metrics?.timings_ms) {
-        const labels={market_data:'Quote collection',allocation_model:'Allocation calculation',order_checks:'Proposed trade checks'};
-        node('p','Last preparation timings: '+Object.entries(metrics.timings_ms).map(([stage,ms])=>`${labels[stage] || stage}: ${(ms/1000).toFixed(2)}s`).join(' · '),setup);
-      }
       fields.forEach(([key,,type]) => { if (dirty.has(key)) return; const input=el(`paper-setting-${key}`),v=c.settings?.[key]; if(type==='checkbox')input.checked=v===true;else input.value=v==null?'':String(v); });
       const history=el('paper-history'); history.replaceChildren();
       renderPlan(history);
@@ -281,7 +303,7 @@
         if (seq !== generation || request.signal.aborted || !visible()) return;
         if (!payload.control || !payload.permission) throw new Error('Incomplete status response');
         const nextKey = `${payload.control.account}|${payload.permission.account}|${payload.csrf_token || ''}`;
-        if (accountKey && accountKey !== nextKey) { closeConfirmation(); dirty.clear(); }
+        if (accountKey && accountKey !== nextKey) { closeConfirmation(); dirty.clear();localOperations={};if(el('paper-settings-dialog').open)el('paper-settings-dialog').close(); }
         if (confirmation?.action === 'recover' && confirmation.recovery_id !== payload.control.baseline_recovery?.id) closeConfirmation();
         accountKey = nextKey; data = payload; valid = true; failures = 0; render();
         lastSuccessfulRefresh = new Date((env.now || Date.now)());
@@ -316,7 +338,7 @@
             : action === 'run'
             ? `Rebuild and execute one fresh action plan on paper account ${permission().account}, using your saved limits. Quotes, quantities and eligibility may change from this preview. Blocked trades are skipped. ${data.control.state === 'running' ? 'Your schedule will stay enabled.' : 'Automatic trading will stay off.'}`
             : `Allow the saved schedule to submit paper orders on ${permission().account}, using your saved limits.`;
-          if (action === 'run') el('paper-confirm-description').textContent += ` Allowed hours: ${data.control.settings?.trading_session === 'extended' ? 'Extended hours (manual paper execution)' : 'Regular hours only'}.`;
+          if (action === 'run') el('paper-confirm-description').textContent += ' Trading hours are automatic: regular sessions first, or supported extended sessions for manual execution. Closed or unknown sessions block new orders.';
           if (['run','arm'].includes(action)) el('paper-confirm-description').textContent += ` Up to ${data.control.settings?.max_working_orders || 5} working orders at once. Pending buys reserve cash and estimated fees.`;
           if (action === 'recover') table('Current broker holdings', [['symbol','Symbol'],['sec_type','Type'],['currency','Currency'],['quantity','Shares']],
             Object.values(data.control.baseline_recovery.snapshot.positions), el('paper-confirm-holdings'));
@@ -348,26 +370,30 @@
           }
         }
         if (!Object.keys(patch).length) { message('No settings changes to save.'); return; }
-        if ((patch.trading_session || data.control.settings?.trading_session) === 'extended'
-            && (patch.schedule_mode || data.control.settings?.schedule_mode) !== 'manual') {
-          message('Select Manual only before enabling extended-hours paper trading.', 'error'); return;
-        }
         body = {settings: patch};
       }
+      const tracked=['reconcile','preview'].includes(action);
+      if(tracked)localOperations[action]={baseline:data?.control?.operation_receipts?.[action]?.id || null,status:'sending'};
       busy = true; pendingAction=action;
       if (timer) env.clearTimeout(timer); timer = null;
       if (read) { read.abort(); read = null; }
       const seq = ++generation, request = startRequest(20000, seq); write = request;
       const token = data.csrf_token; controls();
       message(`Sending ${action}…`);
+      let rejected=false;
       try {
         const {res, payload} = await request.fetch(`/api/paper-trading/${action}`, {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json', 'X-Paper-Token': token}, body: JSON.stringify(body)});
         if (seq !== generation || request.signal.aborted || !visible()) return;
-        if (!res.ok) throw new Error(payload.error || payload.message || `HTTP ${res.status}`);
-        if (action === 'settings') dirty.clear();
+        if (!res.ok) { rejected=true;throw new Error(payload.error || payload.message || `HTTP ${res.status}`); }
+        if(tracked)localOperations[action].status='queued';
+        if (action === 'settings') {
+          dirty.clear();
+          if (el('paper-settings-dialog').open) el('paper-settings-dialog').close();
+        }
 
         message(`${actionLabels[action]} ${res.status === 202 ? 'requested. Follow progress below.' : 'saved.'}`, 'success');
       } catch (error) {
+        if(tracked && localOperations[action])Object.assign(localOperations[action],{status:rejected?'failed':'unknown',message:error.message});
         if (seq === generation && visible()) message(`${actionLabels[action]}: outcome unknown or request rejected. ${error.message}. Refresh status before trying again.`, 'error');
       } finally {
         if (write === request) write = null;
@@ -381,7 +407,10 @@
         ++generation; if (timer) env.clearTimeout(timer); timer = null;
         if (toastTimer) env.clearTimeout(toastTimer); toastTimer = null;
         if (read) read.abort(); read = null;
-        if (write) { write.abort(); message('Command outcome unknown after leaving the view. Read status and reconcile before another command.', 'error'); }
+        if (write) { if(localOperations[pendingAction])localOperations[pendingAction].status='unknown';write.abort(); message('Command outcome unknown after leaving the view. Read status and reconcile before another command.', 'error'); }
+        if (!root.classList.contains('active') && el('paper-settings-dialog').open) {
+          el('paper-settings-dialog').close(); dirty.clear();
+        }
         valid = false; closeConfirmation(); active = false; controls();
       } else if (!active) { active = true; refresh(); }
     }
@@ -400,6 +429,15 @@
       const changed=()=>{dirty.add(key);controls();}; input.addEventListener('input',changed);input.addEventListener('change',changed);
     });
     actions.forEach(action=>el(`paper-${action}`).addEventListener('click',()=>mutate(action)));
+    el('paper-open-settings').addEventListener('click',()=>{
+      if(busy)return;
+      closeConfirmation();
+      el('paper-settings-feedback').hidden=true;
+      if(!el('paper-settings-dialog').open)el('paper-settings-dialog').showModal();
+    });
+    el('paper-settings-cancel').addEventListener('click',discardSettings);
+    el('paper-settings-close').addEventListener('click',discardSettings);
+    el('paper-settings-dialog').addEventListener('cancel',event=>{event.preventDefault();discardSettings();});
     el('paper-confirm-submit').addEventListener('click',()=>{if(confirmation)return mutate(confirmation.action,confirmation);});
     el('paper-confirm-cancel').addEventListener('click',closeConfirmation);
     el('paper-confirm-dialog').addEventListener('cancel',()=>{confirmation=null;});
@@ -410,7 +448,7 @@
     doc.addEventListener('visibilitychange',syncVisibility);
     if(env.MutationObserver)new env.MutationObserver(syncVisibility).observe(root,{attributes:true,attributeFilter:['class']});
     const portfolio=el('portfolio-account-select');
-    if(portfolio)portfolio.addEventListener('change',()=>{++generation;valid=false;closeConfirmation();dirty.clear();if(read)read.abort();read=null;if(write)write.abort();controls();if(visible() && !busy)refresh();});
+    if(portfolio)portfolio.addEventListener('change',()=>{++generation;valid=false;closeConfirmation();dirty.clear();if(el('paper-settings-dialog').open)el('paper-settings-dialog').close();if(read)read.abort();read=null;if(write)write.abort();controls();if(visible() && !busy)refresh();});
     controls();
     return {refresh,mutate,syncVisibility};
   }

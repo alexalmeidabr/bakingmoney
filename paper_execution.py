@@ -58,6 +58,13 @@ def is_paper_account_id(value):
 def now_utc(): return datetime.now(timezone.utc)
 def stamp(value=None): return (value or now_utc()).isoformat()
 def encode(value): return json.dumps(value, sort_keys=True, allow_nan=False, separators=(',', ':'))
+
+
+def diagnostic_value(value):
+    # Keep unavailable SDK values inspectable without emitting invalid JSON.
+    if value is None or isinstance(value, (bool, int)): return value
+    if isinstance(value, float) and math.isfinite(value): return value
+    return str(value)[:2000]
 def digest(value): return hashlib.sha256(encode(value).encode()).hexdigest()
 
 
@@ -145,8 +152,10 @@ def evaluate_order(row, quote, snapshot, settings, *, reserve, daily_used, fee, 
     if not 0 <= age <= settings['max_quote_age_seconds']: raise TradingBlocked('Execution quote is stale or future-dated.')
     bid, ask = number(quote.get('bid')), number(quote.get('ask'))
     if bid <= 0 or ask < bid: raise TradingBlocked('Invalid bid/ask spread.')
-    if (ask - bid) / ((ask + bid) / 2) * 100 > settings['max_spread_pct']:
-        raise TradingBlocked('Bid/ask spread exceeds the configured limit.')
+    spread = (ask - bid) / ((ask + bid) / 2) * 100
+    if spread > settings['max_spread_pct']:
+        raise TradingBlocked(f"Bid/ask spread {spread:.8g}% exceeds configured limit {settings['max_spread_pct']:.8g}% "
+                             f"(bid USD {bid:g}; ask USD {ask:g}).")
     basis = number(row.get('current_price'))
     if basis <= 0 or abs((ask + bid) / 2 / basis - 1) * 100 > settings['max_price_drift_pct']:
         raise TradingBlocked('Price changed materially; rebuild the action plan.')
@@ -339,10 +348,18 @@ class PaperStore:
         result['preview_results'] = plan.get('preview_results', [])
         result['preparation_metrics'] = plan.get('preparation_metrics')
         result['interruption_reason'] = plan.get('interruption_reason')
+        result['checks'] = plan.get('checks', {})
         result['plan'] = {k: plan.get(k) for k in ('account', 'fingerprint', 'observed_at', 'settings')}
         result['plan']['rows'] = [{k: item.get(k) for k in ('symbol', 'action', 'current_price', 'target_weight_mid',
                                 'analysis_version_id', 'execution_blocked_reason', 'execution_contract')} for item in plan.get('rows', [])]
         return result
+    def record_check(self, cycle_id, row_index, check):
+        with self.db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            row = c.execute('SELECT plan FROM paper_cycles WHERE id=?', (cycle_id,)).fetchone()
+            plan = json.loads(row['plan'])
+            plan.setdefault('checks', {})[str(row_index)] = check
+            c.execute('UPDATE paper_cycles SET plan=? WHERE id=?', (encode(plan), cycle_id))
     def record_preview(self, cycle_id, result=None, status=None, metrics=None):
         # Estimates belong to the cycle, never to the broker order journal.
         with self.db() as c:
@@ -797,7 +814,7 @@ class PaperEngine:
                         if index % 6 == 0: self._warm_quotes(cycle, data, index)
                         try:
                             if item.get('execution_blocked_reason'): raise TradingBlocked(item['execution_blocked_reason'])
-                            intent, _, _ = self._intent(cycle, item, data)
+                            intent, _, _ = self._intent(cycle, item, data, row_index=index)
                             result = dict(row_index=index, state='planned', reason=None,
                                           **{k: intent[k] for k in ('side', 'quantity', 'limit_price', 'estimated_fee', 'trading_session', 'trade_date')})
                             result['estimated_value'] = intent['quantity'] * intent['limit_price']
@@ -828,10 +845,29 @@ class PaperEngine:
         except PreparationCancelled as exc:
             raise PreparationSuperseded(str(exc)) from exc
 
-    def _intent(self, cycle, item, data):
+    def _intent(self, cycle, item, data, row_index=None):
+        check = dict(started_at=stamp(self.clock()), stage='quote', max_spread_pct=cycle['plan']['settings']['max_spread_pct'])
+        try:
+            return self._checked_intent(cycle, item, data, check)
+        except Exception as exc:
+            check.update(getattr(exc, 'diagnostics', {}))
+            check['reason'] = str(exc)[:2000]
+            raise
+        finally:
+            check['checked_at'] = stamp(self.clock())
+            self.store.record_check(cycle['id'], cycle['next_index'] if row_index is None else row_index, check)
+
+    def _checked_intent(self, cycle, item, data, check):
         settings = cycle['plan']['settings']
         session = quote_session(settings)
         quote = self.broker.quote(item, data, trading_session=session) if session != 'regular' else self.broker.quote(item, data)
+        check['quote'] = {k:diagnostic_value(quote.get(k)) for k in
+            ('bid','ask','observed_at','trading_session','live','halted','min_tick','conid')}
+        try:
+            bid, ask = number(quote.get('bid')), number(quote.get('ask'))
+            if bid > 0 and ask >= bid: check['spread_pct'] = (ask-bid)/((ask+bid)/2)*100
+        except TradingBlocked: pass
+        check['stage'] = 'market_protection'
         linear = cycle['plan'].get('summary', {}).get('linear_summary', {})
         reserve = number(linear.get('protected_cash_after_release', linear.get('target_reserve_amount', 0)))
         reserve = max(0, reserve, number(linear.get('minimum_cash_reserve_amount', 0)))
@@ -842,12 +878,16 @@ class PaperEngine:
                     turnover_pct=settings['initial_turnover_pct'] if cycle['bootstrap'] else settings['daily_turnover_pct'])
         intent = evaluate_order(item, quote, data, settings, fee=0, **args)
         intent.update(client_id=self.broker.client_id, ref='bm-paper-preview')
+        check['stage'] = 'commission'
         estimate = self.broker.preview_order(intent)
+        if estimate.get('broker_preview'): check['broker_preview'] = estimate['broker_preview']
         progress = getattr(self, '_preparation', None)
         if progress is not None: progress.check()
         args['now'] = self.clock()
+        check['stage'] = 'final_validation'
         intent = evaluate_order(item, quote, data, settings, fee=number(estimate.get('commission')), **args)
         intent['client_id'] = self.broker.client_id
+        check['stage'] = 'complete'
         return intent, quote, reserve
 
     def _cancel_due_orders(self, expected_revision):

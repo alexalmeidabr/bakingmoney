@@ -287,7 +287,7 @@ class EngineTests(unittest.TestCase):
             value['rows'] = [row(), dict(row(), symbol='BBB')]
             return value
         self.broker.plan = plan
-        def check(cycle, item, data):
+        def check(cycle, item, data, row_index=None):
             if item['symbol'] == 'AAA': raise TradingBlocked('Spread too wide')
             raise RuntimeError('Connection lost')
         self.engine._intent = check

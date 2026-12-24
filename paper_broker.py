@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 
 import action_plan_prices
 from linear_model_v2 import LINEAR_MODEL_V2
-from paper_execution import OrderNotSubmitted, is_paper_account_id
+from paper_execution import OrderNotSubmitted, is_paper_account_id, diagnostic_value
 from paper_preparation import Preparation, PreparationCancelled
 from paper_sessions import session_window, automatic_session
 
@@ -25,13 +25,20 @@ def utcnow():
     return datetime.now(timezone.utc)
 
 
-def number(value, *, positive=False):
-    if isinstance(value, bool):
-        raise ValueError('Boolean broker number')
-    result = float(value)
+def number(value, *, positive=False, field='numeric value'):
+    message = f'TWS returned an unavailable or invalid {field}.'
+    if isinstance(value, bool): raise ValueError(message)
+    try: result = float(value)
+    except (TypeError, ValueError, OverflowError): raise ValueError(message) from None
     if not math.isfinite(result) or abs(result) >= 1e100 or (positive and result <= 0):
-        raise ValueError('Missing or invalid finite broker number')
+        raise ValueError(message)
     return result
+
+
+class BrokerPreviewError(ValueError):
+    def __init__(self, message, response):
+        super().__init__(message)
+        self.diagnostics = {'broker_preview':response}
 
 
 def _settlement_schedule(value):
@@ -44,7 +51,7 @@ def _settlement_schedule(value):
         day = datetime.strptime(day, '%Y%m%d').date()
         if day in result:
             raise ValueError('Duplicate SettledCashByDate date')
-        result[day] = number(amount)
+        result[day] = number(amount, field="settled cash amount")
     return result
 
 
@@ -85,9 +92,9 @@ def _fresh_usd_balances(ib, account):
             elif currency != 'BASE' and any(abs(v) > 1e-8 for v in schedule.values()):
                 foreign_cash = True
         elif currency == 'USD':
-            values[tag] = number(value)
+            values[tag] = number(value, field=tag)
         elif currency != 'BASE' and tag in {'CashBalance', 'TotalCashBalance', 'SettledCash'}:
-            foreign_cash = foreign_cash or abs(number(value)) > 1e-8
+            foreign_cash = foreign_cash or abs(number(value, field=tag)) > 1e-8
     if foreign_cash:
         raise ValueError('Foreign cash prevents certifying USD-only settled/available funds')
     if dated is not None:
@@ -225,13 +232,13 @@ class PaperBroker:
             raise ValueError('Broker order account evidence missing')
         if o.account != self.account:
             return None
-        quantity, filled = number(o.totalQuantity), number(s.filled)
+        quantity, filled = number(o.totalQuantity, field="order quantity"), number(s.filled, field="filled quantity")
         if completed and s.status == 'Filled' and quantity == 0:
             # TWS can return zero totalQuantity after a complete fill. Only the
             # completed callback's explicit filledQuantity can supply that total;
             # identity, execution witnesses and the durable intent are still
             # checked by reconciliation. Never infer an original partial order.
-            try: quantity = number(o.filledQuantity, positive=True)
+            try: quantity = number(o.filledQuantity, positive=True, field="completed order quantity")
             except (ValueError, TypeError, OverflowError):
                 raise ValueError('Fully completed order lacks valid filled quantity') from None
             filled = max(filled, quantity)
@@ -244,7 +251,7 @@ class PaperBroker:
                     outside_rth=bool(o.outsideRth),
                     perm_id=o.permId or s.permId, order_id=None if completed and o.orderId == 0 else o.orderId,
                     identity_source='completed' if completed else 'api',
-                    limit_price=number(o.lmtPrice) if o.orderType == 'LMT' else None)
+                    limit_price=number(o.lmtPrice, field="order limit price") if o.orderType == 'LMT' else None)
 
     @sm.timed('tws.account', 'paper-execution')
     def snapshot(self):
@@ -263,8 +270,8 @@ class PaperBroker:
                 continue
             c = p.contract
             item = self._contract(c)
-            item['quantity'] = number(p.position)
-            item['avg_cost'] = number(p.avgCost)
+            item['quantity'] = number(p.position, field="position quantity")
+            item['avg_cost'] = number(p.avgCost, field="average position cost")
             if str(c.conId) in normalized:
                 raise ValueError('Ambiguous duplicate position contract')
             normalized[str(c.conId)] = item
@@ -305,7 +312,7 @@ class PaperBroker:
             report = f.commissionReport
             if report and report.execId == e.execId and report.currency == 'USD':
                 try:
-                    commission = number(report.commission)
+                    commission = number(report.commission, field="execution commission")
                     if commission < 0: commission = None
                 except (ValueError, TypeError):
                     pass
@@ -315,8 +322,8 @@ class PaperBroker:
                 # cannot prove the trading date when Execution.time is absent.
                 execution_time = None
             item = dict(exec_id=e.execId, ref=e.orderRef, account=e.acctNumber,
-                client_id=e.clientId, perm_id=e.permId, conid=int(f.contract.conId), quantity=number(e.shares),
-                cum_qty=number(e.cumQty), price=number(e.price, positive=True), commission=commission,
+                client_id=e.clientId, perm_id=e.permId, conid=int(f.contract.conId), quantity=number(e.shares, field="execution shares"),
+                cum_qty=number(e.cumQty, field="cumulative execution shares"), price=number(e.price, positive=True, field="execution price"), commission=commission,
                 time=(execution_time.astimezone(timezone.utc).isoformat() if execution_time and execution_time.utcoffset() is not None else None),
                 time_evidence=getattr(e, '_paper_time_evidence', None))
             if item['time_evidence'] and item['time_evidence'].get('normalized') != item['time']:
@@ -454,10 +461,10 @@ class PaperBroker:
     @staticmethod
     def _increment(increments, price):
         if not increments: raise ValueError('Market increment rule unavailable')
-        eligible = [r for r in increments if number(r.lowEdge) <= price]
+        eligible = [r for r in increments if number(r.lowEdge, field="market-rule price boundary") <= price]
         if not eligible:
             raise ValueError('Market increment unavailable at this price')
-        return number(max(eligible, key=lambda r: float(r.lowEdge)).increment, positive=True)
+        return number(max(eligible, key=lambda r: float(r.lowEdge)).increment, positive=True, field="minimum price increment")
 
     def _tick(self, details, price):
         self._check_preparation()
@@ -518,10 +525,10 @@ class PaperBroker:
                             sides.pop(side, None)
                             continue
                         try:
-                            if number(tick.size) <= 0:
+                            if number(tick.size, field="quote size") <= 0:
                                 sides.pop(side, None)
                                 continue
-                            sides[side] = (number(tick.price, positive=True), when)
+                            sides[side] = (number(tick.price, positive=True, field="bid/ask price"), when)
                         except (ValueError, TypeError):
                             sides.pop(side, None)
                             continue
@@ -822,7 +829,7 @@ class PaperBroker:
             self._check_preparation()
             conn.commit()
             return dict(account=self.account, fingerprint=before, rows=rows, summary=payload['summary'],
-                settings_min_trade_usd=number(payload['settings']['action_min_executable_trade_amount']),
+                settings_min_trade_usd=number(payload['settings']['action_min_executable_trade_amount'], field='minimum trade amount'),
                 observed_at=utcnow().isoformat())
         finally:
             conn.close()
@@ -837,8 +844,8 @@ class PaperBroker:
         c = self._contracts.get(int(intent.get('conid') or 0))
         if not c or c.symbol != intent.get('symbol') or c.secType != 'STK' or c.currency != 'USD':
             raise ValueError('Exact qualified execution contract missing')
-        qty = number(intent['quantity'], positive=True)
-        price = number(intent['limit_price'], positive=True)
+        qty = number(intent['quantity'], positive=True, field='order quantity')
+        price = number(intent['limit_price'], positive=True, field='order limit price')
         if qty != int(qty) or intent['side'] not in ('BUY','SELL'):
             raise ValueError('Only whole-share BUY/SELL allowed')
         details = self._details(c)
@@ -857,17 +864,57 @@ class PaperBroker:
         c.exchange = 'SMART'
         return c,order
 
+    @contextmanager
+    def _preview_messages(self):
+        # This IB is owner-thread-only. Observe the actual ID allocated by the
+        # SDK's whatIfOrder without replacing its order construction/dispatch.
+        allocate = self.ib.client.getReqId
+        request_id, messages = [None], []
+        def identify(*args, **kwargs):
+            value = allocate(*args, **kwargs)
+            if request_id[0] is None: request_id[0] = value
+            return value
+        def observe(identity, code, message, *args):
+            if request_id[0] is not None and identity == request_id[0] and len(messages) < 20:
+                messages.append(dict(code=diagnostic_value(code), message=diagnostic_value(message)))
+        self.ib.errorEvent += observe
+        self.ib.client.getReqId = identify
+        try: yield messages
+        finally:
+            self.ib.client.getReqId = allocate
+            self.ib.errorEvent -= observe
+
     @sm.timed('tws.order-preview', 'paper-execution')
     def preview_order(self, intent):
         c, order = self._intent(intent)
         self._check_preparation()
         if self._preparation is not None: self._preparation.count('what_if_requests')
-        state = self.ib.whatIfOrder(c, order)
+        messages = []
+        try:
+            with self._preview_messages() as messages: state = self.ib.whatIfOrder(c, order)
+        except PreparationCancelled: raise
+        except Exception as exc:
+            self._check_preparation()
+            code = getattr(exc, 'code', None)
+            if code is None: code = getattr(exc, 'errorCode', None)
+            response = dict(error=diagnostic_value(exc), error_code=diagnostic_value(code), messages=messages)
+            # Keep disconnections/timeouts as hard failures, and preserve
+            # control cancellation. Evidence must not change error policy.
+            exc.diagnostics = {'broker_preview':response}
+            raise
         self._check_preparation()
-        commission = number(state.commission)
-        if commission < 0 or state.commissionCurrency != 'USD':
-            raise ValueError('Finite nonnegative USD what-if commission required')
-        return {'commission':commission}
+        response = {k:diagnostic_value(getattr(state, k, None)) for k in
+            ('status','commission','minCommission','maxCommission','commissionCurrency','warningText',
+             'initMarginBefore','initMarginChange','initMarginAfter','maintMarginBefore','maintMarginChange','maintMarginAfter')}
+        response['messages'] = messages
+        try: commission = number(getattr(state, 'commission', None), field='commission estimate')
+        except ValueError:
+            raise BrokerPreviewError('TWS did not provide a usable commission estimate; order remains blocked.', response) from None
+        if commission < 0:
+            raise BrokerPreviewError('TWS returned a negative commission estimate; order remains blocked.', response)
+        if getattr(state, 'commissionCurrency', None) != 'USD':
+            raise BrokerPreviewError('TWS commission estimate is not confirmed in USD; order remains blocked.', response)
+        return {'commission':commission, 'broker_preview':response}
 
     def submit(self, intent):
         ref = intent.get('ref')
@@ -905,7 +952,7 @@ class PaperBroker:
 
     def cancel(self, record):
         self._permission()
-        order_id = number(record.get('order_id')) if record.get('order_id') is not None else -1
+        order_id = number(record.get('order_id'), field='order ID') if record.get('order_id') is not None else -1
         if (record.get('account') != self.account or record.get('client_id') != self.client_id
                 or not re.fullmatch(r'bm-paper-[A-Za-z0-9_-]+', record.get('ref', ''))
                 or int(record.get('conid') or 0) <= 0 or order_id < 0 or order_id != int(order_id)):

@@ -22,6 +22,22 @@ function harness(fetcher, options = {}) {
 }
 const texts = e => [e.textContent || '', ...e.children.flatMap(texts)].join(' ');
 
+test('fee range reservation and exact holdings discrepancy are readable',async()=>{
+  const plan=currentPlan();
+  plan.checks={'0':{broker_preview:{status:'PreSubmitted',commission:1.7976931348623157e308,
+    minCommission:1,maxCommission:3,commissionCurrency:'USD',commission_source:'maximum_range',reserved_commission:3}}};
+  const data=status({current_plan:plan});
+  data.control.reason='Paper holdings changed outside verified executions; review and reconcile before enabling.';
+  data.control.last_reconciliation_issue={account:'DU123',reason:data.control.reason,observed_at:'2026-12-24T16:09:52Z',
+    differences:[{symbol:'ADBE',conid:'123',expected:15,observed:0,baseline:0,baseline_executions:0,verified_executions:15}],pending_executions:[]};
+  const h=harness(()=>response(data));await h.app.refresh();
+  assert.match(texts(h.el('paper-plan-table')),/Fee reserved.*3\.00.*range maximum/i);
+  assert.match(texts(h.el('paper-reconciliation-evidence')),/ADBE.*expected 15.*broker reported 0/i);
+  assert.equal(h.el('paper-reconciliation-detail').hidden,false);
+  data.control.reason='Paused locally.';await h.app.refresh();
+  assert.equal(h.el('paper-reconciliation-detail').hidden,true);
+});
+
 test('order details show the actual spread check and retain broker warnings as text',async()=>{
   const plan=currentPlan();
   plan.checks={'0':{quote:{bid:100,ask:100.1,observed_at:'2026-12-24T09:00:00Z'},spread_pct:.09995,max_spread_pct:.5,

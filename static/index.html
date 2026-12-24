@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>BakingMoney Dashboard</title>
     <link rel="stylesheet" href="/static/styles.css?v=news-controls-20261218" />
-    <link rel="stylesheet" href="/static/paper_trading.css?v=paper-sync-freshness-20261224" />
+    <link rel="stylesheet" href="/static/paper_trading.css?v=paper-execution-recovery-20261224" />
   </head>
   <body>
     <p id="review-job-status" class="status" role="status" hidden></p>
@@ -46,7 +46,7 @@
           <div class="paper-workflow-status" aria-label="Workflow progress" aria-live="polite"><div class="paper-step-status"><div><strong>Sync broker</strong><span id="paper-sync-status" class="paper-operation-status">Ready to sync</span></div><p id="paper-sync-connection" class="paper-hint"></p><p id="paper-sync-detail" class="paper-hint"></p></div><div class="paper-step-status"><div><strong>Preview plan</strong><span id="paper-preview-status" class="paper-operation-status">Ready to preview</span></div><p id="paper-preview-detail" class="paper-hint"></p></div></div>
           <p id="paper-progress" class="paper-progress" role="status" hidden></p>
           <p id="paper-readiness" class="paper-notice" role="status" hidden></p>
-          <p id="paper-execution-message" class="paper-notice" role="status" hidden></p>
+          <p id="paper-execution-message" class="paper-notice" role="status" hidden></p><details id="paper-reconciliation-detail" class="paper-notice" hidden><summary>Last interrupted reconciliation</summary><div id="paper-reconciliation-evidence"></div></details>
           <div class="paper-freshness"><span id="paper-observed"></span><span id="paper-updated"></span></div>
           <section class="paper-card" aria-label="Paper activity"><div id="paper-history"></div><div class="paper-pagination"><button type="button" id="paper-prev" disabled>Previous</button><span id="paper-page"></span><button type="button" id="paper-next" disabled>Next</button></div></section>
           <dialog id="paper-settings-dialog" class="paper-settings-dialog" aria-labelledby="paper-settings-title"><div class="paper-settings-heading"><div><p class="paper-eyebrow">Paper account</p><h3 id="paper-settings-title">Trading settings</h3></div><button type="button" id="paper-settings-close" aria-label="Close trading settings">&#215;</button></div><div class="paper-settings-body"><div class="paper-settings-layout"><section class="paper-card" id="paper-mode-panel"><h3>Execution mode</h3><p id="paper-mode-summary" class="paper-hint"></p><div id="paper-mode-fields"></div><div id="paper-schedule-fields" class="paper-fields"></div><div class="paper-auto-hours"><span class="paper-tag" id="paper-session-badge">Automatic hours</span><p class="paper-hint">Each instrument uses its open regular session, or a supported extended session for manual execution. Broker holidays, early closes and session breaks are respected. Closed or unknown sessions block new orders.</p></div></section><section class="paper-card" id="paper-sizing-panel"><h3>Trade size &amp; cash</h3><p id="paper-sizing-summary" class="paper-hint"></p><div id="paper-sizing-fields" class="paper-fields"></div></section></div><details class="paper-card paper-advanced"><summary>Market protection &amp; first deployment</summary><div class="paper-settings-layout"><div><h3>Execution safeguards</h3><div id="paper-market-fields" class="paper-fields"></div></div><div><h3>First deployment</h3><div id="paper-initial-fields" class="paper-fields"></div></div></div></details></div><p id="paper-settings-feedback" class="paper-notice" role="status" hidden></p><div class="paper-settings-footer"><span id="paper-unsaved" class="paper-hint" hidden>Unsaved changes — saving pauses execution.</span><button type="button" id="paper-settings-cancel">Cancel</button><button type="button" id="paper-settings" class="paper-primary" disabled>Save settings</button></div></dialog>
@@ -1270,6 +1270,6 @@
     <script src="/static/app.js?v=news-monitor-20261218"></script>
     <script src="/static/system_monitor_report.js?v=monitor-copy-20261222"></script>
     <script src="/static/system_monitor.js?v=monitor-copy-20261222"></script>
-    <script src="/static/paper_trading.js?v=paper-sync-freshness-20261224"></script>
+    <script src="/static/paper_trading.js?v=paper-execution-recovery-20261224"></script>
   </body>
 </html>

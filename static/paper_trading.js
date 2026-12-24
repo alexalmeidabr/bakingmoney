@@ -156,6 +156,15 @@
       const pauseReason = valid && data?.control?.state === 'paused' ? data.control.reason : '';
       el('paper-execution-message').textContent = pauseReason ? `Last pause reason: ${pauseReason}` : '';
       el('paper-execution-message').hidden = !pauseReason;
+      const issue=data?.control?.last_reconciliation_issue;
+      const showIssue=valid && pauseReason && issue?.reason===pauseReason && issue.account===data.control.account;
+      el('paper-reconciliation-detail').hidden=!showIssue;
+      const evidence=el('paper-reconciliation-evidence');evidence.replaceChildren();
+      if(showIssue){
+        node('p',`Interrupted check: ${new Date(issue.observed_at).toLocaleString()}. These are the values at the interruption. Sync broker to check current holdings.`,evidence);
+        for(const item of issue.differences || [])node('p',`${item.symbol} (contract ${item.conid}): expected ${value(item.expected)} shares; broker reported ${value(item.observed)}. Last verified holdings ${value(item.baseline)}; verified execution totals ${value(item.baseline_executions)} → ${value(item.verified_executions)}.`,evidence);
+        for(const item of issue.pending_executions || [])node('p',`${item.symbol}: broker reported ${value(item.filled)} filled shares; execution reports prove ${value(item.witnessed)}.`,evidence);
+      }
       el('paper-unsaved').hidden = !dirty.size;
       const progress=data?.control?.preparation;
       const stages={starting:'Starting preparation',market_data:'Collecting quotes',allocation_model:'Calculating allocations',order_checks:'Checking proposed trades'};
@@ -199,7 +208,7 @@
         } else if (key === 'reason' && row.check) {
           const check=row.check, broker=check.broker_preview, q=check.quote;
           const detail=reasonDetails(cell,row);
-          node('summary',row[key] ? text : broker?.warningText || broker?.messages?.length ? 'Broker warning / check details' : 'Check details',detail);
+          node('summary',row[key] ? text : broker?.commission_source==='maximum_range' ? 'Fee range used / check details' : broker?.warningText || broker?.messages?.length ? 'Broker warning / check details' : 'Check details',detail);
           if(row[key])node('p',row[key],detail);
           if(q){
             node('p',`Bid ${price(q.bid)} · Ask ${price(q.ask)}`,detail);
@@ -211,6 +220,7 @@
             node('p',`TWS preview status: ${supplied(broker.status)}`,detail);
             node('p',`Commission estimate: ${supplied(broker.commission)} · Currency: ${supplied(broker.commissionCurrency)}`,detail);
             node('p',`Minimum commission: ${supplied(broker.minCommission)} · Maximum commission: ${supplied(broker.maxCommission)}`,detail);
+            if(Number.isFinite(broker.reserved_commission))node('p',`Fee reserved: ${price(broker.reserved_commission)} (${broker.commission_source==='maximum_range'?'broker range maximum':'single broker estimate'})`,detail);
             if(broker.warningText)node('p',`Broker warning: ${broker.warningText}`,detail);
             for(const item of (broker.messages || []).slice(0,20))node('p',`Broker message ${value(item.code)}: ${value(item.message)}`,detail);
             if(broker.error)node('p',`Broker error${broker.error_code!=null?' '+broker.error_code:''}: ${broker.error}`,detail);

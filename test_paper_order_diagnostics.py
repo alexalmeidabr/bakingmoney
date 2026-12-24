@@ -23,17 +23,34 @@ class CommissionDiagnosticsTests(unittest.TestCase):
         broker.ib=N(whatIfOrder=lambda *args:state,client=N(getReqId=lambda:77),errorEvent=Event())
         return broker
 
-    def test_unset_commission_reports_the_field_and_retains_range_and_warning(self):
+    def test_unset_commission_uses_validated_usd_range_maximum_and_retains_warning(self):
         state=OrderState(status='PreSubmitted',minCommission=1,maxCommission=3,
                          commissionCurrency='USD',warningText='Broker preview warning')
-        with self.assertRaisesRegex(ValueError,'commission estimate') as raised:
-            self.broker(state).preview_order({})
-        detail=raised.exception.diagnostics['broker_preview']
+        result=self.broker(state).preview_order({})
+        self.assertEqual(result['commission'],3)
+        detail=result['broker_preview']
+        self.assertEqual(detail['commission_source'],'maximum_range')
+        self.assertEqual(detail['reserved_commission'],3)
         self.assertEqual(detail['commission'],1.7976931348623157e308)
         self.assertEqual((detail['minCommission'],detail['maxCommission']),(1,3))
         self.assertEqual(detail['warningText'],'Broker preview warning')
         self.assertEqual(detail['status'],'PreSubmitted')
         json.dumps(detail,allow_nan=False)
+
+    def test_missing_or_invalid_ranges_never_replace_an_unset_estimate(self):
+        for low,high,currency,status in [(None,3,'USD','PreSubmitted'),(1,None,'USD','PreSubmitted'),
+                (3,1,'USD','PreSubmitted'),(-1,3,'USD','PreSubmitted'),(True,3,'USD','PreSubmitted'),
+                (1,float('inf'),'USD','PreSubmitted'),(1,1.7976931348623157e308,'USD','PreSubmitted'),
+                (1,3,'EUR','PreSubmitted'),(1,3,'USD','Inactive'),(1,3,'USD','')]:
+            with self.subTest(low=low,high=high,currency=currency,status=status):
+                state=OrderState(status=status,minCommission=low,maxCommission=high,commissionCurrency=currency)
+                with self.assertRaises(ValueError):self.broker(state).preview_order({})
+
+    def test_range_cannot_hide_a_malformed_or_negative_main_estimate(self):
+        for fee in [-1,True,float('nan'),float('inf'),'bad']:
+            with self.subTest(fee=fee):
+                state=OrderState(status='PreSubmitted',commission=fee,minCommission=1,maxCommission=3,commissionCurrency='USD')
+                with self.assertRaises(ValueError):self.broker(state).preview_order({})
 
     def test_valid_commission_retains_warning_without_changing_fee(self):
         state=OrderState(status='PreSubmitted',commission=1.25,commissionCurrency='USD',
@@ -114,6 +131,21 @@ class CommissionDiagnosticsTests(unittest.TestCase):
 
 
 class DurableOrderDiagnosticsTests(unittest.TestCase):
+    def test_range_maximum_controls_sizing_and_pending_cash_reservation(self):
+        native=CommissionDiagnosticsTests().broker(OrderState(status='PreSubmitted',
+            minCommission=1,maxCommission=3,commissionCurrency='USD'))
+        self.broker.preview_order=native.preview_order
+        self.broker.data.update(cash=1502,settled_cash=1502,available_funds=1502)
+        self.engine.command('preview')
+        preview=self.store.status()['current_plan']['preview_results'][0]
+        self.assertEqual(preview['quantity'],3)
+        self.assertEqual(preview['estimated_fee'],3)
+        self.engine.command('run',account=self.broker.account);self.engine.step()
+        self.assertEqual(len(self.broker.sent),1)
+        self.assertEqual(self.broker.sent[0]['quantity'],3)
+        self.assertEqual(self.store.orders()[0]['estimated_fee'],3)
+        self.assertAlmostEqual(self.store.buy_commitments(self.broker.account),303.3)
+
     def setUp(self):
         temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
         self.store=PaperStore(Path(temp.name)/'paper.db')

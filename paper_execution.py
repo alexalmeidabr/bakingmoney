@@ -13,6 +13,7 @@ import system_monitor as sm
 from database_monitoring import connect as monitored_connect
 import threading
 import time
+from time import monotonic
 import uuid
 from zoneinfo import ZoneInfo
 from request_concurrency import MaintenanceBusy
@@ -503,8 +504,11 @@ class PaperEngine:
                            executions=self.store.execution_identity()))
 
     def reconcile(self, strict=True, recovery_id=None, expected_revision=None):
-        revision = self.store.control()['revision']
-        for attempt in range(3):
+        control = self.store.control()
+        revision = control['revision']
+        allow_settling = strict or control['state'] in EXECUTING
+        deadline = monotonic() + 5
+        for attempt in range(20):
             if self.store.control()['revision'] != revision:
                 raise PreparationSuperseded('A newer control change superseded broker reconciliation.')
             if expected_revision is not None and revision != expected_revision:
@@ -514,20 +518,37 @@ class PaperEngine:
                 if self.store.control()['revision'] != revision:
                     raise PreparationSuperseded('A newer control change superseded broker reconciliation.') from None
                 raise
-            # Broker IO must allow Pause/Stop. The reads are not atomic: a fill
-            # can land between positions, account balances and executions. Retry
-            # only transient consistency failures, before pausing or advancing
-            # the position checkpoint. Never retry a submission or adopt a new
-            # baseline. The final attempt retains the original fail-closed guard.
+            # Three immediate reads handle short snapshot races. An owned fill
+            # can take longer to reach positions/executions: pump events for a
+            # bounded settling window, without holding the action lock or sending
+            # orders. Never infer a fill or advance an inconsistent checkpoint.
             with self.action_lock:
                 if self.store.control()['revision'] != revision:
                     raise PreparationSuperseded('A newer control change superseded broker reconciliation.')
                 self._identity(data)
                 try:
                     return self._reconcile_snapshot(data, strict, recovery_id, expected_revision, revision,
-                                                    defer_transient=attempt < 2)
-                except SnapshotPending:
+                                                    defer_transient=True)
+                except SnapshotPending as exc:
+                    issue = exc.diagnostics
+                    if attempt >= 2 and (not allow_settling or not issue['owned_activity'] or monotonic() >= deadline or attempt == 19):
+                        issue.update(status='blocked', attempts=attempt+1)
+                        previous_issue = control.get('last_reconciliation_issue') or {}
+                        if (allow_settling or control.get('reason') != str(exc)
+                                or previous_issue.get('account') != data['account'] or previous_issue.get('reason') != str(exc)):
+                            self.store.change(lambda v:v.update(last_reconciliation_issue=issue))
+                        self.store.pause(str(exc), failure=True)
+                        if strict: raise TradingBlocked(str(exc)) from None
+                        return data
                     sm.count('reconciliation_rechecks', 1)
+            if attempt >= 2:
+                remaining = max(0, deadline-monotonic())
+                if remaining:
+                    try: self.broker.pump(min(.25, remaining))
+                    except Exception:
+                        if self.store.control()['revision'] != revision:
+                            raise PreparationSuperseded('A newer control change superseded broker reconciliation.') from None
+                        raise
 
     def _reconcile_snapshot(self, data, strict, recovery_id, expected_revision, revision, defer_transient=False):
         saved = {o['ref']: o for o in self.store.orders()}
@@ -621,7 +642,25 @@ class PaperEngine:
         if not problem and not positions_verified and not (legacy and totals):
             problem = holdings_mismatch
         if defer_transient and not legacy and problem in {execution_wait, holdings_mismatch}:
-            raise SnapshotPending(problem)
+            differences = []
+            for key in sorted((expected or {}).keys() | actual.keys()):
+                wanted, observed = (expected or {}).get(key,0), actual.get(key,0)
+                if abs(wanted-observed) <= .000001: continue
+                position = data['positions'].get(key) or previous.get('positions',{}).get(key) or {}
+                symbol = position.get('symbol') or next((o['symbol'] for o in saved.values() if str(o['conid']) == key), key)
+                differences.append(dict(conid=key,symbol=symbol,expected=wanted,observed=observed,
+                    baseline=number(previous.get('positions',{}).get(key,{}).get('quantity',0)),
+                    baseline_executions=number(baseline_totals.get(key,0)),verified_executions=totals.get(key,0)))
+            keys = {item['conid'] for item in differences}
+            owned_activity = pending_execution or any(str(o['conid']) in keys and
+                (o['state'] not in TERMINAL or totals.get(str(o['conid']),0) != number(baseline_totals.get(str(o['conid']),0)))
+                for o in saved.values())
+            pending = SnapshotPending(problem)
+            pending.diagnostics = dict(account=data['account'],reason=problem,observed_at=data['observed_at'],baseline_at=previous.get('observed_at'),
+                differences=differences,owned_activity=owned_activity,
+                pending_executions=[dict(symbol=o['symbol'],conid=o['conid'],ref=o['ref'],filled=o['filled'],
+                    witnessed=witnessed.get(o['ref'],0)) for o in saved.values() if number(o['filled'])>witnessed.get(o['ref'],0)])
+            raise pending
         public = {k: data[k] for k in ('account', 'nav', 'cash', 'settled_cash', 'available_funds', 'positions', 'observed_at')}
         public['execution_totals'] = totals
         if legacy and totals:

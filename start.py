@@ -308,10 +308,21 @@ def tunnel_health(port: int = 8081) -> HealthResult:
             and delivery.get("status") == "unknown"
             and delivery.get("state") == "not_observed"
             and delivery.get("limited") is False
+            and isinstance(delivery_details, dict)
+            and delivery_details.get("disposition") == "not_observed"
+            and all(
+                type(delivery_details.get(counter)) is int
+                and delivery_details[counter] == 0
+                for counter in (
+                    "in_progress", "attempts", "retries", "accepted", "completed", "terminal_failures"
+                )
+            )
+            and delivery_details.get("last_accepted") in (None, "")
+            and delivery_details.get("last_completed") in (None, "")
         ):
             pending.append("successful response delivery has not been observed")
             return HealthResult(False, "; ".join(pending), "verification_pending")
-        return HealthResult(False, "MCP discovery was observed, but successful response delivery was not")
+        return HealthResult(False, "successful response delivery is unverified; delivery evidence is missing, malformed, or unsuccessful")
 
     if pending:
         return HealthResult(False, "; ".join(pending), "verification_pending")

@@ -91,6 +91,18 @@ HEALTHY_TUNNEL_SNAPSHOT = {
 }
 
 
+UNOBSERVED_DELIVERY = {
+    # Actual v0.0.21 health contract before the first response is delivered.
+    "status": "unknown",
+    "state": "not_observed",
+    "limited": False,
+    "details": {
+        "in_progress": 0, "disposition": "not_observed", "attempts": 0,
+        "retries": 0, "accepted": 0, "completed": 0, "terminal_failures": 0,
+    },
+}
+
+
 class _JsonHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         body = json.dumps({"ok": True}).encode("utf-8")
@@ -421,6 +433,61 @@ class PortableTunnelConfigTests(unittest.TestCase):
 
 
 class StartupOrchestrationTests(unittest.TestCase):
+    def pending_delivery_snapshot(self):
+        snapshot = copy.deepcopy(HEALTHY_TUNNEL_SNAPSHOT)
+        mcp = snapshot["components"]["mcp"]
+        mcp["state"] = "initialized"
+        mcp["details"]["tools_list"] = {
+            "ok": False, "tool_names": [], "retained_count": 0,
+            "complete": False, "partial": False, "limited": False,
+        }
+        snapshot["components"]["response-delivery"] = copy.deepcopy(UNOBSERVED_DELIVERY)
+        return snapshot
+
+    def test_valid_unobserved_delivery_remains_pending_on_cold_start_and_reuse(self):
+        snapshot = self.pending_delivery_snapshot()
+        with mock.patch.object(start, "read_json_url", return_value=snapshot):
+            result = start.tunnel_health()
+        self.assertFalse(result.usable)
+        self.assertEqual(result.reason, "verification_pending")
+        for ports in ([False, False], [True, True]):
+            with self.subTest(ports=ports):
+                outcome = self.run_launcher(ports=ports, tunnel_health=result)
+                self.assertEqual(outcome["result"], 0)
+                self.assertEqual(outcome["stderr"], "")
+
+    def test_malformed_or_contradictory_pending_delivery_fails_startup(self):
+        mutations = [
+            ("missing details", lambda d: d.pop("details")),
+            ("null details", lambda d: d.update(details=None)),
+            ("list details", lambda d: d.update(details=[])),
+            ("empty details", lambda d: d.update(details={})),
+            ("failed disposition", lambda d: d["details"].update(disposition="failed")),
+            ("prior accepted timestamp", lambda d: d["details"].update(last_accepted="2026-12-25T10:55:58Z")),
+            ("prior completed timestamp", lambda d: d["details"].update(last_completed="2026-12-25T10:55:58Z")),
+        ]
+        for counter in ("in_progress", "attempts", "retries", "accepted", "completed", "terminal_failures"):
+            mutations.extend([
+                (f"missing {counter}", lambda d, key=counter: d["details"].pop(key)),
+                (f"nonzero {counter}", lambda d, key=counter: d["details"].update({key: 1})),
+                (f"boolean {counter}", lambda d, key=counter: d["details"].update({key: False})),
+                (f"string {counter}", lambda d, key=counter: d["details"].update({key: "0"})),
+                (f"negative {counter}", lambda d, key=counter: d["details"].update({key: -1})),
+            ])
+        for label, mutate in mutations:
+            with self.subTest(label=label):
+                snapshot = self.pending_delivery_snapshot()
+                mutate(snapshot["components"]["response-delivery"])
+                with mock.patch.object(start, "read_json_url", return_value=snapshot):
+                    result = start.tunnel_health()
+                self.assertFalse(result.usable)
+                self.assertIsNone(result.reason)
+                for ports in ([False, False], [True, True]):
+                    outcome = self.run_launcher(ports=ports, tunnel_health=result)
+                    self.assertEqual(outcome["result"], 1)
+                    self.assertTrue(outcome["stderr"])
+                    self.assertNotIn("Startup is complete", outcome["stdout"])
+
     def test_pending_verification_does_not_advise_restart_or_fail_startup(self):
         for ports in ([True, True], [False, False]):
             with self.subTest(ports=ports):

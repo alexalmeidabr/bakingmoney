@@ -14,6 +14,9 @@ It reuses existing listeners and never terminates them.
   tunnel open; missing observations alone do not require restarting it. The
   launcher returns zero but does not label the remote path verified. Rerunning
   the launcher later only rechecks the observations.
+  Unobserved delivery requires a details object with the `not_observed`
+  disposition, integer zero activity/delivery/failure counters, and no prior
+  acceptance or completion timestamps. Missing or contradictory details are errors.
 - **Error:** missing identity, unsupported/malformed health data, degraded polling,
   a stopped MCP child, incomplete/limited discovery evidence, or failed delivery
   still prevent verification and return a nonzero exit code. A first poll past

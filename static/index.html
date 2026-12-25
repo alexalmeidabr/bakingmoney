@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>BakingMoney Dashboard</title>
     <link rel="stylesheet" href="/static/styles.css?v=news-controls-20261218" />
-    <link rel="stylesheet" href="/static/paper_trading.css?v=paper-execution-recovery-20261224" />
+    <link rel="stylesheet" href="/static/paper_trading.css?v=paper-preview-freshness-20261225" />
   </head>
   <body>
     <p id="review-job-status" class="status" role="status" hidden></p>
@@ -40,7 +40,7 @@
           </header>
           <div id="paper-summary" class="paper-kpis" aria-live="polite"></div>
           <div class="paper-toolbar">
-            <div class="paper-controls paper-workflow" role="group" aria-label="Manual paper trading steps"><button type="button" id="paper-reconcile" disabled><span class="paper-step">1</span> Sync broker</button><button type="button" id="paper-preview" disabled><span class="paper-step">2</span> Preview plan</button><button type="button" id="paper-run" class="paper-primary" disabled><span class="paper-step">3</span> Execute action plan</button></div>
+            <div class="paper-controls paper-workflow" role="group" aria-label="Manual paper trading steps"><button type="button" id="paper-reconcile" disabled><span class="paper-step">1</span> <span id="paper-sync-button-label">Sync broker</span></button><button type="button" id="paper-preview" disabled><span class="paper-step">2</span> Preview plan</button><button type="button" id="paper-run" class="paper-primary" disabled><span class="paper-step">3</span> Execute action plan</button></div>
             <div class="paper-controls" role="group" aria-label="Execution controls"><button type="button" id="paper-arm" disabled>Enable schedule</button><button type="button" id="paper-pause" disabled>Pause</button><button type="button" id="paper-stop" class="paper-stop" disabled>Stop &amp; cancel</button><button type="button" id="paper-refresh">Refresh</button><button type="button" id="paper-recover" hidden disabled>Review holdings baseline</button></div>
           </div>
           <div class="paper-workflow-status" aria-label="Workflow progress" aria-live="polite"><div class="paper-step-status"><div><strong>Sync broker</strong><span id="paper-sync-status" class="paper-operation-status">Ready to sync</span></div><p id="paper-sync-connection" class="paper-hint"></p><p id="paper-sync-detail" class="paper-hint"></p></div><div class="paper-step-status"><div><strong>Preview plan</strong><span id="paper-preview-status" class="paper-operation-status">Ready to preview</span></div><p id="paper-preview-detail" class="paper-hint"></p></div></div>
@@ -1270,6 +1270,6 @@
     <script src="/static/app.js?v=news-monitor-20261218"></script>
     <script src="/static/system_monitor_report.js?v=monitor-copy-20261222"></script>
     <script src="/static/system_monitor.js?v=monitor-copy-20261222"></script>
-    <script src="/static/paper_trading.js?v=paper-execution-recovery-20261224"></script>
+    <script src="/static/paper_trading.js?v=paper-preview-freshness-20261225"></script>
   </body>
 </html>

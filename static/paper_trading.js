@@ -83,6 +83,14 @@
       if (data) render();
     }
     function workflowStatus() {
+      const connection=data?.broker_connection;
+      const elapsed=connectionReceivedAt===null?Infinity:Math.max(0,((env.now || Date.now)()-connectionReceivedAt)/1000);
+      const connectionKnown=valid && Number.isFinite(connection?.age_seconds) && connection.age_seconds+elapsed<=75;
+      const state=connectionKnown?connection.state:'unknown';
+      const ageOf=receipt=>(Date.parse(connection?.server_time)-Date.parse(receipt?.finished_at))/1000+elapsed;
+      const recent=age=>Number.isFinite(age) && age>=0 && age<=300;
+      const fullTime=receipt=>Number.isFinite(Date.parse(receipt?.finished_at))?new Date(receipt.finished_at).toLocaleString():'time unavailable';
+      let syncFresh=false;
       for (const [action,prefix,label] of [['reconcile','sync','sync'],['preview','preview','preview']]) {
         const saved=data?.control?.operation_receipts?.[action];
         if(localOperations[action] && (saved?.id || null)!==localOperations[action].baseline)delete localOperations[action];
@@ -90,33 +98,42 @@
         const status=receipt?.status;
         let text=({sending:'Sending request',unknown:'Outcome unknown',queued:'Queued',running:action==='reconcile'?'Syncing broker':'Preparing preview',completed:'Completed',failed:'Failed',interrupted:'Interrupted'})[status] || `Ready to ${label}`;
         if (status==='completed' && receipt.finished_at) text+=` · ${new Date(receipt.finished_at).toLocaleTimeString()}`;
-        if (action==='preview' && status==='completed' && data?.current_plan?.stale) text='Outdated — preview again';
-        let tone=action==='preview' && status==='completed' && data?.current_plan?.stale ? 'interrupted' : status || 'idle';
+        let tone=status || 'idle';
         let detail=receipt?.message || '';
         if(action==='reconcile') {
-          const connection=data?.broker_connection;
-          const elapsed=connectionReceivedAt===null?Infinity:Math.max(0,((env.now || Date.now)()-connectionReceivedAt)/1000);
-          const connectionKnown=valid && Number.isFinite(connection?.age_seconds) && connection.age_seconds+elapsed<=75;
-          const state=connectionKnown?connection.state:'unknown';
           el('paper-sync-connection').textContent=state==='connected'?'TWS connected':state==='disconnected'?'TWS disconnected':'TWS connection not checked recently';
           if(status==='completed') {
-            const finished=Date.parse(receipt.finished_at), server=Date.parse(connection?.server_time);
-            const age=(server-finished)/1000+elapsed;
-            const current=Number.isFinite(age) && age>=0 && age<=300 && state==='connected' && connection.sync_id===receipt.id;
+            const age=ageOf(receipt);
+            const current=recent(age) && state==='connected' && connection.sync_id===receipt.id;
+            syncFresh=current;
             text=current?'Synced':Number.isFinite(age) && age>300?'Outdated — sync again':'Sync required';
             tone=current?'completed':'interrupted';
-            detail=`Last successful sync: ${Number.isFinite(finished)?new Date(finished).toLocaleString():'time unavailable'}. ${current?'Sync completed in this connection.':'Run Sync broker to refresh broker data.'}`;
+            detail=`Last successful sync: ${fullTime(receipt)}. ${current?'Sync completed in this connection.':'Run Sync broker to refresh broker data.'}`;
           }
+        }
+        if(action==='preview' && status==='completed') {
+          const plan=data?.current_plan;
+          const preparing=data?.control?.preparation?.status==='running';
+          const historical=preparing || plan?.state==='active';
+          const matches=plan?.id===receipt.cycle_id && plan?.state==='preview' && plan?.preview_status==='complete';
+          const current=valid && !dirty.size && !operation() && !working() && matches && !plan.stale && plan.revision===data.control.revision
+            && recent(ageOf(receipt)) && state==='connected' && connection.preview_id===receipt.id;
+          const results=matches?plan.preview_results || []:[];
+          const planned=results.filter(r=>r.state==='planned').length, blocked=results.filter(r=>r.state==='blocked').length;
+          text=current?(planned?'Ready':'No executable trades'):historical?'Previous preview':'Outdated — preview again';
+          tone=current && planned?'completed':historical?'idle':'interrupted';
+          detail=`Last completed preview: ${fullTime(receipt)}.${matches?` ${planned} planned · ${blocked} blocked.`:''}`;
+          if(current && !planned)detail+=' Checks completed; no trades are currently eligible.';
+          else if(!current)detail+=dirty.size?' Save settings, then preview again.':preparing?' A replacement plan is being prepared; these preview results are historical.':plan?.state==='active'?' Execution has started; these preview results are historical.':' Run a new preview to check current holdings and market conditions.';
         }
         el(`paper-${prefix}-status`).textContent=text;
         el(`paper-${prefix}-status`).className=`paper-operation-status ${tone}`;
-        if(action==='preview' && status==='completed' && data?.current_plan && receipt.cycle_id===data.current_plan.id && !data.current_plan.stale){
-          const results=data.current_plan.preview_results || [];
-          detail=`${results.filter(r=>r.state==='planned').length} planned · ${results.filter(r=>r.state==='blocked').length} blocked`;
-        }
         el(`paper-${prefix}-detail`).textContent=detail;
         el(`paper-${prefix}-detail`).hidden=!detail;
       }
+      el('paper-sync-button-label').textContent=syncFresh?'Sync again':'Sync broker';
+      el('paper-reconcile').className=syncFresh?'paper-sync-fresh':'';
+      el('paper-reconcile').setAttribute('title',syncFresh?'Recently synced. You can refresh broker holdings again manually.':'Read current holdings, balances and orders from the paper broker.');
     }
     function permitted(action) {
       if (!visible() || !valid || !data?.csrf_token || busy || confirming) return false;

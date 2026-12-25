@@ -1073,10 +1073,10 @@ class PaperService:
         # Process-local evidence only: durable operation receipts are history,
         # never proof that this worker still has a broker connection.
         self._connection_lock = threading.Lock()
-        self._connection = dict(state='unknown', checked_at=None, sync_id=None)
+        self._connection = dict(state='unknown', checked_at=None, sync_id=None, preview_id=None)
         self._connection_tick = None
         self._connection_broker = None
-    def _observe_connection(self, broker, sync_id=None):
+    def _observe_connection(self, broker, sync_id=None, preview_id=None):
         """Owner-thread observation of cached socket state; performs no broker IO."""
         try: state = 'connected' if broker.connection_state() is True else 'disconnected'
         except Exception: state = 'unknown' if broker is not None else 'disconnected'
@@ -1084,7 +1084,9 @@ class PaperService:
             previous = self._connection
             same_session = broker is self._connection_broker and previous['state'] == 'connected'
             self._connection = dict(state=state, checked_at=now_utc().isoformat(),
-                sync_id=(sync_id or (previous['sync_id'] if same_session else None)) if state == 'connected' else None)
+                sync_id=(sync_id or (previous['sync_id'] if same_session else None)) if state == 'connected' else None,
+                preview_id=(preview_id or (previous.get('preview_id') if same_session and sync_id is None else None))
+                    if state == 'connected' else None)
             self._connection_tick = time.monotonic()
             self._connection_broker = broker
     def connection_status(self):
@@ -1093,7 +1095,7 @@ class PaperService:
             result = dict(self._connection)
             age = None if self._connection_tick is None else max(0, time.monotonic()-self._connection_tick)
         if not (self.thread and self.thread.is_alive() and self.owns_process) or age is None or age > 15:
-            result.update(state='unknown', sync_id=None)
+            result.update(state='unknown', sync_id=None, preview_id=None)
         return dict(result, age_seconds=age, server_time=now_utc().isoformat())
     def start(self):
         if self.thread and self.thread.is_alive(): return
@@ -1196,7 +1198,9 @@ class PaperService:
                                             self.store.record_operation(command, 'completed',
                                                 'Broker sync complete.' if command['name'] == 'reconcile' else 'Preview ready.',
                                                 result if command['name'] == 'preview' else None)
-                                            self._observe_connection(broker, command['request_id'] if command['name'] == 'reconcile' else None)
+                                            self._observe_connection(broker,
+                                                sync_id=command['request_id'] if command['name'] == 'reconcile' else None,
+                                                preview_id=command['request_id'] if command['name'] == 'preview' else None)
                                         finally: self.store.change(lambda v: v.update(busy=False, operation=None))
                                     elif completion is not None:
                                         completion.update(status=409, outcome='superseded')

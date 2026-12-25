@@ -13,6 +13,25 @@ from test_paper_execution import FakeBroker,NOW
 
 
 class OperationReceiptTests(unittest.TestCase):
+    def test_preview_receipt_is_bound_to_connection_and_invalidated_by_resync(self):
+        broker=SimpleNamespace(connection_state=lambda:True)
+        self.service._observe_connection(broker,preview_id='p1')
+        self.service._observe_connection(broker)
+        self.assertEqual(self.service.connection_status()['preview_id'],'p1')
+        self.service._observe_connection(broker,sync_id='s1')
+        self.assertIsNone(self.service.connection_status()['preview_id'])
+        self.service._observe_connection(broker,preview_id='p2')
+        self.assertEqual(self.service.connection_status()['sync_id'],'s1')
+        self.assertEqual(self.service.connection_status()['preview_id'],'p2')
+        with patch('paper_execution.time.monotonic',return_value=100):
+            self.service._observe_connection(broker)
+        with patch('paper_execution.time.monotonic',return_value=116):
+            self.assertIsNone(self.service.connection_status()['preview_id'])
+        self.service._observe_connection(None)
+        self.service._observe_connection(broker)
+        self.assertIsNone(self.service.connection_status()['preview_id'])
+        self.assertIsNone(PaperService(self.store,lambda:None).connection_status()['preview_id'])
+
     def test_backup_deferral_preserves_sync_session_and_allows_heartbeat_expiry(self):
         for duration in (1,16):
             with self.subTest(maintenance_seconds=duration):
@@ -183,6 +202,7 @@ class OperationReceiptTests(unittest.TestCase):
 
     def run_worker_once(self,name='reconcile',factory=None):
         self.broker=FakeBroker()
+        self.broker.connection_state=lambda:True
         self.seen=[]
         snapshot=self.broker.snapshot
         def observed_snapshot():
@@ -192,6 +212,7 @@ class OperationReceiptTests(unittest.TestCase):
         self.service.factory=factory or (lambda:self.broker)
         self.service.ready.set=lambda:self.service.request(name)
         def finish(_):
+            self.connection_when_done=self.service.connection_status()
             self.service.stop_event.set()
             return True
         self.service.stop_event.wait=finish
@@ -224,6 +245,7 @@ class OperationReceiptTests(unittest.TestCase):
 
     def test_worker_preview_binds_completion_to_the_prepared_cycle(self):
         receipt=self.run_worker_once('preview')
+        self.assertEqual(self.connection_when_done['preview_id'],receipt['id'])
         self.assertEqual(receipt['status'],'completed')
         self.assertEqual(receipt['cycle_id'],self.store.control()['last_cycle_id'])
         self.assertEqual(self.store.cycle(receipt['cycle_id'])['plan']['preview_status'],'complete')

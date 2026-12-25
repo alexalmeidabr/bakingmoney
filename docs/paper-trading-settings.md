@@ -40,6 +40,23 @@ connected session keeps its sync receipt; an actual disconnect still clears it.
 Order explanations wrap within the Details column, including expanded text and
 broker diagnostics. Expanded explanations remain open across status refreshes.
 
+Preview completion receipts are also history. A green Ready preview must match
+the current fully checked preview cycle and control revision, be at most five
+minutes old, have eligible planned trades, and be bound to the currently observed
+broker connection. Restart, disconnect, unavailable connection evidence, a new
+explicit broker sync, execution or changed settings invalidate that display.
+Full local completion date/time remains visible. Fresh all-blocked/empty previews
+show No executable trades instead of a green success badge. Historical execution
+cycles do not make an older preview look current merely because stale is false.
+
+When Sync is recent, its workflow button becomes a muted Sync again action.
+It remains available for an explicit broker refresh because socket connectivity
+does not prove holdings are unchanged. Existing busy/permission guards still
+apply. The same minute status checks and local aging timers update the label;
+no extra polling, automatic sync or new execution authorization is introduced.
+These are preview-display freshness rules, not a quote-freshness guarantee:
+execution still rebuilds and validates the plan using current broker evidence.
+
 New sessions use automatic hours. For each instrument, the broker's liquid-hours
 calendar takes priority while open; otherwise manual execution may use a supported
 extended trading-hours window. Scheduled execution retains its regular-hours-only

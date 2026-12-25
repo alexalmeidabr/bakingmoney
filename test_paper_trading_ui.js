@@ -22,6 +22,58 @@ function harness(fetcher, options = {}) {
 }
 const texts = e => [e.textContent || '', ...e.children.flatMap(texts)].join(' ');
 
+const workflowData=()=>{
+  const data=status({current_plan:currentPlan({revision:1})});
+  data.control.operation_receipts={
+    reconcile:{id:'s1',status:'completed',finished_at:'2026-12-25T10:00:00Z'},
+    preview:{id:'p1',status:'completed',cycle_id:'latest',finished_at:'2026-12-25T10:01:00Z'}};
+  data.broker_connection={state:'connected',age_seconds:0,sync_id:'s1',preview_id:'p1',server_time:'2026-12-25T10:02:00Z'};
+  return data;
+};
+
+test('historical preview never looks ready even when the current plan stale flag is false',async()=>{
+  const data=workflowData();data.control.operation_receipts.preview.finished_at='2026-12-24T16:08:51Z';
+  data.current_plan.state='abandoned';data.current_plan.stale=false;
+  const h=harness(()=>response(data));await h.app.refresh();
+  assert.match(h.el('paper-preview-status').textContent,/Outdated/);
+  assert.doesNotMatch(h.el('paper-preview-status').className,/completed/);
+  assert.ok(h.el('paper-preview-detail').textContent.includes(new Date('2026-12-24T16:08:51Z').toLocaleString()));
+});
+
+test('only a current bound preview with executable trades is shown ready',async()=>{
+  const data=workflowData();const h=harness(()=>response(data));await h.app.refresh();
+  assert.equal(h.el('paper-preview-status').textContent,'Ready');
+  for(const change of [()=>data.broker_connection.preview_id=null,()=>data.current_plan.id='different',
+      ()=>data.current_plan.revision=2,()=>data.current_plan.preview_status='checking',()=>data.broker_connection.state='disconnected',
+      ()=>data.control.command={name:'reconcile'}]){
+    Object.assign(data,workflowData());change();await h.app.refresh();
+    assert.doesNotMatch(h.el('paper-preview-status').className,/completed/);
+  }
+});
+
+test('all-blocked holiday preview completes without claiming executable readiness',async()=>{
+  const data=workflowData();data.current_plan.preview_results=[{row_index:0,state:'blocked',reason:'Broker-reported trading session is closed or unavailable'}];
+  const h=harness(()=>response(data));await h.app.refresh();
+  assert.equal(h.el('paper-preview-status').textContent,'No executable trades');
+  assert.doesNotMatch(h.el('paper-preview-status').className,/completed/);
+  assert.match(h.el('paper-preview-detail').textContent,/0 planned.*1 blocked/);
+});
+
+test('fresh sync is a muted manual resync action and ages without new requests',async()=>{
+  let now=Date.parse('2026-12-25T10:02:00Z');const data=workflowData();
+  const h=harness((url,options)=>options.method==='POST'?response({}):response(data),{now:()=>now});
+  await h.app.refresh();
+  assert.equal(h.el('paper-sync-button-label').textContent,'Sync again');
+  assert.equal(h.el('paper-reconcile').disabled,false);
+  assert.match(h.el('paper-reconcile').className,/paper-sync-fresh/);
+  now+=6*60000;[...h.timers.values()].find(t=>t.ms===15000).fn();
+  assert.equal(h.el('paper-sync-button-label').textContent,'Sync broker');
+  assert.match(h.el('paper-preview-status').textContent,/Outdated/);
+  assert.equal(h.calls.length,1);
+  await h.app.mutate('reconcile');
+  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,1);
+});
+
 test('fee range reservation and exact holdings discrepancy are readable',async()=>{
   const plan=currentPlan();
   plan.checks={'0':{broker_preview:{status:'PreSubmitted',commission:1.7976931348623157e308,

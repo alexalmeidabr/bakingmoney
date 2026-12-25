@@ -70,6 +70,8 @@
 #paper-trading button.paper-primary{background:var(--paper-accent);color:#fff;border-color:var(--paper-accent)}
 #paper-trading button.paper-primary:hover{background:#106660}
 #paper-trading button:disabled{opacity:.45;cursor:not-allowed}
+#paper-trading button.paper-sync-fresh{color:#667085;background:#f2f4f7;border-color:#e4e7ec}
+#paper-trading button.paper-sync-fresh:hover{color:#344054;border-color:#98a2b3;background:#eaecf0}
 #paper-trading button.paper-stop{color:#b42318;background:#fff7f6;border-color:#f5d2cd}
 #paper-trading .paper-notice{margin:12px 0;background:#fff8eb;border:1px solid #f3dfb2;color:#855b17;border-radius:9px;padding:11px 14px;font-size:12px}
 #paper-trading .paper-freshness{font-size:11px;color:var(--muted);margin:12px 0 22px;flex-wrap:wrap}

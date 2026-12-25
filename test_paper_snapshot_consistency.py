@@ -1,14 +1,75 @@
 """Reconcile position/execution reads that straddle a fill, without replay."""
 import copy
+from datetime import timedelta
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from paper_execution import PaperEngine, PaperStore, TradingBlocked, PreparationSuperseded
 from test_paper_working_orders import WorkingBroker
 
 
 class SnapshotConsistencyTests(unittest.TestCase):
+    def test_partial_fill_position_update_can_settle_after_three_immediate_reads(self):
+        self.broker.fill_order(0,quantity=15)
+        fresh=self.broker.snapshot();elapsed=[0.0];reads=[]
+        def snapshot():
+            reads.append(elapsed[0]);data=copy.deepcopy(fresh)
+            if elapsed[0]<1:data['positions']={}
+            return data
+        def pump(seconds):
+            self.assertEqual(len(self.broker.sent),1,'No submission while holdings lack proof')
+            self.assertEqual(self.store.control()['last_snapshot'],self.before['last_snapshot'])
+            elapsed[0]+=seconds
+        self.broker.snapshot=snapshot;self.broker.pump=pump
+        with patch('paper_execution.monotonic',side_effect=lambda:elapsed[0],create=True):
+            self.engine.reconcile()
+        self.assertGreater(len(reads),3)
+        self.assertEqual(self.store.control()['state'],'manual')
+        self.assertEqual(self.store.control()['last_snapshot']['positions']['1']['quantity'],15)
+        self.assertEqual(self.store.control()['last_snapshot']['execution_totals']['1'],15)
+        self.assertEqual(len(self.broker.sent),1)
+
+    def test_unsettled_owned_fill_stops_with_exact_difference_and_keeps_checkpoint(self):
+        self.broker.fill_order(0);first=self.broker.snapshot();first['positions']={};elapsed=[0.0]
+        self.broker.snapshot=lambda:copy.deepcopy(first)
+        self.broker.pump=lambda seconds:elapsed.__setitem__(0,elapsed[0]+seconds)
+        with patch('paper_execution.monotonic',side_effect=lambda:elapsed[0],create=True):
+            with self.assertRaises(TradingBlocked):self.engine.reconcile()
+        self.assertLessEqual(elapsed[0],5)
+        self.assertEqual(self.store.control()['last_snapshot'],self.before['last_snapshot'])
+        issue=self.store.control()['last_reconciliation_issue']
+        self.assertEqual(issue['differences'][0]['expected'],93)
+        self.assertEqual(issue['differences'][0]['observed'],0)
+        self.assertEqual(issue['differences'][0]['symbol'],'STK1')
+        self.assertEqual(issue['status'],'blocked')
+        self.assertEqual(len(self.broker.sent),1)
+
+    def test_pause_during_settling_wins_without_advancing_checkpoint_or_sending(self):
+        self.broker.fill_order(0);first=self.broker.snapshot();first['positions']={}
+        self.broker.snapshot=lambda:copy.deepcopy(first)
+        self.broker.pump=lambda _:self.engine.command('pause')
+        with self.assertRaises(PreparationSuperseded):self.engine.reconcile()
+        self.assertIn('Paused locally',self.store.control()['reason'])
+        self.assertEqual(self.store.control()['last_snapshot'],self.before['last_snapshot'])
+        self.assertEqual(len(self.broker.sent),1)
+
+    def test_paused_monitor_does_not_repeat_settling_or_replace_interruption_evidence(self):
+        self.broker.fill_order(0);first=self.broker.snapshot();first['positions']={};elapsed=[0.0]
+        self.broker.snapshot=lambda:copy.deepcopy(first)
+        self.broker.pump=lambda seconds:elapsed.__setitem__(0,elapsed[0]+seconds)
+        with patch('paper_execution.monotonic',side_effect=lambda:elapsed[0]):
+            with self.assertRaises(TradingBlocked):self.engine.reconcile()
+            issue=copy.deepcopy(self.store.control()['last_reconciliation_issue'])
+            waited=elapsed[0]
+            self.broker.now+=timedelta(seconds=2);first['observed_at']=self.broker.now.isoformat()
+            self.engine.reconcile(strict=False)
+        self.assertEqual(elapsed[0],waited)
+        self.assertEqual(self.store.control()['last_reconciliation_issue'],issue)
+        self.assertEqual(self.store.control()['last_snapshot'],self.before['last_snapshot'])
+        self.assertEqual(len(self.broker.sent),1)
+
     def setUp(self):
         temp=tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

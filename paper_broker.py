@@ -907,13 +907,29 @@ class PaperBroker:
             ('status','commission','minCommission','maxCommission','commissionCurrency','warningText',
              'initMarginBefore','initMarginChange','initMarginAfter','maintMarginBefore','maintMarginChange','maintMarginAfter')}
         response['messages'] = messages
-        try: commission = number(getattr(state, 'commission', None), field='commission estimate')
-        except ValueError:
-            raise BrokerPreviewError('TWS did not provide a usable commission estimate; order remains blocked.', response) from None
+        raw = getattr(state, 'commission', None)
+        # TWS can provide a fee range instead of a single estimate. Reserve
+        # its validated upper end; never invent a fee or use the lower bound.
+        import sys
+        source = 'single_estimate'
+        if raw is None or raw == sys.float_info.max:
+            try:
+                minimum = number(getattr(state, 'minCommission', None), field='minimum commission')
+                maximum = number(getattr(state, 'maxCommission', None), field='maximum commission')
+                if not 0 <= minimum <= maximum or getattr(state, 'status', None) not in {'PreSubmitted','Submitted'}:
+                    raise ValueError('Invalid commission range')
+            except ValueError:
+                raise BrokerPreviewError('TWS did not provide a usable commission estimate or complete valid fee range; order remains blocked.', response) from None
+            commission, source = maximum, 'maximum_range'
+        else:
+            try: commission = number(raw, field='commission estimate')
+            except ValueError:
+                raise BrokerPreviewError('TWS returned an invalid commission estimate; order remains blocked.', response) from None
         if commission < 0:
             raise BrokerPreviewError('TWS returned a negative commission estimate; order remains blocked.', response)
         if getattr(state, 'commissionCurrency', None) != 'USD':
             raise BrokerPreviewError('TWS commission estimate is not confirmed in USD; order remains blocked.', response)
+        response.update(commission_source=source, reserved_commission=commission)
         return {'commission':commission, 'broker_preview':response}
 
     def submit(self, intent):
@@ -969,6 +985,10 @@ class PaperBroker:
                 self.ib.sleep(0)
                 return True  # request accepted, never means broker cancellation confirmation
         return False
+
+    def connection_state(self):
+        self._thread()
+        return self.ib.isConnected()
 
     def pump(self, seconds):
         self._thread()

@@ -24,6 +24,17 @@ class Handler:
 
 
 class ApiTests(unittest.TestCase):
+    def test_status_reads_connection_metadata_without_touching_broker(self):
+        from paper_execution import PaperService, PaperStore
+        def forbidden():raise AssertionError('Status must never connect to TWS')
+        service=PaperService(PaperStore(web.DB_PATH),forbidden)
+        service.thread=SimpleNamespace(is_alive=lambda:True);service.owns_process=True
+        with mock.patch.object(web,'get_paper_service',return_value=service):
+            h=Handler();api.dispatch(web,h,'GET')
+        self.assertEqual(h.response[0],200)
+        self.assertEqual(h.response[1]['broker_connection']['state'],'unknown')
+        self.assertIsNone(h.response[1]['broker_connection']['sync_id'])
+
     def test_baseline_review_requires_exact_account_revision_and_review_identifier(self):
         body = dict(account='DU12345', expected_revision=1, recovery_id='a' * 32)
         for invalid, expected in [(dict(body, account='U12345'), 403),
@@ -120,7 +131,8 @@ class ApiTests(unittest.TestCase):
         with closing(web.get_db_connection()) as c, c:
             web.upsert_ib_account(c, 'DU12345')
             c.execute("UPDATE ib_accounts SET connection_profile='paper' WHERE account_id='DU12345'")
-        self.service = SimpleNamespace(owns_process=True, thread=SimpleNamespace(is_alive=lambda: True), request=mock.Mock())
+        self.service = SimpleNamespace(owns_process=True, thread=SimpleNamespace(is_alive=lambda: True), request=mock.Mock(),
+            connection_status=lambda:dict(state='unknown', sync_id=None, age_seconds=None))
         self.service_patch = mock.patch.object(web, 'get_paper_service', return_value=self.service)
         self.service_patch.start(); self.addCleanup(self.service_patch.stop)
 

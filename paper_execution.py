@@ -13,6 +13,7 @@ import system_monitor as sm
 from database_monitoring import connect as monitored_connect
 import threading
 import time
+from time import monotonic
 import uuid
 from zoneinfo import ZoneInfo
 from request_concurrency import MaintenanceBusy
@@ -503,8 +504,11 @@ class PaperEngine:
                            executions=self.store.execution_identity()))
 
     def reconcile(self, strict=True, recovery_id=None, expected_revision=None):
-        revision = self.store.control()['revision']
-        for attempt in range(3):
+        control = self.store.control()
+        revision = control['revision']
+        allow_settling = strict or control['state'] in EXECUTING
+        deadline = monotonic() + 5
+        for attempt in range(20):
             if self.store.control()['revision'] != revision:
                 raise PreparationSuperseded('A newer control change superseded broker reconciliation.')
             if expected_revision is not None and revision != expected_revision:
@@ -514,20 +518,37 @@ class PaperEngine:
                 if self.store.control()['revision'] != revision:
                     raise PreparationSuperseded('A newer control change superseded broker reconciliation.') from None
                 raise
-            # Broker IO must allow Pause/Stop. The reads are not atomic: a fill
-            # can land between positions, account balances and executions. Retry
-            # only transient consistency failures, before pausing or advancing
-            # the position checkpoint. Never retry a submission or adopt a new
-            # baseline. The final attempt retains the original fail-closed guard.
+            # Three immediate reads handle short snapshot races. An owned fill
+            # can take longer to reach positions/executions: pump events for a
+            # bounded settling window, without holding the action lock or sending
+            # orders. Never infer a fill or advance an inconsistent checkpoint.
             with self.action_lock:
                 if self.store.control()['revision'] != revision:
                     raise PreparationSuperseded('A newer control change superseded broker reconciliation.')
                 self._identity(data)
                 try:
                     return self._reconcile_snapshot(data, strict, recovery_id, expected_revision, revision,
-                                                    defer_transient=attempt < 2)
-                except SnapshotPending:
+                                                    defer_transient=True)
+                except SnapshotPending as exc:
+                    issue = exc.diagnostics
+                    if attempt >= 2 and (not allow_settling or not issue['owned_activity'] or monotonic() >= deadline or attempt == 19):
+                        issue.update(status='blocked', attempts=attempt+1)
+                        previous_issue = control.get('last_reconciliation_issue') or {}
+                        if (allow_settling or control.get('reason') != str(exc)
+                                or previous_issue.get('account') != data['account'] or previous_issue.get('reason') != str(exc)):
+                            self.store.change(lambda v:v.update(last_reconciliation_issue=issue))
+                        self.store.pause(str(exc), failure=True)
+                        if strict: raise TradingBlocked(str(exc)) from None
+                        return data
                     sm.count('reconciliation_rechecks', 1)
+            if attempt >= 2:
+                remaining = max(0, deadline-monotonic())
+                if remaining:
+                    try: self.broker.pump(min(.25, remaining))
+                    except Exception:
+                        if self.store.control()['revision'] != revision:
+                            raise PreparationSuperseded('A newer control change superseded broker reconciliation.') from None
+                        raise
 
     def _reconcile_snapshot(self, data, strict, recovery_id, expected_revision, revision, defer_transient=False):
         saved = {o['ref']: o for o in self.store.orders()}
@@ -621,7 +642,25 @@ class PaperEngine:
         if not problem and not positions_verified and not (legacy and totals):
             problem = holdings_mismatch
         if defer_transient and not legacy and problem in {execution_wait, holdings_mismatch}:
-            raise SnapshotPending(problem)
+            differences = []
+            for key in sorted((expected or {}).keys() | actual.keys()):
+                wanted, observed = (expected or {}).get(key,0), actual.get(key,0)
+                if abs(wanted-observed) <= .000001: continue
+                position = data['positions'].get(key) or previous.get('positions',{}).get(key) or {}
+                symbol = position.get('symbol') or next((o['symbol'] for o in saved.values() if str(o['conid']) == key), key)
+                differences.append(dict(conid=key,symbol=symbol,expected=wanted,observed=observed,
+                    baseline=number(previous.get('positions',{}).get(key,{}).get('quantity',0)),
+                    baseline_executions=number(baseline_totals.get(key,0)),verified_executions=totals.get(key,0)))
+            keys = {item['conid'] for item in differences}
+            owned_activity = pending_execution or any(str(o['conid']) in keys and
+                (o['state'] not in TERMINAL or totals.get(str(o['conid']),0) != number(baseline_totals.get(str(o['conid']),0)))
+                for o in saved.values())
+            pending = SnapshotPending(problem)
+            pending.diagnostics = dict(account=data['account'],reason=problem,observed_at=data['observed_at'],baseline_at=previous.get('observed_at'),
+                differences=differences,owned_activity=owned_activity,
+                pending_executions=[dict(symbol=o['symbol'],conid=o['conid'],ref=o['ref'],filled=o['filled'],
+                    witnessed=witnessed.get(o['ref'],0)) for o in saved.values() if number(o['filled'])>witnessed.get(o['ref'],0)])
+            raise pending
         public = {k: data[k] for k in ('account', 'nav', 'cash', 'settled_cash', 'available_funds', 'positions', 'observed_at')}
         public['execution_totals'] = totals
         if legacy and totals:
@@ -1031,6 +1070,31 @@ class PaperService:
         self.lease = ExecutionLock(store.path.with_suffix('.paper-executor.lock'))
         self.owns_process = False
         self.monitor_parent = (None, None)
+        # Process-local evidence only: durable operation receipts are history,
+        # never proof that this worker still has a broker connection.
+        self._connection_lock = threading.Lock()
+        self._connection = dict(state='unknown', checked_at=None, sync_id=None)
+        self._connection_tick = None
+        self._connection_broker = None
+    def _observe_connection(self, broker, sync_id=None):
+        """Owner-thread observation of cached socket state; performs no broker IO."""
+        try: state = 'connected' if broker.connection_state() is True else 'disconnected'
+        except Exception: state = 'unknown' if broker is not None else 'disconnected'
+        with self._connection_lock:
+            previous = self._connection
+            same_session = broker is self._connection_broker and previous['state'] == 'connected'
+            self._connection = dict(state=state, checked_at=now_utc().isoformat(),
+                sync_id=(sync_id or (previous['sync_id'] if same_session else None)) if state == 'connected' else None)
+            self._connection_tick = time.monotonic()
+            self._connection_broker = broker
+    def connection_status(self):
+        """HTTP reads copied metadata, never the thread-owned IB client."""
+        with self._connection_lock:
+            result = dict(self._connection)
+            age = None if self._connection_tick is None else max(0, time.monotonic()-self._connection_tick)
+        if not (self.thread and self.thread.is_alive() and self.owns_process) or age is None or age > 15:
+            result.update(state='unknown', sync_id=None)
+        return dict(result, age_seconds=age, server_time=now_utc().isoformat())
     def start(self):
         if self.thread and self.thread.is_alive(): return
         self.owns_process = self.lease.acquire()
@@ -1096,7 +1160,6 @@ class PaperService:
 
     def _run(self):
         import asyncio
-        from contextlib import nullcontext
         loop = asyncio.new_event_loop(); asyncio.set_event_loop(loop)
         broker = None
         engine = None
@@ -1116,6 +1179,7 @@ class PaperService:
                                 needed = command or control['state'] in EXECUTING or control.get('cancel_requested') or self.store.orders(active=True)
                                 if needed and engine is None:
                                     broker = self.factory()
+                                    self._observe_connection(broker)
                                     engine = PaperEngine(self.store, broker, action_lock=self.actions)
                                 if command:
                                     claimed = [False]
@@ -1132,6 +1196,7 @@ class PaperService:
                                             self.store.record_operation(command, 'completed',
                                                 'Broker sync complete.' if command['name'] == 'reconcile' else 'Preview ready.',
                                                 result if command['name'] == 'preview' else None)
+                                            self._observe_connection(broker, command['request_id'] if command['name'] == 'reconcile' else None)
                                         finally: self.store.change(lambda v: v.update(busy=False, operation=None))
                                     elif completion is not None:
                                         completion.update(status=409, outcome='superseded')
@@ -1140,7 +1205,9 @@ class PaperService:
                                     if completion is not None:
                                         completion.update(status=500, outcome='interrupted')
                                     broker.close(); broker = engine = None
+                                    self._observe_connection(None)
                                 if broker: broker.pump(.05)
+                                if engine: self._observe_connection(broker)
                 except PreparationSuperseded:
                     if command: self.store.record_operation(command, 'interrupted', self.store.control().get('reason'))
                     # The newer Pause/Stop/settings change is authoritative. Do
@@ -1149,6 +1216,7 @@ class PaperService:
                         try: broker.close()
                         except Exception: pass
                     broker = engine = None
+                    self._observe_connection(None)
                 except Exception as exc:
                     with self.actions:
                         current = self.store.control()
@@ -1160,14 +1228,19 @@ class PaperService:
                         try: broker.close()
                         except Exception: pass
                     broker = engine = None
+                    self._observe_connection(None)
                 # Pump while idle; blocking time.sleep would starve IB events.
                 for _ in range(10):
                     if self.stop_event.wait(.5): break
                     try:
-                        with self.gate.enter() if self.gate else nullcontext():
-                            if broker: broker.pump(0)
-                    except Exception: pass
+                        with self._admission() as admitted:
+                            if admitted:
+                                if broker: broker.pump(0)
+                                self._observe_connection(broker)
+                    except Exception:
+                        self._observe_connection(None)
         finally:
+            self._observe_connection(None)
             if broker: broker.close()
             loop.close()
             self.lease.close(); self.owns_process = False

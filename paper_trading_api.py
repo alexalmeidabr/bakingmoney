@@ -57,6 +57,7 @@ def dispatch(web, handler, method):
             if data['control'].get('account') is None: data['control']['account'] = data['permission']['account']
             service = web.get_paper_service()
             data['monitor_running'] = bool(service.thread and service.thread.is_alive() and service.owns_process)
+            data['broker_connection'] = service.connection_status()
             if local_browser(handler): data['csrf_token'] = CONTROL_TOKEN
             handler._send_json(data); return True
         if method != 'POST':

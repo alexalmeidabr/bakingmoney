@@ -113,16 +113,18 @@
         }
         if(action==='preview' && status==='completed') {
           const plan=data?.current_plan;
+          const preparing=data?.control?.preparation?.status==='running';
+          const historical=preparing || plan?.state==='active';
           const matches=plan?.id===receipt.cycle_id && plan?.state==='preview' && plan?.preview_status==='complete';
-          const current=valid && !dirty.size && !operation() && matches && !plan.stale && plan.revision===data.control.revision
+          const current=valid && !dirty.size && !operation() && !working() && matches && !plan.stale && plan.revision===data.control.revision
             && recent(ageOf(receipt)) && state==='connected' && connection.preview_id===receipt.id;
           const results=matches?plan.preview_results || []:[];
           const planned=results.filter(r=>r.state==='planned').length, blocked=results.filter(r=>r.state==='blocked').length;
-          text=current?(planned?'Ready':'No executable trades'):plan?.state==='active'?'Previous preview':'Outdated — preview again';
-          tone=current && planned?'completed':plan?.state==='active'?'idle':'interrupted';
+          text=current?(planned?'Ready':'No executable trades'):historical?'Previous preview':'Outdated — preview again';
+          tone=current && planned?'completed':historical?'idle':'interrupted';
           detail=`Last completed preview: ${fullTime(receipt)}.${matches?` ${planned} planned · ${blocked} blocked.`:''}`;
           if(current && !planned)detail+=' Checks completed; no trades are currently eligible.';
-          else if(!current)detail+=dirty.size?' Save settings, then preview again.':plan?.state==='active'?' Execution has started; these preview results are historical.':' Run a new preview to check current holdings and market conditions.';
+          else if(!current)detail+=dirty.size?' Save settings, then preview again.':preparing?' A replacement plan is being prepared; these preview results are historical.':plan?.state==='active'?' Execution has started; these preview results are historical.':' Run a new preview to check current holdings and market conditions.';
         }
         el(`paper-${prefix}-status`).textContent=text;
         el(`paper-${prefix}-status`).className=`paper-operation-status ${tone}`;

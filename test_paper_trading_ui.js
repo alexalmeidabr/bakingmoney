@@ -51,6 +51,31 @@ test('only a current bound preview with executable trades is shown ready',async(
   }
 });
 
+test('scheduled preparation retires Ready before the replacement cycle is created',async()=>{
+  const data=workflowData();
+  Object.assign(data.control,{state:'running',busy:false,operation:null,command:null});
+  data.control.settings.schedule_mode='daily';
+  data.activity={pending_orders:0,active_cycles:0,working:false};
+  const h=harness(()=>response(data));await h.app.refresh();
+  assert.equal(h.el('paper-preview-status').textContent,'Ready');
+  for(const [stage,label] of [['market_data','Collecting quotes'],['allocation_model','Calculating allocations']]){
+    data.control.preparation={status:'running',stage,completed:0,total:75,elapsed_seconds:2};
+    data.activity.working=true;
+    await h.app.refresh();
+    assert.equal(h.el('paper-preview-status').textContent,'Previous preview');
+    assert.doesNotMatch(h.el('paper-preview-status').className,/completed/);
+    assert.match(h.el('paper-preview-detail').textContent,/replacement plan is being prepared/i);
+    assert.ok(h.el('paper-progress').textContent.includes(label));
+    assert.equal(h.el('paper-run').disabled,true);
+  }
+  data.control.preparation.status='complete';
+  data.current_plan={...data.current_plan,id:'scheduled',state:'active',preview_status:null,preview_results:[]};
+  data.activity.active_cycles=1;
+  await h.app.refresh();
+  assert.equal(h.el('paper-preview-status').textContent,'Previous preview');
+  assert.doesNotMatch(h.el('paper-preview-status').className,/completed/);
+});
+
 test('all-blocked holiday preview completes without claiming executable readiness',async()=>{
   const data=workflowData();data.current_plan.preview_results=[{row_index:0,state:'blocked',reason:'Broker-reported trading session is closed or unavailable'}];
   const h=harness(()=>response(data));await h.app.refresh();

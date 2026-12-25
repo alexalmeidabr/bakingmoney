@@ -1,5 +1,11 @@
 # Mechanical preparation, execution measurements and quality risk controls
 
+For durable original-file publication and recovery after Work host loss, also
+follow [work-review-recovery.md](work-review-recovery.md). Register complete
+dependencies/output contracts before dispatch; preserve each finished original
+immediately and independently read back its complete bundle. Local handoff
+readiness, archive integrity and analytical approval remain distinct.
+
 23 December 2026 — first optimization tranche. This adds mechanical preparation
 and honest measurements. It does not shorten role context, cache semantic
 verification, change analytical assumptions, remove roles, increase host capacity

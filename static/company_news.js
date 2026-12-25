@@ -215,6 +215,10 @@ const CompanyNews = (() => {
         el('small','First seen: '+fmt(story.first_seen_at)+' · Latest material update: '+fmt(story.material_at)+' · Record '+story.revision));
       if (story.reason) screen.append(el('p','Decision: '+story.reason));
       if (story.next_check) screen.append(el('p','Next check: '+story.next_check));
+      for(const f of story.review_execution?.failures||[])
+        screen.append(el('p',f.kind.replaceAll('_',' ')+': '+f.invocation+' — '+f.reason+
+          ' · Last confirmed progress '+fmt(new Date(f.last_progress_at*1000).toISOString())+
+          ' · Elapsed at interruption '+Math.round(f.elapsed_seconds)+'s'));
       const lineage = [
         story.base_version_id && 'Compared against analysis ID '+story.base_version_id,
         story.saved_version_id && 'Saved analysis ID '+story.saved_version_id,
@@ -228,6 +232,9 @@ const CompanyNews = (() => {
           link.target='_blank';
           link.rel='noopener noreferrer';
           binding.append(' · ',link);
+          const recovery=el('a','Durable recovery inventory');
+          recovery.href=link.href+'/recovery';recovery.target='_blank';recovery.rel='noopener noreferrer';
+          binding.append(' · ',recovery);
         }
         screen.append(binding);
       }

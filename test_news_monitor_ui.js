@@ -27,6 +27,13 @@ test('dashboard renders all-company coverage and opens a company-scoped story',a
  assert.equal(h.calls.length,1);assert.equal(h.calls[0].options.method,undefined);
  h.monitor.close();
 });
+
+test('linked infrastructure interruption does not replace publisher decision',async()=>{
+ const payload=structuredClone(data);payload.stories[0].review_execution={failures:[{kind:'infrastructure_interruption',invocation:'scenario_a'}]};
+ const h=harness(async()=>new Response(JSON.stringify(payload)));await h.monitor.open();
+ assert.match(h.host.textContent,/infrastructure interruption: scenario_a/);
+ assert.match(h.host.textContent,/Awaiting approval/);h.monitor.close();
+});
 test('filters reset pagination and use a single read-only aggregate request',async()=>{
  const h=harness();await h.monitor.open();h.button('Next page').click();await settle();
  assert.equal(new URL(h.calls.at(-1).url,'http://fixture').searchParams.get('offset'),'30');

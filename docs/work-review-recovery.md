@@ -1,0 +1,207 @@
+# Durable original outputs and Work environment recovery
+
+This procedure protects completed work from loss of the external Work workspace.
+It does not fix or establish the infrastructure cause of `exec-server transport
+disconnected; recovery timed out after 45s`, nor extend its timeout. It reuses the
+managed evaluation archive, immutable files and transactional Work review journal.
+There is no second archive, scheduler, agent retry loop or valuation submission.
+
+## Evidence from affected runs
+
+Live MCP read-only inspection on 25 December 2026 found:
+
+| Existing run (observed revision) | Observed state | Recovery implication |
+| --- | --- | --- |
+| `META_20261225_dutch_targeted_983` (45) | Evidence and one full variable bundle archived; challenger/impact main JSON files survived without all source companions and checked handoffs. | Preserved files are not complete bundles. |
+| `UBER_20261225_ezcater_targeted_1014` (149) | Scenario C's original five-file bundle accepted; A/B/D interrupted and E pending. Earlier variable recovery retained in history. | Retain C if dependencies remain valid; do not claim five authors completed. |
+| `SPCX_20261224_spcx_targeted_1009` (155) | B's four originals plus addendum survived independent readback; coordinator handoff interrupted. A/C reported files but lacked full verified managed handoffs; D had no model and E was not launched. | Resume B's unfinished checks without rerunning its author; missing A/C originals cannot be reconstructed. |
+| `NVDA_20261224_spcx_targeted_948` (175) | Earlier variable reassessments interrupted; later recovery retained all five models but reached three unresolved economic challenge findings. | Infrastructure recovery cannot clear the subsequent analytical blocker. |
+
+The original archived blocked reports were retrieved, including NVDA
+`NVDA_SpaceX_Formal_Recovery_2026-12-24_v37_ID948_BLOCKED.md` (21127 bytes,
+SHA-256 `2f6d7a007e94a0c9f6e5aed31463d66de347e763d495eaf7e25b5fa86490d893`),
+SPCX `SPCX_Formal_Recovery_2026-12-24_v19_ID1009_BLOCKED_02.md` (4176 bytes,
+`ca0a02f614807ebc08752f5ae4dd690aa2b668a5724642e387fc97da329c07ad`),
+UBER `UBER_Formal_Recovery_20261225_v24_ID1014_BLOCKED_rev148.md` (24747 bytes,
+`0e47a226eec3f72afbf33952d246191680a2f7a92488d42c3e107ad05d072a87`),
+META `META_Dutch_Executor_Blocker_20261225_v31_ID983.json` (1108 bytes,
+`6e50c60f89c0a71a7b02f12468f258e9b3aa3bf089eab332daac22092808256e`).
+These are observations of evolving records, not production regression fixtures.
+No live review, News record, valuation, model, input pin or setting was changed.
+
+## Separate preservation from approval
+
+1. **File preserved:** managed archive registration and independent readback of
+   exact original bytes, size and digest. A claimed local path, author message,
+   incomplete upload or unregistered orphan is insufficient.
+2. **Bundle verified:** all declared originals, companions, source receipts,
+   manifests and handoffs match one immutable invocation contract and separate
+   GET/hash/size verification. Do this before waiting for other authors.
+3. **Analytical gate passed:** all existing complete independent role checks and
+   ordinary journal completion succeed. Full reading/research breadth, original
+   judgments, evidence/economic gates, one finalized variable set, five actual
+   scenario authors, dry run and save approval remain mandatory.
+
+## Register before dispatch, preserve immediately
+
+Use the PR 129 complete-input `dispatch` preparation and full existing output
+contracts. Require `review_recovery_v1` alongside the four previously adopted
+features in independently declared startup requirements. Reserve/start the real
+invocation in the journal, then register its output contract **before sending
+work**. A journal start does not prove that the host ran.
+
+The contract binds symbol, run, base version, stage, attempt, lease/invocation,
+real agent ID, complete role-input hash and original methodology hashes. Archive
+all dependencies first: all ten complete method files, full role input, dispatch
+plan/report, full existing output-contract references, baseline/source receipts
+and explicitly referenced nested dependencies. The server requires the archived
+JSON role input's canonical hash to match the invocation and checks declared
+canonical methodology pins. It cannot infer missing nested dependencies or whether
+the output list fully covers the analytical contract; coordinator review remains.
+
+The existing managed archive must have the same baseline/methodology pins.
+Use unique flat names (archive limit: 120 characters), fresh destinations for each
+generation and actual original hashes. Outputs are owned across current and
+historical invocations. Declare **all** originals, companions, source receipts,
+manifests and checked handoffs; never shorten the list to make a handoff pass.
+Kinds: `output`, `companion`, `source_receipt`, `manifest`, `handoff`; an output
+and a handoff are required. Additional unexpected findings must also be preserved.
+
+Archive-plan JSON structure (replace every placeholder; include all dependencies
+and outputs, not only the illustrative entries):
+
+```json
+{
+  "version":"review_archive_plan_v1",
+  "binding":{"run_id":"existing_run","symbol":"TICKER","base_version_id":123,
+    "stage":"scenario_a","attempt":1,"lease_id":"actual-lease","agent_id":"actual-host-id",
+    "input_hash":"actual-complete-input-digest","methodology_hashes":{"all ten files":"actual digests"}},
+  "dependencies":[{"path":"scenario-input.json","sha256":"actual digest","bytes":123}],
+  "outputs":[{"path":"scenario_a.json","kind":"output"},
+    {"path":"scenario_a_financials.json","kind":"companion"},
+    {"path":"source-receipts.json","kind":"source_receipt"},
+    {"path":"scenario_a_handoff.json","kind":"handoff"}],
+  "roles":{"scenario_a.json":"scenarios"}
+}
+```
+
+Optional `roles` preserves intended archive component roles. Unspecified new files
+use `other`, bundle manifests use `audit`; existing exact files retain their
+immutable role. Receipt arrays remain `{path, sha256, bytes}`. For follow-up or
+economic-challenger activities add `activity_id` to the binding, use that actual
+ID as `lease_id`, and `attempt: 1`; historical retirement applies.
+`review_recovery.binding()` builds this identity.
+
+```powershell
+python tools/review_recovery.py register --root C:\run --plan C:\run\archive-plan-a.json
+python tools/review_recovery.py preserve --root C:\run --plan C:\run\archive-plan-a.json --files C:\run\finished-original-receipts.json
+```
+
+`--files` is an array of exact original receipts. The writer reads, uploads and
+separately retrieves each original **before** proceeding to the next. Call with
+an atomically finished subset immediately, then with the complete originals and
+additional findings when the author finishes; never wait for the group. Workers
+should preserve before reporting completion whenever they have archive access;
+the coordinator promptly handles any remaining handoff.
+
+Subset calls return `files_preserved`. Only the complete list produces a
+content-addressed `bundle-<sha256>.json` in the same archive and an `output_bundle`
+journal checkpoint. The manifest contains the entire binding, contract and every
+supplied original receipt. Separate GETs check actual bytes independently from
+upload acknowledgements; the server rereads dependencies and bundle files before
+transactional checkpointing. Registered stages/activities cannot complete without
+the bundle and every original output reference. Role validation/analytical approval
+remain separate. Corrections use author-owned new generations and existing
+invalidation rules, never rewritten originals or balancing assumptions.
+
+HTTP is loopback-only. When unavailable from Work, issue equivalent existing
+upload/read and journal operations through MCP. `output_contract` takes stage,
+lease ID, optional activity ID, `dependencies`, `outputs`, event ID and revision;
+`output_bundle` takes the manifest receipt. Transfer all chunks and independently
+verify returned bytes. If neither route can transfer them, stop and record the
+missing files. Administrative claims cannot recover inaccessible originals.
+
+## Deterministic fresh-session recovery
+
+1. Stop further dispatch/retry. If MCP survives, block/fail the exact invocation
+   with `failure_kind: infrastructure_interruption` and the real transport error.
+   Preserve the last verified checkpoint. Never claim worker cancellation without
+   confirmation. Coordinator observations use server time; host/tool times need
+   archived receipts; unknown host/queue/read durations remain unknown.
+2. Read `GET /api/review-runs/{run_id}/recovery` (MCP
+   `get_work_review_recovery`). It checks archive bytes/bindings and reports each
+   stage/activity's output state, analytical status, last progress, classified
+   failure, preserved/missing/invalid files, dependencies and next action.
+   Historical attempts remain historical. Legacy contracts are `untracked`, never
+   inferred complete or silently migrated.
+3. Prove actual fresh Work read/write access. Recheck live base/version, adopted
+   original methods/features, evidence freshness and dependencies under the full
+   methodology. Hash equality is not a continued-validity approval. Changed
+   evidence/context/inputs require explicit invalidation at the earliest affected
+   dependency, retaining all original generations and pins.
+4. Retrieve originals into a fresh private directory:
+
+   ```powershell
+   python tools/review_recovery.py restore --run existing_run --stage scenario_a --root C:\fresh-run
+   ```
+
+   Add `--activity actual-id` for an activity. It fetches the complete manifest,
+   originals/dependencies, checks bytes, publishes without replacement, then
+   rechecks invocation pins. Identical restore is safe; conflicting destination
+   bytes abort. No dispatch, stage completion or reconstruction occurs.
+5. After confirmed old-worker stop and independent retrieval, record
+   `action: recover_output`, current revision, stage/lease and optional activity ID,
+   `worker_stopped: true` and a reason. It resumes only unfinished validation on
+   the same invocation without consuming another author attempt. It cannot clear
+   analytical failure, complete a gate or authorize a save. Completed still-valid
+   gates remain completed. Duplicate calls cannot start another author. Existing
+   bounded retries apply to truly missing/invalid work.
+6. Preserve five actual scenario authors and every remaining gate. If a save was
+   uncertain, reconcile its submission hash/saved-version readback using existing
+   replay protection. Recovery never submits a valuation or creates a new version.
+
+## Failure classes and display
+
+`infrastructure_interruption`, `missing_artifacts`, `analytical_validation` and
+`stall` are distinct declarations. Elapsed time and last progress are recorded
+when blocked; a timeout alone proves neither an actual stall nor cancellation.
+Declaring a stall before the no-progress threshold is rejected. Historical
+unclassified events remain unclassified.
+
+Work Review shows failure, elapsed time, last confirmed progress and recorded
+bundle checkpoint. **Check durable recovery** shows fresh integrity, missing and
+invalid files and next action. News Monitor reads failures from explicitly linked
+journals without rewriting publisher decisions or historical News revisions.
+News details link to the same full inventory. Stored checkpoint timestamps mean
+prior verification; normal polling never hashes all model/source bytes. Linked
+execution is separate from historical publisher content.
+
+## Safety, overhead, rollout and limitations
+
+Contracts/checkpoints are immutable per invocation; journal changes use existing
+revision compare-and-swap and exact event replay. Files/chunks retain immutable
+names and exact replay; interruption can reconcile identical chunks or orphaned
+final files when original bytes are available. No operation automatically retries.
+Read/reconcile uncertain results before an explicit repeat. No external worker is
+automatically launched or cancelled. Restored journals retain `reconcile_restore`.
+
+Added cost: one contract and bundle checkpoint per invocation, a small manifest
+of receipts, separate byte readbacks and SHA-256 checks. Shared dependencies are
+physically stored once per existing run/name. Full files are retained, never
+summarized. Existing 1 MiB chunks, 256 MiB/file and backup-size limits apply;
+archive GETs integrity-check a full file before returning a chunk, so large files
+incur repeated reads. Synthetic measurements belong in the PR validation report;
+they do not establish end-to-end speed or analytical quality.
+
+No software can preserve bytes never transferred off a lost host. Inaccessible
+originals remain missing; no retrospective contracts/measurements are invented
+for affected runs. The app/archive disk must survive or be restored using existing
+verified backups. The coordinator must enumerate full dependencies/companions,
+inspect unexpected findings and keep every independent analytical gate.
+
+Rollout: pull code/helper, restart the app and MCP bridge, refresh tools for the
+new named GET; add this supporting source and updated preparation instructions to
+the Project and require `review_recovery_v1` for new adoption. The ten canonical
+analytical methodology files are unchanged. Existing reviews retain original pins;
+adopt contracts explicitly at a new invocation boundary after compatibility and
+dependency checks, never by relabeling historical individual files as bundles.

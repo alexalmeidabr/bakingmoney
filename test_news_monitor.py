@@ -29,6 +29,21 @@ class NewsMonitorTests(unittest.TestCase):
         self.assertEqual(result['stories'], [])
         self.assertTrue(all(c['last_success'] is None for c in result['companies']))
 
+    def test_linked_review_failure_is_read_live_without_rewriting_publisher_decision(self):
+        from review_runs import ReviewRunStore
+        runs=ReviewRunStore(self.path)
+        runs.create('MU',1,{'method':'a'*64},run_id='linked',save_required=False)
+        r=runs.update('linked',dict(expected_revision=0,action='start',stage='evidence_assembler',agent_id='host',input_hash='b'*64))
+        runs.update('linked',dict(expected_revision=1,action='block',stage='evidence_assembler',
+            lease_id=r['stages']['evidence_assembler']['lease_id'],failure_kind='infrastructure_interruption',message='Host disconnected'))
+        self.store.record_story('MU','a','first',observation(review_run_id='linked',status='reviewing'))
+        item=dashboard(self.store,COMPANIES)['stories'][0]
+        self.assertEqual(item['status'],'reviewing')
+        self.assertEqual(item['review_execution']['failures'][0]['kind'],'infrastructure_interruption')
+        detail=self.store.detail('MU','a')['story']
+        self.assertEqual(detail['review_execution']['run_id'],'linked')
+        self.assertNotIn('output_contract',str(item))
+
     def test_latest_revisions_counts_and_filters_exclude_unfollowed_companies(self):
         self.store.record_story('MU','a','first',observation(title='Old title'))
         self.store.record_story('MU','a','second',observation(1,title='HBM update',status='awaiting_approval'))

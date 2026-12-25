@@ -25,6 +25,7 @@ ROUTES['POST'] += [r'/api/review-runs(?:/[A-Za-z0-9_-]+/events)?']
 ROUTES['POST'] += [rf'/api/analysis/{S}/economic-review/context']
 ROUTES['GET'] += [r'/api/ib-connections']
 ROUTES['GET'] += [r'/api/work-review/capabilities']
+ROUTES['GET'] += [r'/api/review-runs/[A-Za-z0-9_-]+/recovery']
 ROUTES['GET'] += [r'/api/admin/(?:database-health|system-monitor)']
 ROUTES['POST'] += [rf'/api/analysis/{S}/core-evidence/candidate-preflight']
 ROUTES['GET'] += [r'/api/paper-trading', r'/api/paper-trading/cycles/[a-f0-9]{32}']
@@ -56,6 +57,7 @@ ENDPOINTS = [
     ("accept_evaluation", "POST", "/api/evaluations/{symbol}/{run_id}/accept"),
     ("list_work_review_runs", "GET", "/api/review-runs"),
     ("get_work_review_run", "GET", "/api/review-runs/{run_id}"),
+    ("get_work_review_recovery", "GET", "/api/review-runs/{run_id}/recovery"),
     ("create_work_review_run", "POST", "/api/review-runs"),
     ("record_work_review_event", "POST", "/api/review-runs/{run_id}/events"),
     ("list_background_jobs", "GET", "/api/jobs"),

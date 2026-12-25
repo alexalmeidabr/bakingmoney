@@ -28,9 +28,10 @@ def relative_artifact(value):
 
 class ReviewRunStore:
 
-    def __init__(self, db_path, clock=time.time):
+    def __init__(self, db_path, clock=time.time, archive=None):
         self.db_path = str(db_path)
         self.clock = clock
+        self.archive = archive
         with self.connect() as c:
             c.executescript('\n   CREATE TABLE IF NOT EXISTS work_review_runs(id TEXT PRIMARY KEY,symbol TEXT NOT NULL,\n     terminal INTEGER NOT NULL,updated REAL NOT NULL,data TEXT NOT NULL);\n   CREATE UNIQUE INDEX IF NOT EXISTS work_review_one_active_symbol\n     ON work_review_runs(symbol) WHERE terminal=0;\n   CREATE TABLE IF NOT EXISTS work_review_events(run_id TEXT,event_id TEXT,digest TEXT,\n     revision INTEGER,data TEXT,PRIMARY KEY(run_id,event_id));\n   ')
 
@@ -244,7 +245,25 @@ class ReviewRunStore:
             return
         if r.get('restore_reconciliation_required') and action != 'cancel':
             raise RunConflict('Reconcile restored run and artifacts before continuing')
+        from review_recovery import ACTIONS, record_output
+        if action in ACTIONS:
+            record_output(self.archive, r, e, now)
+            return
         if action == 'activity':
+            body=e.get('activity',{})
+            old=r.get('activities',{}).get(body.get('id'),{}) if isinstance(body,dict) else {}
+            if old.get('output_contract') and old['status'] in {'blocked','failed'} and body.get('status') in {'running','completed'}:
+                raise RunConflict('Use verified output recovery or a new explicit analytical invocation; do not reset blocked work')
+            if isinstance(body,dict) and body.get('status') in {'blocked','failed'}:
+                from review_recovery import record_failure
+                record_failure(old,dict(e,message=body.get('message','')),now,r)
+            if old.get('output_contract') and body.get('status')=='completed':
+                from review_recovery import read_bundle
+                if not self.archive or not old.get('output_bundle'):
+                    raise RunConflict('Complete independently verified activity output bundle required')
+                bundle=read_bundle(self.archive,r,old['stage'],old['output_bundle']['manifest'],old['id'])
+                if any(pin not in body.get('artifacts',[]) for pin in bundle['files']):
+                    raise ValueError('Activity completion must retain every original bundle artifact')
             record_activity(r, e, now, STAGES)
             return
         if action == 'measurement':
@@ -324,6 +343,8 @@ class ReviewRunStore:
             elif action in ('fail', 'block'):
                 if not message.strip():
                     raise ValueError('Failure/block needs a reason')
+                from review_recovery import record_failure
+                record_failure(s,e,now,r)
                 s.update(status='failed' if action == 'fail' else 'blocked', message=message, finished_at=now)
             elif action == 'complete':
                 if stage == 'save' and (type(e.get('saved_version_id')) is not int or not valid_hash(e.get('submission_hash'))):
@@ -335,12 +356,21 @@ class ReviewRunStore:
                     if not isinstance(a, dict) or not valid_hash(a.get('sha256')) or type(a.get('bytes')) is not int or (a['bytes'] < 0):
                         raise ValueError('Artifact digest/size required')
                     relative_artifact(a.get('path'))
+                if s.get('output_contract'):
+                    from review_recovery import read_bundle
+                    if not self.archive or not s.get('output_bundle'):
+                        raise RunConflict('Complete independently verified output bundle required before analytical completion')
+                    b=read_bundle(self.archive,r,stage,s['output_bundle']['manifest'])
+                    if any(pin not in artifacts for pin in b['files']):
+                        raise ValueError('Completion must retain every original bundle artifact')
                 s.update(status='completed', artifacts=artifacts, finished_at=now, progress_at=now, message=message)
                 if 'saved_version_id' in e:
                     s['saved_version_id'] = e['saved_version_id']
                 if 'submission_hash' in e:
                     s['submission_hash'] = e['submission_hash']
         elif action == 'retry':
+            if s.get('output_bundle') and s.get('failure',{}).get('kind')!='analytical_validation':
+                raise RunConflict('Reconcile preserved bundle and resume validation before author retry')
             health = self._snapshot(r)['stages'][stage]['health']
             if s['status'] != 'failed' and health != 'blocked':
                 raise RunConflict('Only failed/blocked work can be retried')

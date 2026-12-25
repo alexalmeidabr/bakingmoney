@@ -1,0 +1,115 @@
+import base64
+import hashlib
+import json
+import unittest
+from agentic_review_provenance import canonical_hash
+import test_evaluation_archive_http as fixtures
+
+
+class RecoveryHTTPTests(unittest.TestCase):
+    setUp=fixtures.ArchiveHTTPTests.setUp
+    tearDown=fixtures.ArchiveHTTPTests.tearDown
+    request=fixtures.ArchiveHTTPTests.request
+
+    def test_contract_bundle_and_recovery_use_real_archive_and_never_create_version(self):
+        run='durable-http'; path='/api/review-runs/'+run
+        self.assertEqual(self.request('/api/review-runs',dict(symbol='NVDA',base_version_id=1,
+            input_hashes={'method':'a'*64},run_id=run,save_required=False))[0],201)
+        self.assertEqual(self.request('/api/evaluations/NVDA/'+run,dict(base_version_id=1,
+            research_cutoff='2026-12-25T00:00:00Z',methodology_hashes={'method':'a'*64}))[0],201)
+        code,data=self.request(path+'/events',dict(expected_revision=0,action='start',stage='evidence_assembler',
+            agent_id='real-host',input_hash=canonical_hash({}))); self.assertEqual(code,200)
+        lease=data['run']['stages']['evidence_assembler']['lease_id']
+        invalid_route=dict(expected_revision=1,action='progress',stage='evidence_assembler',lease_id=lease,message='Must not mutate recovery GET')
+        self.assertEqual(self.request(path+'/recovery',invalid_route)[0],404)
+        self.assertEqual(self.request(path)[1]['run']['revision'],1)
+        def upload(name,raw):
+            p=dict(path=name,sha256=hashlib.sha256(raw).hexdigest(),bytes=len(raw))
+            self.assertEqual(self.request('/api/evaluations/NVDA/'+run+'/files',dict(path=name,sha256=p['sha256'],
+                total_bytes=len(raw),offset=0,content_base64=base64.b64encode(raw).decode()))[0],200)
+            return p
+        dep=upload('input.json',b'{}')
+        event=dict(expected_revision=1,action='output_contract',stage='evidence_assembler',lease_id=lease,
+            dependencies=[dep],outputs=[dict(path='raw.json',kind='output'),dict(path='handoff.json',kind='handoff')])
+        self.assertEqual(self.request(path+'/events',event)[0],200)
+        self.assertEqual(self.request(path+'/recovery')[1]['recovery']['stages']['evidence_assembler']['output_state'],'no_output')
+        event['dependencies']=[dict(dep,sha256='f'*64)]
+        self.assertEqual(self.request(path+'/events',event)[0],409)
+        data=self.request(path)[1]['run']; s=data['stages']['evidence_assembler']
+        files=[upload('raw.json',b'{"original":1}'),upload('handoff.json',b'{"receipts":[]}')]
+        from review_recovery import binding
+        manifest=upload('bundle.json',json.dumps(dict(version='review_output_bundle_v1',
+            binding=binding(data,'evidence_assembler'),contract=s['output_contract'],files=files)).encode())
+        self.assertEqual(self.request(path+'/events',dict(expected_revision=2,action='output_bundle',
+            stage='evidence_assembler',lease_id=lease,manifest=manifest))[0],200)
+        self.assertEqual(self.request(path+'/events',dict(expected_revision=3,action='block',stage='evidence_assembler',
+            lease_id=lease,failure_kind='infrastructure_interruption',message='Host lost'))[0],200)
+        p=self.request(path+'/recovery')[1]['recovery']['stages']['evidence_assembler']
+        self.assertEqual((p['output_state'],p['analytical_gate']),('bundle_verified','blocked'))
+        self.assertEqual(self.request(path+'/events',dict(expected_revision=4,action='recover_output',
+            stage='evidence_assembler',lease_id=lease,worker_stopped=True,reason='Fresh session verified'))[0],200)
+        # A duplicate recovery cannot reopen a running invocation or dispatch anything.
+        self.assertEqual(self.request(path+'/events',dict(expected_revision=5,action='recover_output',
+            stage='evidence_assembler',lease_id=lease,worker_stopped=True,reason='Again'))[0],409)
+        import web_server as web
+        c=web.get_db_connection()
+        try: self.assertEqual(c.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0],1)
+        finally: c.close()
+
+    def test_mcp_exposes_read_only_recovery_route(self):
+        import bakingmoney_mcp_server as m
+        self.assertTrue(any(p.fullmatch('/api/review-runs/run/recovery') for p in m.ROUTES['GET']))
+        self.assertIn(('get_work_review_recovery','GET','/api/review-runs/{run_id}/recovery'),m.ENDPOINTS)
+
+    def test_writer_preserves_first_file_when_transport_dies_and_restores_exact_originals(self):
+        from tools.review_recovery import register, preserve, restore
+        from tools.review_run import HTTPStore
+        request=HTTPStore(self.url).request
+        request('/api/review-runs',dict(symbol='NVDA',base_version_id=1,input_hashes={'method':'a'*64},run_id='writer',save_required=False))
+        request('/api/evaluations/NVDA/writer',dict(base_version_id=1,research_cutoff='2026-12-25T00:00:00Z',methodology_hashes={'method':'a'*64}))
+        run=request('/api/review-runs/writer/events',dict(expected_revision=0,action='start',stage='evidence_assembler',agent_id='host',input_hash=canonical_hash({'whole':'input'})))['run']
+        from review_recovery import binding
+        def pin(name,raw):
+            (self.root/name).write_bytes(raw)
+            return dict(path=name,sha256=hashlib.sha256(raw).hexdigest(),bytes=len(raw))
+        dep=pin('input.json',b'{"whole":"input"}')
+        files=[pin('original.md',b'Original \r\n\xc3\xa9'),pin('handoff.json',b'{"original":"receipt"}')]
+        plan=dict(version='review_archive_plan_v1',binding=binding(run,'evidence_assembler'),dependencies=[dep],
+            outputs=[dict(path='original.md',kind='output'),dict(path='handoff.json',kind='handoff')])
+        register(plan,self.root,request)
+        # Dependencies might have been archived by the preexisting sync helper.
+        register(plan,self.root,request)
+        def loss(path,body=None):
+            if body and body.get('path')=='handoff.json': raise OSError('synthetic transport loss')
+            return request(path,body)
+        with self.assertRaises(OSError): preserve(plan,self.root,files,loss)
+        p=request('/api/review-runs/writer/recovery')['recovery']['stages']['evidence_assembler']
+        self.assertEqual(p['output_state'],'files_preserved')
+        self.assertEqual(p['missing_files'],['handoff.json'])
+        preserve(plan,self.root,files,request)
+        # Delete every original from the host, then recover only managed bytes.
+        for f in [dep,*files]: (self.root/f['path']).unlink()
+        destination=self.root/'fresh'
+        restore('writer','evidence_assembler',destination,request)
+        self.assertEqual((destination/'original.md').read_bytes(),b'Original \r\n\xc3\xa9')
+        self.assertEqual((destination/'input.json').read_bytes(),b'{"whole":"input"}')
+        self.assertEqual(request('/api/review-runs/writer')['run']['stages']['evidence_assembler']['status'],'running')
+        # Identical restore is a readback; conflicting existing bytes are never overwritten.
+        restore('writer','evidence_assembler',destination,request)
+        (destination/'original.md').write_bytes(b'conflicting')
+        with self.assertRaises(ValueError): restore('writer','evidence_assembler',destination,request)
+
+    def test_writer_reconciles_exact_existing_roles_and_preserves_component_role(self):
+        from tools.review_recovery import put_file
+        from tools.review_run import HTTPStore
+        request=HTTPStore(self.url).request
+        prefix='/api/evaluations/NVDA/roles'
+        request(prefix,dict(base_version_id=1,research_cutoff='2026-12-25T00:00:00Z'))
+        raw=b'original';pin=dict(path='core.json',sha256=hashlib.sha256(raw).hexdigest(),bytes=len(raw))
+        request(prefix+'/files',dict(path=pin['path'],sha256=pin['sha256'],total_bytes=len(raw),offset=0,
+            content_base64=base64.b64encode(raw).decode(),role='core_evidence'))
+        put_file(prefix,pin,raw,request)
+        self.assertEqual(request(prefix)['evaluation']['files'][pin['path']]['role'],'core_evidence')
+        raw2=b'new';p2=dict(path='scenario.json',sha256=hashlib.sha256(raw2).hexdigest(),bytes=len(raw2))
+        put_file(prefix,p2,raw2,request,role='scenarios')
+        self.assertEqual(request(prefix)['evaluation']['files'][p2['path']]['role'],'scenarios')

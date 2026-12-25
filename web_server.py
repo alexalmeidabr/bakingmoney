@@ -17037,7 +17037,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
                              'History is local diagnostics and is excluded from portfolio backups. No data exists before monitoring was installed.']
             return self._send_json(sm.bound_response(data))
         if dispatch_operational_request(self, 'GET', path, query,
-                lambda: ReviewRunStore(operational_db_path()), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts):
+                lambda: ReviewRunStore(operational_db_path(), archive=evaluation_archive()), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts):
             return
         if dispatch_evaluation_request(self, 'GET', path, query, evaluation_archive(),
                 validate_review_base, verify_archive_version, evaluation_version_context,
@@ -17167,7 +17167,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
         if path == '/api/ib-connections/refresh':
             return self.handle_ib_connections_refresh()
         if dispatch_operational_request(self, 'POST', path, parse_qs(urlparse(self.path).query),
-                lambda: ReviewRunStore(operational_db_path()), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts):
+                lambda: ReviewRunStore(operational_db_path(), archive=evaluation_archive()), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts):
             return
         if dispatch_evaluation_request(self, 'POST', path, parse_qs(urlparse(self.path).query),
                 evaluation_archive(), validate_review_base, verify_archive_version, evaluation_version_context,

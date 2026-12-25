@@ -68,6 +68,19 @@ test('legacy inspector does not fabricate execution measurements',()=>{
  assert.match(b.doc.body.querySelector('dialog').textContent,/Execution milestones were not recorded/);b.renderer.clear();
 });
 
+test('durable inspector shows failure separately and checks current missing companions on demand',async()=>{
+ const calls=[];const b=browser(async url=>{calls.push(url);return new Response(JSON.stringify(url.endsWith('/recovery')?
+  {recovery:{stages:{evidence_assembler:{output_state:'files_preserved',analytical_gate:'blocked',next_action:'recover_missing_originals',missing_files:['source-receipts.json'],invalid_files:[]}},activities:{}}}:{}));});
+ const current=run();Object.assign(current.workflow.nodes[0],{stage:'evidence_assembler',origin:'stage',
+  output_contract:{},failure:{kind:'infrastructure_interruption',reason:'Transport disconnected',last_progress_at:100,elapsed_seconds:80}});
+ b.renderer.render(current,{mode:'company',versionId:1});b.button('Details and files for Author').click();
+ const dialog=b.doc.body.querySelector('dialog');assert.match(dialog.textContent,/infrastructure interruption/);
+ dialog.querySelectorAll('button').find(n=>n.textContent==='Check durable recovery').click();await settle();await settle();
+ assert.match(dialog.textContent,/files preserved/);assert.match(dialog.textContent,/source-receipts.json/);
+ assert.match(dialog.textContent,/Analytical gate: blocked/);assert.equal(calls.filter(u=>u.endsWith('/recovery')).length,1);
+ b.renderer.clear();
+});
+
 test('company selector exposes unsaved challenge outcomes without calling them saved provenance',()=>{
  const changes=[];const b=browser(async()=>new Response('{}'),(...args)=>changes.push(args));
  const challenge={...run('challenge'),review_kind:'challenge',status:'completed',review_outcome:'awaiting_approval',elapsed_seconds:90};

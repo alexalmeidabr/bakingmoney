@@ -1,5 +1,9 @@
 # Evaluation files and accepted documents
 
+For immediate per-invocation preservation and fresh Work session recovery, follow
+[work-review-recovery.md](work-review-recovery.md). It uses this same managed
+archive and journal; historical artifacts and acceptance semantics are unchanged.
+
 BakingMoney stores private files beside its database in `Evaluations/<TICKER>/<RUN_ID>/`.
 Stable run IDs exist before a valuation is saved; no version is invented for blocked work.
 The company detail screen's **Evaluation files** section lists downloads, work in progress,

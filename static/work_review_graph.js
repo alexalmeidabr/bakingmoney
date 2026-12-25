@@ -182,6 +182,26 @@
    if (node.attempt) box.append(el('p','Attempt '+node.attempt+(node.historical?' · Previous attempt':'')));
    box.append(el('h4','Task'),el('p',node.task||'Task details were not recorded.'));
    box.append(el('h4','Latest progress'),el('p',node.message||'No progress message recorded.'));
+   if(node.failure) box.append(el('p',node.failure.kind.replaceAll('_',' ')+': '+node.failure.reason),
+    el('p','Last confirmed progress: '+stamp(node.failure.last_progress_at)+' · Elapsed at interruption: '+duration(node.failure.elapsed_seconds)));
+   if(node.output_contract) {
+    box.append(el('p',node.output_bundle?'Complete bundle verified at '+stamp(node.output_bundle.verified_at)+'. This is an archive checkpoint.':'Output contract registered; individual files may be preserved.'));
+    const result=el('p','Current archive integrity has not been checked.');
+    const check=button('Check durable recovery',async()=>{
+     check.disabled=true;const controller=new AbortController();
+     const timer=win.setTimeout(()=>controller.abort(),15000);requests.get(box).preview=controller;
+     try {
+      const response=await win.fetch('/api/review-runs/'+encodeURIComponent(run.id)+'/recovery',{cache:'no-store',signal:controller.signal});
+      const data=await response.json();if(!response.ok)throw new Error(data.error||'Recovery unavailable');
+      const p=node.origin==='activity'?data.recovery.activities[node.id]:data.recovery.stages[node.stage];
+      if(dialog!==box||!p)return;
+      result.textContent=p.output_state.replaceAll('_',' ')+' · Analytical gate: '+p.analytical_gate+
+       ' · Next: '+p.next_action.replaceAll('_',' ')+' · Missing files: '+(p.missing_files.join(', ')||'none')+
+       ' · Invalid files: '+(p.invalid_files.join(', ')||'none');
+     } catch(error) {if(dialog===box)result.textContent='Recovery status unavailable: '+error.message;}
+     finally {win.clearTimeout(timer);check.disabled=false;}
+    });box.append(check,result);
+   }
    if (node.updates?.length) {
     const history=el('details');history.append(el('summary','Progress history'));
     for (const update of node.updates) history.append(el('p',stamp(update.at)+' · '+update.status+(update.message?' · '+update.message:'')));

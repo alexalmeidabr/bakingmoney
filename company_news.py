@@ -355,6 +355,8 @@ class NewsStore:
     def detail(self, symbol, story_id, revision=None, offset=0):
         with self.connection() as c:
             data, overview = self._row(c,symbol,story_id,revision)
+            from review_recovery import linked_execution
+            data['review_execution']=linked_execution(c,symbol.upper(),data.get('review_run_id'))
             history = c.execute("""SELECT overview FROM news_story_revisions WHERE symbol=? AND story_id=?
                                    ORDER BY revision DESC LIMIT 51 OFFSET ?""",
                                 (symbol.upper(),story_id,offset)).fetchall()

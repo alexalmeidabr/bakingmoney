@@ -32,6 +32,11 @@ time plus elapsed browser time, rather than assuming matching machine clocks.
 These are display freshness thresholds, not execution permissions or quote-age
 limits. No automatic sync, reconnect, baseline acceptance or rearming is added.
 
+Backup maintenance can defer owner-thread polling without reporting a socket
+disconnect or clearing the session's sync association. Cached evidence still
+expires normally while observation is unavailable. After maintenance, the same
+connected session keeps its sync receipt; an actual disconnect still clears it.
+
 Order explanations wrap within the Details column, including expanded text and
 broker diagnostics. Expanded explanations remain open across status refreshes.
 

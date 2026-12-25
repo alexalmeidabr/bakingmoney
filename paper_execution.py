@@ -1160,7 +1160,6 @@ class PaperService:
 
     def _run(self):
         import asyncio
-        from contextlib import nullcontext
         loop = asyncio.new_event_loop(); asyncio.set_event_loop(loop)
         broker = None
         engine = None
@@ -1234,10 +1233,10 @@ class PaperService:
                 for _ in range(10):
                     if self.stop_event.wait(.5): break
                     try:
-                        with self.gate.enter() if self.gate else nullcontext():
-                            if broker:
-                                broker.pump(0)
-                            self._observe_connection(broker)
+                        with self._admission() as admitted:
+                            if admitted:
+                                if broker: broker.pump(0)
+                                self._observe_connection(broker)
                     except Exception:
                         self._observe_connection(None)
         finally:

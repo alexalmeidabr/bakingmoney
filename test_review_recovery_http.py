@@ -4,10 +4,13 @@ import json
 import unittest
 from agentic_review_provenance import canonical_hash
 import test_evaluation_archive_http as fixtures
+import recovery_test_support as support
 
 
 class RecoveryHTTPTests(unittest.TestCase):
-    setUp=fixtures.ArchiveHTTPTests.setUp
+    def setUp(self):
+        fixtures.ArchiveHTTPTests.setUp(self)
+        self.methodology,self.method_refs=support.methods(self.root)
     tearDown=fixtures.ArchiveHTTPTests.tearDown
     request=fixtures.ArchiveHTTPTests.request
 
@@ -16,15 +19,15 @@ class RecoveryHTTPTests(unittest.TestCase):
         from tools.review_recovery import register
         from review_recovery import binding
         request=HTTPStore(self.url).request
-        request('/api/review-runs',dict(symbol='NVDA',base_version_id=1,input_hashes={'method':'a'*64},run_id='owners',save_required=False))
-        request('/api/evaluations/NVDA/owners',dict(base_version_id=1,research_cutoff='2026-12-25T00:00:00Z',methodology_hashes={'method':'a'*64}))
+        request('/api/review-runs',dict(symbol='NVDA',base_version_id=1,input_hashes=self.methodology,run_id='owners',save_required=False))
+        request('/api/evaluations/NVDA/owners',dict(base_version_id=1,research_cutoff='2026-12-25T00:00:00Z',methodology_hashes=self.methodology))
         raw=b'{}';(self.root/'input.json').write_bytes(raw)
         dep=dict(path='input.json',sha256=hashlib.sha256(raw).hexdigest(),bytes=len(raw))
         plans=[]
         for author,stage in [('a','evidence_assembler'),('b','omission_auditor')]:
             r=request('/api/review-runs/owners')['run']
             r=request('/api/review-runs/owners/events',dict(expected_revision=r['revision'],action='start',stage=stage,agent_id=author,input_hash=canonical_hash({})))['run']
-            plan=dict(version='review_archive_plan_v1',binding=binding(r,stage),dependencies=[dep],outputs=[dict(path=author+'.json',kind='output'),dict(path=author+'-handoff.json',kind='handoff')])
+            plan=dict(version='review_archive_plan_v1',binding=binding(r,stage),dependencies=[dep,*self.method_refs],outputs=[dict(path=author+'.json',kind='output'),dict(path=author+'-handoff.json',kind='handoff')])
             register(plan,self.root,request);plans.append(plan)
         return request,plans
 
@@ -35,7 +38,7 @@ class RecoveryHTTPTests(unittest.TestCase):
             raw=json.dumps({'author':'a','path':name}).encode();(self.root/name).write_bytes(raw)
             files.append(dict(path=name,sha256=hashlib.sha256(raw).hexdigest(),bytes=len(raw)))
         with self.assertRaises(ValueError):preserve(a,self.root,files,request)
-        self.assertEqual(set(request('/api/evaluations/NVDA/owners')['evaluation']['files']),{'input.json'})
+        self.assertEqual(set(request('/api/evaluations/NVDA/owners')['evaluation']['files']),{'input.json',*self.methodology})
 
     def test_server_rejects_foreign_or_unbound_reserved_upload_before_writing(self):
         request,(a,b)=self.parallel_writers();raw=b'{"actual":"B"}'
@@ -77,9 +80,9 @@ class RecoveryHTTPTests(unittest.TestCase):
         from review_recovery import binding
         run='durable-http'; path='/api/review-runs/'+run
         self.assertEqual(self.request('/api/review-runs',dict(symbol='NVDA',base_version_id=1,
-            input_hashes={'method':'a'*64},run_id=run,save_required=False))[0],201)
+            input_hashes=self.methodology,run_id=run,save_required=False))[0],201)
         self.assertEqual(self.request('/api/evaluations/NVDA/'+run,dict(base_version_id=1,
-            research_cutoff='2026-12-25T00:00:00Z',methodology_hashes={'method':'a'*64}))[0],201)
+            research_cutoff='2026-12-25T00:00:00Z',methodology_hashes=self.methodology))[0],201)
         code,data=self.request(path+'/events',dict(expected_revision=0,action='start',stage='evidence_assembler',
             agent_id='real-host',input_hash=canonical_hash({}))); self.assertEqual(code,200)
         lease=data['run']['stages']['evidence_assembler']['lease_id']
@@ -89,12 +92,13 @@ class RecoveryHTTPTests(unittest.TestCase):
         def upload(name,raw):
             p=dict(path=name,sha256=hashlib.sha256(raw).hexdigest(),bytes=len(raw))
             body=dict(path=name,sha256=p['sha256'],total_bytes=len(raw),offset=0,content_base64=base64.b64encode(raw).decode())
-            if name!='input.json':body['output_binding']=binding(self.request(path)[1]['run'],'evidence_assembler')
+            if name in {'raw.json','handoff.json','bundle.json'}:body['output_binding']=binding(self.request(path)[1]['run'],'evidence_assembler')
             self.assertEqual(self.request('/api/evaluations/NVDA/'+run+'/files',body)[0],200)
             return p
         dep=upload('input.json',b'{}')
+        for pin in self.method_refs:upload(pin['path'],(self.root/pin['path']).read_bytes())
         event=dict(expected_revision=1,action='output_contract',stage='evidence_assembler',lease_id=lease,
-            dependencies=[dep],outputs=[dict(path='raw.json',kind='output'),dict(path='handoff.json',kind='handoff')])
+            dependencies=[dep,*self.method_refs],outputs=[dict(path='raw.json',kind='output'),dict(path='handoff.json',kind='handoff')])
         self.assertEqual(self.request(path+'/events',event)[0],200)
         self.assertEqual(self.request(path+'/recovery')[1]['recovery']['stages']['evidence_assembler']['output_state'],'no_output')
         event['dependencies']=[dict(dep,sha256='f'*64)]
@@ -128,8 +132,8 @@ class RecoveryHTTPTests(unittest.TestCase):
         from tools.review_recovery import register, preserve, restore
         from tools.review_run import HTTPStore
         request=HTTPStore(self.url).request
-        request('/api/review-runs',dict(symbol='NVDA',base_version_id=1,input_hashes={'method':'a'*64},run_id='writer',save_required=False))
-        request('/api/evaluations/NVDA/writer',dict(base_version_id=1,research_cutoff='2026-12-25T00:00:00Z',methodology_hashes={'method':'a'*64}))
+        request('/api/review-runs',dict(symbol='NVDA',base_version_id=1,input_hashes=self.methodology,run_id='writer',save_required=False))
+        request('/api/evaluations/NVDA/writer',dict(base_version_id=1,research_cutoff='2026-12-25T00:00:00Z',methodology_hashes=self.methodology))
         run=request('/api/review-runs/writer/events',dict(expected_revision=0,action='start',stage='evidence_assembler',agent_id='host',input_hash=canonical_hash({'whole':'input'})))['run']
         from review_recovery import binding
         def pin(name,raw):
@@ -137,7 +141,7 @@ class RecoveryHTTPTests(unittest.TestCase):
             return dict(path=name,sha256=hashlib.sha256(raw).hexdigest(),bytes=len(raw))
         dep=pin('input.json',b'{"whole":"input"}')
         files=[pin('original.md',b'Original \r\n\xc3\xa9'),pin('handoff.json',b'{"original":"receipt"}')]
-        plan=dict(version='review_archive_plan_v1',binding=binding(run,'evidence_assembler'),dependencies=[dep],
+        plan=dict(version='review_archive_plan_v1',binding=binding(run,'evidence_assembler'),dependencies=[dep,*self.method_refs],
             outputs=[dict(path='original.md',kind='output'),dict(path='handoff.json',kind='handoff')])
         register(plan,self.root,request)
         # Dependencies might have been archived by the preexisting sync helper.

@@ -68,6 +68,14 @@ test('legacy inspector does not fabricate execution measurements',()=>{
  assert.match(b.doc.body.querySelector('dialog').textContent,/Execution milestones were not recorded/);b.renderer.clear();
 });
 
+test('waiting reservation and analytical execution budget are distinct',()=>{
+ const b=browser(async()=>new Response('{}'));const current=run();
+ Object.assign(current.workflow.nodes[0],{status:'reserved',attempt:3,execution_attempts:1,reservation:{phase:'reserved'}});
+ b.renderer.render(current,{mode:'company',versionId:1});b.button('Details and files for Author').click();
+ const text=b.doc.body.querySelector('dialog').textContent;
+ assert.match(text,/Reservation reserved/);assert.match(text,/Analytical executions committed: 1\/2/);b.renderer.clear();
+});
+
 test('durable inspector shows failure separately and checks current missing companions on demand',async()=>{
  const identity={run_id:'run',symbol:'MU',stage:'evidence_assembler',attempt:1,lease_id:'LEASE',agent_id:'author',input_hash:'a'.repeat(64),methodology_hashes:{method:'b'.repeat(64)}};
  const calls=[];const b=browser(async url=>{calls.push(url);return new Response(JSON.stringify(url.endsWith('/recovery')?

@@ -1,5 +1,20 @@
 # BakingMoney Project Source adoption
 
+Corrective reservation adoption (25 December 2026): after merging and deploying
+the matching code/helper, replace exactly these supporting Project attachments:
+`work-review-recovery.md`, `work-review-preparation.md`, and `project-sources.md`.
+Require `review_reservations_v1` in independently authored startup requirements,
+alongside adopted preparation/measurement/recovery/challenge/history features.
+Use reserve -> full contract -> activate for new tracked author invocations.
+Keep complete contextual input hashes and existing run/attempt history. Genuine
+never-activation proof requires independent local administrator approval; the
+uploaded JSON alone cannot release an attempt. Ten canonical methodology files,
+`evaluation-archive.md` and other supporting attachments are unchanged and need no
+replacement for this corrective change. No new MCP tool name or schema is needed;
+the existing journal event tool accepts the new actions. Pull/restart app and MCP,
+verify live feature support, then explicitly adopt the protocol without migrating
+historical pins. No company review is started by adoption.
+
 Durable recovery adoption (25 December 2026): include `work-review-recovery.md`
 and the updated `work-review-preparation.md` supporting sources. Pull/restart the
 matching application and MCP bridge, refresh tools for `get_work_review_recovery`

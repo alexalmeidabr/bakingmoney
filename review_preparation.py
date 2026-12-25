@@ -276,8 +276,12 @@ def handoff_report(root, plan):
 
 
 def write_once(root, name, value):
-    path = _path(root, name)
     raw = (json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, indent=2) + '\n').encode('utf-8')
+    return write_bytes_once(root,name,raw)
+
+
+def write_bytes_once(root, name, raw):
+    path = _path(root, name)
     if path.exists():
         if not path.is_file() or path.read_bytes() != raw:
             raise ValueError('Output exists with different bytes; use a new generation filename')

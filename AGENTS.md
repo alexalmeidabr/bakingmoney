@@ -1,5 +1,12 @@
 # BakingMoney development and Work reviews
 
+Follow `docs/work-review-recovery.md` for durable original outputs. Register full
+dependency/output contracts before dispatch, preserve and independently read back
+each finished original promptly, and checkpoint complete bundles without waiting
+for other agents. Archive integrity never replaces analytical validation. Recover
+only exact still-valid originals; classify infrastructure, missing artifacts,
+analytical failures and stalls separately. Never silently migrate historical pins.
+
 For mechanical review preparation and optional execution measurements, follow
 `docs/work-review-preparation.md`. Keep exact file pins, lossless explicit
 bindings, original outputs and all independent analytical gates. Record unknown

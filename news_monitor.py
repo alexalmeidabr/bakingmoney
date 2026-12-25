@@ -79,12 +79,14 @@ def dashboard(store, companies, symbol=None, status=None, development=None, q=''
         where = ' WHERE ' + ' AND '.join(conditions) if conditions else ''
         out['total'] = conn.execute(latest + 'SELECT COUNT(*) FROM latest l' + where, params).fetchone()[0]
         rows = conn.execute(latest + """SELECT l.symbol,l.company_name,l.overview,
-            json_extract(r.data,'$.sources[0]') FROM latest l JOIN news_story_revisions r
+            json_extract(r.data,'$.sources[0]'),json_extract(r.data,'$.review_run_id') FROM latest l JOIN news_story_revisions r
             ON r.symbol=l.symbol AND r.story_id=l.story_id AND r.revision=l.revision""" + where + """
             ORDER BY json_extract(l.overview,'$.updated_at') DESC,l.symbol,l.story_id
             LIMIT ? OFFSET ?""", [*params,limit+1,offset]).fetchall()
+        from review_recovery import linked_execution
         out['stories'] = [dict(json.loads(overview), symbol=name, company_name=company,
-                               primary_source=json.loads(source) if source else None)
-                          for name,company,overview,source in rows[:limit]]
+                               primary_source=json.loads(source) if source else None,
+                               review_execution=linked_execution(conn,name,run_id))
+                          for name,company,overview,source,run_id in rows[:limit]]
         out['has_more'] = len(rows) > limit
     return out

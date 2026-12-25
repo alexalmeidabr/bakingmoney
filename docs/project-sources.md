@@ -1,5 +1,13 @@
 # BakingMoney Project Source adoption
 
+Durable recovery adoption (25 December 2026): include `work-review-recovery.md`
+and the updated `work-review-preparation.md` supporting sources. Pull/restart the
+matching application and MCP bridge, refresh tools for `get_work_review_recovery`
+and independently require `review_recovery_v1` alongside adopted features. The ten
+canonical analytical files are unchanged. Existing run pins and historical output
+meanings must not be silently migrated; adopt a complete durable contract at an
+explicit new invocation boundary only.
+
 Alignment reviewed 22 December 2026 against the implemented `economic_review_v1`,
 `economic_safeguards_2026_12_17` and `work_review_capabilities_v1` contracts.
 This document aligns instructions with the deployed review contracts. It changes no scoring,

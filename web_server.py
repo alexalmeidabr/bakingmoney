@@ -499,6 +499,22 @@ def validate_archived_artifacts(run, event):
             raise ValueError('Upload and verify stage artifacts before journal completion')
 
 
+def validate_review_output_upload(symbol, run_id, body, identity):
+    """Namespace ownership guard; caller holds the shared archive lock."""
+    try:
+        run=ReviewRunStore(operational_db_path()).get(run_id)
+    except KeyError:
+        if identity is not None: raise ValueError('Output invocation journal not found')
+        return  # Untracked legacy evaluations retain their original upload protocol.
+    if run['symbol']!=symbol: raise ValueError('Output invocation belongs to a different company')
+    # Exact immutable replay does not write new bytes or change ownership.
+    existing=evaluation_archive().get(symbol,run_id)['files'].get(body.get('path'))
+    if existing and existing['sha256']==body.get('sha256') and existing['bytes']==body.get('total_bytes'):
+        return
+    from review_recovery import validate_upload
+    validate_upload(run,body.get('path'),identity)
+
+
 def record_archive_acceptance(manifest):
     """Record an observed system operation without reopening analytical stages."""
     store = ReviewRunStore(operational_db_path())
@@ -17037,7 +17053,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
                              'History is local diagnostics and is excluded from portfolio backups. No data exists before monitoring was installed.']
             return self._send_json(sm.bound_response(data))
         if dispatch_operational_request(self, 'GET', path, query,
-                lambda: ReviewRunStore(operational_db_path()), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts):
+                lambda: ReviewRunStore(operational_db_path(), archive=evaluation_archive()), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts):
             return
         if dispatch_evaluation_request(self, 'GET', path, query, evaluation_archive(),
                 validate_review_base, verify_archive_version, evaluation_version_context,
@@ -17167,11 +17183,12 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
         if path == '/api/ib-connections/refresh':
             return self.handle_ib_connections_refresh()
         if dispatch_operational_request(self, 'POST', path, parse_qs(urlparse(self.path).query),
-                lambda: ReviewRunStore(operational_db_path()), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts):
+                lambda: ReviewRunStore(operational_db_path(), archive=evaluation_archive()), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts):
             return
         if dispatch_evaluation_request(self, 'POST', path, parse_qs(urlparse(self.path).query),
                 evaluation_archive(), validate_review_base, verify_archive_version, evaluation_version_context,
-                lambda m, v, h: verify_archive_version(m, v, h, require_latest=False), record_archive_acceptance):
+                lambda m, v, h: verify_archive_version(m, v, h, require_latest=False), record_archive_acceptance,
+                validate_upload=validate_review_output_upload):
             return
         if path == "/api/action-plan-simulations" or path.startswith("/api/action-plan-simulations/"):
             query = parse_qs(urlparse(self.path).query)

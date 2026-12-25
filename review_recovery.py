@@ -1,0 +1,267 @@
+"""Administrative durability only. Never dispatches, validates analysis or saves."""
+import copy
+import json
+from evaluation_archive import token, ArchiveConflict
+from review_workflow import receipt
+
+ACTIONS = {'output_contract', 'output_bundle', 'recover_output'}
+FAILURES = {'infrastructure_interruption', 'missing_artifacts', 'analytical_validation', 'stall'}
+RECOVERABLE_FAILURES = {'infrastructure_interruption', 'missing_artifacts', 'stall'}
+
+
+def target(run, stage, activity_id=None):
+    s = run.get('activities',{}).get(activity_id,{}) if activity_id else run['stages'].get(stage,{})
+    if not s or s.get('historical') or (activity_id and s.get('stage')!=stage):
+        raise ValueError('Current invocation in exact stage required')
+    return s
+
+
+def binding(run, stage, activity_id=None):
+    s = target(run,stage,activity_id)
+    result = dict(run_id=run['id'], symbol=run['symbol'], base_version_id=run['base_version_id'],
+        stage=stage, attempt=s.get('attempt',1), lease_id=s.get('lease_id',s.get('id')), agent_id=s['agent_id'],
+        input_hash=s['input_hash'], methodology_hashes=copy.deepcopy(run['input_hashes']))
+    if activity_id: result['activity_id']=activity_id
+    return result
+
+
+def pins(values):
+    if not isinstance(values, list) or not values or len(values)>500:
+        raise ValueError('Nonempty complete file receipt list required (maximum 500)')
+    result = [receipt(p) for p in values]
+    for p in result: token(p['path'])
+    if len({p['path'].casefold() for p in result}) != len(result):
+        raise ValueError('Duplicate archive filename')
+    return result
+
+
+def check_file(archive, run, pin):
+    pin = receipt(pin)
+    raw, actual = archive.read(run['symbol'],run['id'],pin['path'])
+    if any(actual[k]!=pin[k] for k in pin):
+        raise ValueError('Archive receipt mismatch: '+pin['path'])
+    return raw
+
+
+def contract(run, stage, dependencies, outputs, activity_id=None):
+    deps = pins(dependencies)
+    if not isinstance(outputs,list) or not 1<=len(outputs)<=500:
+        raise ValueError('Declare every required original and companion before dispatch')
+    for out in outputs:
+        if not isinstance(out,dict) or set(out)!={'path','kind'} or out['kind'] not in {
+                'output','companion','source_receipt','handoff','manifest'}:
+            raise ValueError('Output requires portable path and declared kind')
+        token(out['path'])
+    names = [p['path'].casefold() for p in deps+outputs]
+    if len(set(names))!=len(names) or not {'output','handoff'}<={p['kind'] for p in outputs}:
+        raise ValueError('Distinct complete output and handoff names required')
+    identity=binding(run,stage,activity_id)
+    check_ownership(run,identity,outputs,new_destinations=not bool(target(run,stage,activity_id).get('output_contract')))
+    return dict(version='review_output_contract_v1',binding=identity,
+                dependencies=deps,outputs=copy.deepcopy(outputs))
+
+
+def check_ownership(run, identity, outputs, new_destinations=True):
+    states=[*run['stages'].values(),*run.get('activities',{}).values(),
+            *[h['state'] for h in run.get('stage_history',[])]]
+    names={p['path'].casefold() for p in outputs}
+    for state in states:
+        prior=state.get('output_contract')
+        if prior and prior['binding']!=identity:
+            reserved=prior['outputs']+state.get('output_bundle',{}).get('files',[])
+            if new_destinations: reserved=reserved+prior['dependencies']
+            if names & {p['path'].casefold() for p in reserved}:
+                raise ValueError('Output filenames are reserved by another current or historical invocation')
+
+
+def validate_upload(run, path, identity):
+    """Called under the archive lock shared with contract transactions."""
+    token(path)
+    if identity is not None:
+        if not isinstance(identity,dict): raise ValueError('Exact output invocation binding required')
+        stage=identity.get('stage');aid=identity.get('activity_id')
+        state=target(run,stage,aid)
+        if binding(run,stage,aid)!=identity or not state.get('output_contract'):
+            raise ValueError('Output upload invocation binding differs from the current contract')
+        if state['status'] not in {'running','blocked'} and not (
+                state['status']=='failed' and state.get('failure',{}).get('kind') in RECOVERABLE_FAILURES):
+            raise ValueError('Output upload requires an active or recoverable invocation')
+        if path.casefold() in {p['path'].casefold() for p in state['output_contract']['dependencies']}:
+            raise ValueError('Output collides with protected input')
+        check_ownership(run,identity,[{'path':path}],new_destinations=False)
+    else:
+        states=[*run['stages'].values(),*run.get('activities',{}).values(),
+                *[h['state'] for h in run.get('stage_history',[])]]
+        if any(path.casefold() in {p['path'].casefold() for p in
+                s.get('output_contract',{}).get('outputs',[])+s.get('output_bundle',{}).get('files',[])} for s in states):
+            raise ValueError('Reserved output upload requires its exact invocation binding')
+
+
+def read_bundle(archive, run, stage, manifest, activity_id=None):
+    s=target(run,stage,activity_id); c=s['output_contract']
+    if c['binding']!=binding(run,stage,activity_id):
+        raise ValueError('Output belongs to changed inputs or another attempt')
+    for p in c['dependencies']: check_file(archive,run,p)
+    raw=check_file(archive,run,manifest)
+    # Strict JSON parser already used by the local preparation/handoff helper.
+    from review_preparation import _json
+    b=_json(raw)
+    if not isinstance(b,dict) or set(b)!={'version','binding','contract','files'} or b['version']!='review_output_bundle_v1':
+        raise ValueError('Invalid output bundle manifest')
+    if b['binding']!=binding(run,stage,activity_id) or b['contract']!=c:
+        raise ValueError('Bundle does not match exact registered contract')
+    files=pins(b['files'])
+    check_ownership(run,b['binding'],files,new_destinations=False)
+    if not {x['path'] for x in c['outputs']} <= {x['path'] for x in files}:
+        raise ValueError('Missing mandatory output companions')
+    protected={p['path'].casefold() for p in c['dependencies']}|{manifest['path'].casefold()}
+    if any(p['path'].casefold() in protected for p in files):
+        raise ValueError('Outputs conflict with dependencies or bundle manifest')
+    for p in files: check_file(archive,run,p)
+    return b
+
+
+def validate_archive_event(archive, run, event):
+    stage=event['stage']; aid=event.get('activity_id'); s=target(run,stage,aid)
+    if event['action']=='output_contract':
+        c=contract(run,stage,event.get('dependencies'),event.get('outputs'),aid)
+        m=archive.get(run['symbol'],run['id'])
+        if m['base_version_id']!=run['base_version_id'] or m['methodology_hashes']!=run['input_hashes']:
+            raise ValueError('Managed archive baseline/methodology pins differ')
+        if not s.get('output_contract') and any(p['path'].casefold() in {
+                name.casefold() for name in m['files']} for p in c['outputs']):
+            raise ValueError('Register fresh output destinations before dispatch; do not relabel existing files')
+        from review_preparation import _json
+        from agentic_review_provenance import canonical_hash
+        from economic_review import METHOD_FILES
+        declared={p['path']:p['sha256'] for p in c['dependencies']}
+        if any(declared.get(name)!=digest for name,digest in run['input_hashes'].items() if name in METHOD_FILES):
+            raise ValueError('Archive all complete pinned canonical methodology files before dispatch')
+        input_found=False
+        for p in c['dependencies']:
+            raw=check_file(archive,run,p)
+            if p['path'].lower().endswith('.json'):
+                if canonical_hash(_json(raw))==s['input_hash']: input_found=True
+        if not input_found: raise ValueError('Archive the complete JSON role input matching the invocation input hash')
+    else:
+        pin=event.get('manifest') if event['action']=='output_bundle' else s['output_bundle']['manifest']
+        return read_bundle(archive,run,stage,pin,aid)
+
+
+def record_output(archive, run, event, now):
+    stage=event.get('stage'); aid=event.get('activity_id'); s=target(run,stage,aid)
+    if not archive: raise ValueError('Managed archive required for durable output events')
+    lease=s.get('lease_id',s.get('id'))
+    if not lease or event.get('lease_id')!=lease:
+        raise ValueError('Exact current worker lease required')
+    action=event['action']
+    if action=='recover_output':
+        if s['status'] not in {'blocked','failed'} or event.get('worker_stopped') is not True or not str(event.get('reason','')).strip():
+            from review_runs import RunConflict
+            raise RunConflict('Recover only blocked work after confirmed host stop and exact archive retrieval')
+        if s.get('failure',{}).get('kind') not in RECOVERABLE_FAILURES:
+            raise ValueError('Explicit recoverable failure required; infrastructure recovery cannot override analytical failure')
+        if not s.get('output_bundle'): raise ValueError('No verified complete bundle to recover')
+        validate_archive_event(archive,run,event)
+        s.setdefault('recovery_history',[]).append(dict(at=now,failure=copy.deepcopy(s.get('failure')),
+            reason=event['reason'],manifest=s['output_bundle']['manifest']))
+        s.update(status='running',heartbeat_at=now,progress_at=now,message='Exact bundle recovered; analytical validation remains required')
+        s.pop('finished_at',None); s.pop('failure',None)
+        return
+    reconciling_failed_bundle=(action=='output_bundle' and s['status']=='failed'
+        and s.get('failure',{}).get('kind') in RECOVERABLE_FAILURES)
+    if s['status'] not in {'running','blocked'} and not reconciling_failed_bundle:
+        raise ValueError('Current running/blocked or recoverable failed output invocation required')
+    if action=='output_contract':
+        c=contract(run,stage,event.get('dependencies'),event.get('outputs'),aid)
+        if s.get('output_contract') and s['output_contract']!=c:
+            from review_runs import RunConflict
+            raise RunConflict('Output contract is immutable; retain original attempt')
+        validate_archive_event(archive,run,event)
+        s.setdefault('output_contract',c)
+    else:
+        if not s.get('output_contract'): raise ValueError('Register complete output contract before dispatch')
+        b=validate_archive_event(archive,run,event)
+        pin=receipt(event['manifest'])
+        old=s.get('output_bundle')
+        if old and old['manifest']!=pin: raise ValueError('Bundle checkpoint is immutable')
+        s.setdefault('output_bundle',dict(manifest=pin,files=b['files'],verified_at=now))
+
+
+def recovery_plan(archive, run):
+    result=dict(version='review_recovery_v1',run_id=run['id'],symbol=run['symbol'],
+        revision=run['revision'],base_version_id=run['base_version_id'],input_hashes=run['input_hashes'],
+        saved_version_id=run['stages'].get('save',{}).get('saved_version_id'),stages={},activities={},
+        scope='Archive integrity only; no analytical approval, dispatch, repinning or valuation save')
+    invocations=[(stage,None,s) for stage,s in run['stages'].items()]
+    invocations += [(s['stage'],aid,s) for aid,s in run.get('activities',{}).items()
+                    if s.get('output_contract') and not s.get('historical')]
+    for stage,aid,s in invocations:
+        p=dict(analytical_gate=s['status'],output_state='untracked',next_action='existing_protocol',
+            failure=s.get('failure'),last_progress_at=s.get('progress_at'),
+            missing_files=[],invalid_files=[],preserved_files=[])
+        c=s.get('output_contract')
+        if c:
+            p.update(binding=c['binding'],dependencies=c['dependencies'],outputs=c['outputs'])
+            try: m=archive.get(run['symbol'],run['id'])
+            except (KeyError,OSError,ValueError): m={'files':{}}
+            expected={x['path']:x for x in c['outputs']}
+            refs={x['path']:x for x in s.get('output_bundle',{}).get('files',[])}
+            for name in expected.keys()|refs.keys():
+                pin=refs.get(name) or m['files'].get(name)
+                if pin is None: p['missing_files'].append(name);continue
+                pin={k:pin[k] for k in ('path','sha256','bytes')}
+                try: check_file(archive,run,pin); p['preserved_files'].append(pin)
+                except (KeyError,OSError,ValueError): p['invalid_files'].append(name)
+            for pin in c['dependencies']:
+                try: check_file(archive,run,pin)
+                except (KeyError,OSError,ValueError): p['invalid_files'].append(pin['path'])
+            p['output_state']='files_preserved' if p['preserved_files'] else 'no_output'
+            p['next_action']='recover_missing_originals' if p['missing_files'] else 'finish_handoff'
+            if s.get('output_bundle'):
+                p['manifest']=s['output_bundle']['manifest']
+                try:
+                    read_bundle(archive,run,stage,p['manifest'],aid)
+                    p.update(output_state='bundle_verified',next_action='retain_completed' if s['status']=='completed' else 'resume_validation')
+                except (KeyError,OSError,ValueError) as exc:
+                    p.update(output_state='unverifiable',next_action='reconcile_artifacts',error=str(exc))
+            if p['invalid_files']: p.update(output_state='unverifiable',next_action='reconcile_artifacts')
+            if s.get('failure',{}).get('kind')=='analytical_validation': p['next_action']='resolve_analytical_failure'
+        for key in ('missing_files','invalid_files'): p[key].sort()
+        p['preserved_files'].sort(key=lambda x:x['path'])
+        result['activities' if aid else 'stages'][aid or stage]=p
+    return result
+
+
+def execution_summary(run):
+    """Stored checkpoints only; cheap enough for status views, never rehashes files."""
+    failures=[]; bundles=[]
+    for name,s in [*run['stages'].items(),*run.get('activities',{}).items()]:
+        if s.get('historical'): continue
+        if s.get('failure'): failures.append(dict(invocation=name,**s['failure']))
+        if s.get('output_bundle'): bundles.append(dict(invocation=name,**s['output_bundle']['manifest'],
+            verified_at=s['output_bundle']['verified_at']))
+    return dict(run_id=run['id'],failures=failures,checkpoints=bundles,
+        scope='Last recorded verification; request recovery inventory to check current archive integrity')
+
+
+def record_failure(state, event, now, run):
+    if 'failure_kind' not in event: return
+    kind=event['failure_kind']
+    if kind not in FAILURES: raise ValueError('Unknown failure classification')
+    if state.get('failure',{}).get('kind')=='analytical_validation' and kind!='analytical_validation':
+        raise ValueError('Preserve unresolved analytical blocker; record infrastructure observations separately')
+    progress=state.get('progress_at',state.get('created_at',now))
+    if kind=='stall' and now-progress<run['blocked_seconds']:
+        raise ValueError('Stall requires confirmed absence of substantive progress beyond threshold')
+    reason=event.get('message','')
+    if not isinstance(reason,str) or not reason.strip(): raise ValueError('Failure reason required')
+    state['failure']=dict(kind=kind,reason=reason,observed_at=now,last_progress_at=progress,
+        elapsed_seconds=max(0,now-state['started_at']) if 'started_at' in state else None)
+
+
+def linked_execution(connection, symbol, run_id):
+    if not run_id: return None
+    if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_review_runs'").fetchone(): return None
+    row=connection.execute('SELECT data FROM work_review_runs WHERE id=? AND symbol=?',(run_id,symbol)).fetchone()
+    return execution_summary(json.loads(row[0])) if row else None

@@ -116,6 +116,8 @@
     const title=button(story.title,()=>navigation.openStory?.(story.symbol,story.id));title.className='news-title-link';
     headline.append(title,el('p',story.summary,'news-row-summary'));
     decision.append(badge(story.status));development.append(badge(story.development));
+    for(const failure of story.review_execution?.failures||[])
+      decision.append(el('small',failure.kind.replaceAll('_',' ')+': '+failure.invocation));
     const source=story.primary_source,href=source&&reader.sourceURL(source.url);
     if(href){const link=el('a',source.label);link.href=href;link.target='_blank';link.rel='noopener noreferrer';
      sourceCell.append(link,el('small',source.evidence));}

@@ -68,6 +68,44 @@ test('legacy inspector does not fabricate execution measurements',()=>{
  assert.match(b.doc.body.querySelector('dialog').textContent,/Execution milestones were not recorded/);b.renderer.clear();
 });
 
+test('durable inspector shows failure separately and checks current missing companions on demand',async()=>{
+ const identity={run_id:'run',symbol:'MU',stage:'evidence_assembler',attempt:1,lease_id:'LEASE',agent_id:'author',input_hash:'a'.repeat(64),methodology_hashes:{method:'b'.repeat(64)}};
+ const calls=[];const b=browser(async url=>{calls.push(url);return new Response(JSON.stringify(url.endsWith('/recovery')?
+  {recovery:{stages:{evidence_assembler:{binding:identity,output_state:'files_preserved',analytical_gate:'blocked',next_action:'recover_missing_originals',missing_files:['source-receipts.json'],invalid_files:[]}},activities:{}}}:{}));});
+ const current=run();Object.assign(current.workflow.nodes[0],{stage:'evidence_assembler',origin:'stage',
+  output_contract:{binding:identity},failure:{kind:'infrastructure_interruption',reason:'Transport disconnected',last_progress_at:100,elapsed_seconds:80}});
+ b.renderer.render(current,{mode:'company',versionId:1});b.button('Details and files for Author').click();
+ const dialog=b.doc.body.querySelector('dialog');assert.match(dialog.textContent,/infrastructure interruption/);
+ dialog.querySelectorAll('button').find(n=>n.textContent==='Check durable recovery').click();await settle();await settle();
+ assert.match(dialog.textContent,/files preserved/);assert.match(dialog.textContent,/source-receipts.json/);
+ assert.match(dialog.textContent,/Analytical gate: blocked/);assert.equal(calls.filter(u=>u.endsWith('/recovery')).length,1);
+ b.renderer.clear();
+});
+
+test('historical inspector never substitutes current attempt recovery state',async()=>{
+ const calls=[];const b=browser(async url=>{calls.push(url);return new Response(JSON.stringify({recovery:{stages:{evidence_assembler:{
+  output_state:'bundle_verified',analytical_gate:'completed',next_action:'retain_completed',missing_files:[],invalid_files:[],binding:{lease_id:'NEW'}}},activities:{}}}));});
+ const current=run();Object.assign(current.workflow.nodes[0],{id:'stage:evidence_assembler:OLD',stage:'evidence_assembler',origin:'stage',
+  historical:true,lease_id:'OLD',status:'failed',output_contract:{binding:{lease_id:'OLD'}}});
+ b.renderer.render(current,{mode:'company',versionId:1});
+ b.button('Show previous attempts').click();b.button('Details and files for Author').click();
+ const dialog=b.doc.body.querySelector('dialog');
+ const check=dialog.querySelectorAll('button').find(n=>n.textContent==='Check durable recovery');
+ if(check){check.click();await settle();await settle();}
+ assert.match(dialog.textContent,/Historical invocation/);
+ assert.doesNotMatch(dialog.textContent,/Analytical gate: completed/);
+ assert.equal(calls.filter(u=>u.endsWith('/recovery')).length,0);b.renderer.clear();
+});
+
+test('current inspector rejects a recovery response for a superseding lease',async()=>{
+ const b=browser(async url=>new Response(JSON.stringify(url.endsWith('/recovery')?{recovery:{stages:{evidence_assembler:{
+  output_state:'bundle_verified',analytical_gate:'completed',next_action:'retain_completed',missing_files:[],invalid_files:[],binding:{lease_id:'NEW'}}},activities:{}}}:{})));
+ const current=run();Object.assign(current.workflow.nodes[0],{stage:'evidence_assembler',origin:'stage',lease_id:'OLD',output_contract:{binding:{lease_id:'OLD'}}});
+ b.renderer.render(current,{mode:'company',versionId:1});b.button('Details and files for Author').click();
+ const dialog=b.doc.body.querySelector('dialog');dialog.querySelectorAll('button').find(n=>n.textContent==='Check durable recovery').click();await settle();await settle();
+ assert.match(dialog.textContent,/different invocation/);assert.doesNotMatch(dialog.textContent,/Analytical gate: completed/);b.renderer.clear();
+});
+
 test('company selector exposes unsaved challenge outcomes without calling them saved provenance',()=>{
  const changes=[];const b=browser(async()=>new Response('{}'),(...args)=>changes.push(args));
  const challenge={...run('challenge'),review_kind:'challenge',status:'completed',review_outcome:'awaiting_approval',elapsed_seconds:90};

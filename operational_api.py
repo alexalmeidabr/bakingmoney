@@ -81,7 +81,7 @@ def dispatch(handler, method, path, query, store_factory, jobs_factory, validate
                 handler._send_json({'jobs': jobs.list()} if path == '/api/jobs' else {'job': jobs.get(path[len('/api/jobs/'):])})
         else:
             store = store_factory()
-            match = re.fullmatch('/api/review-runs/([A-Za-z0-9_-]+)(/events)?', path)
+            match = re.fullmatch('/api/review-runs/([A-Za-z0-9_-]+)(/events|/recovery)?', path)
             if path == '/api/review-runs':
                 if method == 'GET':
                     version = (query.get('version_id') or [None])[0]
@@ -111,9 +111,12 @@ def dispatch(handler, method, path, query, store_factory, jobs_factory, validate
                         raise ValueError('JSON object required')
                     validate_base(body.get('symbol'), body.get('base_version_id'))
                     handler._send_json({'run': store.create(**body)}, 201)
+            elif match and method == 'GET' and match[2] == '/recovery':
+                from review_recovery import recovery_plan
+                handler._send_json({'recovery': recovery_plan(store.archive, store.get(match[1]))})
             elif match and method == 'GET' and (not match[2]):
                 handler._send_json({'run': store.get(match[1])})
-            elif match and method == 'POST' and match[2]:
+            elif match and method == 'POST' and match[2] == '/events':
                 body = handler._read_json_body()
                 if isinstance(body, dict) and body.get('action') == 'complete' and (body.get('stage') == 'readback'):
                     validate_readback(store.get(match[1]), body.get('saved_version_id'))
@@ -133,7 +136,7 @@ def dispatch(handler, method, path, query, store_factory, jobs_factory, validate
         handler._send_json({'error': str(e)}, 409)
     except JobCapacity as e:
         handler._send_json({'error': str(e)}, 429)
-    except KeyError as e:
+    except (KeyError, FileNotFoundError) as e:
         handler._send_json({'error': str(e)}, 404)
     except (ValueError, TypeError) as e:
         handler._send_json({'error': str(e)}, 400)

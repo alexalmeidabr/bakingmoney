@@ -12,7 +12,7 @@ import sys
 sys.path.insert(0,str(Path(__file__).resolve().parent.parent))
 from evaluation_archive import CHUNK_BYTES, token, ROLES
 from review_preparation import _read, _pin, _json, write_bytes_once
-from review_recovery import binding, pins, target
+from review_recovery import binding, pins, target, check_ownership
 from tools.review_run import HTTPStore
 
 
@@ -40,7 +40,7 @@ def get_file(prefix,pin,request):
     return raw
 
 
-def put_file(prefix,pin,raw,request,role=None):
+def put_file(prefix,pin,raw,request,role=None,output_binding=None):
     if _pin(pin['path'],raw)!=pin: raise ValueError('Original identity changed')
     token(pin['path'])
     if role is not None and role not in ROLES: raise ValueError('Unknown managed archive role')
@@ -51,8 +51,10 @@ def put_file(prefix,pin,raw,request,role=None):
         if get_file(prefix,pin,request)!=raw: raise ValueError('Archive independent readback mismatch')
         return
     for offset in range(0,max(1,len(raw)),CHUNK_BYTES):
-        r=request(prefix+'/files',dict(path=pin['path'],sha256=pin['sha256'],total_bytes=pin['bytes'],
-            offset=offset,content_base64=base64.b64encode(raw[offset:offset+CHUNK_BYTES]).decode(),role=role or 'other'))
+        body=dict(path=pin['path'],sha256=pin['sha256'],total_bytes=pin['bytes'],
+            offset=offset,content_base64=base64.b64encode(raw[offset:offset+CHUNK_BYTES]).decode(),role=role or 'other')
+        if output_binding is not None: body['output_binding']=output_binding
+        r=request(prefix+'/files',body)
     if not r.get('complete'): raise ValueError('Archive upload incomplete')
     # Separate GET of original bytes, independent of upload acknowledgement.
     if get_file(prefix,pin,request)!=raw: raise ValueError('Archive independent readback mismatch')
@@ -84,14 +86,15 @@ def preserve(plan,root,files,request):
     files=pins(files); prefix='/api/evaluations/'+run['symbol']+'/'+run['id']
     protected={x['path'].casefold() for x in c['dependencies']}
     if any(x['path'].casefold() in protected for x in files): raise ValueError('Output collides with protected input')
+    check_ownership(run,plan['binding'],files,new_destinations=False)
     # Do not pre-read the group: make each finished original durable before the next.
-    for pin in files: put_file(prefix,pin,_read(Path(root).resolve(),pin),request,plan.get('roles',{}).get(pin['path']))
+    for pin in files: put_file(prefix,pin,_read(Path(root).resolve(),pin),request,plan.get('roles',{}).get(pin['path']),output_binding=plan['binding'])
     if not {x['path'] for x in c['outputs']} <= {x['path'] for x in files}:
         return dict(status='files_preserved',files=files,scope='Incomplete bundle; analytical validation not passed')
     manifest=dict(version='review_output_bundle_v1',binding=plan['binding'],contract=c,files=files)
     raw=json.dumps(manifest,sort_keys=True,ensure_ascii=False,allow_nan=False).encode()
     name='bundle-'+hashlib.sha256(raw).hexdigest()+'.json'; pin=_pin(name,raw)
-    put_file(prefix,pin,raw,request,role='audit')
+    put_file(prefix,pin,raw,request,role='audit',output_binding=plan['binding'])
     run=get_run(plan,request); old=target(run,stage,aid).get('output_bundle')
     if old and old['manifest']!=pin: raise ValueError('Different immutable bundle already checkpointed')
     if not old:

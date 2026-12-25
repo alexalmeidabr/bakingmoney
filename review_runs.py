@@ -6,7 +6,8 @@ import sqlite3
 import time
 import uuid
 from database_monitoring import connect as monitored_connect
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from evaluation_archive import LOCK as ARCHIVE_LOCK
 from pathlib import PurePosixPath
 from review_workflow import workflow, record_activity, preserve_attempts, stage_node_id, record_measurement
 STAGES = {'evidence_assembler': [], 'omission_auditor': [], 'evidence_verifier': ['evidence_assembler', 'omission_auditor'], 'evidence_preflight': ['evidence_verifier'], **{k: ['evidence_preflight'] for k in ('variable_evidence', 'variable_challenger', 'variable_impact')}, 'lead': ['variable_evidence', 'variable_challenger', 'variable_impact'], 'variables_preflight': ['lead'], **{'scenario_' + k: ['variables_preflight'] for k in 'abcde'}, 'scenario_validation': ['scenario_' + k for k in 'abcde'], 'save': ['scenario_validation'], 'readback': ['save']}
@@ -202,6 +203,12 @@ class ReviewRunStore:
         return results
 
     def update(self, run_id, event):
+        # A contract claim and an archive upload cannot pass each other between
+        # ownership validation and commit. Always acquire archive before SQLite.
+        with ARCHIVE_LOCK if self.archive is not None else nullcontext():
+            return self._update(run_id,event)
+
+    def _update(self, run_id, event):
         if not isinstance(event, dict):
             raise ValueError('Event must be an object')
         event_id = event.get('event_id') or str(uuid.uuid4())

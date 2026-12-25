@@ -121,6 +121,23 @@ lease ID, optional activity ID, `dependencies`, `outputs`, event ID and revision
 verify returned bytes. If neither route can transfer them, stop and record the
 missing files. Administrative claims cannot recover inaccessible originals.
 
+Every new original-output or bundle-manifest upload chunk must also include
+`output_binding` containing the **complete exact binding object** from that
+invocation's registered contract (including activity ID when applicable), alongside
+the existing path, SHA-256, total bytes, offset, base64 content and archive role.
+The matching helper supplies this automatically. For manual MCP, pass the same
+field in `upload_evaluation_file.json_body`; never substitute a shortened binding
+or a newer attempt. Dependency/legacy uploads remain unbound; exact registered
+file replay retains its immutable identity and role. Pull the matching helper and
+restart the matching app/MCP together.
+
+The helper checks all supplied output names, including unexpected additional
+files, before uploading any of the set. The server independently checks ownership
+before each new chunk. Contract commits and archive publication share the existing
+archive lock before SQLite, so a new claim cannot slip between checking ownership
+and publishing bytes. A late conflicting claim aborts the upload without occupying
+the other invocation's immutable destination.
+
 ## Deterministic fresh-session recovery
 
 1. Stop further dispatch/retry. If MCP survives, block/fail the exact invocation
@@ -156,6 +173,13 @@ missing files. Administrative claims cannot recover inaccessible originals.
    analytical failure, complete a gate or authorize a save. Completed still-valid
    gates remain completed. Duplicate calls cannot start another author. Existing
    bounded retries apply to truly missing/invalid work.
+
+   If infrastructure failure was recorded after originals transferred but before
+   the bundle checkpoint committed, reconcile `output_bundle` on that same failed
+   invocation first. All original file, manifest, input and ownership checks still
+   apply. This administrative checkpoint preserves failed status, classification,
+   author/attempt and timestamps; only the separate explicit recovery event can
+   resume validation. Analytical failures cannot use this exception.
 6. Preserve five actual scenario authors and every remaining gate. If a save was
    uncertain, reconcile its submission hash/saved-version readback using existing
    replay protection. Recovery never submits a valuation or creates a new version.
@@ -175,6 +199,11 @@ journals without rewriting publisher decisions or historical News revisions.
 News details link to the same full inventory. Stored checkpoint timestamps mean
 prior verification; normal polling never hashes all model/source bytes. Linked
 execution is separate from historical publisher content.
+
+Historical inspectors show recorded checkpoints without requesting the current
+attempt's recovery inventory. A current inspector accepts a response only when
+its full binding still matches the inspected invocation; a superseding lease or
+input/method change requires refreshing the graph.
 
 ## Safety, overhead, rollout and limitations
 

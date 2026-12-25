@@ -34,7 +34,7 @@ their exact returned byte lengths/SHA-256 were independently checked locally.
 
 Python 3.12.10, synthetic temporary databases/archives, mocked external boundaries:
 
-- Final full Python discovery: **1,227 tests**, 153.547s, **2 failures, 1 error,
+- Initial PR full Python discovery: **1,227 tests**, 153.547s, **2 failures, 1 error,
   2 skips**. All three failures/errors reproduced on untouched PR129 main in the
   same environment: `test_alerts_feature.AlertsUiStructureTests.test_alert_detail_view_elements_exist`,
   `test_alerts_feature.AlertsUiStructureTests.test_earnings_review_navigation_uses_internal_view_state_without_hash`,
@@ -89,3 +89,35 @@ No routine per-file measurement telemetry or extra model call was introduced.
 
 Rollout and remaining limitations are in `docs/work-review-recovery.md`. The
 external Work transport failure itself is not fixed or independently reproduced.
+
+## Independent-review fix pass
+
+Three subsequently reproduced P2 findings are corrected:
+
+- Additional output files are checked against all current/historical invocation
+  owners before any helper upload. The server requires the exact `output_binding`
+  for reserved destinations and checks it before each new chunk. Contract commits
+  and publication share the archive lock before SQLite, preventing claim/write
+  races. Existing immutable byte/role replay remains supported.
+- After infrastructure failure between transfer and checkpoint, the same failed
+  stage/activity may reconcile its full verified bundle without changing failed
+  status, classification, timestamps, author or attempt. Explicit recovery remains
+  separate; analytical failures and incomplete/invalid bundles cannot bypass gates.
+- Historical inspectors show only recorded checkpoints, without querying current
+  attempt recovery. Current inspectors reject responses with different bindings,
+  including a lease superseded while the request was in flight.
+
+The original triggers failed before the fixes and passed afterward. Additional
+controls cover a claim arriving after helper preflight, publication/claim lock
+ordering, and protection of analytical failures. The dedicated recovery unit/HTTP
+suite now runs **27 tests successfully**; graph/News UI checks run **34 successfully**.
+Independent read-only fix review passed **67 Python tests and 34 JavaScript tests**
+and reported no remaining blocker in these changes. No live data or valuation was
+changed. Manual MCP instructions now include `output_binding` for each output chunk.
+
+Final fix-pass full discovery on the integrated PR130 baseline ran **1,245 Python
+tests in 164.237s: 2 failures, 1 error, 2 skips**. Only the same two named Alerts
+UI failures and Windows archive-symlink privilege error above remain. Full
+JavaScript discovery ran **458 tests: 456 passed, 2 failed**, with only the same
+two `test_linear_v2_ui.js` baseline failures above. Python compilation and
+`git diff --check` pass. The ten canonical methodology files remain unchanged.

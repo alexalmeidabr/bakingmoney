@@ -184,7 +184,10 @@
    box.append(el('h4','Latest progress'),el('p',node.message||'No progress message recorded.'));
    if(node.failure) box.append(el('p',node.failure.kind.replaceAll('_',' ')+': '+node.failure.reason),
     el('p','Last confirmed progress: '+stamp(node.failure.last_progress_at)+' · Elapsed at interruption: '+duration(node.failure.elapsed_seconds)));
-   if(node.output_contract) {
+   if(node.output_contract && node.historical) {
+    box.append(el('p','Historical invocation. Current recovery checks do not apply to this attempt.'));
+    if(node.output_bundle) box.append(el('p','Recorded bundle checkpoint: '+stamp(node.output_bundle.verified_at)+'. This is not a current integrity check.'));
+   } else if(node.output_contract) {
     box.append(el('p',node.output_bundle?'Complete bundle verified at '+stamp(node.output_bundle.verified_at)+'. This is an archive checkpoint.':'Output contract registered; individual files may be preserved.'));
     const result=el('p','Current archive integrity has not been checked.');
     const check=button('Check durable recovery',async()=>{
@@ -194,7 +197,12 @@
       const response=await win.fetch('/api/review-runs/'+encodeURIComponent(run.id)+'/recovery',{cache:'no-store',signal:controller.signal});
       const data=await response.json();if(!response.ok)throw new Error(data.error||'Recovery unavailable');
       const p=node.origin==='activity'?data.recovery.activities[node.id]:data.recovery.stages[node.stage];
-      if(dialog!==box||!p)return;
+       if(dialog!==box)return;
+       const expected=node.output_contract.binding,actual=p?.binding;
+       const sameMap=(a,b)=>a&&b&&Object.keys(a).length===Object.keys(b).length&&Object.entries(a).every(([key,value])=>b[key]===value);
+       if(!expected||!actual||Object.keys(expected).length!==Object.keys(actual).length||
+          !Object.entries(expected).every(([key,value])=>key==='methodology_hashes'?sameMap(value,actual[key]):actual[key]===value))
+        throw new Error('Recovery response belongs to a different invocation; refresh the graph.');
       result.textContent=p.output_state.replaceAll('_',' ')+' · Analytical gate: '+p.analytical_gate+
        ' · Next: '+p.next_action.replaceAll('_',' ')+' · Missing files: '+(p.missing_files.join(', ')||'none')+
        ' · Invalid files: '+(p.invalid_files.join(', ')||'none');

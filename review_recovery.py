@@ -6,6 +6,7 @@ from review_workflow import receipt
 
 ACTIONS = {'output_contract', 'output_bundle', 'recover_output'}
 FAILURES = {'infrastructure_interruption', 'missing_artifacts', 'analytical_validation', 'stall'}
+RECOVERABLE_FAILURES = {'infrastructure_interruption', 'missing_artifacts', 'stall'}
 
 
 def target(run, stage, activity_id=None):
@@ -73,6 +74,29 @@ def check_ownership(run, identity, outputs, new_destinations=True):
                 raise ValueError('Output filenames are reserved by another current or historical invocation')
 
 
+def validate_upload(run, path, identity):
+    """Called under the archive lock shared with contract transactions."""
+    token(path)
+    if identity is not None:
+        if not isinstance(identity,dict): raise ValueError('Exact output invocation binding required')
+        stage=identity.get('stage');aid=identity.get('activity_id')
+        state=target(run,stage,aid)
+        if binding(run,stage,aid)!=identity or not state.get('output_contract'):
+            raise ValueError('Output upload invocation binding differs from the current contract')
+        if state['status'] not in {'running','blocked'} and not (
+                state['status']=='failed' and state.get('failure',{}).get('kind') in RECOVERABLE_FAILURES):
+            raise ValueError('Output upload requires an active or recoverable invocation')
+        if path.casefold() in {p['path'].casefold() for p in state['output_contract']['dependencies']}:
+            raise ValueError('Output collides with protected input')
+        check_ownership(run,identity,[{'path':path}],new_destinations=False)
+    else:
+        states=[*run['stages'].values(),*run.get('activities',{}).values(),
+                *[h['state'] for h in run.get('stage_history',[])]]
+        if any(path.casefold() in {p['path'].casefold() for p in
+                s.get('output_contract',{}).get('outputs',[])+s.get('output_bundle',{}).get('files',[])} for s in states):
+            raise ValueError('Reserved output upload requires its exact invocation binding')
+
+
 def read_bundle(archive, run, stage, manifest, activity_id=None):
     s=target(run,stage,activity_id); c=s['output_contract']
     if c['binding']!=binding(run,stage,activity_id):
@@ -135,7 +159,7 @@ def record_output(archive, run, event, now):
         if s['status'] not in {'blocked','failed'} or event.get('worker_stopped') is not True or not str(event.get('reason','')).strip():
             from review_runs import RunConflict
             raise RunConflict('Recover only blocked work after confirmed host stop and exact archive retrieval')
-        if s.get('failure',{}).get('kind') not in {'infrastructure_interruption','missing_artifacts','stall'}:
+        if s.get('failure',{}).get('kind') not in RECOVERABLE_FAILURES:
             raise ValueError('Explicit recoverable failure required; infrastructure recovery cannot override analytical failure')
         if not s.get('output_bundle'): raise ValueError('No verified complete bundle to recover')
         validate_archive_event(archive,run,event)
@@ -144,7 +168,10 @@ def record_output(archive, run, event, now):
         s.update(status='running',heartbeat_at=now,progress_at=now,message='Exact bundle recovered; analytical validation remains required')
         s.pop('finished_at',None); s.pop('failure',None)
         return
-    if s['status'] not in {'running','blocked'}: raise ValueError('Current running/blocked invocation required')
+    reconciling_failed_bundle=(action=='output_bundle' and s['status']=='failed'
+        and s.get('failure',{}).get('kind') in RECOVERABLE_FAILURES)
+    if s['status'] not in {'running','blocked'} and not reconciling_failed_bundle:
+        raise ValueError('Current running/blocked or recoverable failed output invocation required')
     if action=='output_contract':
         c=contract(run,stage,event.get('dependencies'),event.get('outputs'),aid)
         if s.get('output_contract') and s['output_contract']!=c:

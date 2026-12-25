@@ -11,7 +11,70 @@ class RecoveryHTTPTests(unittest.TestCase):
     tearDown=fixtures.ArchiveHTTPTests.tearDown
     request=fixtures.ArchiveHTTPTests.request
 
+    def parallel_writers(self):
+        from tools.review_run import HTTPStore
+        from tools.review_recovery import register
+        from review_recovery import binding
+        request=HTTPStore(self.url).request
+        request('/api/review-runs',dict(symbol='NVDA',base_version_id=1,input_hashes={'method':'a'*64},run_id='owners',save_required=False))
+        request('/api/evaluations/NVDA/owners',dict(base_version_id=1,research_cutoff='2026-12-25T00:00:00Z',methodology_hashes={'method':'a'*64}))
+        raw=b'{}';(self.root/'input.json').write_bytes(raw)
+        dep=dict(path='input.json',sha256=hashlib.sha256(raw).hexdigest(),bytes=len(raw))
+        plans=[]
+        for author,stage in [('a','evidence_assembler'),('b','omission_auditor')]:
+            r=request('/api/review-runs/owners')['run']
+            r=request('/api/review-runs/owners/events',dict(expected_revision=r['revision'],action='start',stage=stage,agent_id=author,input_hash=canonical_hash({})))['run']
+            plan=dict(version='review_archive_plan_v1',binding=binding(r,stage),dependencies=[dep],outputs=[dict(path=author+'.json',kind='output'),dict(path=author+'-handoff.json',kind='handoff')])
+            register(plan,self.root,request);plans.append(plan)
+        return request,plans
+
+    def test_preserve_rejects_foreign_additional_output_before_any_upload(self):
+        from tools.review_recovery import preserve
+        request,(a,b)=self.parallel_writers();files=[]
+        for name in ['a.json','a-handoff.json','b.json']:
+            raw=json.dumps({'author':'a','path':name}).encode();(self.root/name).write_bytes(raw)
+            files.append(dict(path=name,sha256=hashlib.sha256(raw).hexdigest(),bytes=len(raw)))
+        with self.assertRaises(ValueError):preserve(a,self.root,files,request)
+        self.assertEqual(set(request('/api/evaluations/NVDA/owners')['evaluation']['files']),{'input.json'})
+
+    def test_server_rejects_foreign_or_unbound_reserved_upload_before_writing(self):
+        request,(a,b)=self.parallel_writers();raw=b'{"actual":"B"}'
+        prefix='/api/evaluations/NVDA/owners'
+        body=dict(path='b.json',sha256=hashlib.sha256(raw).hexdigest(),total_bytes=len(raw),offset=0,content_base64=base64.b64encode(raw).decode())
+        for identity in (None,a['binding']):
+            candidate=dict(body)
+            if identity:candidate['output_binding']=identity
+            code,_=self.request(prefix+'/files',candidate)
+            self.assertEqual(code,400)
+            self.assertNotIn('b.json',request(prefix)['evaluation']['files'])
+        self.assertEqual(self.request(prefix+'/files',dict(body,output_binding=b['binding']))[0],200)
+        self.assertEqual(request(prefix)['evaluation']['files']['b.json']['sha256'],body['sha256'])
+
+    def test_server_rechecks_a_claim_registered_after_helper_preflight(self):
+        from tools.review_recovery import preserve
+        from tools.review_run import HTTPStatusError
+        request,(a,b)=self.parallel_writers();files=[];claimed=False
+        for name in ['a.json','a-handoff.json','late.json']:
+            raw=json.dumps({'author':'a','path':name}).encode();(self.root/name).write_bytes(raw)
+            files.append(dict(path=name,sha256=hashlib.sha256(raw).hexdigest(),bytes=len(raw)))
+        def claim_during_upload(path,body=None):
+            nonlocal claimed
+            if body and body.get('path')=='late.json' and not claimed:
+                claimed=True
+                r=request('/api/review-runs/owners')['run']
+                r=request('/api/review-runs/owners/events',dict(expected_revision=r['revision'],action='activity',activity=dict(
+                    id='late-author',label='Late author',kind='agent',agent_id='late-host',input_hash=canonical_hash({}),stage='omission_auditor',status='running')))['run']
+                request('/api/review-runs/owners/events',dict(expected_revision=r['revision'],action='output_contract',
+                    stage='omission_auditor',activity_id='late-author',lease_id='late-author',dependencies=a['dependencies'],
+                    outputs=[dict(path='late.json',kind='output'),dict(path='late-handoff.json',kind='handoff')]))
+            return request(path,body)
+        with self.assertRaises(HTTPStatusError):preserve(a,self.root,files,claim_during_upload)
+        names=set(request('/api/evaluations/NVDA/owners')['evaluation']['files'])
+        self.assertNotIn('late.json',names)
+        self.assertTrue({'a.json','a-handoff.json'}<=names)
+
     def test_contract_bundle_and_recovery_use_real_archive_and_never_create_version(self):
+        from review_recovery import binding
         run='durable-http'; path='/api/review-runs/'+run
         self.assertEqual(self.request('/api/review-runs',dict(symbol='NVDA',base_version_id=1,
             input_hashes={'method':'a'*64},run_id=run,save_required=False))[0],201)
@@ -25,8 +88,9 @@ class RecoveryHTTPTests(unittest.TestCase):
         self.assertEqual(self.request(path)[1]['run']['revision'],1)
         def upload(name,raw):
             p=dict(path=name,sha256=hashlib.sha256(raw).hexdigest(),bytes=len(raw))
-            self.assertEqual(self.request('/api/evaluations/NVDA/'+run+'/files',dict(path=name,sha256=p['sha256'],
-                total_bytes=len(raw),offset=0,content_base64=base64.b64encode(raw).decode()))[0],200)
+            body=dict(path=name,sha256=p['sha256'],total_bytes=len(raw),offset=0,content_base64=base64.b64encode(raw).decode())
+            if name!='input.json':body['output_binding']=binding(self.request(path)[1]['run'],'evidence_assembler')
+            self.assertEqual(self.request('/api/evaluations/NVDA/'+run+'/files',body)[0],200)
             return p
         dep=upload('input.json',b'{}')
         event=dict(expected_revision=1,action='output_contract',stage='evidence_assembler',lease_id=lease,
@@ -37,7 +101,6 @@ class RecoveryHTTPTests(unittest.TestCase):
         self.assertEqual(self.request(path+'/events',event)[0],409)
         data=self.request(path)[1]['run']; s=data['stages']['evidence_assembler']
         files=[upload('raw.json',b'{"original":1}'),upload('handoff.json',b'{"receipts":[]}')]
-        from review_recovery import binding
         manifest=upload('bundle.json',json.dumps(dict(version='review_output_bundle_v1',
             binding=binding(data,'evidence_assembler'),contract=s['output_contract'],files=files)).encode())
         self.assertEqual(self.request(path+'/events',dict(expected_revision=2,action='output_bundle',

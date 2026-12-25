@@ -241,4 +241,65 @@ class RecoveryTests(unittest.TestCase):
         self.archive.upload('TEST','run','raw.json',sha,len(raw),0,base64.b64encode(raw).decode())
         self.assertEqual(self.plan()['stages']['evidence_assembler']['output_state'],'files_preserved')
 
+    def test_failed_infrastructure_can_checkpoint_existing_originals_before_recovery(self):
+        from review_recovery import binding
+        for activity_id in (None,'finished-author'):
+            with self.subTest(activity_id=activity_id):
+                t=RecoveryTests();t.setUp()
+                try:
+                    if activity_id:
+                        t.event(action='activity',activity=dict(id=activity_id,label='Finished author',kind='agent',agent_id='actual-author',
+                            input_hash=canonical_hash({'full':'input'}),stage='evidence_assembler',status='running'))
+                        lease=activity_id
+                        t.event(action='output_contract',stage='evidence_assembler',activity_id=activity_id,lease_id=lease,
+                            dependencies=[t.dep],outputs=t.outputs)
+                    else:
+                        t.contract();lease=t.state['lease_id']
+                    r=t.store.get('run');s=r['activities'][activity_id] if activity_id else r['stages']['evidence_assembler']
+                    files=[t.upload(x['path'],b'{}') for x in t.outputs]
+                    manifest=t.upload('ready-bundle.json',json.dumps(dict(version='review_output_bundle_v1',
+                        binding=binding(r,'evidence_assembler',activity_id),contract=s['output_contract'],files=files)).encode())
+                    if activity_id:
+                        t.event(action='activity',failure_kind='infrastructure_interruption',activity=dict(id=activity_id,status='failed',message='Lost host before checkpoint'))
+                    else:
+                        t.event(action='fail',stage='evidence_assembler',lease_id=lease,failure_kind='infrastructure_interruption',message='Lost host before checkpoint')
+                    t.event(action='output_bundle',stage='evidence_assembler',activity_id=activity_id,lease_id=lease,manifest=manifest)
+                    after=t.store.get('run');state=after['activities'][activity_id] if activity_id else after['stages']['evidence_assembler']
+                    self.assertEqual(state['status'],'failed')
+                    self.assertEqual(state['failure']['kind'],'infrastructure_interruption')
+                    t.event(action='recover_output',stage='evidence_assembler',activity_id=activity_id,lease_id=lease,
+                        worker_stopped=True,reason='Fresh session independently retrieved all originals')
+                    r=t.store.get('run');state=r['activities'][activity_id] if activity_id else r['stages']['evidence_assembler']
+                    self.assertEqual(state['status'],'running')
+                    self.assertEqual(state.get('attempt',1),1)
+                    self.assertEqual(r['stages']['evidence_preflight']['status'],'pending')
+                finally:t.doCleanups()
+
+    def test_failed_analytical_work_cannot_use_infrastructure_checkpoint_exception(self):
+        self.contract();files,manifest=self.bundle()
+        self.event(action='fail',stage='evidence_assembler',lease_id=self.state['lease_id'],failure_kind='analytical_validation',message='Unresolved facts')
+        with self.assertRaises((ValueError,RunConflict)):
+            self.event(action='output_bundle',stage='evidence_assembler',lease_id=self.state['lease_id'],manifest=manifest)
+        with self.assertRaises((ValueError,RunConflict)):
+            self.event(action='recover_output',stage='evidence_assembler',lease_id=self.state['lease_id'],worker_stopped=True,reason='No bypass')
+
+    def test_contract_claim_waits_for_archive_publication_before_committing(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        from evaluation_archive import LOCK
+        self.contract()
+        r=self.event(action='start',stage='omission_auditor',agent_id='second',input_hash=canonical_hash({'full':'input'}))
+        lease=r['stages']['omission_auditor']['lease_id'];started=Event()
+        def reserve():
+            started.set()
+            return self.event(action='output_contract',stage='omission_auditor',lease_id=lease,dependencies=[self.dep],
+                outputs=[dict(path='late.json',kind='output'),dict(path='late-handoff.json',kind='handoff')])
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with LOCK:
+                future=pool.submit(reserve);self.assertTrue(started.wait(1))
+                self.upload('late.json',b'{"already":"published"}')
+                self.assertFalse(future.done())
+            with self.assertRaises(ValueError):future.result(timeout=3)
+        self.assertNotIn('output_contract',self.store.get('run')['stages']['omission_auditor'])
+
 if __name__=='__main__': unittest.main()

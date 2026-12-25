@@ -2,10 +2,10 @@
 import base64
 import re
 import sqlite3
-from evaluation_archive import ArchiveConflict, MAX_FILE_BYTES
+from evaluation_archive import ArchiveConflict, MAX_FILE_BYTES, LOCK
 
 
-def dispatch(handler, method, path, query, archive, validate_base, verify_version, latest_version, verify_source=None, record_acceptance=None):
+def dispatch(handler, method, path, query, archive, validate_base, verify_version, latest_version, verify_source=None, record_acceptance=None, validate_upload=None):
     if not path.startswith('/api/evaluations/'):
         return False
     try:
@@ -69,7 +69,12 @@ def dispatch(handler, method, path, query, archive, validate_base, verify_versio
             if not isinstance(body, dict):
                 raise ValueError('JSON object required')
             if run and action == 'files' and not filename:
-                handler._send_json(archive.upload(symbol, run, **body))
+                identity=body.pop('output_binding',None)
+                with LOCK:
+                    if validate_upload: validate_upload(symbol,run,body,identity)
+                    elif identity is not None: raise ValueError('Output binding validation is unavailable')
+                    result=archive.upload(symbol, run, **body)
+                handler._send_json(result)
             elif run and action == 'accept' and not filename:
                 accepted = archive.accept(symbol, run, verify_version=verify_version, verify_source=verify_source, **body)
                 response = {'evaluation': accepted}

@@ -179,7 +179,7 @@ def endpoint_tool(name: str, method: str, template: str) -> dict[str, Any]:
     }
 
 
-def call_endpoint(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+def call_endpoint(name: str, arguments: dict[str, Any], *, port: int = 8080) -> dict[str, Any]:
     method, template = ENDPOINT_BY_NAME[name]
     values = dict(arguments)
     for key in PATH_PARAMETER.findall(template):
@@ -192,7 +192,7 @@ def call_endpoint(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         template = template.replace("{" + key + "}", str(value))
     if set(values) - {"query", "json_body", "body_base64", "content_type"}:
         raise ValueError("Unsupported endpoint arguments")
-    return call_api({"method": method, "path": template, **values})
+    return call_api({"method": method, "path": template, **values}, port=port)
 
 
 TOOLS = [
@@ -250,7 +250,7 @@ def api_get(path: str) -> dict[str, Any]:
         connection.close()
 
 
-def call_api(arguments: dict[str, Any]) -> dict[str, Any]:
+def call_api(arguments: dict[str, Any], *, port: int = 8080) -> dict[str, Any]:
     method, path = arguments.get("method"), arguments.get("path")
     if not isinstance(method, str) or not isinstance(path, str):
         raise ValueError("method and path must be strings")
@@ -286,7 +286,7 @@ def call_api(arguments: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("Request exceeds the 5 MB bridge limit")
     if method == "GET" and body is not None:
         raise ValueError("GET does not accept a body")
-    connection = http.client.HTTPConnection("127.0.0.1", 8080, timeout=90)
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=90)
     try:
         connection.request(method, path, body=body, headers=headers)
         response = connection.getresponse()
@@ -305,7 +305,7 @@ def call_api(arguments: dict[str, Any]) -> dict[str, Any]:
         connection.close()
 
 
-def result_for(request: dict[str, Any]) -> dict[str, Any] | None:
+def result_for(request: dict[str, Any], *, api_port: int = 8080) -> dict[str, Any] | None:
     request_id = request.get("id")
     method = request.get("method")
     params = request.get("params") or {}
@@ -336,7 +336,7 @@ def result_for(request: dict[str, Any]) -> dict[str, Any] | None:
         if name == "call_bakingmoney_api" or name in ENDPOINT_BY_NAME:
             try:
                 arguments = params.get("arguments") or {}
-                data = call_api(arguments) if name == "call_bakingmoney_api" else call_endpoint(name, arguments)
+                data = call_api(arguments, port=api_port) if name == "call_bakingmoney_api" else call_endpoint(name, arguments, port=api_port)
                 return {"jsonrpc": "2.0", "id": request_id, "result": {
                     "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}],
                     "structuredContent": data, "isError": data["status_code"] >= 400}}
@@ -374,5 +374,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
-

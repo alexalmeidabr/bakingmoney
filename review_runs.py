@@ -304,6 +304,8 @@ class ReviewRunStore:
             r['challenge_decision'] = record
             r['review_outcome'] = 're_evaluation_required' if decision=='re_evaluate' else decision
             if decision!='re_evaluate':
+                if any(s.get('reservation',{}).get('phase')=='reserved' for s in r['stages'].values()):
+                    raise RunConflict('Reconcile waiting reservations before closing a challenge')
                 if any(s['status']=='running' for s in r['stages'].values()) or any(a.get('status')=='running' and not a.get('historical') for a in r.get('activities',{}).values()):
                     raise RunConflict('Finish or reconcile running work before closing a challenge')
                 r.update(status='completed',finished_at=now)
@@ -320,7 +322,8 @@ class ReviewRunStore:
                 raise ValueError('Global invalidation needs genuinely changed input hashes and a reason')
             if any(s.get('reservation',{}).get('phase')=='reserved' for s in r['stages'].values()):
                 raise RunConflict('Reconcile waiting reservations explicitly before invalidation')
-            if any(s['status'] == 'running' for s in r['stages'].values()) and e.get('worker_stopped') is not True:
+            from review_reservations import requires_stop
+            if any(requires_stop(s) for s in r['stages'].values()) and e.get('worker_stopped') is not True:
                 raise RunConflict('Stop all affected workers before changing global inputs')
             self._remember_saved_view(r, now)
             r['input_hashes'] = hashes
@@ -393,7 +396,8 @@ class ReviewRunStore:
             health = self._snapshot(r)['stages'][stage]['health']
             if s['status'] != 'failed' and health != 'blocked':
                 raise RunConflict('Only failed/blocked work can be retried')
-            if health == 'blocked' and e.get('worker_stopped') is not True:
+            from review_reservations import requires_stop
+            if (health == 'blocked' or requires_stop(s)) and e.get('worker_stopped') is not True:
                 raise RunConflict('Confirm old worker stopped before retry')
             from review_reservations import used
             if used(s) >= 2:
@@ -419,7 +423,8 @@ class ReviewRunStore:
                 affected = updated
             if any(r['stages'][k].get('reservation',{}).get('phase')=='reserved' for k in affected):
                 raise RunConflict('Reconcile waiting reservations explicitly before invalidation')
-            if any((r['stages'][k]['status'] == 'running' for k in affected)) and e.get('worker_stopped') is not True:
+            from review_reservations import requires_stop
+            if any(requires_stop(r['stages'][k]) for k in affected) and e.get('worker_stopped') is not True:
                 raise RunConflict('Stop affected workers before invalidating')
             self._remember_saved_view(r, now)
             preserve_attempts(r, affected, now)

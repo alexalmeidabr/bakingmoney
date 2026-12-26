@@ -17,13 +17,13 @@ class ReservationHTTPTests(unittest.TestCase):
     tearDown=fixtures.ArchiveHTTPTests.tearDown
     request=fixtures.ArchiveHTTPTests.request
 
-    def fixture(self, archive_changes=None, run_changes=None, archive_base=1):
+    def fixture(self, archive_changes=None, run_changes=None, archive_base=1, review_kind='full'):
         self.http=HTTPStore(self.url).request
         self.methods,self.method_refs=support.methods(self.root)
         self.all_pins=dict(self.methods,research_cutoff=canonical_hash('synthetic-cutoff'),news_revision11=canonical_hash(11))
         if run_changes: run_changes(self.all_pins)
         self.run_id='synthetic_uber_recovery';self.prefix='/api/evaluations/NVDA/'+self.run_id
-        self.http('/api/review-runs',dict(symbol='NVDA',run_id=self.run_id,base_version_id=1,input_hashes=self.all_pins,save_required=False))
+        self.http('/api/review-runs',dict(symbol='NVDA',run_id=self.run_id,base_version_id=1,input_hashes=self.all_pins,save_required=False,review_kind=review_kind))
         if archive_base!=1:
             import web_server as web
             from contextlib import closing
@@ -181,7 +181,7 @@ class ReservationHTTPTests(unittest.TestCase):
         lease=r['stages']['evidence_assembler']['lease_id'];register(self.plan(r),self.root,self.http)
         self.event('activate',stage='evidence_assembler',lease_id=lease,activation_id='consumed')
         self.event('block',stage='evidence_assembler',lease_id=lease,failure_kind='infrastructure_interruption',message='Executed then host lost')
-        r=self.event('invalidate',stage='evidence_assembler',reason='Changed input does not refund',new_input_hash='e'*64)
+        r=self.event('invalidate',stage='evidence_assembler',worker_stopped=True,reason='Changed input does not refund',new_input_hash='e'*64)
         self.assertEqual(r['stages']['evidence_assembler']['execution_attempts'],1)
         r=self.event('invalidate',stage='all',reason='New global input still retains budget',input_hashes=dict(self.all_pins,research_cutoff='f'*64))
         self.assertEqual(r['stages']['evidence_assembler']['execution_attempts'],1)
@@ -189,6 +189,51 @@ class ReservationHTTPTests(unittest.TestCase):
     def test_uploaded_host_json_alone_cannot_authorize_refund(self):
         self.fixture();r=self.reserve();proof=self.stop_proof(r)
         with self.assertRaises(HTTPStatusError):self.event('cancel_reservation',stage='evidence_assembler',lease_id=r['stages']['evidence_assembler']['lease_id'],worker_stopped=True,reason='Client narrative is not independent approval',proof=proof)
+
+    def test_failed_committed_dispatch_requires_stop_before_retry_or_invalidation(self):
+        self.fixture();r=self.reserve();lease=r['stages']['evidence_assembler']['lease_id']
+        register(self.plan(r),self.root,self.http)
+        self.event('activate',stage='evidence_assembler',lease_id=lease,activation_id='uncertain-dispatch')
+        r=self.event('fail',stage='evidence_assembler',lease_id=lease,failure_kind='infrastructure_interruption',message='Delivery acknowledgment lost; host status unknown')
+        revision=r['revision']
+        for action,stage,extra in [('retry','evidence_assembler',{}),('invalidate','evidence_assembler',{}),
+                ('invalidate','all',dict(input_hashes=dict(self.all_pins,research_cutoff='f'*64)))]:
+            with self.subTest(action=action,stage=stage),self.assertRaises(HTTPStatusError):
+                self.event(action,stage=stage,reason='Unknown host must remain held',**extra)
+        r=self.http('/api/review-runs/'+self.run_id)['run']
+        self.assertEqual(r['revision'],revision)
+        self.assertEqual(r['stages']['evidence_assembler']['lease_id'],lease)
+        self.assertEqual(r['stages']['evidence_assembler']['execution_attempts'],1)
+        self.event('retry',stage='evidence_assembler',worker_stopped=True,reason='Host terminal stop independently confirmed')
+        r=self.reserve('confirmed-next-host');register(self.plan(r),self.root,self.http)
+        r=self.event('activate',stage='evidence_assembler',lease_id=r['stages']['evidence_assembler']['lease_id'],activation_id='second-real-execution')
+        self.assertEqual(r['stages']['evidence_assembler']['execution_attempts'],2)
+
+    def test_terminal_challenge_decision_requires_waiting_reservation_reconciliation(self):
+        for waiting_state in ('reserved','blocked','failed'):
+            for decision in ('no_change','supplement_only'):
+                with self.subTest(waiting_state=waiting_state,decision=decision):
+                    t=ReservationHTTPTests();t.setUp()
+                    try:
+                        t.fixture(review_kind='challenge');r=t.reserve();lease=r['stages']['evidence_assembler']['lease_id']
+                        if waiting_state!='reserved':
+                            t.event('block' if waiting_state=='blocked' else 'fail',stage='evidence_assembler',lease_id=lease,failure_kind='infrastructure_interruption',message='Waiting host interrupted before activation')
+                        pin=t.put('challenge-review.json',b'{"fixture":"independent original"}')
+                        for i in range(3):
+                            t.event('activity',activity=dict(id='review-'+str(i),label='Independent review',kind='agent',agent_id='reviewer-'+str(i),input_hash='e'*64,status='completed',artifacts=[pin]))
+                        before=t.http('/api/review-runs/'+t.run_id)['run']
+                        event=dict(decision=decision,reason='Reviewed original evidence',reviewers=['review-'+str(i) for i in range(3)],artifacts=[pin])
+                        with t.assertRaises(HTTPStatusError):t.event('challenge_decision',**event)
+                        r=t.http('/api/review-runs/'+t.run_id)['run']
+                        t.assertEqual(r['revision'],before['revision'])
+                        t.assertNotIn('challenge_decision',r)
+                        proof=t.stop_proof(r);t.approve(proof)
+                        t.event('cancel_reservation',stage='evidence_assembler',lease_id=lease,worker_stopped=True,proof=proof,reason='Genuine waiting-only host stop independently verified')
+                        r=t.event('challenge_decision',**event)
+                        t.assertEqual(r['status'],'completed')
+                        t.assertEqual(r['stages']['evidence_assembler']['execution_attempts'],0)
+                        t.assertEqual(len(r['reservation_reconciliations']),1)
+                    finally:t.tearDown();t.doCleanups()
 
     def test_analytical_failure_cannot_be_reclassified_as_never_activated(self):
         self.fixture();self.start();r=self.http('/api/review-runs/'+self.run_id)['run'];lease=r['stages']['evidence_assembler']['lease_id']

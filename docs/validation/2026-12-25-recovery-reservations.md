@@ -166,3 +166,32 @@ Do not merge as part of this task. After a separately approved merge:
 This change cannot preserve bytes never archived, authenticate an external host
 receipt without independent local verification, or demonstrate that Work's
 external transport disconnection itself is fixed.
+
+## Follow-up review corrections — 26 December 2026
+
+Two additional review findings were reproduced using disposable HTTP fixtures:
+failed committed activation could be retried without confirming host termination;
+terminal challenge disposition could strand a reserved lease in a closed journal.
+The new tests failed on the previous PR head before applying the fixes.
+
+Failed/blocked committed work now requires explicit host-stop confirmation before
+retry or narrow/global invalidation. Failure classification alone proves no host
+termination. The execution budget remains consumed. Terminal challenge decisions
+now reject any waiting reservation, including one marked failed or blocked, until
+the existing independently approved cancellation procedure reconciles its lease.
+
+Follow-up validation: 92 focused Python tests passed (43.648s), covering reservation,
+archive/core/HTTP, journal, workflow, challenge and backup behavior; 39 graph/News
+UI tests passed. The two new HTTP tests exercise unknown dispatch hold, unchanged
+revision/lease after rejection, confirmed-stop bounded retry, both terminal
+challenge decisions and all three waiting states, then successful closure after
+audited reconciliation. No full-suite rerun was performed for this follow-up;
+the full-suite results above describe the initial PR validation.
+
+Current main added only PR133 startup-health files; none overlap this PR. No live
+review, News, archive, input pin or valuation was modified by these corrections.
+The Project Source replacement list and live UBER host-evidence blocker are unchanged.
+An isolated combination with main `382dd77f16e839d52fc62e6247ef25100c0514a5`
+passed all 119 focused Python and startup tests (44.186s). The three imported
+startup-health files were verified against their exact Git blob hashes. This
+integration test did not merge or modify the PR's base branch.

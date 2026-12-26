@@ -259,6 +259,12 @@ Do not use retry or invalidation to bypass a waiting reservation. Invalidation,
 including genuine input changes, retains consumed executions; a changed dependency
 does not grant a third execution. Waiting reservations must first be explicitly
 reconciled. Existing completed, still-valid stages are untouched by release.
+Marking a committed activation `failed` does not confirm that its host stopped.
+Explicitly confirm terminal host stop (`worker_stopped: true`) before retry or
+narrow/global invalidation of failed or blocked committed work. Keep uncertain
+dispatches held. A terminal challenge decision (`no_change` or `supplement_only`)
+requires all waiting reservations to be reconciled first, including reservations
+marked blocked or failed; otherwise closing the journal would strand their leases.
 Approval, activation and recovery use the existing SQLite transactions and journal
 CAS/replay rules. On an interrupted transaction, inspect current state and replay
 the exact original request; there is no retry loop or automatic dispatch.

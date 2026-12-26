@@ -22,6 +22,12 @@ def used(state):
     return state.get('execution_attempts',state.get('attempt',0))
 
 
+def requires_stop(state):
+    # A failed journal event is not evidence that a committed dispatch stopped.
+    return state['status']=='running' or (state['status'] in {'failed','blocked'}
+        and bool(state.get('reservation',{}).get('activation')))
+
+
 def activation_evidence(run, stage, state):
     if state.get('reservation',{}).get('activation') or state.get('artifacts') or state.get('output_bundle'):
         return True

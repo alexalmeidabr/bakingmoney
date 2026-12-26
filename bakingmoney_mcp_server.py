@@ -31,7 +31,7 @@ ROUTES['POST'] += [rf'/api/analysis/{S}/core-evidence/candidate-preflight']
 ROUTES['GET'] += [r'/api/paper-trading', r'/api/paper-trading/cycles/[a-f0-9]{32}']
 ROUTES['POST'] += [r'/api/ib-connections/refresh']
 ROUTES['GET'] += [rf'/api/evaluations/{S}(?:/{S}(?:/files/{S})?)?']
-ROUTES['POST'] += [rf'/api/evaluations/{S}/{S}(?:/files|/accept)?']
+ROUTES['POST'] += [rf'/api/evaluations/{S}/{S}(?:/files|/accept|/files-batch|/read-batch)?']
 ROUTES['GET'] += [r'/api/company-news', rf'/api/company-news/{S}(?:/stories/{S}(?:/artifacts/{S}/{S})?)?']
 ROUTES['POST'] += [rf'/api/company-news/{S}/(?:scan|stories)/{S}']
 ROUTES = {method: [re.compile(pattern) for pattern in patterns] for method, patterns in ROUTES.items()}
@@ -54,6 +54,8 @@ ENDPOINTS = [
     ("create_evaluation", "POST", "/api/evaluations/{symbol}/{run_id}"),
     ("upload_evaluation_file", "POST", "/api/evaluations/{symbol}/{run_id}/files"),
     ("read_evaluation_file", "GET", "/api/evaluations/{symbol}/{run_id}/files/{filename}"),
+    ("upload_evaluation_batch", "POST", "/api/evaluations/{symbol}/{run_id}/files-batch"),
+    ("read_evaluation_batch", "POST", "/api/evaluations/{symbol}/{run_id}/read-batch"),
     ("accept_evaluation", "POST", "/api/evaluations/{symbol}/{run_id}/accept"),
     ("list_work_review_runs", "GET", "/api/review-runs"),
     ("get_work_review_run", "GET", "/api/review-runs/{run_id}"),
@@ -168,13 +170,20 @@ def endpoint_tool(name: str, method: str, template: str) -> dict[str, Any]:
     return {
         "name": name,
         "description": f"{method} {template}. Calls BakingMoney's local API and returns its status and response." + (
-            " Work review graphs also support action: activity with a unique invocation ID, kind (agent/coordinator/system), real agent_id/input_hash for workers, status, task, immutable inputs and append-only artifact receipts. Optional immutable phase is economic_challenge, payload_preparation or final_dry_run with stage scenario_validation. Read workflow.nodes for source IDs and exact hash/byte-bound handoffs. Record child agents and follow-ups as separate invocations. Continue existing stage/lease events; activity cannot complete stages or authorize saves. See docs/work-review-graph.md."
+            " Opt-in bounded transfer: json_body.files has 1-32 ordinary upload chunks, at most 1 MiB decoded total and 1.5 MB JSON. Every entry retains its exact output_binding when required. Partial failure reports receipts and failed_index; reconcile before retrying. Upload acknowledgements do not replace separate read_evaluation_batch byte readback. See docs/archive-transfer-performance.md."
+            if name == "upload_evaluation_batch" else
+            " Read-only independent archive-byte retrieval. json_body.files has 1-32 entries with exact path, sha256, bytes, offset and limit; summed limits at most 1 MiB. Verify returned bytes independently and retain complete originals. Does not pass analytical or recovery gates. See docs/archive-transfer-performance.md."
+            if name == "read_evaluation_batch" else
+            " Use query.summary=1 for opt-in compact status; omit it for full contracts, events, recovery and analytical inputs. A status summary never replaces full mandatory reading. See docs/archive-transfer-performance.md."
+            if name == "get_work_review_run" else
+            " Optional query.compact_receipt=1 returns compact status after the same validation/commit. Keep the stable event_id and expected_revision; event_receipt.current_revision is current status, not the original replayed event revision. Work review graphs also support action: activity with a unique invocation ID, kind (agent/coordinator/system), real agent_id/input_hash for workers, status, task, immutable inputs and append-only artifact receipts. Optional immutable phase is economic_challenge, payload_preparation or final_dry_run with stage scenario_validation. Read workflow.nodes for source IDs and exact hash/byte-bound handoffs. Record child agents and follow-ups as separate invocations. Continue existing stage/lease events; activity cannot complete stages or authorize saves. See docs/work-review-graph.md."
             if name == "record_work_review_event" else
             " Every new story revision requires news_summary (at most 600 UTF-8 bytes: what happened, attribution and uncertainty) and decision_summary (at most 500 UTF-8 bytes: why this decision, including the concrete blocker when blocked/failed). Keep both concise and readable. Put execution progress, error codes, hashes and recovery instructions in execution_log (at most 12000 UTF-8 bytes); legacy summary/reason are log-only. Preserve the factual event summary on workflow-only updates; update the decision explanation when its reason changes. Read the current revision before publishing a full replacement snapshot. See docs/company-news.md."
             if name == "record_company_news_story" else ""),
         "inputSchema": {"type": "object", "properties": properties, "required": params, "additionalProperties": False},
         "annotations": {"readOnlyHint": method == "GET" or name in {
-                            "preflight_analysis_core_evidence", "preflight_analysis_key_variables", "preflight_evidence_candidate"},
+                            "preflight_analysis_core_evidence", "preflight_analysis_key_variables", "preflight_evidence_candidate",
+                            "read_evaluation_batch"},
                         "destructiveHint": method == "DELETE" or name in {"import_backup", "reset_prompt_configuration"}},
     }
 

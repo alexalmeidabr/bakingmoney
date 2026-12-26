@@ -1,5 +1,9 @@
 # Evaluation files and accepted documents
 
+Optional bounded batches and compact Work status are documented in
+[archive-transfer-performance.md](archive-transfer-performance.md). Existing
+single-file routes, full responses and all acceptance/recovery gates remain.
+
 For immediate per-invocation preservation and fresh Work session recovery, follow
 [work-review-recovery.md](work-review-recovery.md). It uses this same managed
 archive and journal; historical artifacts and acceptance semantics are unchanged.

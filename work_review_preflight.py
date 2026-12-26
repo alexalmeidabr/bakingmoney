@@ -28,6 +28,13 @@ def capabilities(root=None):
                        evidence_preflight='/api/analysis/{symbol}/core-evidence/preflight',
                        economic_context='/api/analysis/{symbol}/economic-review/context',
                        submission='/api/analysis/{symbol}/agent-scenarios'),
+        archive_transfer=dict(version='evaluation_transfer_v1', max_entries=32,
+                              max_chunk_bytes=1048576, max_batch_bytes=1048576,
+                              max_envelope_bytes=1500000,
+                              upload='/api/evaluations/{symbol}/{run_id}/files-batch',
+                              readback='/api/evaluations/{symbol}/{run_id}/read-batch'),
+        compact_status=dict(version='review_status_v1', get_query='summary=1',
+                            event_query='compact_receipt=1', opt_in=True),
         scope='Deployment compatibility only; no evidence verification or save authorization.')
 
 

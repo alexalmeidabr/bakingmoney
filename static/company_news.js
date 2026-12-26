@@ -318,6 +318,7 @@ const CompanyNews = (() => {
       graph.append(row);
     }
     viewport.append(graph); section.append(viewport); screen.append(section);
+    const stopPan = window.WorkReviewGraph.enablePan(viewport);
 
     function draw() {
       if (!graph.clientWidth || !graph.clientHeight) return;
@@ -356,7 +357,7 @@ const CompanyNews = (() => {
       }
     };
     document.addEventListener('keydown',escape);
-    layoutCleanup = () => { observer.disconnect(); document.removeEventListener('keydown',escape); };
+    layoutCleanup = () => { stopPan(); observer.disconnect(); document.removeEventListener('keydown',escape); };
     draw();
   }
 

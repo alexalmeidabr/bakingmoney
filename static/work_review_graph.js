@@ -68,6 +68,43 @@
   if (digest !== pin.sha256) throw new Error('File hash mismatch.');
   return {bytes,text:new TextDecoder('utf-8',{fatal:true}).decode(bytes)};
  }
+  function enablePan(viewport, {onStart = () => {}, onFinish = () => {}} = {}) {
+   let drag=null,suppressClick=false;
+   function finish() {
+    const pointerId=drag?.pointerId;drag=null;
+    viewport.classList.remove('wr-panning');
+    if(pointerId!==undefined&&viewport.hasPointerCapture(pointerId)) viewport.releasePointerCapture(pointerId);
+    if(pointerId!==undefined) onFinish();
+   }
+   viewport.addEventListener('pointerdown',e=>{
+    suppressClick=false;
+    if(drag||!e.isPrimary||e.button!==0||e.pointerType==='touch'||
+       e.target.closest('button, a, input, select, textarea, [role="button"], [contenteditable]')) return;
+    // Leave the native scrollbars usable, including their gutter and border.
+    const rect=viewport.getBoundingClientRect(),left=rect.left+viewport.clientLeft,top=rect.top+viewport.clientTop;
+    if(e.clientX<left||e.clientX>=left+viewport.clientWidth||e.clientY<top||e.clientY>=top+viewport.clientHeight) return;
+    drag={pointerId:e.pointerId,x:e.clientX,y:e.clientY,left:viewport.scrollLeft,top:viewport.scrollTop,moved:false};
+    onStart();
+    viewport.setPointerCapture(e.pointerId);viewport.focus({preventScroll:true});
+    e.preventDefault();
+   });
+   viewport.addEventListener('pointermove',e=>{
+    if(!drag||e.pointerId!==drag.pointerId) return;
+    if(!(e.buttons&1)){finish();return;}
+    const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+    if(!drag.moved&&Math.hypot(dx,dy)<4) return;
+    drag.moved=true;suppressClick=true;viewport.classList.add('wr-panning');
+    viewport.scrollLeft=drag.left-dx;viewport.scrollTop=drag.top-dy;
+    e.preventDefault();
+   });
+   viewport.addEventListener('pointerup',e=>{if(e.pointerId===drag?.pointerId) finish();});
+   viewport.addEventListener('pointercancel',e=>{if(e.pointerId===drag?.pointerId){suppressClick=false;finish();}});
+   viewport.addEventListener('lostpointercapture',e=>{if(e.pointerId===drag?.pointerId) finish();});
+   viewport.addEventListener('click',e=>{
+    if(suppressClick){suppressClick=false;e.preventDefault();e.stopImmediatePropagation();}
+   },true);
+   return finish;
+  }
  function create(win, host, onModeChange) {
   const doc = win.document, NS='http://www.w3.org/2000/svg';
   let showSystem = true, showHistory = false, expanded = false, currentRun = null, context = {};
@@ -248,49 +285,6 @@
    if (node.status==='running' && ['warning','blocked'].includes(node.health)) return 'Running · '+(node.health==='warning'?'progress overdue':'no recent progress');
    return node.status==='pending'?'Pending':node.status[0].toUpperCase()+node.status.slice(1);
   }
-  function enablePan(viewport) {
-   let drag=null,suppressClick=false;
-   function finish() {
-    const pointerId=drag?.pointerId;drag=null;
-    dragging=false;
-    viewport.classList.remove('wr-panning');
-    if(pointerId!==undefined&&viewport.hasPointerCapture(pointerId)) viewport.releasePointerCapture(pointerId);
-    // Keep the viewport alive through pointerup/click and apply the newest poll next task.
-    if(pointerId!==undefined&&pendingRender&&renderTimer===null) renderTimer=win.setTimeout(()=>{
-     renderTimer=null;
-     const next=pendingRender;pendingRender=null;
-     if(next) render(next.run,next.context);
-    },0);
-   }
-   viewport.addEventListener('pointerdown',e=>{
-    suppressClick=false;
-    if(drag||!e.isPrimary||e.button!==0||e.pointerType==='touch'||
-       e.target.closest('button, a, input, select, textarea, [role="button"], [contenteditable]')) return;
-    // Leave the native scrollbars usable, including their gutter and border.
-    const rect=viewport.getBoundingClientRect(),left=rect.left+viewport.clientLeft,top=rect.top+viewport.clientTop;
-    if(e.clientX<left||e.clientX>=left+viewport.clientWidth||e.clientY<top||e.clientY>=top+viewport.clientHeight) return;
-    drag={pointerId:e.pointerId,x:e.clientX,y:e.clientY,left:viewport.scrollLeft,top:viewport.scrollTop,moved:false};
-    dragging=true;
-    viewport.setPointerCapture(e.pointerId);viewport.focus({preventScroll:true});
-    e.preventDefault();
-   });
-   viewport.addEventListener('pointermove',e=>{
-    if(!drag||e.pointerId!==drag.pointerId) return;
-    if(!(e.buttons&1)){finish();return;}
-    const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
-    if(!drag.moved&&Math.hypot(dx,dy)<4) return;
-    drag.moved=true;suppressClick=true;viewport.classList.add('wr-panning');
-    viewport.scrollLeft=drag.left-dx;viewport.scrollTop=drag.top-dy;
-    e.preventDefault();
-   });
-   viewport.addEventListener('pointerup',e=>{if(e.pointerId===drag?.pointerId) finish();});
-   viewport.addEventListener('pointercancel',e=>{if(e.pointerId===drag?.pointerId){suppressClick=false;finish();}});
-   viewport.addEventListener('lostpointercapture',e=>{if(e.pointerId===drag?.pointerId) finish();});
-   viewport.addEventListener('click',e=>{
-    if(suppressClick){suppressClick=false;e.preventDefault();e.stopImmediatePropagation();}
-   },true);
-   return finish;
-  }
   function render(run, nextContext) {
    const sameView=currentRun?.id===run?.id&&context.mode===nextContext.mode&&context.versionId===nextContext.versionId;
    if(sameView&&dragging){pendingRender={run,context:{...nextContext}};return;}
@@ -348,7 +342,18 @@
    const viewport=el('div',undefined,'wr-viewport');viewport.setAttribute('tabindex','0');viewport.setAttribute('aria-label','Work review graph');
    const drawing=el('div',undefined,'wr-graph'),svg=doc.createElementNS(NS,'svg');svg.classList.add('wr-edges');
    drawing.append(svg);viewport.append(drawing);host.append(viewport);
-   stopPan=enablePan(viewport);
+   stopPan=enablePan(viewport,{
+    onStart:()=>{dragging=true;},
+    onFinish:()=>{
+     dragging=false;
+     // Keep the viewport alive through pointerup/click and apply the newest poll next task.
+     if(pendingRender&&renderTimer===null) renderTimer=win.setTimeout(()=>{
+      renderTimer=null;
+      const next=pendingRender;pendingRender=null;
+      if(next) render(next.run,next.context);
+     },0);
+    }
+   });
    let rows;
    try {rows=levels(graph);} catch(e) {drawing.append(el('p',e.message,'status error'));return;}
    const cards=new Map();
@@ -395,7 +400,7 @@
   doc.addEventListener('keydown',e=>{if(e.key==='Escape'&&expanded&&!dialog?.open){expanded=false;render(currentRun,context);}});
   return {render,clear};
  }
- const api={selectRun,visibleGraph,levels,readArtifact,create};
+ const api={selectRun,visibleGraph,levels,readArtifact,enablePan,create};
  if(typeof module!=='undefined')module.exports=api;
  if(scope)scope.WorkReviewGraph=api;
 })(typeof window!=='undefined'?window:null);

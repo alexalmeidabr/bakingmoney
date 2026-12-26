@@ -1,6 +1,7 @@
 """Read-only aggregation over existing publisher-supplied News records."""
 import json
 from company_news import STATUSES, DEVELOPMENT, choice, identifier
+from news_presentation import present, search_text
 
 
 def dashboard(store, companies, symbol=None, status=None, development=None, q='', offset=0, limit=30):
@@ -73,8 +74,9 @@ def dashboard(store, companies, symbol=None, status=None, development=None, q=''
                 conditions.append(('l.symbol' if field == 'symbol' else f"json_extract(l.overview,'$.{field}')") + '=?')
                 params.append(value)
         if q.strip():
+            conn.create_function('news_reader_text', 3, search_text)
             conditions.append("""instr(lower(l.symbol || ' ' || l.company_name || ' ' ||
-                json_extract(l.overview,'$.title') || ' ' || json_extract(l.overview,'$.summary')),lower(?))>0""")
+                news_reader_text(l.symbol,l.story_id,l.overview)),lower(?))>0""")
             params.append(q.strip())
         where = ' WHERE ' + ' AND '.join(conditions) if conditions else ''
         out['total'] = conn.execute(latest + 'SELECT COUNT(*) FROM latest l' + where, params).fetchone()[0]
@@ -84,9 +86,10 @@ def dashboard(store, companies, symbol=None, status=None, development=None, q=''
             ORDER BY json_extract(l.overview,'$.updated_at') DESC,l.symbol,l.story_id
             LIMIT ? OFFSET ?""", [*params,limit+1,offset]).fetchall()
         from review_recovery import linked_execution
-        out['stories'] = [dict(json.loads(overview), symbol=name, company_name=company,
+        out['stories'] = [dict(present(name,json.loads(overview)), symbol=name, company_name=company,
                                primary_source=json.loads(source) if source else None,
                                review_execution=linked_execution(conn,name,run_id))
                           for name,company,overview,source,run_id in rows[:limit]]
         out['has_more'] = len(rows) > limit
     return out
+

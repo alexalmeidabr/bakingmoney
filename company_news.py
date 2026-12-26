@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from database_monitoring import connect
+from news_presentation import present
 
 MAX_BODY = 2 * 1024 * 1024
 STATUSES = {'new', 'reviewing', 'covered', 'immaterial', 'watching', 'no_change',
@@ -66,11 +67,19 @@ def digest(body):
 
 
 def validate_story(body):
-    fields(body, 'expected_revision title summary status development reason next_check sources agents '
+    fields(body, 'expected_revision title summary news_summary decision_summary execution_log status development reason next_check sources agents '
                  'material_at base_version_id saved_version_id review_run_id')
     if type(body.get('expected_revision')) is not int or body['expected_revision'] < 0:
         raise ValueError('Nonnegative expected_revision required')
-    result = {k: string(body.get(k), n) for k,n in [('title', 400), ('summary', 3000)]}
+    result = {'title': string(body.get('title'), 400)}
+    for key, maximum in [('news_summary', 600), ('decision_summary', 500)]:
+        try:
+            result[key] = string(body.get(key), maximum)
+        except ValueError as exc:
+            raise ValueError(f'{key} is required (nonempty, at most {maximum} UTF-8 bytes). '
+                             'Describe the news event and decision in plain language; put execution details in execution_log.') from exc
+    result['summary'] = string(body.get('summary', ''), 3000, False)
+    result['execution_log'] = string(body.get('execution_log', ''), 12000, False)
     result.update(status=choice(body.get('status'), STATUSES), development=choice(body.get('development'), DEVELOPMENT))
     for k in ('reason', 'next_check'):
         result[k] = string(body.get(k, ''), 3000, False)
@@ -312,7 +321,7 @@ class NewsStore:
                 raise NewsConflict(f'Story revision is {current}; read it before updating')
             self._pin_artifacts(c,symbol,story_id,current+1,data['agents'])
             now = timestamp(datetime.now(timezone.utc).isoformat())
-            overview = {k:data[k] for k in ('title','summary','status','development')}
+            overview = {k:data[k] for k in ('title','summary','news_summary','decision_summary','status','development')}
             previous = json.loads(latest[1]) if latest else {}
             overview.update(id=story_id, revision=current+1, updated_at=now,
                             first_seen_at=previous.get('first_seen_at',now),
@@ -340,7 +349,7 @@ class NewsStore:
                     AND (? IS NULL OR json_extract(r.overview,'$.status')=?)
                     ORDER BY json_extract(r.overview,'$.material_at') DESC,r.story_id
                     LIMIT ? OFFSET ?""", (symbol,status,status,limit+1,offset)).fetchall()
-                out.update(stories=[json.loads(r[0]) for r in rows[:limit]],has_more=len(rows)>limit)
+                out.update(stories=[present(symbol,json.loads(r[0])) for r in rows[:limit]],has_more=len(rows)>limit)
         return out
 
     def _row(self, c, symbol, story_id, revision):
@@ -363,7 +372,7 @@ class NewsStore:
         for agent in data['agents']:
             for artifact in agent['artifacts']:
                 artifact.pop('content')
-        return dict(story={**data,**overview},history=[json.loads(r[0]) for r in history[:50]],
+        return dict(story=present(symbol,{**data,**overview}),history=[json.loads(r[0]) for r in history[:50]],
                     history_has_more=len(history)>50)
 
     def artifact(self, symbol, story_id, revision, agent_id, name):
@@ -448,3 +457,4 @@ def dispatch(handler, method, path, query, path_factory, validate_lineage, follo
     except sqlite3.OperationalError:
         handler._send_json({'error':'Company News is temporarily unavailable'},503)
     return True
+

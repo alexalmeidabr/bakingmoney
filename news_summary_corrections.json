@@ -1,0 +1,156 @@
+{
+  "UBER/uber-ezcater-closing-options-20261216": {
+    "match": {
+      "revision": 26,
+      "title": "ezCater December16 acquisition and assumed options: timing/funding review",
+      "summary": "Corrected attachment check passed: four supporting docs differ only by CRLF/LF; ten canonical exact hashes/pins, five features, named GET and matching helper pass. C five originals retained legacy untracked. New contract registration blocked: archive ten methodology pins compared with journal twelve input pins. No analytical author activated; no valuation change.",
+      "status": "blocked",
+      "development": "developing"
+    },
+    "news_summary": "Uber's filing reports the December 16 ezCater acquisition and the assumption of employee stock options.",
+    "decision_summary": "The last recorded review was blocked by an error linking its recovery records. The review must resume before any valuation change can be validated."
+  },
+  "META/meta-dutch-smart-glasses-interim-order-20261224": {
+    "match": {
+      "revision": 20,
+      "title": "Dutch interim smart-glasses sales and processing orders — December24",
+      "summary": "Actual Work executor disconnected; automatic recovery timed out after45s and environment is offline. No retry/restart. Current evidence generation2 had71supported claims/preflight pass, but additional material findings/role companion checks remain unresolved. Three main formal originals archived/readback. No finalized variables, scenario authors, economic challenge, final dryrun or save; live v31/983 unchanged.",
+      "status": "blocked",
+      "development": "developing"
+    },
+    "news_summary": "Dutch interim court orders concern Meta smart-glasses sales and the processing of personal data.",
+    "decision_summary": "The review stopped when its execution environment disconnected. Supporting evidence checks and the financial assessment remain incomplete; the valuation is unchanged."
+  },
+  "INTC/intc-reported-china-ai-commitments-20261222": {
+    "match": {
+      "revision": 25,
+      "title": "INTC: reported China AI purchase commitments — financial review",
+      "summary": "Formal follow-up blocked after65claim/26source evidence and17-variable gates, five actual independent authors and current independent economic challenge. EC02 minority attribution corrected; EC01 zero/restructuring weighted coverage unresolved. Actual full read-only dry run400: unresolved material findings block submission. v9/ID979 unchanged; full report saved and independently read back.",
+      "status": "blocked",
+      "development": "developing"
+    },
+    "news_summary": "Reuters reported Chinese AI-chip purchase commitments for Intel, with conflicting accounts of their commercial status.",
+    "decision_summary": "The proposed valuation is blocked because it does not adequately represent a credible downside in which common shareholders receive no value. The saved valuation is unchanged."
+  },
+  "SPCX/spcx-reported-nvidia-2027-purchases-20261223": {
+    "match": {
+      "revision": 28,
+      "title": "Reported $250B Nvidia purchases in 2027: financial review",
+      "summary": "Existingformalrecoveryblockedagainbyactualexecutoroffline/45srecoverytimeout. Exactmissingverifieroriginalswererecovered/archived;current73claim/39sourceevidenceand21variablefollowup/preflightcompleted. Fourauthorsinvoked,A/B/Creportedmodels,Dpausedwithnewcommercialsourcefinding,Eneverlaunched. Nofinaldryrun/save;livev19/1009unchanged.",
+      "status": "reviewing",
+      "development": "developing"
+    },
+    "news_summary": "Reporting projects $250 billion of SpaceX purchases from Nvidia in 2027. This is an unconfirmed projection, not an established signed purchase obligation.",
+    "decision_summary": "The review remains unfinished after its execution environment disconnected. A new commercial-source finding also needs assessment before scenarios can be finalized; the saved valuation is unchanged."
+  },
+  "NVDA/nvda-spcx-reported-2027-purchases-20261223": {
+    "match": {
+      "revision": 28,
+      "title": "Reported SpaceX 2027 Nvidia purchases: $250bn projection and financing terms",
+      "summary": "Recovered formal follow-up complete through five independent originals and completed economic challenge. Terminal status blocked:3 unresolved material source/economic findings; no validated final dryrun. Full recovery report published, all prior news artifacts retained; live selected/latest v37/948 unchanged.",
+      "status": "blocked",
+      "development": "developing"
+    },
+    "news_summary": "Reporting projects $250 billion of SpaceX purchases from Nvidia in 2027, raising questions about financing and the durability of demand. The projection is unconfirmed.",
+    "decision_summary": "The review is blocked by unresolved questions about guidance and pricing, recurring investment cash needs, and long-term shareholder cash flows. No valuation change has been validated."
+  },
+  "ANT/ant-claude56-pricing-competition-20261221": {
+    "match": {
+      "revision": 8,
+      "title": "Claude 5.6 launch and Kimi pricing competition",
+      "summary": "New launch/pricing facts; 3/3 impact reviewers keep all five drivers and formal assumptions. Source-only supplement retained. The ~10% default Claude Code bill claim concerns Sonnet. ANT v3/956 preserved.",
+      "status": "watching",
+      "development": "developing"
+    },
+    "news_summary": "Anthropic launched Claude 5.6 amid pricing competition from Kimi. The reported roughly 10% default Claude Code bill claim concerns Sonnet.",
+    "decision_summary": "Watch without changing the model: the new launch and pricing information does not yet justify changing the existing business drivers or financial assumptions."
+  },
+  "RCAT/rcat-steyr-tender-threshold-20261218": {
+    "match": {
+      "revision": 9,
+      "title": "Steyr tender minimum acceptance condition met; closing and acquired percentage unverified",
+      "summary": "Completed 1 novelty, 3 independent financial impact reviews, 3 independent proposals and separate reconciliation. Publish source-only acceptance-status supplement; retain 15014 (4/8), 15020 (6.5/7), all modeled inputs and joint probabilities. Live v4/998 preserved.",
+      "status": "watching",
+      "development": "developing"
+    },
+    "news_summary": "Red Cat announced that its Steyr tender offer met the minimum acceptance condition. Final ownership and closing were not established by that announcement.",
+    "decision_summary": "Watch for the final tally and settlement. Meeting the threshold alone does not establish control, final funding needs or better investment returns, so the model is unchanged."
+  },
+  "META/meta-whatsapp-rival-ai-access-20261222": {
+    "match": {
+      "revision": 10,
+      "title": "WhatsApp rival AI access: UK interim order and reported India complaint",
+      "summary": "New UK interim access directions and reported India complaint reviewed against v31/983. Three independent reviewers agree: keep variables and assumptions; source-only news addendum and monitor.",
+      "status": "watching",
+      "development": "developing"
+    },
+    "news_summary": "The UK ordered interim access for rival AI services on WhatsApp; a separate Indian complaint was reported.",
+    "decision_summary": "Watch without changing the model: the new access directions and complaint do not yet support a material change to the existing variables or financial assumptions."
+  },
+  "AMZN/amzn-bxdc-aws-jv-closing-20261218": {
+    "match": {
+      "revision": 7,
+      "title": "AWS–BXDC data center JVs closed December18: tenant cash, leaseback and retained economics",
+      "summary": "Completed targeted financial news review. New realized closing, substantially preannounced November economics.3/3 keep variables;2/3 watch without modeled-input changes;1/3 favors formal Core/funding reconciliation now. No numerical update supported. AMZN v18/955 preserved.",
+      "status": "watching",
+      "development": "developing"
+    },
+    "news_summary": "AWS-affiliated data-center joint ventures with Blackstone Digital Infrastructure Trust closed on December 18, largely implementing previously announced economics.",
+    "decision_summary": "Watch without changing the valuation. Amazon's net cash benefit, lease obligations and remaining funding exposure need clearer reconciliation; reviewers did not agree on a supported numerical change."
+  },
+  "CEG/ceg-pjm-2029-2030-auction-20261222": {
+    "match": {
+      "revision": 8,
+      "title": "PJM2029/2030 auction: CEG18,625MW cleared at337.83USD/MW-day",
+      "summary": "Independent novelty: exact award/new shortage facts are new. All3 impact reviewers independently vote KEEP14368(5.8/7.7),14375(5.0/8.2),14382(5.0/7.0). No financial/Coreassumption/scenario change justified;watch issuer netexposure and finalrules. Formal escalation additionally blocked by4 adopted/deployed hashes. Livev10/963 preserved.",
+      "status": "watching",
+      "development": "developing"
+    },
+    "news_summary": "Constellation disclosed that 18,625 MW cleared PJM's 2029/2030 capacity auction at $337.83 per MW-day.",
+    "decision_summary": "Watch without changing the model: the award alone does not establish additional retained shareholder cash. Net exposure, hedging and final market rules remain important."
+  },
+  "NVDA/nvda-sp-credit-downgrade-20261222": {
+    "match": {
+      "revision": 8,
+      "title": "S&P lowers NVIDIA issuer credit rating AA to AA−; outlook negative",
+      "summary": "News review complete: 1 novelty reviewer and 3 independent impact reviewers; 0/3 support modeled changes. Keep v37 ID948, all30 variables and five saved scenarios unchanged. Source-only news supplement retained. Continue watching investment timing, investigations and financing terms.",
+      "status": "watching",
+      "development": "developing"
+    },
+    "news_summary": "S&P lowered Nvidia's issuer credit rating from AA to AA- and assigned a negative outlook.",
+    "decision_summary": "Watch without changing the valuation: the rating action does not yet establish an additional shareholder cash loss beyond the existing assumptions. Financing terms and further findings remain under review."
+  },
+  "NBIS/nbis-israel-six-year-agreement-20261222": {
+    "match": {
+      "revision": 8,
+      "title": "Israel signs six-year NIS 2.59B Nebius compute-access agreement",
+      "summary": "New signed six-year NIS2.59B agreement, expected availability November2027. One novelty reviewer and three independent impact reviewers completed; all three support watch without model change. Funded/billable incremental capacity and owner cash beyond Base remain unproven.",
+      "status": "watching",
+      "development": "developing"
+    },
+    "news_summary": "Israel signed a six-year NIS 2.59 billion compute-access agreement with Nebius, with availability expected in November 2027.",
+    "decision_summary": "Watch without changing the model: incremental funded capacity, billable output and profitable shareholder cash beyond the existing Base case remain unproven."
+  },
+  "SAP/sap-pigment-exclusive-talks-20261222": {
+    "match": {
+      "revision": 14,
+      "title": "SAP/Pigment exclusive acquisition negotiations — terms undisclosed",
+      "summary": "New exclusive-negotiations event: eight real independent agents completed novelty, three impact reviews, three proposals and one reconciliation. Publish factual News supplement; watch without changing saved Core, all12 KVs, five historical runs or valuation. Deal remains developing; consideration/funding and incremental economics unestablished.",
+      "status": "watching",
+      "development": "developing"
+    },
+    "news_summary": "SAP and Pigment announced exclusive acquisition negotiations. Consideration, funding and incremental deal economics were not disclosed.",
+    "decision_summary": "Watch without changing the valuation until deal terms support a measurable financial impact. Exclusive talks alone do not establish acquisition returns."
+  },
+  "MU/mu-fy27-q1-10q-20261218": {
+    "match": {
+      "revision": 5,
+      "title": "Micron 10-Q updates customer deposit repayment timing",
+      "summary": "One novelty reviewer and three independent impact agents completed. All three recommend watch without valuation change; no material same-input directional change gate passed. Live v21 ID1027 preserved.",
+      "status": "watching",
+      "development": "developing"
+    },
+    "news_summary": "Micron's quarterly filing updates the timing of customer-deposit repayments, with possible implications for funding and future cash obligations.",
+    "decision_summary": "Watch without changing the valuation: repayment obligations must be considered alongside deposit cash, and a material incremental funding effect has not been established."
+  }
+}

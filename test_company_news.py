@@ -8,6 +8,8 @@ from company_news import NewsConflict, NewsStore
 
 def story(revision=0, **extra):
     return dict(expected_revision=revision, title='New disclosure', summary='Incremental evidence',
+                news_summary='The issuer disclosed new business information.',
+                decision_summary='The existing model already reflects this development.',
                 development='developing', status='no_change', reason='Already modeled', **extra)
 
 
@@ -104,3 +106,4 @@ class NewsTests(unittest.TestCase):
             self.store.record_scan('MU','scan',dict(scan,status='failed'),no_lineage)
         with self.assertRaisesRegex(ValueError,'Historical reference removed'):
             self.store.record_scan('MU','other',scan,no_lineage)
+

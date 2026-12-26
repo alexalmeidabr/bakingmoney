@@ -23,6 +23,35 @@ function readerHarness(fetcher,layout=false){
 }
 function response(title='News',agents=[]){return new Response(JSON.stringify({story:{title,status:'no_change',development:'developing',summary:'Summary',revision:1,sources:[],agents},history:[]}));}
 
+function visibleText(node) {
+ if(node.tagName==='details'&&!node.open)return node.querySelector('summary')?.textContent||'';
+ return node.ownText+node.children.map(visibleText).join(' ');
+}
+for(const monitor of [true,false])test(`${monitor?'Monitor':'Company'} list/header keep technical records in the collapsed execution log`,async()=>{
+ const story={id:'event',title:'Acquisition announcement',status:'blocked',development:'developing',revision:2,
+  news_summary:'The issuer completed an acquisition.',decision_summary:'Review blocked by an error linking recovery records.',
+  summary:'Original progress: hash_123',reason:'HTTP400 archive pins differ',next_check:'Retry invocation_a',
+  execution_log:'Technical <script>alert(1)</script>',review_run_id:'run_123',sources:[],agents:[],
+  review_execution:{failures:[{kind:'infrastructure_interruption',invocation:'worker_a',reason:'host offline',last_progress_at:1,elapsed_seconds:45}]}};
+ const h=readerHarness(url=>new Response(JSON.stringify(url.includes('/stories/')?{story,history:[]}:{stories:[story]})));
+ const host=monitor?h.host:h.company;
+ if(monitor) await h.reader.openMonitorStory(host,'MU','event',()=>{},()=>{});
+ else {h.reader.setCompany('MU');h.reader.open();await settle();
+  assert.match(visibleText(host),/issuer completed an acquisition/);
+  assert.match(visibleText(host),/Review blocked by an error linking recovery records/);
+  assert.doesNotMatch(visibleText(host),/hash_123|HTTP400|invocation_a/);
+  host.querySelectorAll('button').find(n=>n.textContent==='Acquisition announcement').click();await settle();}
+ const log=host.querySelector('.news-execution-log');assert(log);assert(!log.open);
+ assert.match(visibleText(host),/issuer completed an acquisition/);assert.match(visibleText(host),/Review blocked by an error linking recovery records/);
+ assert.match(visibleText(host),/unresolved interruption/);
+ assert.doesNotMatch(visibleText(host),/hash_123|HTTP400|invocation_a|run_123|worker_a|host offline|<script>/);
+ assert.match(log.textContent,/hash_123/);assert.match(log.textContent,/HTTP400/);assert.match(log.textContent,/Retry invocation_a/);
+ assert.match(log.textContent,/<script>alert\(1\)<\/script>/);assert.equal(log.querySelectorAll('script').length,0);
+ log.open=true;assert.match(visibleText(host),/worker_a/);assert.match(visibleText(host),/Journal record/);
+ assert(log.querySelectorAll('details').some(n=>n.querySelector('summary').textContent==='Story revision history'));
+ h.reader.close();
+});
+
 const panActor={id:'a',label:'Evidence agent',stage:'Evidence',state:'completed',inputs:[],artifacts:[]};
 function pointer(viewport,name,extra={}) {
  const event={target:viewport,pointerId:1,isPrimary:true,pointerType:'mouse',button:0,buttons:1,clientX:200,clientY:180,
@@ -173,3 +202,4 @@ for(const monitorFirst of [true,false])test(`graph markers stay local when openi
  }
  const before=verify();h.redraw();assert.deepEqual(verify(),before,'resizing keeps the graph marker ID stable');h.reader.close();
 });
+

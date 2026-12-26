@@ -10,7 +10,7 @@ const data={summary:{followed_companies:2,stories:2,developing:1,needs_attention
  primary_source:{url:'https://example.org/issuer',label:'Issuer',evidence:'confirmed'}}],total:31,has_more:true};
 function harness(fetcher=async()=>new Response(JSON.stringify(data))) {
  const {document,host}=dom(),calls=[],opened=[];
- const reader={labels:require('./static/company_news').labels,sourceURL:require('./static/company_news').sourceURL,
+ const reader={...require('./static/company_news'),
   closeMonitorStory(){},openMonitorStory:async()=>{}};
  const win={document,fetch:async(url,options)=>{calls.push({url,options});return fetcher(url,options);},setTimeout,clearTimeout};
  const monitor=create(win,host,reader);
@@ -28,10 +28,23 @@ test('dashboard renders all-company coverage and opens a company-scoped story',a
  h.monitor.close();
 });
 
+test('news column shows the event and decision while excluding legacy execution prose',async()=>{
+ const payload=structuredClone(data);Object.assign(payload.stories[0],{
+  news_summary:'The company completed an acquisition and assumed employee options.',
+  decision_summary:'Review blocked by an error linking recovery records.',
+  summary:'HTTP400 archive hash mismatch',reason:'tool_error_scenario_a',execution_log:'attempt_3'});
+ const h=harness(async()=>new Response(JSON.stringify(payload)));await h.monitor.open();
+ const feed=h.host.querySelector('.monitor-feed');
+ assert.match(feed.textContent,/completed an acquisition/);assert.match(feed.textContent,/Decision: Review blocked by an error linking recovery records/);
+ assert.doesNotMatch(feed.textContent,/HTTP400|tool_error_scenario_a|attempt_3/);
+ h.monitor.close();
+});
+
 test('linked infrastructure interruption does not replace publisher decision',async()=>{
  const payload=structuredClone(data);payload.stories[0].review_execution={failures:[{kind:'infrastructure_interruption',invocation:'scenario_a'}]};
  const h=harness(async()=>new Response(JSON.stringify(payload)));await h.monitor.open();
- assert.match(h.host.textContent,/infrastructure interruption: scenario_a/);
+ assert.match(h.host.textContent,/review has an unresolved interruption/);
+ assert.doesNotMatch(h.host.querySelector('.monitor-feed').textContent,/scenario_a|infrastructure interruption:/);
  assert.match(h.host.textContent,/Awaiting approval/);h.monitor.close();
 });
 test('filters reset pagination and use a single read-only aggregate request',async()=>{
@@ -99,7 +112,7 @@ test('filter state survives story navigation and failed refresh can be retried',
 test('browser script uses the lexical shared reader and hides Alerts without removing its view',async()=>{
  const vm=require('node:vm'),fs=require('node:fs');const {document,host}=dom();host.id='news-monitor-content';
  const win={document,fetch:async()=>new Response(JSON.stringify(data)),setTimeout,clearTimeout};
- const reader={labels:require('./static/company_news').labels,sourceURL:require('./static/company_news').sourceURL,closeMonitorStory(){}};
+ const reader={...require('./static/company_news'),closeMonitorStory(){}};
  const context=vm.createContext({window:win,reader,AbortController,URLSearchParams});
  vm.runInContext('const CompanyNews=reader;'+fs.readFileSync('static/news_monitor.js','utf8'),context);
  await win.NewsMonitor.open();assert.match(host.textContent,/HBM news/);win.NewsMonitor.close();
@@ -130,3 +143,4 @@ test('Back during a delayed story request returns to the feed',async()=>{
   assert.match(h.host.textContent,/HBM news/);
  }finally{finish();await opening;h.monitor.close();}
 });
+

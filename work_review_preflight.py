@@ -8,7 +8,7 @@ from agentic_review_provenance import canonical_hash
 
 CAPABILITIES_VERSION = 'work_review_capabilities_v1'
 CANDIDATE_VERSION = 'evidence_candidate_v1'
-FEATURES = ('challenge_reviews_v1', 'company_review_history_v1', 'review_preparation_v1', 'review_measurements_v1', 'review_recovery_v1', 'review_reservations_v1')
+FEATURES = ('challenge_reviews_v1', 'company_review_history_v1', 'review_preparation_v1', 'review_measurements_v1', 'review_recovery_v1', 'review_reservations_v1', 'review_continuation_v1')
 
 
 def capabilities(root=None):
@@ -34,6 +34,9 @@ def capabilities(root=None):
                               max_envelope_bytes=1500000,
                               upload='/api/evaluations/{symbol}/{run_id}/files-batch',
                               readback='/api/evaluations/{symbol}/{run_id}/read-batch'),
+        continuation=dict(version='review_continuation_v1', opt_in=True, max_amendments=2,
+                          max_author_executions=44, policy_document='docs/review-continuation.md',
+                          policy_sha256=hashlib.sha256((root / 'docs' / 'review-continuation.md').read_bytes()).hexdigest()),
         compact_status=dict(version='review_status_v1', get_query='summary=1',
                             event_query='compact_receipt=1', opt_in=True),
         scope='Deployment compatibility only; no evidence verification or save authorization.')

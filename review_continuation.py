@@ -1,0 +1,314 @@
+"""Explicit operational continuation; never supplies analytical approval."""
+import copy
+from pathlib import Path
+import re
+
+from agentic_review_provenance import canonical_hash
+from review_preparation import _json
+from review_recovery import check_file, pins
+from review_workflow import preserve_attempts, receipt
+
+VERSION = 'review_continuation_v1'
+MAX_AMENDMENTS = 2
+MAX_EXECUTIONS = 44
+CATEGORIES = {'infrastructure_interruption', 'missing_artifacts', 'stall',
+              'analytical_validation', 'evidence_amendment', 'unsupported_contract', 'host_uncertain'}
+ACTIONS = {'adopt_recovery_policy', 'classify_blocker', 'resolve_blocker', 'evidence_amendment',
+           'recovery_dispatch', 'recovery_dispatch_receipt'}
+
+
+def policy_document():
+    return (Path(__file__).resolve().parent / 'docs' / 'review-continuation.md').read_bytes()
+
+
+def _text(value):
+    if not isinstance(value, str) or not value.strip() or len(value) > 2000:
+        raise ValueError('Nonempty explanation required (maximum 2000 characters)')
+    return value
+
+
+def _id(value):
+    if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', value):
+        raise ValueError('Portable explicit ID required')
+    return value
+
+
+def _evidence(archive, run, values):
+    result = pins(values)
+    for pin in result: check_file(archive, run, pin)
+    return result
+
+
+def _archive(store, run):
+    if not store.archive: raise ValueError('Managed archive required')
+    archive = store.archive.get(run['symbol'], run['id'])
+    if (archive['symbol'] != run['symbol'] or archive['run_id'] != run['id']
+            or archive['base_version_id'] != run['base_version_id']
+            or any(run['input_hashes'].get(k) != v for k,v in archive['methodology_hashes'].items())):
+        raise ValueError('Original managed archive identity and pins required')
+
+
+def _policy(run):
+    policy = run.get('continuation')
+    if not policy or policy['policy_version'] != VERSION:
+        raise ValueError('Explicit operational policy adoption required before continuation')
+    if policy['input_hashes'] != run['input_hashes']:
+        raise ValueError('Policy cannot silently migrate global pins')
+    return policy
+
+
+def _used(state):
+    return state.get('execution_attempts', state.get('attempt', 0))
+
+
+def check_budget(run, stage):
+    from review_reservations import AUTHOR_STAGES
+    from review_runs import RunConflict
+    policy = run.get('continuation')
+    baseline = 0
+    if policy:
+        _policy(run)
+        amendments = policy['amendments']
+        if amendments: baseline = amendments[-1]['execution_baselines'].get(stage, 0)
+        if stage in AUTHOR_STAGES and sum(_used(run['stages'][s]) for s in AUTHOR_STAGES) >= MAX_EXECUTIONS:
+            raise RunConflict('Run author execution budget exhausted; explicit escalation required')
+    if _used(run['stages'][stage]) - baseline >= 2:
+        raise RunConflict('Two-analytical-execution budget exhausted for current evidence revision')
+
+
+def descendants(stage, stages):
+    result = {stage}
+    while True:
+        updated = result | {s for s,deps in stages.items() if result.intersection(deps)}
+        if updated == result: return result
+        result = updated
+
+
+def check_gate(run, stage, stages):
+    from review_runs import RunConflict
+    for blocker in run.get('blockers', {}).values():
+        barrier = 'lead' if blocker['status'] == 'amendment_started' else blocker['stage']
+        if blocker['status'] in {'open', 'amendment_started'} and stage in descendants(barrier, stages):
+            raise RunConflict('Resolve material blocker before proceeding: ' + blocker['id'])
+
+
+def required_dependencies(run):
+    amendments = run.get('continuation', {}).get('amendments', [])
+    if not amendments: return []
+    a = amendments[-1]
+    refs = [a['manifest'], a['prior_pack'], a['proposed_pack']]
+    refs.extend(pin for change in a['changes'] for pin in change['sources'])
+    return list({pin['path']: pin for pin in refs}.values())
+
+
+def _amendment(store, run, event, now, stages):
+    from evidence_provenance import pack_claims
+    from review_runs import RunConflict
+    from review_reservations import AUTHOR_STAGES
+    policy = _policy(run)
+    if len(policy['amendments']) >= MAX_AMENDMENTS:
+        raise RunConflict('Evidence amendment budget exhausted; explicit escalation required')
+    blocker = run.get('blockers', {}).get(event.get('blocker_id'))
+    if not blocker or blocker['category'] != 'evidence_amendment' or blocker['status'] != 'open':
+        raise ValueError('Open evidence-amendment blocker required')
+    check_host_certainty(run)
+    if run['stages']['save'].get('status') == 'completed':
+        raise RunConflict('A saved run cannot be amended through operational continuation')
+    if event.get('worker_stopped') is not True:
+        raise RunConflict('Confirm affected hosts stopped before evidence amendment')
+    for state in run['stages'].values():
+        if state.get('reservation', {}).get('phase') == 'reserved':
+            raise RunConflict('Reconcile waiting reservations before amendment')
+    pin = receipt(event.get('manifest'))
+    record = _json(check_file(store.archive, run, pin))
+    keys = {'version', 'run_id', 'base_version_id', 'input_hashes', 'prior_pack', 'proposed_pack', 'changes'}
+    if (not isinstance(record, dict) or set(record) != keys or record['version'] != 'review_evidence_amendment_v1'
+            or any(record[k] != run[k] for k in ('base_version_id', 'input_hashes')) or record['run_id'] != run['id']):
+        raise ValueError('Complete amendment manifest bound to original run and pins required')
+    prior = _json(check_file(store.archive, run, record['prior_pack']))
+    proposed = _json(check_file(store.archive, run, record['proposed_pack']))
+    if (not isinstance(prior, dict) or not isinstance(proposed, dict)
+            or prior.get('symbol') != run['symbol'] or proposed.get('symbol') != run['symbol']
+            or prior.get('as_of') != proposed.get('as_of')):
+        raise ValueError('Amendment cannot change company or research date')
+    verifier = run['stages']['evidence_verifier']
+    anchored = False
+    for dep in verifier.get('output_contract', {}).get('dependencies', []):
+        raw = check_file(store.archive, run, dep)
+        if dep['path'].lower().endswith('.json'):
+            data = _json(raw)
+            if (isinstance(data, dict) and canonical_hash(data) == verifier.get('input_hash')
+                    and canonical_hash(data.get('core_evidence_pack')) == canonical_hash(prior)):
+                anchored = True
+    if not anchored:
+        raise ValueError('Prior pack must match current verifier archived input; historical or unrelated packs cannot refill budgets')
+    old, new = pack_claims(prior), pack_claims(proposed)
+    changed = {p for p in old.keys() | new.keys() if old.get(p) != new.get(p)}
+    changes = record['changes']
+    if (not changed or not isinstance(changes, list) or not changes or len(changes) > 500
+            or any(not isinstance(c, dict) or set(c) != {'path','prior','new','reason','sources'} for c in changes)
+            or len({c['path'] for c in changes}) != len(changes) or {c['path'] for c in changes} != changed):
+        raise ValueError('Actual changed factual claims required; hash-only changes cannot grant an allowance')
+    for change in changes:
+        p = change['path']
+        if change['prior'] != old.get(p) or change['new'] != new.get(p):
+            raise ValueError('Amendment claim text differs from archived packs')
+        _text(change['reason']); _evidence(store.archive, run, change['sources'])
+    if sum(_used(run['stages'][s]) for s in AUTHOR_STAGES) >= MAX_EXECUTIONS:
+        raise RunConflict('Run author execution budget exhausted')
+    baselines = {s: _used(state) for s,state in run['stages'].items()}
+    preserve_attempts(run, stages, now)
+    for name,state in list(run['stages'].items()):
+        run['stages'][name] = dict(status='pending', attempt=state['attempt'], execution_attempts=_used(state))
+    amendment = dict(id=event['event_id'], at=now, reason=_text(event.get('reason')),
+                     manifest=pin, prior_pack=receipt(record['prior_pack']), proposed_pack=receipt(record['proposed_pack']),
+                     execution_baselines=baselines, changes=copy.deepcopy(changes))
+    policy['amendments'].append(amendment)
+    blocker.update(status='amendment_started', amendment_id=event['event_id'], updated_at=now)
+    # It holds its original stage (usually lead) until explicit disposition after
+    # the fresh evidence preflight. Evidence predecessors can run normally.
+    run['status'] = 'running'
+
+
+def transition(store, run, event, now, stages):
+    from review_runs import RunConflict
+    _id(event.get('event_id'))
+    _archive(store, run)
+    action = event['action']
+    if action == 'adopt_recovery_policy':
+        if event.get('policy_version') != VERSION: raise ValueError('Unsupported continuation policy')
+        _text(event.get('reason'))
+        doc = receipt(event.get('document'))
+        raw = check_file(store.archive, run, doc)
+        if raw != policy_document(): raise ValueError('Archive exact supported operational policy bytes before adoption')
+        if run.get('continuation'):
+            if run['continuation']['document'] != doc: raise RunConflict('Policy adoption is immutable')
+            return
+        run['continuation'] = dict(policy_version=VERSION, document=doc, adopted_at=now,
+            reason=event['reason'], input_hashes=copy.deepcopy(run['input_hashes']), amendments=[])
+        return
+    _policy(run)
+    if action in {'recovery_dispatch', 'recovery_dispatch_receipt'}:
+        _dispatch(store, run, event, now, stages)
+        return
+    if action == 'classify_blocker':
+        stage = event.get('stage'); state = run['stages'].get(stage, {})
+        if (not state.get('lease_id') or state['lease_id'] != event.get('lease_id')
+                or state['status'] not in {'running', 'blocked', 'failed'}):
+            raise RunConflict('Current blocked/running invocation and exact lease required')
+        b = event.get('blocker')
+        keys = {'id','category','owner','reason','remediation','completion_criteria','evidence'}
+        if not isinstance(b, dict) or set(b) != keys or b['category'] not in CATEGORIES:
+            raise ValueError('Complete typed blocker and resolution plan required')
+        _id(b['id'])
+        for k in ('owner', 'reason', 'remediation', 'completion_criteria'): _text(b[k])
+        evidence = _evidence(store.archive, run, b['evidence'])
+        if b['id'] in run.get('blockers', {}): raise RunConflict('Blocker records are immutable; resolve explicitly')
+        run.setdefault('blockers', {})[b['id']] = dict(copy.deepcopy(b), evidence=evidence,
+            stage=stage, lease_id=state['lease_id'], status='open', created_at=now)
+        from review_recovery import FAILURES, record_failure
+        if b['category'] in FAILURES and (state.get('failure', {}).get('kind') != 'analytical_validation'
+                                          or b['category'] == 'analytical_validation'):
+            record_failure(state, dict(failure_kind=b['category'], message=b['reason']), now, run)
+        state.update(status='blocked', finished_at=now, message=b['reason'])
+        return
+    if action == 'resolve_blocker':
+        blocker = run.get('blockers', {}).get(event.get('blocker_id'))
+        if not blocker or blocker['status'] not in {'open','amendment_started'}: raise ValueError('Open blocker required')
+        if blocker['category'] == 'evidence_amendment':
+            if blocker['status'] != 'amendment_started' or run['stages']['evidence_preflight']['status'] != 'completed':
+                raise RunConflict('Complete fresh independent evidence review/preflight before resolving amendment')
+        blocker.update(status='resolved', resolved_at=now, resolution=dict(reason=_text(event.get('reason')),
+                       evidence=_evidence(store.archive, run, event.get('evidence'))))
+        return
+    if action == 'evidence_amendment':
+        _amendment(store, run, event, now, stages)
+        return
+    raise ValueError('Unknown continuation action')
+
+
+def summary(run):
+    policy = run.get('continuation')
+    return dict(version=VERSION, adopted=bool(policy),
+        amendments_used=len(policy['amendments']) if policy else 0, max_amendments=MAX_AMENDMENTS,
+        blockers={id: {k: copy.deepcopy(b[k]) for k in ('id','category','stage','status','owner','reason',
+                  'remediation','completion_criteria') if k in b} for id,b in run.get('blockers', {}).items()},
+        scope='Operational resolution plan only; no analytical approval or automatic host availability')
+
+
+def check_recovery_gate(run, stage, stages):
+    from review_runs import RunConflict
+    for blocker in run.get('blockers', {}).values():
+        if blocker['status'] not in {'open', 'amendment_started'}: continue
+        barrier = 'lead' if blocker['status'] == 'amendment_started' else blocker['stage']
+        if stage not in descendants(barrier, stages): continue
+        if (blocker['stage'] == stage and blocker['lease_id'] == run['stages'][stage].get('lease_id')
+                and blocker['category'] in {'infrastructure_interruption','missing_artifacts','stall'}):
+            continue
+        raise RunConflict('Material blocker prevents automatic recovery: ' + blocker['id'])
+
+
+def dispatch_identity(identity):
+    return 'recovery-' + canonical_hash(identity)
+
+
+def host_stop(record, identity):
+    if (not isinstance(record, dict) or record.get('receipt_source') != 'host_controller'
+            or record.get('binding') != identity or record.get('host_agent_id') != identity['agent_id']
+            or record.get('state') != 'stopped' or not record.get('host_event_id')):
+        raise ValueError('Genuine exact-invocation terminal host receipt required; uncertain hosts remain held')
+
+
+def _dispatch(store, run, event, now, stages):
+    from review_recovery import binding, record_output
+    from review_runs import RunConflict
+    stage = event.get('stage')
+    if stage not in stages: raise ValueError('Exact current stage required')
+    identity = binding(run, stage)
+    if event.get('lease_id') != identity['lease_id']: raise RunConflict('Exact current lease required')
+    dispatch_id = dispatch_identity(identity)
+    if event.get('dispatch_id') != dispatch_id: raise ValueError('Stable bound recovery dispatch ID required')
+    existing = run.get('recovery_dispatches', {}).get(dispatch_id)
+    check_recovery_gate(run, stage, stages)
+    if event['action'] == 'recovery_dispatch':
+        claimant_id = _id(event.get('claimant_id'))
+        if existing: raise RunConflict('Dispatch already committed; reconcile host acknowledgement, never resend')
+        pin = receipt(event.get('host_receipt'))
+        host_stop(_json(check_file(store.archive, run, pin)), identity)
+        # Same exact output recovery gate; no retry budget, analytical completion,
+        # replacement author or assumption changes are introduced here.
+        record_output(store.archive, run, dict(action='recover_output', stage=stage,
+            lease_id=identity['lease_id'], worker_stopped=True, reason=_text(event.get('reason'))), now)
+        run.setdefault('recovery_dispatches', {})[dispatch_id] = dict(id=dispatch_id, state='committed',
+            binding=identity, host_receipt=pin, claimant_id=claimant_id, committed_at=now)
+        mark_recovery_started(run, stage, dispatch_id)
+        return
+    if not existing or existing['state'] != 'committed':
+        raise RunConflict('Only an unresolved dispatch commitment can receive a host acknowledgement')
+    pin = receipt(event.get('host_receipt'))
+    record = _json(check_file(store.archive, run, pin))
+    if (not isinstance(record, dict) or record.get('receipt_source') != 'host_controller'
+            or record.get('binding') != identity or record.get('dispatch_id') != dispatch_id
+            or record.get('status') not in {'accepted','rejected'} or not record.get('host_event_id')
+            or not isinstance(record.get('validator_host_id'),str) or not record['validator_host_id'].strip()):
+        raise ValueError('Exact dispatched validation host acknowledgement required')
+    existing.update(state=record['status'], acknowledgement=pin, acknowledged_at=now,
+                    validator_host_id=record['validator_host_id'])
+
+
+def check_host_certainty(run, affected=None):
+    from review_runs import RunConflict
+    for dispatch in run.get('recovery_dispatches', {}).values():
+        if dispatch['state'] == 'committed' and (affected is None or dispatch['binding']['stage'] in affected):
+            raise RunConflict('Reconcile committed host dispatch before retiring its binding')
+    for blocker in run.get('blockers', {}).values():
+        if blocker['status'] == 'open' and blocker['category'] == 'host_uncertain' and (affected is None or blocker['stage'] in affected):
+            raise RunConflict('Resolve explicit host uncertainty before retiring its binding')
+
+
+def mark_recovery_started(run, stage, dispatch_id=None):
+    for blocker in run.get('blockers', {}).values():
+        if (blocker['status'] == 'open' and blocker['stage'] == stage
+                and blocker['lease_id'] == run['stages'][stage]['lease_id']
+                and blocker['category'] in {'infrastructure_interruption','missing_artifacts','stall'}):
+            blocker.update(status='recovery_started', dispatch_id=dispatch_id)

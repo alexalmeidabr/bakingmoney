@@ -24,6 +24,8 @@ def compact_status(run):
     result = {k: deepcopy(run[k]) for k in RUN_FIELDS if k in run}
     result.update(view=VERSION, detail_url='/api/review-runs/' + run['id'],
                   scope='Status only; retrieve full detail for contracts, recovery and analytical validation.')
+    from review_continuation import summary
+    result['continuation'] = summary(run)
     for group in ('stages', 'activities'):
         result[group] = {name: {k: deepcopy(node[k]) for k in NODE_FIELDS if k in node}
                          for name, node in (activities if group == 'activities' else run.get(group, {})).items()}

@@ -15,11 +15,84 @@ function readerHarness(fetcher,layout=false){
  const context=vm.createContext({document,URL,URLSearchParams,AbortSignal,Blob,
   fetch:async url=>{calls.push(url);return fetcher(url);},
   ResizeObserver:class{constructor(draw){observers.push(draw);}observe(){}disconnect(){disconnected++;}}});
+ vm.runInContext('this.window=this;',context);
+ vm.runInContext(fs.readFileSync('static/work_review_graph.js','utf8'),context);
  vm.runInContext(fs.readFileSync('static/company_news.js','utf8')+';this.reader=CompanyNews;',context);
  return {document,host,company,tab,reader:context.reader,calls,disconnected:()=>disconnected,
   redraw:()=>observers.at(-1)()};
 }
 function response(title='News',agents=[]){return new Response(JSON.stringify({story:{title,status:'no_change',development:'developing',summary:'Summary',revision:1,sources:[],agents},history:[]}));}
+
+const panActor={id:'a',label:'Evidence agent',stage:'Evidence',state:'completed',inputs:[],artifacts:[]};
+function pointer(viewport,name,extra={}) {
+ const event={target:viewport,pointerId:1,isPrimary:true,pointerType:'mouse',button:0,buttons:1,clientX:200,clientY:180,
+  prevented:false,stopped:false,preventDefault(){this.prevented=true;},stopImmediatePropagation(){this.stopped=true;},...extra};
+ viewport.dispatch(name,event);return event;
+}
+
+for(const monitor of [true,false])test(`${monitor?'News Monitor':'Company News'} pans cards and background in compact and expanded views`,async()=>{
+ const h=readerHarness(url=>url.includes('/stories/')?response('Disclosure',[panActor]):new Response(JSON.stringify({stories:[{id:'event',title:'Open event',status:'no_change',summary:'Summary'}]})));
+ const host=monitor?h.host:h.company;
+ if(monitor) await h.reader.openMonitorStory(host,'MU','event',()=>{},()=>{});
+ else {h.reader.setCompany('MU');h.reader.open();await settle();host.querySelectorAll('button').find(n=>n.textContent==='Open event').click();await settle();}
+ const viewport=host.querySelector('.news-viewport'),card=host.querySelector('.news-node');
+ viewport.scrollLeft=120;viewport.scrollTop=250;
+ for(const expanded of [false,true]) {
+  if(expanded) host.querySelectorAll('button').find(n=>n.textContent==='Expand graph').click();
+  const left=viewport.scrollLeft,top=viewport.scrollTop;
+  assert.equal(pointer(viewport,'pointerdown',{target:expanded?viewport:card}).prevented,true);
+  assert.equal(viewport.captured,1);assert.equal(h.document.activeElement,viewport);
+  pointer(viewport,'pointermove',{clientX:198,clientY:179});
+  assert.equal(viewport.scrollLeft,left);assert.equal(viewport.scrollTop,top);
+  pointer(viewport,'pointermove',{clientX:150,clientY:100});
+  assert.equal(viewport.scrollLeft,left+50);assert.equal(viewport.scrollTop,top+80);
+  assert.equal(viewport.classList.contains('wr-panning'),true);
+  pointer(viewport,'pointerup');assert.equal(viewport.captured,null);
+  assert.equal(viewport.classList.contains('wr-panning'),false);
+  assert.equal(pointer(viewport,'click').stopped,true);assert.equal(pointer(viewport,'click').stopped,false);
+ }
+ h.reader.close();
+});
+
+test('News graph preserves details buttons, native touch and scrollbars after panning',async()=>{
+ const h=readerHarness(()=>response('Disclosure',[panActor]));
+ await h.reader.openMonitorStory(h.host,'MU','event',()=>{},()=>{});
+ const viewport=h.host.querySelector('.news-viewport'),info=h.host.querySelector('.news-node').querySelector('button');
+ pointer(viewport,'pointerdown');pointer(viewport,'pointermove',{clientY:100});pointer(viewport,'pointerup');
+ for(const extra of [{target:info},{pointerType:'touch'},{button:2},{isPrimary:false},{clientX:601},{clientY:401},{clientX:0},{clientY:0}]) {
+  assert.equal(pointer(viewport,'pointerdown',extra).prevented,false);assert.equal(viewport.captured,null);
+ }
+ assert.equal(pointer(viewport,'click',{target:info}).stopped,false);
+ info.click();assert.equal(h.document.body.querySelector('dialog').open,true);
+ h.reader.closeMonitorStory();
+});
+
+test('News graph ends cancelled drags and releases capture when navigating to another story',async()=>{
+ const h=readerHarness(()=>response('Disclosure',[panActor]));
+ await h.reader.openMonitorStory(h.host,'MU','event',()=>{},()=>{});
+ const viewport=h.host.querySelector('.news-viewport');
+ for(const end of ['pointercancel','lostpointercapture','buttons']) {
+  pointer(viewport,'pointerdown');pointer(viewport,'pointermove',{pointerId:2,clientY:50});assert.equal(viewport.captured,1);
+  pointer(viewport,'pointermove',{clientY:100});
+  if(end==='lostpointercapture')viewport.releasePointerCapture(1);
+  else pointer(viewport,end==='buttons'?'pointermove':end,{buttons:0});
+  assert.equal(viewport.captured,null);assert.equal(viewport.classList.contains('wr-panning'),false);
+  const top=viewport.scrollTop;pointer(viewport,'pointermove',{clientY:10});assert.equal(viewport.scrollTop,top);
+ }
+ pointer(viewport,'pointerdown');pointer(viewport,'pointermove',{clientY:100});
+ await h.reader.openMonitorStory(h.host,'NVDA','other',()=>{},()=>{});
+ assert.equal(viewport.captured,null);assert.equal(viewport.classList.contains('wr-panning'),false);
+ const next=h.host.querySelector('.news-viewport');assert.notEqual(next,viewport);
+ assert.equal(next.scrollLeft,0);assert.equal(next.scrollTop,0);
+ pointer(next,'pointerdown');h.reader.closeMonitorStory();assert.equal(next.captured,null);
+});
+
+test('versioned shared panning module loads before the News reader',()=>{
+ const html=fs.readFileSync('static/index.html','utf8');
+ assert(html.indexOf('src="/static/work_review_graph.js')<html.indexOf('src="/static/company_news.js'));
+ assert.match(html,/src="\/static\/work_review_graph.js\?v=[^"]+"/);
+ assert.match(html,/src="\/static\/company_news.js\?v=[^"]+"/);
+});
 
 test('shared reader ignores a late monitor story after returning to company News',async()=>{
  let finish;const h=readerHarness(url=>url.includes('/stories/')?new Promise(resolve=>finish=resolve):new Response(JSON.stringify({stories:[],latest_scan:null})));

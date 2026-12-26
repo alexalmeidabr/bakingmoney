@@ -1,7 +1,7 @@
 function dom() {
  const document={listeners:{},activeElement:null};
  class Element {
-  constructor(tag){this.tagName=tag;this.children=[];this.parent=null;this.attrs={};this.dataset={};this.listeners={};this.className='';this.value='';this.ownText='';this.hidden=false;this.disabled=false;}
+  constructor(tag){this.tagName=tag;this.children=[];this.parent=null;this.attrs={};this.dataset={};this.listeners={};this.className='';this.value='';this.ownText='';this.hidden=false;this.disabled=false;this.scrollLeft=0;this.scrollTop=0;this.clientLeft=1;this.clientTop=1;this.clientWidth=600;this.clientHeight=400;this.captured=null;}
   get textContent(){return this.ownText+this.children.map(n=>n.textContent).join('');}
   get childElementCount(){return this.children.filter(n=>n.tagName!=='#text').length;}
   set textContent(value){this.ownText=String(value);this.children=[];}
@@ -18,11 +18,17 @@ function dom() {
   dispatch(name,event={preventDefault(){}}){for(const fn of this.listeners[name]||[])fn(event);}
   click(){if(!this.disabled){document.activeElement=this;this.dispatch('click');}}
   focus(){document.activeElement=this;}
+  getBoundingClientRect(){return {left:0,top:0,width:0,height:0};}
+  closest(selector){return selector.split(',').some(s=>s.trim()===this.tagName||s.trim()==='[role="button"]'&&this.attrs.role==='button'||s.trim()==='[contenteditable]'&&'contenteditable' in this.attrs)?this:this.parent?.closest(selector)||null;}
+  setPointerCapture(id){this.captured=id;}
+  hasPointerCapture(id){return this.captured===id;}
+  releasePointerCapture(id){if(this.captured===id){this.captured=null;this.dispatch('lostpointercapture',{pointerId:id});}}
   setCustomValidity(message){this.validationMessage=message;}
   reportValidity(){return !this.validationMessage;}
   showModal(){this.open=true;}
   close(){this.open=false;this.dispatch('close');}
   get classList(){return {contains:n=>this.className.split(' ').includes(n),add:n=>this.className+=' '+n,
+   remove:n=>this.className=this.className.split(' ').filter(x=>x!==n).join(' '),
    toggle:(n,on)=>{if(on===undefined)on=!this.className.split(' ').includes(n);this.className=this.className.split(' ').filter(x=>x!==n).join(' ');if(on)this.className+=' '+n;return on;}};}
   querySelectorAll(selector){const match=n=>selector==='*'||(selector[0]==='.'?n.className.split(' ').includes(selector.slice(1)):n.tagName===selector);
    return this.children.flatMap(n=>[...(match(n)?[n]:[]),...n.querySelectorAll(selector)]);}

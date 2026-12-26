@@ -10,6 +10,32 @@ import bakingmoney_mcp_server
 
 
 class McpUnicodeTransportTests(unittest.TestCase):
+    def test_batch_transfer_and_compact_status_reach_http_with_bounded_json(self):
+        cases = [
+            ('upload_evaluation_batch', 'POST', '/api/evaluations/NVDA/run/files-batch',
+             {'symbol': 'NVDA', 'run_id': 'run', 'json_body': {'files': []}}),
+            ('read_evaluation_batch', 'POST', '/api/evaluations/NVDA/run/read-batch',
+             {'symbol': 'NVDA', 'run_id': 'run', 'json_body': {'files': []}}),
+            ('get_work_review_run', 'GET', '/api/review-runs/run?summary=1',
+             {'run_id': 'run', 'query': {'summary': '1'}}),
+            ('record_work_review_event', 'POST', '/api/review-runs/run/events?compact_receipt=1',
+             {'run_id': 'run', 'query': {'compact_receipt': '1'}, 'json_body': {'event_id': 'stable'}}),
+        ]
+        for name, method, path, args in cases:
+            with self.subTest(tool=name), patch.object(bakingmoney_mcp_server.http.client, 'HTTPConnection') as connect:
+                response = connect.return_value.getresponse.return_value
+                response.status = 200
+                response.getheader.return_value = 'application/json'
+                response.read.return_value = b'{"verified":true}'
+                result = bakingmoney_mcp_server.call_endpoint(name, args)
+                self.assertEqual(result['data'], {'verified': True})
+                sent = connect.return_value.request.call_args
+                self.assertEqual(sent.args[:2], (method, path))
+                if 'json_body' in args:
+                    self.assertEqual(json.loads(sent.kwargs['body']), args['json_body'])
+        tool = next(t for t in bakingmoney_mcp_server.TOOLS if t['name'] == 'read_evaluation_batch')
+        self.assertTrue(tool['annotations']['readOnlyHint'])
+
     def test_company_history_summary_reaches_http_through_both_mcp_tools(self):
         query = {'symbol': 'RDDT', 'summary': '1', 'limit': '100'}
         history = {'runs': [{'id': 'challenge', 'review_outcome': 'no_change'}]}

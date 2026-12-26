@@ -6,6 +6,7 @@ import time
 from database_monitoring import monitor
 from background_jobs import JobCapacity, JobConflict
 from review_runs import RunConflict
+from review_status import compact_status
 
 def ai_operation(path):
     fixed = {'/api/analysis': ('handle_analysis_post', ()), '/api/analysis/rerun-scenarios': ('handle_analysis_rerun_scenarios_batch', ()), '/api/alerts/check-recent-events': ('handle_alerts_check_recent_events', ())}
@@ -115,7 +116,8 @@ def dispatch(handler, method, path, query, store_factory, jobs_factory, validate
                 from review_recovery import recovery_plan
                 handler._send_json({'recovery': recovery_plan(store.archive, store.get(match[1]))})
             elif match and method == 'GET' and (not match[2]):
-                handler._send_json({'run': store.get(match[1])})
+                run = store.get(match[1])
+                handler._send_json({'run': compact_status(run) if query.get('summary') == ['1'] else run})
             elif match and method == 'POST' and match[2] == '/events':
                 body = handler._read_json_body()
                 if isinstance(body, dict) and body.get('action') == 'complete' and (body.get('stage') == 'readback'):
@@ -129,7 +131,13 @@ def dispatch(handler, method, path, query, store_factory, jobs_factory, validate
                     validate_artifacts(store.get(match[1]), {'artifacts': activity.get('artifacts', [])})
                 if validate_artifacts and isinstance(body, dict) and body.get('action') in {'challenge_decision', 'measurement'}:
                     validate_artifacts(store.get(match[1]), body)
-                handler._send_json({'run': store.update(match[1], body)})
+                run = store.update(match[1], body)
+                if query.get('compact_receipt') == ['1']:
+                    handler._send_json({'run': compact_status(run), 'event_receipt': {
+                        'event_id': body.get('event_id'), 'action': body.get('action'),
+                        'current_revision': run['revision']}})
+                else:
+                    handler._send_json({'run': run})
             else:
                 raise KeyError('Unknown review route')
     except (RunConflict, JobConflict) as e:

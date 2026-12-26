@@ -9,7 +9,7 @@ def dispatch(handler, method, path, query, archive, validate_base, verify_versio
     if not path.startswith('/api/evaluations/'):
         return False
     try:
-        match = re.fullmatch(r'/api/evaluations/([A-Za-z0-9._-]+)(?:/([A-Za-z0-9._-]+)(?:/(files|accept)(?:/([A-Za-z0-9._-]+))?)?)?', path)
+        match = re.fullmatch(r'/api/evaluations/([A-Za-z0-9._-]+)(?:/([A-Za-z0-9._-]+)(?:/(files|accept|files-batch|read-batch)(?:/([A-Za-z0-9._-]+))?)?)?', path)
         if not match:
             raise KeyError('Unknown evaluation route')
         symbol, run, action, filename = match.groups()
@@ -68,7 +68,14 @@ def dispatch(handler, method, path, query, archive, validate_base, verify_versio
             body = handler._read_json_body()
             if not isinstance(body, dict):
                 raise ValueError('JSON object required')
-            if run and action == 'files' and not filename:
+            if run and action in {'files-batch', 'read-batch'} and not filename:
+                from evaluation_transfer import upload_batch, read_batch
+                if action == 'read-batch':
+                    handler._send_json(read_batch(archive, symbol, run, body))
+                else:
+                    result, status = upload_batch(archive, symbol, run, body, validate_upload)
+                    handler._send_json(result, status)
+            elif run and action == 'files' and not filename:
                 identity=body.pop('output_binding',None)
                 with LOCK:
                     if validate_upload: validate_upload(symbol,run,body,identity)

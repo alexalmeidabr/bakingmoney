@@ -91,6 +91,18 @@ HEALTHY_TUNNEL_SNAPSHOT = {
 }
 
 
+UNOBSERVED_DELIVERY = {
+    # Actual v0.0.21 health contract before the first response is delivered.
+    "status": "unknown",
+    "state": "not_observed",
+    "limited": False,
+    "details": {
+        "in_progress": 0, "disposition": "not_observed", "attempts": 0,
+        "retries": 0, "accepted": 0, "completed": 0, "terminal_failures": 0,
+    },
+}
+
+
 class _JsonHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         body = json.dumps({"ok": True}).encode("utf-8")
@@ -236,6 +248,114 @@ class HealthContractTests(unittest.TestCase):
         self.assertIn("response delivery", result.message)
         self.assertIn("does not verify", result.message)
 
+    def test_initialized_session_without_tool_list_is_pending_not_broken(self):
+        # December 25 operator snapshot: initialize epoch 2, no tools/list in
+        # that epoch, while eight responses have been accepted and completed.
+        snapshot = copy.deepcopy(HEALTHY_TUNNEL_SNAPSHOT)
+        mcp = snapshot["components"]["mcp"]
+        mcp["state"] = "initialized"
+        mcp["details"]["initialize_epoch"] = 2
+        mcp["details"]["tools_list"] = {
+            "ok": False, "tool_names": [], "retained_count": 0,
+            "complete": False, "partial": False, "limited": False,
+        }
+        snapshot["components"]["response-delivery"]["details"].update(accepted=8, completed=8)
+        with mock.patch.object(start, "read_json_url", return_value=snapshot):
+            result = start.tunnel_health()
+        self.assertFalse(result.usable)
+        self.assertEqual(result.reason, "verification_pending")
+        self.assertIn("initialized", result.message)
+        self.assertIn("tool-list", result.message)
+
+    def test_first_poll_without_failure_is_pending_not_unhealthy(self):
+        snapshot = copy.deepcopy(HEALTHY_TUNNEL_SNAPSHOT)
+        control = snapshot["components"]["control-plane"]
+        control["status"] = "unknown"
+        control["details"].pop("last_success")
+        with mock.patch.object(start, "read_json_url", return_value=snapshot):
+            result = start.tunnel_health()
+        self.assertFalse(result.usable)
+        self.assertEqual(result.reason, "verification_pending")
+        self.assertIn("first successful", result.message)
+
+    def test_unknown_polling_with_missing_or_failed_evidence_still_fails(self):
+        for change in ({"consecutive_failures": 1}, {"consecutive_failures": False},
+                       {"last_attempt": ""}, {"consecutive_failures": None}):
+            with self.subTest(change=change):
+                snapshot = copy.deepcopy(HEALTHY_TUNNEL_SNAPSHOT)
+                control = snapshot["components"]["control-plane"]
+                control["status"] = "unknown"
+                control["details"].pop("last_success")
+                control["details"].update(change)
+                with mock.patch.object(start, "read_json_url", return_value=snapshot):
+                    result = start.tunnel_health()
+                self.assertFalse(result.usable)
+                self.assertIsNone(result.reason)
+
+    def test_pending_poll_does_not_hide_failed_mcp_or_delivery(self):
+        for component in ("mcp", "response-delivery"):
+            with self.subTest(component=component):
+                snapshot = copy.deepcopy(HEALTHY_TUNNEL_SNAPSHOT)
+                control = snapshot["components"]["control-plane"]
+                control["status"] = "unknown"
+                control["details"].pop("last_success")
+                snapshot["components"][component]["status"] = "degraded"
+                with mock.patch.object(start, "read_json_url", return_value=snapshot):
+                    result = start.tunnel_health()
+                self.assertFalse(result.usable)
+                self.assertIsNone(result.reason)
+
+    def test_expired_or_malformed_first_poll_is_not_pending(self):
+        for age, deadline in ((36, 35), (-1, 35), ("5", 35), (5, None), (5, 0)):
+            with self.subTest(age=age, deadline=deadline):
+                snapshot = copy.deepcopy(HEALTHY_TUNNEL_SNAPSHOT)
+                control = snapshot["components"]["control-plane"]
+                control["status"] = "unknown"
+                control["details"].pop("last_success")
+                control["details"].update(current_poll_age_seconds=age, deadline_seconds=deadline)
+                with mock.patch.object(start, "read_json_url", return_value=snapshot):
+                    result = start.tunnel_health()
+                self.assertFalse(result.usable)
+                self.assertIsNone(result.reason)
+
+    def test_pending_tool_list_still_requires_verified_mcp_identity(self):
+        for section, change in (
+            ("mcp", {"limited": True}),
+            ("details", {"child_state": "exited"}),
+            ("details", {"channel": "other"}),
+            ("initialize", {"server_name": "other"}),
+            ("initialize", {"identity_complete": False}),
+            ("tools_list", {"partial": True}),
+            ("tools_list", {"limited": True}),
+            ("tools_list", {"observed_at": "2026-12-25T10:55:56Z"}),
+        ):
+            with self.subTest(section=section, change=change):
+                snapshot = copy.deepcopy(HEALTHY_TUNNEL_SNAPSHOT)
+                mcp = snapshot["components"]["mcp"]
+                mcp["state"] = "initialized"
+                mcp["details"]["tools_list"] = {
+                    "ok": False, "tool_names": [], "retained_count": 0,
+                    "complete": False, "partial": False, "limited": False,
+                }
+                target = mcp if section == "mcp" else mcp["details"]
+                if section in ("initialize", "tools_list"):
+                    target = target[section]
+                target.update(change)
+                with mock.patch.object(start, "read_json_url", return_value=snapshot):
+                    result = start.tunnel_health()
+                self.assertFalse(result.usable)
+                self.assertIsNone(result.reason)
+
+    def test_pending_verification_transitions_to_complete_evidence(self):
+        pending = copy.deepcopy(HEALTHY_TUNNEL_SNAPSHOT)
+        pending["components"]["control-plane"]["status"] = "unknown"
+        pending["components"]["control-plane"]["details"].pop("last_success")
+        with mock.patch.object(start, "read_json_url", side_effect=[pending, HEALTHY_TUNNEL_SNAPSHOT]):
+            with mock.patch.object(start.time, "sleep"):
+                result = start.wait_for_health(start.tunnel_health)
+        self.assertTrue(result.usable)
+        self.assertIsNone(result.reason)
+
     def test_tunnel_health_rejects_ready_listener_without_observed_mcp(self):
         snapshot = copy.deepcopy(HEALTHY_TUNNEL_SNAPSHOT)
         snapshot["components"]["mcp"] = {
@@ -313,6 +433,74 @@ class PortableTunnelConfigTests(unittest.TestCase):
 
 
 class StartupOrchestrationTests(unittest.TestCase):
+    def pending_delivery_snapshot(self):
+        snapshot = copy.deepcopy(HEALTHY_TUNNEL_SNAPSHOT)
+        mcp = snapshot["components"]["mcp"]
+        mcp["state"] = "initialized"
+        mcp["details"]["tools_list"] = {
+            "ok": False, "tool_names": [], "retained_count": 0,
+            "complete": False, "partial": False, "limited": False,
+        }
+        snapshot["components"]["response-delivery"] = copy.deepcopy(UNOBSERVED_DELIVERY)
+        return snapshot
+
+    def test_valid_unobserved_delivery_remains_pending_on_cold_start_and_reuse(self):
+        snapshot = self.pending_delivery_snapshot()
+        with mock.patch.object(start, "read_json_url", return_value=snapshot):
+            result = start.tunnel_health()
+        self.assertFalse(result.usable)
+        self.assertEqual(result.reason, "verification_pending")
+        for ports in ([False, False], [True, True]):
+            with self.subTest(ports=ports):
+                outcome = self.run_launcher(ports=ports, tunnel_health=result)
+                self.assertEqual(outcome["result"], 0)
+                self.assertEqual(outcome["stderr"], "")
+
+    def test_malformed_or_contradictory_pending_delivery_fails_startup(self):
+        mutations = [
+            ("missing details", lambda d: d.pop("details")),
+            ("null details", lambda d: d.update(details=None)),
+            ("list details", lambda d: d.update(details=[])),
+            ("empty details", lambda d: d.update(details={})),
+            ("failed disposition", lambda d: d["details"].update(disposition="failed")),
+            ("prior accepted timestamp", lambda d: d["details"].update(last_accepted="2026-12-25T10:55:58Z")),
+            ("prior completed timestamp", lambda d: d["details"].update(last_completed="2026-12-25T10:55:58Z")),
+        ]
+        for counter in ("in_progress", "attempts", "retries", "accepted", "completed", "terminal_failures"):
+            mutations.extend([
+                (f"missing {counter}", lambda d, key=counter: d["details"].pop(key)),
+                (f"nonzero {counter}", lambda d, key=counter: d["details"].update({key: 1})),
+                (f"boolean {counter}", lambda d, key=counter: d["details"].update({key: False})),
+                (f"string {counter}", lambda d, key=counter: d["details"].update({key: "0"})),
+                (f"negative {counter}", lambda d, key=counter: d["details"].update({key: -1})),
+            ])
+        for label, mutate in mutations:
+            with self.subTest(label=label):
+                snapshot = self.pending_delivery_snapshot()
+                mutate(snapshot["components"]["response-delivery"])
+                with mock.patch.object(start, "read_json_url", return_value=snapshot):
+                    result = start.tunnel_health()
+                self.assertFalse(result.usable)
+                self.assertIsNone(result.reason)
+                for ports in ([False, False], [True, True]):
+                    outcome = self.run_launcher(ports=ports, tunnel_health=result)
+                    self.assertEqual(outcome["result"], 1)
+                    self.assertTrue(outcome["stderr"])
+                    self.assertNotIn("Startup is complete", outcome["stdout"])
+
+    def test_pending_verification_does_not_advise_restart_or_fail_startup(self):
+        for ports in ([True, True], [False, False]):
+            with self.subTest(ports=ports):
+                outcome = self.run_launcher(
+                    ports=ports,
+                    tunnel_health=start.HealthResult(False, "waiting for the first successful control-plane poll", "verification_pending"),
+                )
+                self.assertEqual(outcome["result"], 0)
+                self.assertEqual(outcome["stderr"], "")
+                self.assertIn("verification is pending", outcome["stdout"])
+                self.assertNotIn("retry only the tunnel", outcome["stdout"])
+                self.assertNotIn("Close or repair", outcome["stdout"])
+
     def run_launcher(self, *, ports, app_health=None, tunnel_health=None, waits=()):
         stdout = StringIO()
         stderr = StringIO()

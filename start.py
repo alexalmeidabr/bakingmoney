@@ -185,13 +185,40 @@ def tunnel_health(port: int = 8081) -> HealthResult:
     if not isinstance(control_plane, dict):
         return HealthResult(False, "control-plane health evidence is missing")
     control_details = control_plane.get("details")
+    pending = []
+    # A long poll may still be in flight when the startup wait expires.
+    # Unknown evidence is neither a verified path nor a failed connection.
+    first_poll_pending = (
+        control_plane.get("status") == "unknown"
+        and control_plane.get("state") == "polling"
+        and control_plane.get("limited") is False
+        and isinstance(control_details, dict)
+        and isinstance(control_details.get("last_attempt"), str)
+        and bool(control_details["last_attempt"])
+        and control_details.get("last_success") in (None, "")
+        and type(control_details.get("consecutive_failures")) is int
+        and control_details["consecutive_failures"] == 0
+    )
+    if first_poll_pending and (
+        "current_poll_age_seconds" in control_details or "deadline_seconds" in control_details
+    ):
+        age = control_details.get("current_poll_age_seconds")
+        deadline = control_details.get("deadline_seconds")
+        first_poll_pending = (
+            type(age) in (int, float)
+            and type(deadline) in (int, float)
+            and 0 <= age <= deadline
+            and deadline > 0
+        )
+    if first_poll_pending:
+        pending.append("waiting for the first successful control-plane poll")
     if (
         control_plane.get("status") != "ok"
         or control_plane.get("limited") is not False
         or not isinstance(control_details, dict)
         or not isinstance(control_details.get("last_success"), str)
         or not control_details.get("last_success")
-    ):
+    ) and not first_poll_pending:
         state = control_plane.get("state", "unknown")
         status = control_plane.get("status", "unknown")
         return HealthResult(False, f"control-plane polling is not healthy ({status}/{state})")
@@ -202,19 +229,22 @@ def tunnel_health(port: int = 8081) -> HealthResult:
     mcp_details = mcp.get("details")
     if not isinstance(mcp_details, dict):
         return HealthResult(False, "MCP health details are missing")
-    if mcp.get("status") == "unknown" and mcp.get("state") == "not_observed":
-        if mcp_details.get("child_state") == "running":
-            return HealthResult(
-                False,
-                "the control plane is polling and the MCP child is running, but no forwarded MCP discovery has been observed",
-                "mcp_not_observed",
-            )
-        return HealthResult(False, "no forwarded MCP discovery has been observed")
+    mcp_unobserved = mcp.get("status") == "unknown" and mcp.get("state") == "not_observed"
+    if mcp_unobserved:
+        if not (
+            mcp.get("limited") is False
+            and mcp_details.get("channel") == "main"
+            and mcp_details.get("transport") == "stdio"
+            and mcp_details.get("child_state") == "running"
+            and mcp_details.get("evidence") == "same_child"
+        ):
+            return HealthResult(False, "no forwarded MCP discovery has been observed")
+        pending.append("the MCP child is running, but no forwarded MCP discovery has been observed")
     initialize = mcp_details.get("initialize")
     tools_list = mcp_details.get("tools_list")
-    mcp_usable = (
+    mcp_initialized = (
         mcp.get("status") == "ok"
-        and mcp.get("state") == "discovered"
+        and mcp.get("state") in ("initialized", "discovered")
         and mcp.get("limited") is False
         and mcp_details.get("channel") == "main"
         and mcp_details.get("transport") == "stdio"
@@ -225,6 +255,25 @@ def tunnel_health(port: int = 8081) -> HealthResult:
         and initialize.get("identity_complete") is True
         and initialize.get("limited") is False
         and initialize.get("server_name") == "bakingmoney"
+    )
+    tool_list_pending = (
+        mcp_initialized
+        and mcp.get("state") == "initialized"
+        and isinstance(tools_list, dict)
+        and tools_list.get("ok") is False
+        and tools_list.get("tool_names") == []
+        and type(tools_list.get("retained_count")) is int
+        and tools_list["retained_count"] == 0
+        and tools_list.get("complete") is False
+        and tools_list.get("partial") is False
+        and tools_list.get("limited") is False
+        and not tools_list.get("observed_at")
+    )
+    if tool_list_pending:
+        pending.append("BakingMoney MCP initialized successfully; complete tool-list discovery has not been observed for this session")
+    mcp_usable = (
+        mcp_initialized
+        and mcp.get("state") == "discovered"
         and isinstance(tools_list, dict)
         and tools_list.get("ok") is True
         and tools_list.get("complete") is True
@@ -234,7 +283,7 @@ def tunnel_health(port: int = 8081) -> HealthResult:
         and bool(tools_list.get("tool_names"))
         and all(isinstance(name, str) and name for name in tools_list["tool_names"])
     )
-    if not mcp_usable:
+    if not mcp_usable and not tool_list_pending and not mcp_unobserved:
         status = mcp.get("status", "unknown")
         state = mcp.get("state", "unknown")
         return HealthResult(False, f"the BakingMoney MCP bridge is not fully discovered ({status}/{state})")
@@ -253,12 +302,44 @@ def tunnel_health(port: int = 8081) -> HealthResult:
         and delivery_details["completed"] > 0
     )
     if not delivery_usable:
-        return HealthResult(False, "MCP discovery was observed, but successful response delivery was not")
+        if (
+            pending
+            and isinstance(delivery, dict)
+            and delivery.get("status") == "unknown"
+            and delivery.get("state") == "not_observed"
+            and delivery.get("limited") is False
+            and isinstance(delivery_details, dict)
+            and delivery_details.get("disposition") == "not_observed"
+            and all(
+                type(delivery_details.get(counter)) is int
+                and delivery_details[counter] == 0
+                for counter in (
+                    "in_progress", "attempts", "retries", "accepted", "completed", "terminal_failures"
+                )
+            )
+            and delivery_details.get("last_accepted") in (None, "")
+            and delivery_details.get("last_completed") in (None, "")
+        ):
+            pending.append("successful response delivery has not been observed")
+            return HealthResult(False, "; ".join(pending), "verification_pending")
+        return HealthResult(False, "successful response delivery is unverified; delivery evidence is missing, malformed, or unsuccessful")
+
+    if pending:
+        return HealthResult(False, "; ".join(pending), "verification_pending")
 
     return HealthResult(
         True,
         "Tunnel health observed control-plane polling, same-child MCP discovery, and response delivery. "
         "This historical evidence does not verify current ChatGPT connector permissions or a new request.",
+    )
+
+
+def print_pending_tunnel(result: HealthResult) -> None:
+    print(
+        f"Startup is complete; remote-path verification is pending: {result.message}. "
+        "Leave the tunnel window open. No restart is required solely for pending evidence. "
+        "A successful ChatGPT MCP tool call confirms that request worked; "
+        "the launcher's full remote-path verification remains incomplete."
     )
 
 
@@ -413,7 +494,11 @@ def main() -> int:
         if port_open(8081):
             tunnel_result = tunnel_health()
             if not tunnel_result.usable:
-                if tunnel_result.reason == "mcp_not_observed":
+                if tunnel_result.reason == "verification_pending":
+                    print_pending_tunnel(tunnel_result)
+                    print(server_result.message)
+                    return 0
+                elif tunnel_result.reason == "mcp_not_observed":
                     print(
                         f"Port 8081 has a running tunnel with incomplete evidence: {tunnel_result.message}. "
                         "Startup is complete and the tunnel is waiting for ChatGPT connector discovery. "
@@ -434,7 +519,11 @@ def main() -> int:
             open_console("tunnel", tunnel_env)
             tunnel_result = wait_for_health(tunnel_health)
             if not tunnel_result.usable:
-                if tunnel_result.reason == "mcp_not_observed":
+                if tunnel_result.reason == "verification_pending":
+                    print_pending_tunnel(tunnel_result)
+                    print(server_result.message)
+                    return 0
+                elif tunnel_result.reason == "mcp_not_observed":
                     print(
                         f"The tunnel is running with incomplete evidence: {tunnel_result.message}. "
                         "Startup is complete and the tunnel is waiting for ChatGPT connector discovery. "

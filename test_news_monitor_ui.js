@@ -40,11 +40,17 @@ test('news column shows the event and decision while excluding legacy execution 
  h.monitor.close();
 });
 
-test('linked infrastructure interruption does not replace publisher decision',async()=>{
- const payload=structuredClone(data);payload.stories[0].review_execution={failures:[{kind:'infrastructure_interruption',invocation:'scenario_a'}]};
+for(const [kind,message] of [
+ ['infrastructure_interruption','The review was interrupted by an execution-environment problem.'],
+ ['missing_artifacts','Required review files are missing or unavailable.'],
+ ['analytical_validation','The review has unresolved analytical findings.'],
+ ['stall','The review has stopped making progress.']
+])test(`linked ${kind} has the correct explanation without replacing publisher decision`,async()=>{
+ const payload=structuredClone(data);payload.stories[0].review_execution={failures:[{kind,invocation:'scenario_a',reason:'Technical hash_123'}]};
  const h=harness(async()=>new Response(JSON.stringify(payload)));await h.monitor.open();
- assert.match(h.host.textContent,/review has an unresolved interruption/);
- assert.doesNotMatch(h.host.querySelector('.monitor-feed').textContent,/scenario_a|infrastructure interruption:/);
+ assert(h.host.querySelector('.monitor-feed').textContent.includes(message));
+ assert.doesNotMatch(h.host.querySelector('.monitor-feed').textContent,/scenario_a|hash_123/);
+ if(kind!=='infrastructure_interruption') assert.doesNotMatch(h.host.querySelector('.monitor-feed').textContent,/interrupted|interruption/);
  assert.match(h.host.textContent,/Awaiting approval/);h.monitor.close();
 });
 test('filters reset pagination and use a single read-only aggregate request',async()=>{

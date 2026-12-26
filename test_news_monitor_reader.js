@@ -43,12 +43,37 @@ for(const monitor of [true,false])test(`${monitor?'Monitor':'Company'} list/head
   host.querySelectorAll('button').find(n=>n.textContent==='Acquisition announcement').click();await settle();}
  const log=host.querySelector('.news-execution-log');assert(log);assert(!log.open);
  assert.match(visibleText(host),/issuer completed an acquisition/);assert.match(visibleText(host),/Review blocked by an error linking recovery records/);
- assert.match(visibleText(host),/unresolved interruption/);
+ assert.match(visibleText(host),/interrupted by an execution-environment problem/);
  assert.doesNotMatch(visibleText(host),/hash_123|HTTP400|invocation_a|run_123|worker_a|host offline|<script>/);
  assert.match(log.textContent,/hash_123/);assert.match(log.textContent,/HTTP400/);assert.match(log.textContent,/Retry invocation_a/);
  assert.match(log.textContent,/<script>alert\(1\)<\/script>/);assert.equal(log.querySelectorAll('script').length,0);
  log.open=true;assert.match(visibleText(host),/worker_a/);assert.match(visibleText(host),/Journal record/);
  assert(log.querySelectorAll('details').some(n=>n.querySelector('summary').textContent==='Story revision history'));
+ h.reader.close();
+});
+
+for(const monitor of [true,false])for(const [kind,message] of [
+ ['infrastructure_interruption','The review was interrupted by an execution-environment problem.'],
+ ['missing_artifacts','Required review files are missing or unavailable.'],
+ ['analytical_validation','The review has unresolved analytical findings.'],
+ ['stall','The review has stopped making progress.']
+])test(`${monitor?'Monitor':'Company'} reader preserves ${kind} in the list/header`,async()=>{
+ const story={id:'event',title:'News event',status:'blocked',development:'developing',revision:1,
+  news_summary:'The issuer announced a transaction.',decision_summary:'Financial review remains incomplete.',sources:[],agents:[],
+  review_execution:{failures:[{kind,invocation:'worker_a',reason:'Technical hash_123',last_progress_at:1,elapsed_seconds:45}]}};
+ const h=readerHarness(url=>new Response(JSON.stringify(url.includes('/stories/')?{story,history:[]}:{stories:[story]})));
+ const host=monitor?h.host:h.company;
+ if(monitor) await h.reader.openMonitorStory(host,'MU','event',()=>{},()=>{});
+ else {h.reader.setCompany('MU');h.reader.open();await settle();
+  assert(visibleText(host).includes(message));
+  if(kind!=='infrastructure_interruption')assert.doesNotMatch(visibleText(host),/interrupted|interruption/);
+  host.querySelectorAll('button').find(n=>n.textContent==='News event').click();await settle();}
+ assert(visibleText(host).includes(message));
+ assert.match(visibleText(host),/Financial review remains incomplete/);
+ assert.doesNotMatch(visibleText(host),/worker_a|hash_123/);
+ if(kind!=='infrastructure_interruption')assert.doesNotMatch(visibleText(host),/interrupted|interruption/);
+ const log=host.querySelector('.news-execution-log');assert(!log.open);
+ assert.match(log.textContent,/worker_a/);assert.match(log.textContent,/Technical hash_123/);
  h.reader.close();
 });
 

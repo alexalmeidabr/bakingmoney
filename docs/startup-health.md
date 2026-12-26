@@ -1,92 +1,89 @@
-# Windows launcher health
+# Windows launcher and MCP recovery
 
-Run `py start.py` from the BakingMoney checkout. The launcher identifies the app
-and reads the tunnel's local health snapshot without sending discovery requests.
-It reuses existing listeners and never terminates them.
+Run `py start.py` from the BakingMoney checkout. The launcher checks the app
+identity, its stateless MCP endpoint and the tunnel's local health snapshot.
+It reuses compatible listeners and never terminates them.
 
-- **Verified historical evidence:** successful polling, same-child BakingMoney MCP
-  initialization, complete tool discovery and accepted response delivery were
-  observed. This does not certify a new ChatGPT request or connector permissions.
-- **Startup complete; verification pending:** the runtime is live and ready, but
-  its first poll is still awaiting success without a recorded failure, or MCP
-  discovery has not been observed. A newly initialized session can have no new
-  `tools/list` observation even while responses are being delivered. Keep the
-  tunnel open; missing observations alone do not require restarting it. The
-  launcher returns zero but does not label the remote path verified. Rerunning
-  the launcher later only rechecks the observations.
-  Unobserved delivery requires a details object with the `not_observed`
-  disposition, integer zero activity/delivery/failure counters, and no prior
-  acceptance or completion timestamps. Missing or contradictory details are errors.
-- **Error:** missing identity, unsupported/malformed health data, degraded polling,
-  a stopped MCP child, incomplete/limited discovery evidence, or failed delivery
-  still prevent verification and return a nonzero exit code. A first poll past
-  its reported deadline is not classified as pending.
+The generated tunnel config binds the main channel to
+`http://127.0.0.1:8080/mcp`, served by the existing BakingMoney app. No separate
+stdio child or persistent MCP session is needed. Tool names, schemas, API
+allowlists, size limits and application validation remain the same. The local
+envelope accepts only loopback peers and local Host headers, rejects browser
+Origins and bounds request bodies. It delegates each operation once to the
+existing API; API admission, business leases and backup exclusion apply there.
 
-The default startup wait is 30 seconds; the tunnel can report a 30-second long
-poll with a 35-second deadline. Expiry of the launcher's wait alone does not
-establish that the tunnel failed. No timeout increase or active connector probe
-is needed to distinguish pending evidence from an error.
+## First update from the stdio transport
 
-For diagnosis, run while the tunnel is open:
+Let active operations settle. After pulling this update, close the existing
+**BakingMoney Server** and **MCP Tunnel** windows once, then run `py start.py`.
+The app must reload the new endpoint and the tunnel must reload its generated
+configuration. No executable replacement or connector/tool schema change is
+required for the tested tunnel-client v0.0.21.
+
+The launcher rejects an old app missing `/mcp/health` or a tunnel still using
+stdio, with restart guidance. Rewriting the config alone cannot reconfigure a
+running tunnel. Remove environment overrides such as `MCP_COMMAND` or
+`MCP_SERVER_URL` that select a different transport/target.
+
+## Health evidence
+
+- **Local endpoint available:** `/mcp/health` returns the exact BakingMoney
+  stateless transport identity. This is a local check, not an end-to-end call.
+- **Startup complete; remote verification pending:** the runtime is live and
+  ready and its HTTP MCP startup probe succeeded. Tunnel-client v0.0.21 does
+  not observe forwarded discovery for HTTP (`same_child_evidence_unavailable`),
+  so the launcher deliberately keeps full remote-path verification pending,
+  even after successful calls. Missing discovery observations alone are not a
+  reason to restart. A successful ChatGPT MCP call confirms that request worked.
+- **Error:** missing identity, incompatible transport, unsupported/malformed
+  health data, failed HTTP probe, degraded polling or failed response delivery
+  prevents startup verification. The launcher never labels these as pending.
+
+The first control-plane poll may still be in flight during the default
+30-second startup wait. An unknown first poll with no recorded failures is
+pending only within its reported deadline. Unobserved response delivery needs
+explicit zero counters and no prior acceptance/completion. Failed or malformed
+evidence remains an error. Historical delivery does not certify connector
+permissions or a new operation.
 
 ```powershell
+curl.exe --noproxy "*" "http://127.0.0.1:8080/mcp/health"
 curl.exe --noproxy "*" "http://127.0.0.1:8081/health?details=true"
 ```
 
-A successful ChatGPT MCP tool call confirms that particular request worked. Its
-success does not replace the launcher's separate discovery evidence checks.
+## Interrupted connections and the original HTTP 409
 
-## HTTP 409: MCP server is not initialized
+The December 26 GOOGL challenge report recorded `mcp_initialization_required`,
+JSON-RPC `-32002`, origin `tunnel-client`, during archive publication while
+other operations succeeded. This is a stdio protocol gate, not evidence that
+the BakingMoney HTTP server was down or busy. The incident report alone does
+not establish what reset or omitted its handshake.
 
-`mcp_initialization_required` / JSON-RPC `-32002` with origin `tunnel-client`
-is a stdio protocol handshake rejection. It does not mean the BakingMoney HTTP
-server is down or busy. In tunnel-client v0.0.21, legacy operational requests
-are rejected before reaching the bridge until both `initialize` succeeds and
-`notifications/initialized` is delivered. A later `initialize` resets that gate.
-Self-contained modern protocol requests use a separate path, so successful
-reads or journal writes do not establish readiness for every other request.
+The stdio notification option alone was insufficient: a restarted child needs
+a fresh initialize, and modern reads can succeed while legacy uploads remain
+blocked. The replacement stateless HTTP binding removes that generation-bound
+gate. Once the app endpoint returns after a restart, a retained connector can
+make modern reads and legacy uploads without a new initialize. The installed
+binary regression covers this with the same tunnel and no tool refresh.
 
-The generated config enables `mcp.stdio_send_initialized_notification: true`.
-The tunnel sends the notification after a successful initialize response,
-before returning that response upstream; a late duplicate notification is
-suppressed. This uses the tunnel's supported compatibility option, preserves
-the initial handshake requirement and does not retry application writes.
-See the [v0.0.21 transport implementation](https://github.com/openai/tunnel-client/blob/714f2d67844b660af25754f1d19b0360b346b13b/pkg/mcpclient/serialized_forwarding_transport.go)
-and its [initialization regression tests](https://github.com/openai/tunnel-client/blob/714f2d67844b660af25754f1d19b0360b346b13b/pkg/mcpclient/stdio_initialization_test.go).
+An operation interrupted while the endpoint is unavailable still fails. An
+uncertain write is reported and **never automatically replayed**, including
+when the API returns HTTP 409/502. Reconcile its manifest/version and exact file
+readback before resending. Preserve blocked workflow outputs and resume verified
+work; recovery must not restart analytical authors or save another valuation.
 
-After updating to this fix, let active operations settle, close the existing
-**MCP Tunnel** window once, and run `py start.py`. The running application can
-stay open. Config generation does not reconfigure a tunnel already running;
-the launcher deliberately reuses it. Avoid an environment override setting
-`MCP_STDIO_SEND_INITIALIZED_NOTIFICATION=false`.
-
-The December 26 GOOGL challenge report recorded this exact rejection during
-archive publication while other operations succeeded. An isolated regression
-with the installed v0.0.21 binary reproduces it with a running child after
-reinitialization without the notification; the generated corrected config
-allows named and generic uploads after each initialize. The incident's precise
-trigger (for example, another connector initialization or a child restart)
-cannot be established from the challenge report alone. Server load is not
-evidenced as its cause.
-
-If the error recurs, capture `/health?details=true` and export the recent local
-redacted logs **before restarting**:
+Capture the health snapshot and recent redacted logs before restarting when
+investigating an unexpected transport failure:
 
 ```powershell
 curl.exe --noproxy "*" -fsSJO "http://127.0.0.1:8081/api/logs/export?minutes=30"
 ```
 
-Keep the request ID, error origin/code, child generation and initialize epoch
-with the incident. Logs may contain project details; share only what is needed.
-Reconcile an uncertain archive write by its manifest and exact file readback
-before replaying the same bytes. Preserve blocked workflow outputs and resume
-verified work; a transport recovery is not grounds to restart the analysis or
-save a duplicate valuation.
-
-The real-binary regression is opt-in and uses only a local in-memory control
-plane and a fake API boundary:
+The real-binary regression uses only a local in-memory control plane and an
+isolated app/API boundary. It checks endpoint restart with retained caller
+state, concurrent named/generic uploads and an uncertain write recorded once.
 
 ```powershell
 $env:BAKINGMONEY_TUNNEL_CLIENT_TEST_EXE = "$HOME/Documents/tunnel-client/tunnel-client.exe"
-python -m unittest test_tunnel_initialization -v
+python -m unittest test_mcp_http test_tunnel_initialization test_start -v
 ```

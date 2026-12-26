@@ -166,7 +166,14 @@ def bakingmoney_health(port: int = 8080) -> HealthResult:
     return HealthResult(False, "the listener did not return the BakingMoney health identity")
 
 
-def tunnel_health(port: int = 8081) -> HealthResult:
+def mcp_bridge_health(port: int = 8080) -> HealthResult:
+    payload = read_json_url(f"http://127.0.0.1:{port}/mcp/health")
+    if payload == {"schema_version": 1, "app": "BakingMoney", "transport": "http-stateless", "path": "/mcp"}:
+        return HealthResult(True, "BakingMoney stateless MCP endpoint is available.")
+    return HealthResult(False, "the running app lacks the stateless MCP endpoint; restart the BakingMoney Server window after updating")
+
+
+def tunnel_health(port: int = 8081, *, expected_transport: str | None = None) -> HealthResult:
     payload = read_json_url(f"http://127.0.0.1:{port}/health?details=true")
     if payload is None:
         return HealthResult(False, "the tunnel health endpoint did not return JSON")
@@ -229,7 +236,21 @@ def tunnel_health(port: int = 8081) -> HealthResult:
     mcp_details = mcp.get("details")
     if not isinstance(mcp_details, dict):
         return HealthResult(False, "MCP health details are missing")
-    mcp_unobserved = mcp.get("status") == "unknown" and mcp.get("state") == "not_observed"
+    if expected_transport is not None and mcp_details.get("transport") != expected_transport:
+        return HealthResult(False, "the existing tunnel uses the old transport; close its MCP Tunnel window once and rerun start.py", "transport_migration")
+    http_transport = mcp_details.get("transport") == "http-streamable"
+    if http_transport:
+        probe = mcp_details.get("startup_probe")
+        if not (mcp.get("status") == "unknown" and mcp.get("state") == "not_observed"
+                and mcp.get("limited") is False and mcp_details.get("channel") == "main"
+                and mcp_details.get("evidence") == "unsupported_transport"
+                and isinstance(probe, dict) and probe.get("state") == "succeeded"
+                and isinstance(probe.get("observed_at"), str) and probe["observed_at"]):
+            return HealthResult(False, "the stateless HTTP MCP startup probe is missing or unsuccessful")
+        # v0.0.21 observes forwarded discovery only for stdio. A successful
+        # HTTP probe must not be relabeled as complete remote-path evidence.
+        pending.append("the stateless HTTP MCP startup probe succeeded; tunnel-client does not observe forwarded discovery for HTTP")
+    mcp_unobserved = not http_transport and mcp.get("status") == "unknown" and mcp.get("state") == "not_observed"
     if mcp_unobserved:
         if not (
             mcp.get("limited") is False
@@ -283,7 +304,7 @@ def tunnel_health(port: int = 8081) -> HealthResult:
         and bool(tools_list.get("tool_names"))
         and all(isinstance(name, str) and name for name in tools_list["tool_names"])
     )
-    if not mcp_usable and not tool_list_pending and not mcp_unobserved:
+    if not http_transport and not mcp_usable and not tool_list_pending and not mcp_unobserved:
         status = mcp.get("status", "unknown")
         state = mcp.get("state", "unknown")
         return HealthResult(False, f"the BakingMoney MCP bridge is not fully discovered ({status}/{state})")
@@ -343,6 +364,10 @@ def print_pending_tunnel(result: HealthResult) -> None:
     )
 
 
+def current_tunnel_health() -> HealthResult:
+    return tunnel_health(expected_transport="http-streamable")
+
+
 def control_plane_key() -> str:
     key = os.environ.get("CONTROL_PLANE_API_KEY", "").strip()
     if not key:
@@ -367,16 +392,11 @@ def generate_tunnel_config() -> None:
     if not isinstance(tunnel_id, str) or not re.fullmatch(r"tunnel_[A-Za-z0-9]+", tunnel_id):
         raise ValueError("The restored tunnel identity is invalid.")
     TUNNEL_IDENTITY.write_text(json.dumps({"tunnel_id": tunnel_id}) + "\n", encoding="utf-8")
-    def yaml_quote(value):
-        return "'" + value.replace("'", "''") + "'"
-    command = f'"{PYTHON.as_posix()}" "{MCP_BRIDGE.as_posix()}"'
     config = (
         "config_version: 1\ncontrol_plane:\n"
         f"  tunnel_id: {tunnel_id}\n  api_key: env:CONTROL_PLANE_API_KEY\n"
-        # Complete every successful stdio handshake before its initialize
-        # response is released upstream, including connector reinitialization.
-        "mcp:\n  stdio_send_initialized_notification: true\n  commands:\n    - channel: main\n"
-        f"      command: {yaml_quote(command)}\n"
+        "mcp:\n  oauth_discovery: disabled\n  server_urls:\n    - channel: main\n"
+        "      url: http://127.0.0.1:8080/mcp\n"
         "health:\n  listen_addr: 127.0.0.1:8081\n"
     )
     TUNNEL_CONFIG.write_text(config, encoding="utf-8")
@@ -491,10 +511,14 @@ def main() -> int:
                 )
                 return 1
 
+        bridge_result = mcp_bridge_health()
+        if not bridge_result.usable:
+            print(bridge_result.message, file=sys.stderr)
+            return 1
         tunnel_env = os.environ.copy()
         tunnel_env["CONTROL_PLANE_API_KEY"] = key
         if port_open(8081):
-            tunnel_result = tunnel_health()
+            tunnel_result = current_tunnel_health()
             if not tunnel_result.usable:
                 if tunnel_result.reason == "verification_pending":
                     print_pending_tunnel(tunnel_result)
@@ -519,7 +543,7 @@ def main() -> int:
             print("The existing BakingMoney MCP tunnel has the required health evidence; reusing it.")
         else:
             open_console("tunnel", tunnel_env)
-            tunnel_result = wait_for_health(tunnel_health)
+            tunnel_result = wait_for_health(current_tunnel_health)
             if not tunnel_result.usable:
                 if tunnel_result.reason == "verification_pending":
                     print_pending_tunnel(tunnel_result)

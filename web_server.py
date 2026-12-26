@@ -1,4 +1,5 @@
 import asyncio
+import mcp_http
 from contextlib import closing, nullcontext
 from concurrent.futures import ThreadPoolExecutor
 from functools import wraps
@@ -311,6 +312,10 @@ def concurrent_request(function):
     @wraps(function)
     def run(handler, *args, **kwargs):
         path = urlparse(handler.path).path
+        # The MCP envelope delegates to the existing loopback API. Admission
+        # and business leases belong to that inner request, including backups.
+        if path in ('/mcp', '/mcp/health'):
+            return mcp_http.handle_request(handler, function.__name__[3:])
         exclusive = path in ('/api/backup/import', '/api/backup/export')
         measured = path.startswith('/api/') and path not in ('/api/admin/database-health', '/api/admin/system-monitor')
         started = time.perf_counter()
@@ -19424,8 +19429,13 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
             conn.close()
 
 
+class BakingMoneyHTTPServer(ThreadingHTTPServer):
+    # MCP envelopes and their inner API requests share this loopback listener.
+    request_queue_size = 32
+
+
 def create_http_server(address=None):
-    return ThreadingHTTPServer(address or (HOST, PORT), BakingMoneyHandler)
+    return BakingMoneyHTTPServer(address or (HOST, PORT), BakingMoneyHandler)
 
 
 if __name__ == "__main__":

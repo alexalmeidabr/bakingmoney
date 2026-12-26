@@ -181,6 +181,36 @@ class _RunningServer:
 
 
 class HealthContractTests(unittest.TestCase):
+    def test_stateless_http_transport_is_pending_without_claiming_stdio_discovery(self):
+        snapshot = copy.deepcopy(HEALTHY_TUNNEL_SNAPSHOT)
+        snapshot["components"]["mcp"] = {
+            "status": "unknown", "state": "not_observed", "limited": False,
+            "reason_code": "same_child_evidence_unavailable", "details": {
+                "channel": "main", "transport": "http-streamable", "evidence": "unsupported_transport",
+                "startup_probe": {"state": "succeeded", "observed_at": "2026-12-26T09:00:00Z"}}}
+        with mock.patch.object(start, "read_json_url", return_value=snapshot):
+            result = start.current_tunnel_health()
+        self.assertEqual(result.reason, "verification_pending")
+        self.assertIn("does not observe forwarded discovery for HTTP", result.message)
+        for state in ("pending", "failed", "timed_out", "auth_required"):
+            snapshot["components"]["mcp"]["details"]["startup_probe"]["state"] = state
+            with mock.patch.object(start, "read_json_url", return_value=snapshot):
+                result = start.current_tunnel_health()
+            self.assertFalse(result.usable)
+            self.assertNotEqual(result.reason, "verification_pending")
+
+    def test_current_launcher_rejects_reuse_of_legacy_stdio_transport(self):
+        with mock.patch.object(start, "read_json_url", return_value=HEALTHY_TUNNEL_SNAPSHOT):
+            result = start.current_tunnel_health()
+        self.assertFalse(result.usable)
+        self.assertEqual(result.reason, "transport_migration")
+
+    def test_stateless_endpoint_identity_is_required(self):
+        with _RunningServer(web_server.BakingMoneyHandler) as port:
+            self.assertTrue(start.mcp_bridge_health(port).usable)
+        with _RunningServer(_JsonHandler) as port:
+            self.assertFalse(start.mcp_bridge_health(port).usable)
+
     def test_bakingmoney_health_endpoint_identifies_the_server(self):
         with _RunningServer(web_server.BakingMoneyHandler) as port:
             result = start.bakingmoney_health(port=port)
@@ -417,7 +447,7 @@ class HealthContractTests(unittest.TestCase):
 
 
 class PortableTunnelConfigTests(unittest.TestCase):
-    def test_restored_identity_generates_command_for_current_checkout(self):
+    def test_restored_identity_generates_stateless_local_http_target(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "New PC BakingMoney"
             root.mkdir()
@@ -427,8 +457,9 @@ class PortableTunnelConfigTests(unittest.TestCase):
                 start.generate_tunnel_config()
                 config = start.TUNNEL_CONFIG.read_text(encoding="utf-8")
             self.assertIn("tunnel_id: tunnel_abc123", config)
-            self.assertIn('"' + (root / "venv" / "Scripts" / "python.exe").as_posix() + '"', config)
-            self.assertIn('"' + (root / "bakingmoney_mcp_server.py").as_posix() + '"', config)
+            self.assertIn("server_urls:", config)
+            self.assertIn("url: http://127.0.0.1:8080/mcp", config)
+            self.assertNotIn("commands:", config)
             self.assertNotIn("api_key: tunnel_", config)
 
 
@@ -501,7 +532,7 @@ class StartupOrchestrationTests(unittest.TestCase):
                 self.assertNotIn("retry only the tunnel", outcome["stdout"])
                 self.assertNotIn("Close or repair", outcome["stdout"])
 
-    def run_launcher(self, *, ports, app_health=None, tunnel_health=None, waits=()):
+    def run_launcher(self, *, ports, app_health=None, tunnel_health=None, waits=(), bridge_health=None):
         stdout = StringIO()
         stderr = StringIO()
         with ExitStack() as stack:
@@ -510,6 +541,7 @@ class StartupOrchestrationTests(unittest.TestCase):
             stack.enter_context(mock.patch.object(start.Path, "is_file", return_value=True))
             stack.enter_context(mock.patch.object(start, "generate_tunnel_config"))
             stack.enter_context(mock.patch.object(start, "control_plane_key", return_value="test-control-plane-key"))
+            stack.enter_context(mock.patch.object(start, "mcp_bridge_health", return_value=bridge_health or start.HealthResult(True, "stateless endpoint available")))
             port_mock = stack.enter_context(mock.patch.object(start, "port_open", side_effect=ports))
             app_mock = stack.enter_context(
                 mock.patch.object(
@@ -559,6 +591,12 @@ class StartupOrchestrationTests(unittest.TestCase):
         self.assertIn("does not verify a new ChatGPT request", outcome["stdout"])
         self.assertNotIn("test-control-plane-key", outcome["stdout"] + outcome["stderr"])
 
+    def test_running_old_app_requires_restart_before_starting_http_tunnel(self):
+        outcome = self.run_launcher(ports=[True], bridge_health=start.HealthResult(False, "restart the BakingMoney Server window"))
+        self.assertEqual(outcome["result"], 1)
+        self.assertIn("restart the BakingMoney Server", outcome["stderr"])
+        outcome["open"].assert_not_called()
+
     def test_failed_tunnel_start_can_retry_without_starting_server_again(self):
         stdout = StringIO()
         stderr = StringIO()
@@ -568,6 +606,7 @@ class StartupOrchestrationTests(unittest.TestCase):
             stack.enter_context(mock.patch.object(start.Path, "is_file", return_value=True))
             stack.enter_context(mock.patch.object(start, "generate_tunnel_config"))
             stack.enter_context(mock.patch.object(start, "control_plane_key", return_value="test-control-plane-key"))
+            stack.enter_context(mock.patch.object(start, "mcp_bridge_health", return_value=start.HealthResult(True, "stateless endpoint available")))
             stack.enter_context(mock.patch.object(start, "port_open", side_effect=[False, False, True, False]))
             stack.enter_context(
                 mock.patch.object(

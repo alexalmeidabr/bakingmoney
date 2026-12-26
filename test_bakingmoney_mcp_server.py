@@ -49,7 +49,7 @@ class McpUnicodeTransportTests(unittest.TestCase):
         }
         code = (
             "import bakingmoney_mcp_server as m; "
-            "m.call_api = lambda args: {'status_code': 200, 'data': args['json_body']}; "
+            "m.call_api = lambda args, **kwargs: {'status_code': 200, 'data': args['json_body']}; "
             "m.main()"
         )
         result = subprocess.run(

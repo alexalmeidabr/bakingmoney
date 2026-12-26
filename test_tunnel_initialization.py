@@ -1,16 +1,14 @@
-"""Opt-in regression with the real tunnel binary and an isolated API boundary.
+"""Opt-in regression with the installed tunnel binary and isolated local API.
 
 Set BAKINGMONEY_TUNNEL_CLIENT_TEST_EXE to tunnel-client.exe to run. No hosted
-control plane, secrets, live API, database or company artifacts are used.
+control plane, secrets, live database or company artifacts are used.
 """
-
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -19,7 +17,11 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import build_opener, ProxyHandler, Request
 
+import bakingmoney_mcp_server as bridge
+from background_jobs import JobManager
 import start
+from test_mcp_http import RunningMcpApp
+import web_server as web
 
 
 TUNNEL_EXE = os.environ.get("BAKINGMONEY_TUNNEL_CLIENT_TEST_EXE")
@@ -28,40 +30,26 @@ TUNNEL_EXE = os.environ.get("BAKINGMONEY_TUNNEL_CLIENT_TEST_EXE")
 @unittest.skipUnless(TUNNEL_EXE, "set BAKINGMONEY_TUNNEL_CLIENT_TEST_EXE for real tunnel regression")
 class TunnelInitializationTests(unittest.TestCase):
     @contextmanager
-    def tunnel(self, legacy=False):
-        with tempfile.TemporaryDirectory(prefix="bm-handshake-") as directory:
+    def tunnel(self):
+        with tempfile.TemporaryDirectory(prefix="bm-http-tunnel-") as directory, ExitStack() as stack:
             root = Path(directory)
-            calls = root / "calls.jsonl"
-            wrapper = root / "bridge.py"
-            wrapper.write_text(
-                "import json, sys, os, threading, time\nfrom pathlib import Path\n"
-                f"stop_file = Path({str(root / 'stop')!r})\n"
-                "def stop_when_requested():\n"
-                "    while not stop_file.exists(): time.sleep(.02)\n"
-                "    os._exit(0)\n"
-                "threading.Thread(target=stop_when_requested, daemon=True).start()\n"
-                f"sys.path.insert(0, {str(Path(__file__).parent)!r})\n"
-                "import bakingmoney_mcp_server as bridge\n"
-                f"receipts = Path({str(calls)!r})\n"
-                "def fake_api(arguments):\n"
-                "    with receipts.open('a', encoding='utf8') as stream:\n"
-                "        stream.write(json.dumps(arguments) + '\\n')\n"
-                "    return {'status_code': 200, 'data': arguments}\n"
-                "bridge.call_api = fake_api\nbridge.main()\n",
-                encoding="utf8",
-            )
-            identity = root / "identity.json"
+            jobs = JobManager(root / "operations.db")
+            stack.callback(jobs.close)
+            stack.enter_context(patch.object(web, "get_job_manager", return_value=jobs))
+            app = RunningMcpApp()
+            app.start()
+            stack.callback(app.stop)
+            identity, config = root / "identity.json", root / "profile.yaml"
             identity.write_text('{"tunnel_id":"tunnel_22222222222222222222222222222222"}', encoding="utf8")
-            config = root / "profile.yaml"
-            with patch.object(start, "TUNNEL_IDENTITY", identity), patch.object(start, "TUNNEL_CONFIG", config), \
-                    patch.object(start, "PYTHON", Path(sys.executable)), patch.object(start, "MCP_BRIDGE", wrapper):
+            with patch.object(start, "TUNNEL_IDENTITY", identity), patch.object(start, "TUNNEL_CONFIG", config):
                 start.generate_tunnel_config()
-            if legacy:
-                # Positive control: the deployed configuration before this fix.
-                config.write_text(config.read_text(encoding="utf8").replace(
-                    "  stdio_send_initialized_notification: true\n", ""), encoding="utf8")
-            # Use a clean environment: no real keys or MCP overrides can make
-            # the generated configuration pass accidentally.
+            generated = config.read_text(encoding="utf8")
+            # Refuse to launch any command binding or a live HTTP target. Only
+            # the already-tested production URL is changed to a test port.
+            self.assertNotIn("commands:", generated)
+            self.assertIn("url: http://127.0.0.1:8080/mcp", generated)
+            config.write_text(generated.replace("url: http://127.0.0.1:8080/mcp",
+                                                f"url: http://127.0.0.1:{app.port}/mcp"), encoding="utf8")
             env = {k: v for k, v in os.environ.items() if k.upper() in {
                 "PATH", "SYSTEMROOT", "TEMP", "TMP", "USERPROFILE", "WINDIR", "COMSPEC"}}
             env["CONTROL_PLANE_API_KEY"] = "local-test-only"
@@ -101,15 +89,12 @@ class TunnelInitializationTests(unittest.TestCase):
                         data = response.read()
                         return response.code, json.loads(data) if data else None
 
-                yield send, calls, connection, opener
+                yield send, app, connection, opener
             finally:
                 process.terminate()
-                # Windows parent termination does not stop its stdio child.
-                # Ask only this test wrapper to exit, then wait for pipe EOF.
-                (root / "stop").touch()
                 process.wait(timeout=5)
                 reader.join(timeout=3)
-                self.assertFalse(reader.is_alive(), "isolated stdio child did not exit")
+                self.assertFalse(reader.is_alive(), "isolated tunnel did not exit")
                 process.stdout.close()
 
     def initialize(self, send, request_id):
@@ -119,56 +104,63 @@ class TunnelInitializationTests(unittest.TestCase):
         self.assertEqual(status, 200, response)
         self.assertEqual(response["result"]["serverInfo"]["name"], "bakingmoney")
 
-    def test_old_configuration_reproduces_409_with_running_child(self):
-        with self.tunnel(legacy=True) as (send, calls, connection, opener):
+    def upload(self, send, request_id, body, generic=False):
+        name = "upload_evaluation_file"
+        arguments = {"symbol": "TEST", "run_id": "isolated", "json_body": body}
+        if generic:
+            name = "call_bakingmoney_api"
+            arguments = {"method": "POST", "path": "/api/evaluations/TEST/isolated/files", "json_body": body}
+        return send("tools/call", request_id, {"name": name, "arguments": arguments})
+
+    def test_retained_connector_recovers_after_endpoint_restart_without_initialize(self):
+        with self.tunnel() as (send, app, connection, opener):
             self.initialize(send, 1)
-            send("notifications/initialized")
-            self.assertEqual(send("tools/list", 2)[0], 200)
-            self.initialize(send, 3)
-            self.assertEqual(send("tools/list", 30, {"_meta": {
+            self.assertEqual(self.upload(send, 2, {"filename": "before.json"})[0], 200)
+            app.stop()
+            status, _ = self.upload(send, 3, {"filename": "not-dispatched.json"})
+            self.assertGreaterEqual(status, 400)
+            self.assertEqual(app.receipts, [{"filename": "before.json"}])
+            app.start()
+            # Keep the same tunnel and caller state. A modern read must not
+            # conceal a broken legacy upload gate after the target returns.
+            self.assertEqual(send("tools/list", 4, {"_meta": {
                 "io.modelcontextprotocol/protocolVersion": "2026-07-28",
                 "io.modelcontextprotocol/clientCapabilities": {}}})[0], 200)
-            status, response = send("tools/call", 4, {"name": "upload_evaluation_file", "arguments": {
-                "symbol": "TEST", "run_id": "isolated", "json_body": {"filename": "original.json"}}})
-            self.assertEqual(status, 409)
-            self.assertEqual(response["error"]["code"], -32002)
-            self.assertEqual(response["error"]["data"], {
-                "origin": "tunnel-client", "error_type": "mcp_initialization_required"})
-            self.assertFalse(calls.exists(), "rejection must happen before the API write")
-            health = json.load(opener.open(connection["health_url"].replace("/readyz", "/health?details=true"), timeout=3))
-            self.assertTrue(health["live"])
-            self.assertEqual(health["components"]["mcp"]["details"]["child_state"], "running")
-            send("notifications/initialized")
-            self.assertEqual(send("tools/list", 5)[0], 200)
+            status, response = self.upload(send, 5, {"filename": "after.json"})
+            self.assertEqual(status, 200, response)
+            self.assertFalse(response["result"]["isError"], response)
+            self.assertEqual(app.receipts, [{"filename": "before.json"}, {"filename": "after.json"}])
+            health_url = connection["health_url"].replace("/readyz", "/health?details=true")
+            with opener.open(health_url, timeout=3) as response:
+                health = json.load(response)
+            self.assertEqual(health["components"]["mcp"]["details"]["transport"], "http-streamable")
+            with patch.object(start, "read_json_url", return_value=health):
+                self.assertEqual(start.current_tunnel_health().reason, "verification_pending")
 
-    def test_generated_configuration_completes_each_handshake_before_uploads(self):
-        with self.tunnel() as (send, calls, _, __):
-            # An operational request before any initialize remains rejected.
-            self.assertEqual(send("tools/list", 0)[0], 409)
+    def test_concurrent_uploads_and_uncertain_write_are_never_replayed(self):
+        with self.tunnel() as (send, app, _, __):
             self.initialize(send, 1)
-            self.assertEqual(send("tools/list", 2)[0], 200)
-            self.initialize(send, 3)
-            self.assertEqual(send("tools/list", 4)[0], 200)
-            # A late upstream notification is harmless after the tunnel shim.
-            self.assertEqual(send("notifications/initialized")[0], 200)
+            self.initialize(send, 2)
+            self.assertEqual(send("notifications/initialized")[0], 202)
             payloads = [{"filename": f"original-{i}.json", "content": "exact original \u2192 " + str(i)} for i in range(8)]
-
             def upload(i):
-                arguments = {"symbol": "TEST", "run_id": "isolated", "json_body": payloads[i]}
-                name = "upload_evaluation_file"
-                if i % 2:
-                    name = "call_bakingmoney_api"
-                    arguments = {"method": "POST", "path": "/api/evaluations/TEST/isolated/files", "json_body": payloads[i]}
-                status, response = send("tools/call", 10 + i, {"name": name, "arguments": arguments})
+                status, response = self.upload(send, 10 + i, payloads[i], generic=bool(i % 2))
                 self.assertEqual(status, 200, response)
                 self.assertFalse(response["result"]["isError"], response)
-                self.assertEqual(response["result"]["structuredContent"]["data"]["json_body"], payloads[i])
-
             with ThreadPoolExecutor(max_workers=8) as pool:
                 list(pool.map(upload, range(8)))
-            receipts = [json.loads(line) for line in calls.read_text(encoding="utf8").splitlines()]
-            self.assertEqual(len(receipts), 8, "writes must occur exactly once without transport retries")
-            self.assertCountEqual([receipt["json_body"] for receipt in receipts], payloads)
+            uncertain = {"filename": "uncertain.json", "disconnect": True}
+            status, response = self.upload(send, 30, uncertain)
+            self.assertEqual(status, 200, response)
+            self.assertTrue(response["result"]["isError"], response)
+            # Lose the outer MCP response after the isolated API has already
+            # recorded its write. The real tunnel must not resend that POST.
+            app.server.drop_next_mcp_response = True
+            lost_response = {"filename": "response-lost-after-commit.json"}
+            status, _ = self.upload(send, 31, lost_response)
+            self.assertGreaterEqual(status, 400)
+            self.assertEqual(send("tools/list", 32)[0], 200)
+            self.assertCountEqual(app.receipts, payloads + [uncertain, lost_response])
 
 
 if __name__ == "__main__":

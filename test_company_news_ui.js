@@ -21,3 +21,15 @@ test('a malformed source URL is skipped independently instead of aborting story 
   assert.equal(sourceURL('https://example.org:65536/report'), null);
   assert.equal(sourceURL('https://example.org/report'), 'https://example.org/report');
 });
+
+test('failure summary preserves every distinct cause and handles empty or unknown records honestly', () => {
+  const { failureText } = require('./static/company_news');
+  for (const empty of [undefined, null, {}, {failures:[]}]) assert.equal(failureText(empty), '');
+  const mixed = failureText({failures:[{kind:'analytical_validation'}, {kind:'missing_artifacts'},
+    {kind:'analytical_validation'}, {kind:'infrastructure_interruption'}, {kind:'stall'}]});
+  assert.equal(mixed, 'The review has unresolved analytical findings. Required review files are missing or unavailable. '+
+    'The review was interrupted by an execution-environment problem. The review has stopped making progress. See the execution log.');
+  assert.equal(failureText({failures:[{kind:'future_failure_kind'}]}),
+    'The review has a recorded issue that needs attention. See the execution log.');
+});
+

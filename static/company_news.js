@@ -35,7 +35,26 @@ const CompanyNews = (() => {
     }
   }
 
-  if (typeof document === 'undefined') return { graphLevels, sourceURL, labels };
+  function readerText(story) {
+    return {
+      news: story.news_summary || story.title || 'News summary not recorded.',
+      decision: story.decision_summary || 'A short decision explanation has not been recorded. See the execution log.'
+    };
+  }
+  function failureText(execution) {
+    const messages = new Map([
+      ['infrastructure_interruption','The review was interrupted by an execution-environment problem.'],
+      ['missing_artifacts','Required review files are missing or unavailable.'],
+      ['analytical_validation','The review has unresolved analytical findings.'],
+      ['stall','The review has stopped making progress.']
+    ]);
+    const failures = execution?.failures || [];
+    if (!failures.length) return '';
+    const descriptions = new Set(failures.map(failure => messages.get(failure.kind) ||
+      'The review has a recorded issue that needs attention.'));
+    return [...descriptions].join(' ') + ' See the execution log.';
+  }
+  if (typeof document === 'undefined') return { graphLevels, sourceURL, labels, readerText, failureText };
   const tab = document.getElementById('analysis-detail-news-tab');
   const companyPanel = document.getElementById('analysis-news-panel');
   let panel = companyPanel, monitorBack = null, monitorCompany = null;
@@ -174,7 +193,9 @@ const CompanyNews = (() => {
       for (const story of data.stories) {
         const row = el('tr'), headline = el('td'), decision = el('td'), development = el('td');
         const link = button(story.title,() => details(story.id)); link.className='news-title-link';
-        headline.append(link,el('p',story.summary,'news-row-summary'));
+        const text = readerText(story);
+        headline.append(link,el('p',text.news,'news-row-summary'),el('p','Decision: '+text.decision,'news-row-decision'));
+        if (failureText(story.review_execution)) headline.append(el('p',failureText(story.review_execution),'news-row-decision'));
         decision.append(badge(story.status)); development.append(badge(story.development));
         const action = el('td',undefined,'news-actions');
         const show = button('',() => details(story.id)); show.className='news-details-button';
@@ -209,14 +230,21 @@ const CompanyNews = (() => {
       const data = await get(storyURL+'?'+query);
       if (request !== generation || !active) return;
       const story = data.story;
+      const text = readerText(story);
       status.remove();
       screen.append(el('h4',story.title),badge(story.status),badge(story.development),
-        el('p',story.summary),
+        el('p',text.news,'news-story-summary'),
+        el('p','Decision: '+text.decision,'news-story-decision'),
         el('small','First seen: '+fmt(story.first_seen_at)+' · Latest material update: '+fmt(story.material_at)+' · Record '+story.revision));
-      if (story.reason) screen.append(el('p','Decision: '+story.reason));
-      if (story.next_check) screen.append(el('p','Next check: '+story.next_check));
+      if (failureText(story.review_execution)) screen.append(el('p',failureText(story.review_execution)));
+      const log = el('details',undefined,'news-execution-log');
+      log.append(el('summary','Execution log'));
+      if (story.execution_log) log.append(el('pre',story.execution_log));
+      if (story.summary) log.append(el('p','Recorded progress: '+story.summary));
+      if (story.reason) log.append(el('p','Recorded decision details: '+story.reason));
+      if (story.next_check) log.append(el('p','Recorded next check: '+story.next_check));
       for(const f of story.review_execution?.failures||[])
-        screen.append(el('p',f.kind.replaceAll('_',' ')+': '+f.invocation+' — '+f.reason+
+        log.append(el('p',f.kind.replaceAll('_',' ')+': '+f.invocation+' - '+f.reason+
           ' · Last confirmed progress '+fmt(new Date(f.last_progress_at*1000).toISOString())+
           ' · Elapsed at interruption '+Math.round(f.elapsed_seconds)+'s'));
       const lineage = [
@@ -236,8 +264,9 @@ const CompanyNews = (() => {
           recovery.href=link.href+'/recovery';recovery.target='_blank';recovery.rel='noopener noreferrer';
           binding.append(' · ',recovery);
         }
-        screen.append(binding);
+        log.append(binding);
       }
+      if (log.children.length === 1) log.append(el('p','No execution details recorded.'));
       const refs = el('ul');
       for (const source of story.sources) {
         const href = sourceURL(source.url);
@@ -251,9 +280,11 @@ const CompanyNews = (() => {
         refs.append(row);
       }
       screen.append(el('h4','Sources'),refs.childElementCount ? refs : el('p','No sources recorded.'));
-      screen.append(el('h4','Agent flow'));
-      if (story.agents.length) renderGraph(screen,story.agents,storyURL,story.revision);
-      else screen.append(el('p','No agent steps recorded.'));
+      log.append(el('h4','Agent flow'));
+      // Attach before drawing; ResizeObserver redraws when the log is opened.
+      screen.append(log);
+      if (story.agents.length) renderGraph(log,story.agents,storyURL,story.revision);
+      else log.append(el('p','No agent steps recorded.'));
       const history = el('details');
       history.append(el('summary','Story revision history'));
       if (revision) history.append(button('Show latest',() => details(id)));
@@ -264,7 +295,8 @@ const CompanyNews = (() => {
       if (historyOffset) history.append(button('Newer records',() => details(id,story.revision,historyOffset-50)));
       if (data.history_has_more) history.append(button('Older records',() => details(id,story.revision,historyOffset+50)));
       history.open = Boolean(revision || historyOffset);
-      screen.append(history);
+      log.append(history);
+      log.open = Boolean(revision || historyOffset);
     } catch(e) {
       if (request === generation && active) {
         if (!status.isConnected) screen.append(status);
@@ -464,6 +496,7 @@ const CompanyNews = (() => {
   }
 
   return { tab, get active(){ return active; }, syncTabs, setCompany, open, close,
-           openMonitorStory, closeMonitorStory, sourceURL, labels };
+           openMonitorStory, closeMonitorStory, sourceURL, labels, readerText, failureText };
 })();
 if (typeof module !== 'undefined') module.exports = CompanyNews;
+

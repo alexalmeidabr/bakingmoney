@@ -169,7 +169,9 @@ def endpoint_tool(name: str, method: str, template: str) -> dict[str, Any]:
         "name": name,
         "description": f"{method} {template}. Calls BakingMoney's local API and returns its status and response." + (
             " Work review graphs also support action: activity with a unique invocation ID, kind (agent/coordinator/system), real agent_id/input_hash for workers, status, task, immutable inputs and append-only artifact receipts. Optional immutable phase is economic_challenge, payload_preparation or final_dry_run with stage scenario_validation. Read workflow.nodes for source IDs and exact hash/byte-bound handoffs. Record child agents and follow-ups as separate invocations. Continue existing stage/lease events; activity cannot complete stages or authorize saves. See docs/work-review-graph.md."
-            if name == "record_work_review_event" else ""),
+            if name == "record_work_review_event" else
+            " Every new story revision requires news_summary (at most 600 UTF-8 bytes: what happened, attribution and uncertainty) and decision_summary (at most 500 UTF-8 bytes: why this decision, including the concrete blocker when blocked/failed). Keep both concise and readable. Put execution progress, error codes, hashes and recovery instructions in execution_log (at most 12000 UTF-8 bytes); legacy summary/reason are log-only. Preserve the factual event summary on workflow-only updates; update the decision explanation when its reason changes. Read the current revision before publishing a full replacement snapshot. See docs/company-news.md."
+            if name == "record_company_news_story" else ""),
         "inputSchema": {"type": "object", "properties": properties, "required": params, "additionalProperties": False},
         "annotations": {"readOnlyHint": method == "GET" or name in {
                             "preflight_analysis_core_evidence", "preflight_analysis_key_variables", "preflight_evidence_candidate"},
@@ -372,4 +374,5 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
 

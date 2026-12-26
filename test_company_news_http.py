@@ -11,6 +11,21 @@ class CompanyNewsHTTPTests(fixtures.unittest.TestCase):
     tearDown = fixtures.ArchiveHTTPTests.tearDown
     request = fixtures.ArchiveHTTPTests.request
 
+    def test_publication_requires_reader_summaries_and_exposes_them_in_every_view(self):
+        route='/api/company-news/NVDA/stories/event'
+        body=dict(story(base_version_id=1),event_id='first')
+        for field in ('news_summary','decision_summary'):
+            missing=dict(body);missing.pop(field)
+            status,error=self.request(route,missing)
+            self.assertEqual(status,400)
+            self.assertIn(field,error['error'])
+        self.assertEqual(self.request(route,body)[0],200)
+        for item in [self.request('/api/company-news')[1]['stories'][0],
+                     self.request('/api/company-news/NVDA')[1]['stories'][0],
+                     self.request(route)[1]['story']]:
+            self.assertEqual(item['news_summary'],body['news_summary'])
+            self.assertEqual(item['decision_summary'],body['decision_summary'])
+
     def test_followed_symbols_with_spaces_remain_visible_and_filterable(self):
         with fixtures.closing(fixtures.web.get_db_connection()) as conn, conn:
             conn.execute("INSERT INTO analysis_roots(id,symbol,created_at,updated_at) VALUES(2,'BRK B','test','test')")
@@ -68,6 +83,9 @@ class CompanyNewsHTTPTests(fixtures.unittest.TestCase):
         with urlopen(request,timeout=5) as response:
             self.assertTrue(json.load(response)['restored_operations'])
         self.assertEqual(len(self.request(route+'/stories/disclosure')[1]['history']),2)
+        restored=self.request(route+'/stories/disclosure')[1]['story']
+        self.assertEqual(restored['news_summary'],story()['news_summary'])
+        self.assertEqual(restored['decision_summary'],story()['decision_summary'])
         url = route+'/stories/disclosure/artifacts/coverage/review.md'
         self.assertEqual(self.request(url)[0],400)
         self.assertEqual(self.request(url+'?revision=1')[1]['content'],artifact_text)
@@ -90,6 +108,9 @@ class CompanyNewsHTTPTests(fixtures.unittest.TestCase):
 
 
     def test_news_mcp_tools_are_narrow(self):
+        description=mcp.endpoint_tool('record_company_news_story',*mcp.ENDPOINT_BY_NAME['record_company_news_story'])['description']
+        for required in ('news_summary','decision_summary','execution_log','concrete blocker','workflow-only'):
+            self.assertIn(required,description)
         self.assertEqual(mcp.ENDPOINT_BY_NAME['get_news_monitor'],('GET','/api/company-news'))
         self.assertTrue(any(p.fullmatch('/api/company-news') for p in mcp.ROUTES['GET']))
         self.assertFalse(any(p.fullmatch('/api/company-news') for p in mcp.ROUTES['POST']))

@@ -83,7 +83,9 @@ def validate_upload(run, path, identity):
         state=target(run,stage,aid)
         if binding(run,stage,aid)!=identity or not state.get('output_contract'):
             raise ValueError('Output upload invocation binding differs from the current contract')
-        if state['status'] not in {'running','blocked'} and not (
+        if state.get('reservation',{}).get('phase')=='reserved':
+            raise ValueError('Waiting reservations cannot publish analytical output before activation')
+        if state['status'] not in {'reserved','running','blocked'} and not (
                 state['status']=='failed' and state.get('failure',{}).get('kind') in RECOVERABLE_FAILURES):
             raise ValueError('Output upload requires an active or recoverable invocation')
         if path.casefold() in {p['path'].casefold() for p in state['output_contract']['dependencies']}:
@@ -126,14 +128,23 @@ def validate_archive_event(archive, run, event):
     if event['action']=='output_contract':
         c=contract(run,stage,event.get('dependencies'),event.get('outputs'),aid)
         m=archive.get(run['symbol'],run['id'])
-        if m['base_version_id']!=run['base_version_id'] or m['methodology_hashes']!=run['input_hashes']:
-            raise ValueError('Managed archive baseline/methodology pins differ')
+        from economic_review import METHOD_FILES
+        if (m['symbol']!=run['symbol'] or m['run_id']!=run['id'] or m['base_version_id']!=run['base_version_id']):
+            raise ValueError('Managed archive run/baseline identity differs')
+        archive_pins=m['methodology_hashes']; invocation_pins=run['input_hashes']
+        if any(name not in archive_pins or name not in invocation_pins or archive_pins[name]!=invocation_pins[name] for name in METHOD_FILES):
+            raise ValueError('Managed archive canonical methodology pins differ or are missing')
+        # Canonical scope is exactly ten documents; contextual pins remain in the
+        # unchanged wire binding and must never be dropped or silently replaced.
+        if any(invocation_pins.get(name)!=value for name,value in archive_pins.items() if name not in METHOD_FILES):
+            raise ValueError('Managed archive additional dependency pins differ')
+        if 'input_hashes' in event and event['input_hashes']!=invocation_pins:
+            raise ValueError('Complete invocation dependency pins differ')
         if not s.get('output_contract') and any(p['path'].casefold() in {
                 name.casefold() for name in m['files']} for p in c['outputs']):
             raise ValueError('Register fresh output destinations before dispatch; do not relabel existing files')
         from review_preparation import _json
         from agentic_review_provenance import canonical_hash
-        from economic_review import METHOD_FILES
         declared={p['path']:p['sha256'] for p in c['dependencies']}
         if any(declared.get(name)!=digest for name,digest in run['input_hashes'].items() if name in METHOD_FILES):
             raise ValueError('Archive all complete pinned canonical methodology files before dispatch')
@@ -155,6 +166,8 @@ def record_output(archive, run, event, now):
     if not lease or event.get('lease_id')!=lease:
         raise ValueError('Exact current worker lease required')
     action=event['action']
+    if s.get('reservation',{}).get('phase')=='reserved' and action!='output_contract':
+        raise ValueError('A waiting reservation cannot publish analytical outputs or recover execution')
     if action=='recover_output':
         if s['status'] not in {'blocked','failed'} or event.get('worker_stopped') is not True or not str(event.get('reason','')).strip():
             from review_runs import RunConflict
@@ -170,7 +183,7 @@ def record_output(archive, run, event, now):
         return
     reconciling_failed_bundle=(action=='output_bundle' and s['status']=='failed'
         and s.get('failure',{}).get('kind') in RECOVERABLE_FAILURES)
-    if s['status'] not in {'running','blocked'} and not reconciling_failed_bundle:
+    if s['status'] not in {'reserved','running','blocked'} and not reconciling_failed_bundle:
         raise ValueError('Current running/blocked or recoverable failed output invocation required')
     if action=='output_contract':
         c=contract(run,stage,event.get('dependencies'),event.get('outputs'),aid)
@@ -197,9 +210,11 @@ def recovery_plan(archive, run):
     invocations += [(s['stage'],aid,s) for aid,s in run.get('activities',{}).items()
                     if s.get('output_contract') and not s.get('historical')]
     for stage,aid,s in invocations:
+        from review_reservations import used
         p=dict(analytical_gate=s['status'],output_state='untracked',next_action='existing_protocol',
             failure=s.get('failure'),last_progress_at=s.get('progress_at'),
-            missing_files=[],invalid_files=[],preserved_files=[])
+            missing_files=[],invalid_files=[],preserved_files=[],execution_budget_used=used(s),
+            reservation=copy.deepcopy(s.get('reservation')))
         c=s.get('output_contract')
         if c:
             p.update(binding=c['binding'],dependencies=c['dependencies'],outputs=c['outputs'])

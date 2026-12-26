@@ -10,6 +10,7 @@ from unittest.mock import patch
 from evaluation_archive import EvaluationArchive
 from review_runs import ReviewRunStore, RunConflict
 from agentic_review_provenance import canonical_hash
+import recovery_test_support as support
 
 
 class RecoveryTests(unittest.TestCase):
@@ -19,8 +20,10 @@ class RecoveryTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.archive = EvaluationArchive(self.root / 'archive')
         self.store = ReviewRunStore(self.root / 'ops.db', archive=self.archive)
-        self.store.create('TEST', 1, {'method': 'a'*64}, run_id='run', save_required=False)
-        self.archive.create('TEST', 'run', 1, '2026-12-25T00:00:00Z', {'method':'a'*64})
+        self.methodology,self.method_refs=support.methods(self.root)
+        self.store.create('TEST', 1, self.methodology, run_id='run', save_required=False)
+        self.archive.create('TEST', 'run', 1, '2026-12-25T00:00:00Z', self.methodology)
+        for pin in self.method_refs:self.upload(pin['path'],(self.root/pin['path']).read_bytes())
         self.event(action='start', stage='evidence_assembler', agent_id='actual-author', input_hash=canonical_hash({'full':'input'}))
         self.state = self.store.get('run')['stages']['evidence_assembler']
         self.dep = self.upload('input.json', b'{"full":"input"}')
@@ -28,6 +31,8 @@ class RecoveryTests(unittest.TestCase):
             ('sources.json','source_receipt'), ('handoff.json','handoff')]]
 
     def event(self, **body):
+        if body.get('action')=='output_contract':
+            body['dependencies']=body.get('dependencies',[])+[p for p in self.method_refs if p['path'] not in {x['path'] for x in body.get('dependencies',[])}]
         body.setdefault('expected_revision', self.store.get('run')['revision'])
         return self.store.update('run', body)
 

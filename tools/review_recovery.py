@@ -73,7 +73,7 @@ def register(plan,root,request):
     if old: return c
     request('/api/review-runs/'+run['id']+'/events',dict(action='output_contract',
         expected_revision=run['revision'],event_id='contract-'+hashlib.sha256(json.dumps(c,sort_keys=True).encode()).hexdigest(),
-        stage=stage,activity_id=aid,lease_id=plan['binding']['lease_id'],dependencies=c['dependencies'],outputs=c['outputs']))
+        stage=stage,activity_id=aid,lease_id=plan['binding']['lease_id'],input_hashes=plan['binding']['methodology_hashes'],dependencies=c['dependencies'],outputs=c['outputs']))
     return c
 
 
@@ -128,12 +128,26 @@ def restore(run_id,stage,root,request,activity_id=None):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('command',choices=['register','preserve','restore','status'])
+    p.add_argument('command',choices=['register','preserve','restore','status','reserve','activate','cancel-reservation','reconcile-reservation','approve-stop'])
     p.add_argument('--api',default='http://127.0.0.1:8080')
     p.add_argument('--root',default='.')
-    p.add_argument('--plan');p.add_argument('--files');p.add_argument('--run');p.add_argument('--stage');p.add_argument('--activity')
+    p.add_argument('--plan');p.add_argument('--files');p.add_argument('--run');p.add_argument('--stage');p.add_argument('--activity');p.add_argument('--event')
+    p.add_argument('--database');p.add_argument('--archive-root');p.add_argument('--operator')
     a=p.parse_args(); request=HTTPStore(a.api).request
-    if a.command=='status': result=request('/api/review-runs/'+token(a.run)+'/recovery')
+    if a.command=='approve-stop':
+        if not all([a.database,a.archive_root,a.operator,a.run,a.stage,a.event]):p.error('Local approval requires --database --archive-root --operator --run --stage --event')
+        from review_runs import ReviewRunStore
+        from evaluation_archive import EvaluationArchive
+        from review_reservations import approve_stop
+        if not Path(a.database).is_file():raise ValueError('Existing deployed database required')
+        result=approve_stop(ReviewRunStore(a.database,archive=EvaluationArchive(a.archive_root)),a.run,a.stage,_json(Path(a.event).read_bytes()),a.operator)
+    elif a.command in {'reserve','activate','cancel-reservation','reconcile-reservation'}:
+        if not a.run or not a.event:p.error('Lifecycle event requires --run and --event')
+        event=_json(Path(a.event).read_bytes())
+        if event.get('action')!=a.command.replace('-','_') or not event.get('event_id') or type(event.get('expected_revision')) is not int:
+            raise ValueError('Exact action, stable event_id and original expected_revision required')
+        result=request('/api/review-runs/'+token(a.run)+'/events',event)
+    elif a.command=='status': result=request('/api/review-runs/'+token(a.run)+'/recovery')
     elif a.command=='restore': result=restore(a.run,a.stage,a.root,request,a.activity)
     else:
         plan=_json(Path(a.plan).read_bytes())

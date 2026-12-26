@@ -180,6 +180,8 @@
    box.append(el('p',node.kind[0].toUpperCase()+node.kind.slice(1)+' · '+status(node)+' · '+duration(node.elapsed_seconds)));
    if (node.agent_id) box.append(el('p','Agent: '+node.agent_id));
    if (node.attempt) box.append(el('p','Attempt '+node.attempt+(node.historical?' · Previous attempt':'')));
+   if(node.reservation) box.append(el('p','Reservation '+node.reservation.phase.replaceAll('_',' ')));
+   if(Number.isInteger(node.execution_attempts)) box.append(el('p','Analytical executions committed: '+node.execution_attempts+'/2'));
    box.append(el('h4','Task'),el('p',node.task||'Task details were not recorded.'));
    box.append(el('h4','Latest progress'),el('p',node.message||'No progress message recorded.'));
    if(node.failure) box.append(el('p',node.failure.kind.replaceAll('_',' ')+': '+node.failure.reason),

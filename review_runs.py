@@ -34,6 +34,7 @@ class ReviewRunStore:
         self.clock = clock
         self.archive = archive
         with self.connect() as c:
+            c.execute('CREATE TABLE IF NOT EXISTS work_review_stop_approvals(run_id TEXT,lease_id TEXT,data TEXT NOT NULL,PRIMARY KEY(run_id,lease_id))')
             c.executescript('\n   CREATE TABLE IF NOT EXISTS work_review_runs(id TEXT PRIMARY KEY,symbol TEXT NOT NULL,\n     terminal INTEGER NOT NULL,updated REAL NOT NULL,data TEXT NOT NULL);\n   CREATE UNIQUE INDEX IF NOT EXISTS work_review_one_active_symbol\n     ON work_review_runs(symbol) WHERE terminal=0;\n   CREATE TABLE IF NOT EXISTS work_review_events(run_id TEXT,event_id TEXT,digest TEXT,\n     revision INTEGER,data TEXT,PRIMARY KEY(run_id,event_id));\n   ')
 
     @contextmanager
@@ -252,6 +253,10 @@ class ReviewRunStore:
             return
         if r.get('restore_reconciliation_required') and action != 'cancel':
             raise RunConflict('Reconcile restored run and artifacts before continuing')
+        from review_reservations import ACTIONS as RESERVATION_ACTIONS, transition as reservation_transition
+        if action in RESERVATION_ACTIONS:
+            reservation_transition(self,r,e,now,STAGES)
+            return
         from review_recovery import ACTIONS, record_output
         if action in ACTIONS:
             record_output(self.archive, r, e, now)
@@ -299,6 +304,8 @@ class ReviewRunStore:
             r['challenge_decision'] = record
             r['review_outcome'] = 're_evaluation_required' if decision=='re_evaluate' else decision
             if decision!='re_evaluate':
+                if any(s.get('reservation',{}).get('phase')=='reserved' for s in r['stages'].values()):
+                    raise RunConflict('Reconcile waiting reservations before closing a challenge')
                 if any(s['status']=='running' for s in r['stages'].values()) or any(a.get('status')=='running' and not a.get('historical') for a in r.get('activities',{}).values()):
                     raise RunConflict('Finish or reconcile running work before closing a challenge')
                 r.update(status='completed',finished_at=now)
@@ -313,12 +320,16 @@ class ReviewRunStore:
             hashes = e.get('input_hashes')
             if not e.get('reason') or not isinstance(hashes, dict) or not hashes or not all(valid_hash(v) for v in hashes.values()) or hashes == r['input_hashes']:
                 raise ValueError('Global invalidation needs genuinely changed input hashes and a reason')
-            if any(s['status'] == 'running' for s in r['stages'].values()) and e.get('worker_stopped') is not True:
+            if any(s.get('reservation',{}).get('phase')=='reserved' for s in r['stages'].values()):
+                raise RunConflict('Reconcile waiting reservations explicitly before invalidation')
+            from review_reservations import requires_stop
+            if any(requires_stop(s) for s in r['stages'].values()) and e.get('worker_stopped') is not True:
                 raise RunConflict('Stop all affected workers before changing global inputs')
             self._remember_saved_view(r, now)
             r['input_hashes'] = hashes
             preserve_attempts(r, list(STAGES), now, retire_all=True)
-            r['stages'] = {k: {'status': 'pending', 'attempt': 0} for k in STAGES}
+            from review_reservations import used
+            r['stages'] = {k: {'status': 'pending', 'attempt': s['attempt'], 'execution_attempts':used(s)} for k,s in r['stages'].items()}
             return
         if stage not in STAGES:
             raise ValueError('Unknown stage')
@@ -332,11 +343,13 @@ class ReviewRunStore:
                 raise ValueError('Real agent_id and input_hash required')
             if s.get('required_input_hash') and s['required_input_hash'] != e['input_hash']:
                 raise RunConflict('Start must use the newly pinned stage input')
-            if s['attempt'] >= 2:
+            from review_reservations import used
+            if used(s) >= 2:
                 raise RunConflict('Two-attempt budget exhausted')
+            if 'execution_attempts' in s:s['execution_attempts']=used(s)+1
             s.update(status='running', attempt=s['attempt'] + 1, lease_id=str(uuid.uuid4()), agent_id=e['agent_id'], input_hash=e['input_hash'], started_at=now, progress_at=now, heartbeat_at=now, message=message)
         elif action in ('heartbeat', 'progress', 'complete', 'fail', 'block'):
-            if s['status'] != 'running':
+            if s['status'] != 'running' and not (s['status']=='reserved' and action in {'fail','block'}):
                 raise RunConflict('Stage is not running')
             if not e.get('lease_id') or e['lease_id'] != s.get('lease_id'):
                 raise RunConflict('Worker lease is missing or obsolete; never publish a superseded output')
@@ -376,19 +389,24 @@ class ReviewRunStore:
                 if 'submission_hash' in e:
                     s['submission_hash'] = e['submission_hash']
         elif action == 'retry':
+            if s.get('reservation',{}).get('phase')=='reserved':
+                raise RunConflict('Cancel a proven never-activated reservation explicitly; uncertain dispatch must be held')
             if s.get('output_bundle') and s.get('failure',{}).get('kind')!='analytical_validation':
                 raise RunConflict('Reconcile preserved bundle and resume validation before author retry')
             health = self._snapshot(r)['stages'][stage]['health']
             if s['status'] != 'failed' and health != 'blocked':
                 raise RunConflict('Only failed/blocked work can be retried')
-            if health == 'blocked' and e.get('worker_stopped') is not True:
+            from review_reservations import requires_stop
+            if (health == 'blocked' or requires_stop(s)) and e.get('worker_stopped') is not True:
                 raise RunConflict('Confirm old worker stopped before retry')
-            if s['attempt'] >= 2:
+            from review_reservations import used
+            if used(s) >= 2:
                 raise RunConflict('Two-attempt budget exhausted')
             if not e.get('reason'):
                 raise ValueError('Retry reason required')
             preserve_attempts(r, [stage], now)
-            r['stages'][stage] = {'status': 'pending', 'attempt': s['attempt']}
+            r['stages'][stage] = {'status': 'pending', 'attempt': s['attempt'],
+                **({'execution_attempts':used(s)} if 'execution_attempts' in s else {})}
         elif action == 'invalidate':
             if not e.get('reason'):
                 raise ValueError('Invalidation reason required')
@@ -403,12 +421,17 @@ class ReviewRunStore:
                 if updated == affected:
                     break
                 affected = updated
-            if any((r['stages'][k]['status'] == 'running' for k in affected)) and e.get('worker_stopped') is not True:
+            if any(r['stages'][k].get('reservation',{}).get('phase')=='reserved' for k in affected):
+                raise RunConflict('Reconcile waiting reservations explicitly before invalidation')
+            from review_reservations import requires_stop
+            if any(requires_stop(r['stages'][k]) for k in affected) and e.get('worker_stopped') is not True:
                 raise RunConflict('Stop affected workers before invalidating')
             self._remember_saved_view(r, now)
             preserve_attempts(r, affected, now)
             for k in affected:
-                r['stages'][k] = {'status': 'pending', 'attempt': 0 if changed else r['stages'][k]['attempt']}
+                prior=r['stages'][k]
+                from review_reservations import used
+                r['stages'][k] = {'status': 'pending', 'attempt': prior['attempt'], 'execution_attempts':used(prior)}
             if changed:r['stages'][stage]['required_input_hash'] = changed
         else:
             raise ValueError('Unknown action')

@@ -6,6 +6,15 @@ dependencies/output contracts before dispatch; preserve each finished original
 immediately and independently read back its complete bundle. Local handoff
 readiness, archive integrity and analytical approval remain distinct.
 
+With `review_reservations_v1`, reserve tracked authors in a waiting-only state,
+register the complete durable contract, then commit activation before giving
+analytical assignments. Keep the full invocation dependency map, including context
+hashes outside the ten canonical files. A reservation consumes no execution;
+activation consumes one of two even if delivery is uncertain. Never repeat an
+uncertain dispatch automatically or use invalidation to reset the budget. Follow
+the recovery document's independent local approval and genuine host-evidence
+procedure for a proven never-activated cancellation or legacy reconciliation.
+
 23 December 2026 — first optimization tranche. This adds mechanical preparation
 and honest measurements. It does not shorten role context, cache semantic
 verification, change analytical assumptions, remove roles, increase host capacity

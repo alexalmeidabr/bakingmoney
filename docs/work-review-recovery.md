@@ -46,9 +46,12 @@ No live review, News record, valuation, model, input pin or setting was changed.
 
 Use the PR 129 complete-input `dispatch` preparation and full existing output
 contracts. Require `review_recovery_v1` alongside the four previously adopted
-features in independently declared startup requirements. Reserve/start the real
-invocation in the journal, then register its output contract **before sending
-work**. A journal start does not prove that the host ran.
+features in independently declared startup requirements. Also require
+`review_reservations_v1`. Reserve the real invocation using `reserve`, register
+its output contract, and commit `activate` **before sending analytical work**.
+A waiting host receives no analytical assignment. Legacy `start` remains
+wire-compatible and conservatively consumes an execution; it must not be used
+as a free waiting reservation. A journal start does not prove the host ran.
 
 The contract binds symbol, run, base version, stage, attempt, lease/invocation,
 real agent ID, complete role-input hash and original methodology hashes. Archive
@@ -59,7 +62,13 @@ JSON role input's canonical hash to match the invocation and checks declared
 canonical methodology pins. It cannot infer missing nested dependencies or whether
 the output list fully covers the analytical contract; coordinator review remains.
 
-The existing managed archive must have the same baseline/methodology pins.
+The managed archive must match the exact run, symbol, baseline and all ten
+canonical methodology hashes. The invocation retains its **complete** dependency
+map, including contextual hashes such as `research_cutoff` and `news_revision11`.
+The legacy binding field named `methodology_hashes` still carries that complete
+map; do not filter it to ten keys. Declared full invocation maps must match exactly;
+contextual pins present in the archive must also match. Complete dependencies and
+full bindings remain independently checked. This authorizes no active pin change.
 Use unique flat names (archive limit: 120 characters), fresh destinations for each
 generation and actual original hashes. Outputs are owned across current and
 historical invocations. Declare **all** originals, companions, source receipts,
@@ -183,6 +192,101 @@ the other invocation's immutable destination.
 6. Preserve five actual scenario authors and every remaining gate. If a save was
    uncertain, reconcile its submission hash/saved-version readback using existing
    replay protection. Recovery never submits a valuation or creates a new version.
+
+## Waiting reservations and bounded execution
+
+For tracked analytical author stages, record `reserve` with a stable `event_id`,
+current `expected_revision`, real waiting `agent_id` and complete `input_hash`.
+Dependencies must already be complete. The returned `attempt` is an immutable,
+monotonic invocation ordinal, not a refunded or reset counter. `execution_attempts`
+is the consumed analytical budget (limit two). Reservation alone consumes none.
+Register the entire immutable contract using the returned lease and full binding.
+Then record `activate` with that lease and a stable `activation_id` before giving
+the host its analytical assignment. Activation commits one execution even when
+the dispatch acknowledgment is lost. Reserved hosts cannot publish analytical
+outputs. Activities retain their existing conservative protocol; these new
+reservation actions do not apply to activities or system/coordinator stages.
+
+Use `tools/review_recovery.py reserve|activate|cancel-reservation|reconcile-reservation
+--run ID --event exact-event.json`. The same events work through the existing
+`record_work_review_event` MCP tool. Keep the original event bytes, event ID and
+revision when reconciling a lost acknowledgment. Exact replay is idempotent;
+different content under the same ID conflicts. A committed activation does not
+authorize sending the assignment twice. Query/reconcile the host by its recorded
+identity and activation ID; if delivery remains uncertain, **hold**, never repeat
+automatically. These operations dispatch and cancel no host themselves.
+
+Release requires positive evidence of never-activation and terminal host stop:
+
+1. Retrieve the genuine original host-controller receipt independently. It must
+   identify the exact full invocation binding, host agent, terminal `state: stopped`,
+   `activation_state: never_activated`, stable `host_event_id` and
+   `receipt_source: host_controller`. Archive the original bytes. If the available
+   controller format cannot supply these facts, stop; do not manufacture a receipt
+   or replace it with a coordinator's recollection.
+2. Archive a `review_reservation_stop_v1` wrapper containing the exact `binding`,
+   `host_stopped: true`, `activation_state: never_activated` and `host_receipt`
+   (`path`, `sha256`, `bytes`). Read both originals back independently.
+3. An identified **local BakingMoney administrator** must independently establish
+   that the host receipt is genuine and proves waiting-only termination. JSON
+   schema/hash checks prove integrity, not host provenance. Run locally against
+   the existing deployment's operations database and managed archive:
+
+   ```powershell
+   python tools/review_recovery.py approve-stop --database C:\deployment\bakingmoney.operations.db --archive-root C:\deployment\evaluation-archive --operator actual-verifier --run ID --stage scenario_a --event release-event.json
+   ```
+
+   Use the actual configured paths, not these examples. The event contains the
+   wrapper `proof` receipt, `worker_stopped: true` and a substantive `reason`.
+   Local approval is immutable in `work_review_stop_approvals` inside the existing
+   operations database, with binding, evidence, verifier, reason and server time.
+   There is no HTTP/MCP approval action. Ordinary archive uploads cannot approve
+   themselves. This is a human verification trust boundary, not cryptographic
+   host attestation; unavailable or ambiguous original host evidence remains blocked.
+4. Submit `cancel_reservation` for a modern waiting reservation, or
+   `reconcile_reservation` for a legacy waiting-only `start`, with exact current
+   revision, stable event ID, stage, lease, proof, reason and `worker_stopped: true`.
+   The server rechecks bytes, binding and local approval. Activation commitments,
+   analytical failures, output artifacts/bundles, archived contracted outputs,
+   execution/dispatch measurements and substantive legacy progress reject release.
+   Existing modern reservations are never refunded after activation. Legacy
+   reconciliation reclassifies only that proven waiting invocation; all earlier
+   starts remain conservatively consumed. A second reconciliation cannot refund
+   it again. The complete original state, failures, timestamps, author/lease and
+   attempt remain in history, alongside an explicit disposition and local approval.
+
+Do not use retry or invalidation to bypass a waiting reservation. Invalidation,
+including genuine input changes, retains consumed executions; a changed dependency
+does not grant a third execution. Waiting reservations must first be explicitly
+reconciled. Existing completed, still-valid stages are untouched by release.
+Marking a committed activation `failed` does not confirm that its host stopped.
+Explicitly confirm terminal host stop (`worker_stopped: true`) before retry or
+narrow/global invalidation of failed or blocked committed work. Keep uncertain
+dispatches held. A terminal challenge decision (`no_change` or `supplement_only`)
+requires all waiting reservations to be reconciled first, including reservations
+marked blocked or failed; otherwise closing the journal would strand their leases.
+Approval, activation and recovery use the existing SQLite transactions and journal
+CAS/replay rules. On an interrupted transaction, inspect current state and replay
+the exact original request; there is no retry loop or automatic dispatch.
+
+### UBER pilot observation, 25 December 2026
+
+Read-only inspection used Work `UBER_20261225_ezcater_targeted_1014` revision 156,
+News `uber-ezcater-closing-options-20261216` revision 26, valuation v24 / ID1014.
+The archive's ten canonical hashes matched the run's ten plus `research_cutoff`
+and `news_revision11`. Whole-map comparison incorrectly rejected registration.
+Scenario A's second legacy start reserved `/root/uber_pr131_a`, lease
+`d42737aa-a9e5-4a75-9eca-1ed047c16fe0`; its contract was rejected and it was blocked.
+The archived blocker JSON (6382 bytes, SHA-256
+`44722c7d11842617d5aab227b76ce38c96f40197995cb9a0defe82a69ff728b8`)
+reports zero activated authors and stopped waiting workers. These are coordinator
+statements, not the original independently verifiable bound host-control receipt.
+No such original was located in the available managed records. Thus the corrective
+code enables safe reconciliation **if genuine evidence is supplied**, but does not
+establish this live reservation's eligibility. Do not release it from absence of
+outputs alone. No live run, News record, input pin or valuation was changed here.
+Scenario C's five exact originals remain retained; no retrospective contract or
+analytical rerun is needed or authorized for its still-valid accepted work.
 
 ## Failure classes and display
 

@@ -373,7 +373,9 @@ def generate_tunnel_config() -> None:
     config = (
         "config_version: 1\ncontrol_plane:\n"
         f"  tunnel_id: {tunnel_id}\n  api_key: env:CONTROL_PLANE_API_KEY\n"
-        "mcp:\n  commands:\n    - channel: main\n"
+        # Complete every successful stdio handshake before its initialize
+        # response is released upstream, including connector reinitialization.
+        "mcp:\n  stdio_send_initialized_notification: true\n  commands:\n    - channel: main\n"
         f"      command: {yaml_quote(command)}\n"
         "health:\n  listen_addr: 127.0.0.1:8081\n"
     )

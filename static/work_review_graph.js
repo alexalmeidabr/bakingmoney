@@ -4,7 +4,7 @@
  const ongoing = run => ['running','blocked','failed'].includes(run.status);
  const outcomes={no_change:'No change',supplement_only:'Evidence supplement only',awaiting_approval:'Awaiting approval',
   re_evaluation_required:'Re-evaluation in progress',dry_run_complete:'Dry run complete'};
- const outcomeLabel=run=>['cancelled','failed','blocked'].includes(run.status)?run.status:
+ const outcomeLabel=run=>run.abandonment?'Abandoned — worker termination unverified':['cancelled','failed','blocked'].includes(run.status)?run.status:
   outcomes[run.review_outcome]||run.status;
  function selectRun(runs, mode, version) {
   if (mode === 'company') return runs.find(ongoing) || runs[0] || null;
@@ -108,7 +108,7 @@
  function create(win, host, onModeChange) {
   const doc = win.document, NS='http://www.w3.org/2000/svg';
   let showSystem = true, showHistory = false, expanded = false, currentRun = null, context = {};
-  let observer = null, dialog = null, stopPan = null;
+  let observer = null, dialog = null, stopPan = null, replacementDialog = null;
   let dragging = false, pendingRender = null, renderTimer = null;
   const requests = new WeakMap();
   const el = (tag,text,cls) => { const n=doc.createElement(tag); if (text !== undefined) n.textContent=text; if (cls) n.className=cls; return n; };
@@ -125,6 +125,7 @@
    discardPendingRender();
    stopPan?.();stopPan=null;
    observer?.disconnect(); observer=null; closeDialog();
+   replacementDialog?.close();replacementDialog=null;
    currentRun=null; host.replaceChildren(); host.classList.remove('wr-expanded'); expanded=false;
   }
   function openDialog(title) {
@@ -294,7 +295,7 @@
    const scroll=host.querySelector?.('.wr-viewport');
    const viewportFocused=scroll&&doc.activeElement===scroll;
    const position=sameView?{top:scroll?.scrollTop||0,left:scroll?.scrollLeft||0}:{top:0,left:0};
-   if (currentRun?.id!==run?.id) {closeDialog();expanded=false;}
+   if (currentRun?.id!==run?.id) {closeDialog();replacementDialog?.close();replacementDialog=null;expanded=false;}
    currentRun=run;context=nextContext;observer?.disconnect();
    const focused=doc.activeElement?.dataset?.workflowNode;
    host.replaceChildren();host.classList.toggle('wr-expanded',expanded);
@@ -305,6 +306,13 @@
    }
    selector.value=context.mode;selector.addEventListener('change',()=>onModeChange(selector.value));
    toolbar.append(selector,button('Refresh',()=>onModeChange(context.mode,context.selectedRunId||null)));
+   if(run && win.ReviewReplacement) {
+    try {
+     for(const pending of win.ReviewReplacement.pendingRequests(win,run.symbol))
+      toolbar.append(button('Check pending replacement',()=>{replacementDialog=win.ReviewReplacement.open(win,
+       {id:pending.run_id,symbol:run.symbol},next=>onModeChange('company',next.id),()=>currentRun?.symbol===run.symbol);}));
+    }catch(_){host.append(el('p','Pending replacement storage is unavailable. Reconcile the original request before another replacement.'));}
+   }
    if (context.mode === 'company') {
     const reviews=el('select');reviews.setAttribute('aria-label','Review run');
     const latest=el('option','Follow latest review');latest.value='';reviews.append(latest);
@@ -317,6 +325,16 @@
     reviews.value=context.selectedRunId||'';
     reviews.addEventListener('change',()=>onModeChange('company',reviews.value||null));toolbar.append(reviews);
    }
+   if(run && ongoing(run) && context.mode!=='viewed' && run.stages?.save?.status!=='completed' && win.ReviewReplacement) {
+    toolbar.append(button('Abandon and start new review',()=>{replacementDialog=win.ReviewReplacement.open(win,run,
+     next=>onModeChange('company',next.id),()=>currentRun?.id===run.id && currentRun?.symbol===run.symbol); }));
+   }
+   if(run?.abandonment)host.append(el('p','Abandoned: '+run.abandonment.reason+'. Replacement: '+run.abandonment.replacement_run_id+'. Original files and stage history retained; worker termination unverified.'));
+   if(run?.replaces_run_id)host.append(el('p','Fresh review replacing '+run.replaces_run_id+'. Agents are coordinated in Work.'));
+   if(run?.replaces_run_id && !run.abandonment && win.ReviewReplacement)toolbar.append(button('Copy Work continuation prompt',async()=>{
+    try {await win.navigator.clipboard.writeText(win.ReviewReplacement.promptFor(run));host.append(el('p','Copied. Continue this exact review in Work.'));}
+    catch(_){const box=openDialog('Work continuation prompt');preview(box,'continuation.txt',win.ReviewReplacement.promptFor(run));}
+   }));
    const toggle=button(showSystem?'Hide coordinator & system steps':'Show coordinator & system steps',()=>{showSystem=!showSystem;render(currentRun,context);});
    toggle.setAttribute('aria-pressed',String(showSystem));toolbar.append(toggle);
    const history=button(showHistory?'Hide previous attempts':'Show previous attempts',()=>{showHistory=!showHistory;render(currentRun,context);});

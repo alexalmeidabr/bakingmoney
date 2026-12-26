@@ -46,7 +46,7 @@ class ReviewRunStore:
         finally:
             c.close()
 
-    def create(self, symbol, base_version_id, input_hashes, run_id=None, save_required=True, warning_seconds=180, blocked_seconds=300,
+    def _prepare_run(self, symbol, base_version_id, input_hashes, run_id=None, save_required=True, warning_seconds=180, blocked_seconds=300,
                review_kind='full', parent_run_id=None):
         if not isinstance(symbol, str) or not re.fullmatch('[A-Za-z0-9._-]{1,30}', symbol):
             raise ValueError('Invalid symbol')
@@ -71,6 +71,12 @@ class ReviewRunStore:
         now = self.clock()
         r = {'id': run_id, 'symbol': symbol.upper(), 'base_version_id': base_version_id, 'input_hashes': input_hashes, 'save_required': save_required, 'revision': 0, 'created_at': now, 'updated_at': now, 'status': 'running', 'warning_seconds': warning_seconds, 'blocked_seconds': blocked_seconds, 'stages': {k: {'status': 'pending', 'attempt': 0} for k in STAGES}}
         r.update(review_kind=review_kind, parent_run_id=parent_run_id)
+        return r
+
+    def create(self, symbol, base_version_id, input_hashes, run_id=None, save_required=True, warning_seconds=180, blocked_seconds=300,
+               review_kind='full', parent_run_id=None):
+        r = self._prepare_run(symbol,base_version_id,input_hashes,run_id,save_required,warning_seconds,blocked_seconds,review_kind,parent_run_id)
+        run_id = r['id']; now = r['created_at']
         with self.connect() as c:
             old = c.execute('SELECT data FROM work_review_runs WHERE id=?', (run_id,)).fetchone()
             if old:
@@ -199,7 +205,7 @@ class ReviewRunStore:
                    if version_id is not None else self._snapshot(json.loads(x[0]), include_workflow) for x in rows]
         if summary:
             return [{**{key: r.get(key) for key in ('id','symbol','base_version_id','review_kind','parent_run_id',
-                        'status','review_outcome','created_at','updated_at','finished_at','elapsed_seconds')},
+                        'status','review_outcome','created_at','updated_at','finished_at','elapsed_seconds','abandonment','replaces_run_id')},
                      'saved_version_id': r['stages'].get('save', {}).get('saved_version_id')} for r in results]
         return results
 
@@ -242,6 +248,8 @@ class ReviewRunStore:
 
     def _transition(self, r, e, now):
         action = e.get('action')
+        if r.get('abandonment'):
+            raise RunConflict('Abandoned reviews are immutable; late events cannot publish')
         stage = e.get('stage')
         message = e.get('message', '')
         if not isinstance(message, str) or len(message) > 2000:

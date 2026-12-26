@@ -1,5 +1,16 @@
 # Durable original outputs and Work environment recovery
 
+## Explicit abandonment and replacement
+
+When the user explicitly chooses a fresh review, follow
+[review-replacement.md](review-replacement.md). This is distinct from recovering
+an original invocation: preserve the old journal/outputs and record termination
+as unverified, fence late Work publications, then prepare a distinct empty linked
+journal in one transaction. Never silently cancel, delete, reset/refund or carry
+forward acceptance. The replacement dispatches no worker and grants no save
+approval. Missing host-stop proof still blocks same-invocation recovery.
+
+
 This procedure protects completed work from loss of the external Work workspace.
 It does not fix or establish the infrastructure cause of `exec-server transport
 disconnected; recovery timed out after 45s`, nor extend its timeout. It reuses the

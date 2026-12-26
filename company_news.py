@@ -319,6 +319,8 @@ class NewsStore:
             current = latest[0] if latest else 0
             if current != body['expected_revision']:
                 raise NewsConflict(f'Story revision is {current}; read it before updating')
+            from review_replacement import check_news_publication
+            check_news_publication(c, body)
             self._pin_artifacts(c,symbol,story_id,current+1,data['agents'])
             now = timestamp(datetime.now(timezone.utc).isoformat())
             overview = {k:data[k] for k in ('title','summary','news_summary','decision_summary','status','development')}

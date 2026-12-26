@@ -82,7 +82,7 @@ def dispatch(handler, method, path, query, store_factory, jobs_factory, validate
                 handler._send_json({'jobs': jobs.list()} if path == '/api/jobs' else {'job': jobs.get(path[len('/api/jobs/'):])})
         else:
             store = store_factory()
-            match = re.fullmatch('/api/review-runs/([A-Za-z0-9_-]+)(/events|/recovery)?', path)
+            match = re.fullmatch('/api/review-runs/([A-Za-z0-9_-]+)(/events|/recovery|/replace)?', path)
             if path == '/api/review-runs':
                 if method == 'GET':
                     version = (query.get('version_id') or [None])[0]
@@ -112,6 +112,15 @@ def dispatch(handler, method, path, query, store_factory, jobs_factory, validate
                         raise ValueError('JSON object required')
                     validate_base(body.get('symbol'), body.get('base_version_id'))
                     handler._send_json({'run': store.create(**body)}, 201)
+            elif match and method == 'POST' and match[2] == '/replace':
+                from review_replacement import replace
+                from work_review_preflight import capabilities
+                def validate_new(run):
+                    validate_base(run['symbol'], run['base_version_id'])
+                    if run['input_hashes'] != capabilities()['methodology_hashes']:
+                        raise ValueError('Declare the current ten methodology hashes for the new review; historical pins remain unchanged')
+                result = replace(store,match[1],handler._read_json_body(),validate_new)
+                handler._send_json(result,201)
             elif match and method == 'GET' and match[2] == '/recovery':
                 from review_recovery import recovery_plan
                 handler._send_json({'recovery': recovery_plan(store.archive, store.get(match[1]))})

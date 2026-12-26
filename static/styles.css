@@ -2197,3 +2197,7 @@ th.sortable[data-sort-direction='desc']::after {
 #db-health-content table { font-size:.88rem; }
 @media(max-width:700px) { .monitor-stage { grid-template-columns:1fr; gap:3px; } }
 
+
+.wr-replacement label { display: block; margin-top: .75rem; font-weight: 600; }
+.wr-replacement textarea { display: block; width: 100%; box-sizing: border-box; margin: .5rem 0; }
+.wr-replacement button { margin: .5rem .5rem .25rem 0; }

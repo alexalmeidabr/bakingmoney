@@ -21,7 +21,7 @@ ROUTES = {
     "DELETE": [r"/api/action-plan-simulations(?:/[A-Za-z0-9._/-]+)?", rf"/api/manual-execution-triggers/{S}", rf"/api/analysis/versions/{N}/external-scenarios/{N}", rf"/api/analysis/{S}/versions/{N}", rf"/api/analysis/{S}", rf"/api/earnings-review/calendar/{N}", rf"/api/earnings-review/{S}/{N}(?:/documents/{N})?"],
 }
 ROUTES['GET'] += [r'/api/review-runs(?:/[A-Za-z0-9_-]+)?', r'/api/jobs(?:/[A-Za-z0-9_-]+)?']
-ROUTES['POST'] += [r'/api/review-runs(?:/[A-Za-z0-9_-]+/events)?']
+ROUTES['POST'] += [r'/api/review-runs(?:/[A-Za-z0-9_-]+/(?:events|replace))?']
 ROUTES['POST'] += [rf'/api/analysis/{S}/economic-review/context']
 ROUTES['GET'] += [r'/api/ib-connections']
 ROUTES['GET'] += [r'/api/work-review/capabilities']
@@ -62,6 +62,7 @@ ENDPOINTS = [
     ("get_work_review_recovery", "GET", "/api/review-runs/{run_id}/recovery"),
     ("create_work_review_run", "POST", "/api/review-runs"),
     ("record_work_review_event", "POST", "/api/review-runs/{run_id}/events"),
+    ("replace_work_review_run", "POST", "/api/review-runs/{run_id}/replace"),
     ("list_background_jobs", "GET", "/api/jobs"),
     ("get_background_job", "GET", "/api/jobs/{job_id}"),
     # Portfolio, analysis, and action plan
@@ -178,13 +179,15 @@ def endpoint_tool(name: str, method: str, template: str) -> dict[str, Any]:
             if name == "get_work_review_run" else
             " Optional query.compact_receipt=1 returns compact status after the same validation/commit. Keep the stable event_id and expected_revision; event_receipt.current_revision is current status, not the original replayed event revision. Work review graphs also support action: activity with a unique invocation ID, kind (agent/coordinator/system), real agent_id/input_hash for workers, status, task, immutable inputs and append-only artifact receipts. Optional immutable phase is economic_challenge, payload_preparation or final_dry_run with stage scenario_validation. Read workflow.nodes for source IDs and exact hash/byte-bound handoffs. Record child agents and follow-ups as separate invocations. Continue existing stage/lease events; activity cannot complete stages or authorize saves. See docs/work-review-graph.md."
             if name == "record_work_review_event" else
+            " Explicit user-authorized abandonment only. json_body requires stable event_id, expected_revision, reason, acknowledge_unverified_workers:true and replacement:{run_id,symbol,base_version_id,input_hashes,review_kind,save_required:false}. Atomically preserves the unfinished unsaved old review as abandoned and prepares a distinct journal. Does not stop workers, transfer analytical acceptance, dispatch agents or save a valuation. Lost reply: GET old run and its linked replacement; never blindly resend. See docs/review-replacement.md."
+            if name == "replace_work_review_run" else
             " Every new story revision requires news_summary (at most 600 UTF-8 bytes: what happened, attribution and uncertainty) and decision_summary (at most 500 UTF-8 bytes: why this decision, including the concrete blocker when blocked/failed). Keep both concise and readable. Put execution progress, error codes, hashes and recovery instructions in execution_log (at most 12000 UTF-8 bytes); legacy summary/reason are log-only. Preserve the factual event summary on workflow-only updates; update the decision explanation when its reason changes. Read the current revision before publishing a full replacement snapshot. See docs/company-news.md."
             if name == "record_company_news_story" else ""),
         "inputSchema": {"type": "object", "properties": properties, "required": params, "additionalProperties": False},
         "annotations": {"readOnlyHint": method == "GET" or name in {
                             "preflight_analysis_core_evidence", "preflight_analysis_key_variables", "preflight_evidence_candidate",
                             "read_evaluation_batch"},
-                        "destructiveHint": method == "DELETE" or name in {"import_backup", "reset_prompt_configuration"}},
+                        "destructiveHint": method == "DELETE" or name in {"import_backup", "reset_prompt_configuration", "replace_work_review_run"}},
     }
 
 

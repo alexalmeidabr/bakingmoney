@@ -3,6 +3,7 @@ import base64
 from contextlib import closing
 import json
 import unittest
+from unittest import mock
 
 import test_evaluation_archive_http as fixtures
 from evaluation_archive import digest
@@ -84,3 +85,71 @@ class TransferHelperTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             preserve_files(prefix, self.root, pins, request)
         self.assertEqual(request(prefix)['evaluation']['files'], {})
+
+    def test_later_missing_or_changed_file_preserves_prior_original_and_still_stops(self):
+        from tools.evaluation_transfer import preserve_files
+        for fault in ('missing', 'changed'):
+            with self.subTest(fault=fault):
+                first, bad, later = (fault + suffix for suffix in ('-first.json', '-bad.json', '-later.json'))
+                originals = {first: b'Finished original\r\n', bad: b'{}', later: b'Not reached'}
+                request, prefix, pins = self.setup_files(originals)
+                if fault == 'missing':
+                    (self.root / bad).unlink()
+                else:
+                    (self.root / bad).write_bytes(b'[]')
+                calls = []
+                def counted(path, body=None):
+                    calls.append(path)
+                    return request(path, body)
+                expected_error = 'missing' if fault == 'missing' else 'changed'
+                with self.assertRaisesRegex(ValueError, expected_error):
+                    preserve_files(prefix, self.root, pins, counted)
+                self.assertEqual(calls, [prefix + '/files-batch', prefix + '/read-batch'])
+                manifest = request(prefix)['evaluation']
+                self.assertIn(first, manifest['files'])
+                self.assertNotIn(bad, manifest['files'])
+                self.assertNotIn(later, manifest['files'])
+                self.assertEqual(self.request(prefix + '/files/' + first + '?download=1', raw=True),
+                                 (200, originals[first]))
+                self.assertEqual((self.root / first).read_bytes(), originals[first])
+
+    def test_full_entry_or_byte_group_is_read_back_before_next_local_read(self):
+        import tools.evaluation_transfer as helper
+        for boundary in ('entries', 'bytes'):
+            with self.subTest(boundary=boundary):
+                originals = ({f'entry-{i}.json': b'{}' for i in range(32)} if boundary == 'entries'
+                             else {'full-byte-group.bin': b'x' * 1048576})
+                bad = boundary + '-missing.json'
+                request, prefix, pins = self.setup_files(dict(originals, **{bad: b'{}'}))
+                (self.root / bad).unlink()
+                calls = []
+                def counted(path, body=None):
+                    calls.append(path)
+                    return request(path, body)
+                original_read = helper._read
+                def observe_read(root, pin):
+                    if pin['path'] == bad:
+                        self.assertEqual(calls, [prefix + '/files-batch', prefix + '/read-batch'])
+                        self.assertTrue(set(originals) <= set(request(prefix)['evaluation']['files']))
+                    return original_read(root, pin)
+                with mock.patch.object(helper, '_read', side_effect=observe_read):
+                    with self.assertRaisesRegex(ValueError, 'missing'):
+                        helper.preserve_files(prefix, self.root, pins, counted)
+                self.assertNotIn(bad, request(prefix)['evaluation']['files'])
+
+    def test_error_flush_still_rejects_bad_readback_and_does_not_retry(self):
+        from tools.evaluation_transfer import preserve_files
+        request, prefix, pins = self.setup_files({'first.json': b'{}', 'missing.json': b'[]'})
+        (self.root / 'missing.json').unlink()
+        calls = []
+        def faulty_readback(path, body=None):
+            calls.append(path)
+            result = request(path, body)
+            if path.endswith('/read-batch'):
+                result['files'][0]['content_base64'] = base64.b64encode(b'XX').decode()
+            return result
+        with self.assertRaisesRegex(ValueError, 'readback bytes/range mismatch') as raised:
+            preserve_files(prefix, self.root, pins, faulty_readback)
+        self.assertIn('missing', str(raised.exception.__context__))
+        self.assertEqual(calls, [prefix + '/files-batch', prefix + '/read-batch'])
+        self.assertNotIn('missing.json', request(prefix)['evaluation']['files'])

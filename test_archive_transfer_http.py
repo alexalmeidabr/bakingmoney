@@ -131,6 +131,33 @@ class ArchiveTransferHTTPTests(unittest.TestCase):
         self.assertEqual(self.request(route + '/events?compact_receipt=1', event)[0], 404)
         self.assertEqual(self.request(route)[1]['run']['revision'], 1)
 
+    def test_compact_get_and_event_responses_share_historical_activity_status(self):
+        route = '/api/review-runs/activity-status'
+        self.request('/api/review-runs', dict(symbol='NVDA', base_version_id=1, run_id='activity-status',
+            input_hashes={'method': 'a'*64}, save_required=False))
+        self.assertEqual(self.request(route + '/events', dict(expected_revision=0, action='activity',
+            event_id='author', activity=dict(id='author', label='Author', kind='agent', agent_id='host',
+                                            input_hash='b'*64, status='running')))[0], 200)
+        event = dict(expected_revision=1, action='invalidate', event_id='changed', stage='all',
+                     input_hashes={'method': 'c'*64}, worker_stopped=True, reason='Synthetic changed inputs')
+        code, reply = self.request(route + '/events?compact_receipt=1', event)
+        self.assertEqual(code, 200)
+        compact_get = self.request(route + '?summary=1')[1]['run']
+        full = self.request(route)[1]['run']
+        full_node = next(n for n in full['workflow']['nodes'] if n['id'] == 'author')
+        for compact in (reply['run'], compact_get):
+            activity = compact['activities']['author']
+            self.assertEqual(activity['status'], 'superseded')
+            self.assertEqual(activity['health'], full_node['health'])
+            self.assertTrue(activity['historical'])
+            self.assertEqual(activity['recorded_status'], 'running')
+            self.assertEqual(activity['retired_at'], full_node['retired_at'])
+            self.assertEqual(compact['revision'], full['revision'])
+            self.assertEqual(compact['input_hashes'], {'method': 'c'*64})
+            self.assertNotIn('workflow', compact)
+        self.assertEqual(full['activities']['author']['status'], 'running')
+        self.assertEqual(self.request(route + '/events?compact_receipt=1', event)[1]['run']['revision'], 2)
+
 
 class BatchOwnershipHTTPTests(unittest.TestCase):
     def setUp(self):
@@ -160,3 +187,29 @@ class BatchOwnershipHTTPTests(unittest.TestCase):
         self.assertEqual([x['path'] for x in result['receipts']], ['a.json'])
         self.assertNotIn('b-handoff.json', request(prefix)['evaluation']['files'])
         self.assertEqual(request('/api/review-runs/owners')['run']['stages']['omission_auditor']['status'], 'running')
+
+    def test_error_flush_keeps_exact_owner_binding_and_cannot_complete_a_role(self):
+        from test_review_recovery_http import RecoveryHTTPTests
+        from tools.evaluation_transfer import preserve_files
+        from tools.review_run import HTTPStatusError
+        request, (a, b) = RecoveryHTTPTests.parallel_writers(self)
+        prefix = '/api/evaluations/NVDA/owners'
+        raw = b'{"author":"A"}'
+        (self.root / 'a.json').write_bytes(raw)
+        pins = [dict(path='a.json', sha256=digest(raw), bytes=len(raw)),
+                dict(path='a-handoff.json', sha256=digest(b'{}'), bytes=2)]
+        before = request('/api/review-runs/owners')['run']
+        with self.assertRaises(HTTPStatusError) as rejected:
+            preserve_files(prefix, self.root, pins, request, output_binding=b['binding'])
+        self.assertEqual(rejected.exception.status_code, 400)
+        self.assertNotIn('a.json', request(prefix)['evaluation']['files'])
+        with self.assertRaisesRegex(ValueError, 'missing'):
+            preserve_files(prefix, self.root, pins, request, output_binding=a['binding'])
+        self.assertEqual(self.request(prefix + '/files/a.json?download=1', raw=True), (200, raw))
+        self.assertNotIn('a-handoff.json', request(prefix)['evaluation']['files'])
+        after = request('/api/review-runs/owners')['run']
+        self.assertEqual(after['revision'], before['revision'])
+        for stage in ('evidence_assembler', 'omission_auditor'):
+            self.assertEqual(after['stages'][stage]['status'], 'running')
+            self.assertEqual(after['stages'][stage]['output_contract'], before['stages'][stage]['output_contract'])
+            self.assertNotIn('output_bundle', after['stages'][stage])

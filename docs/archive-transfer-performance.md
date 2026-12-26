@@ -77,6 +77,14 @@ path/hash/byte receipts only after readback succeeds. It stops on any error;
 earlier durable groups remain available for reconciliation. It never writes
 local originals or creates/changes a run, contract, bundle, pin or archive.
 
+A full group is uploaded and independently read back before the next local file
+is opened. If a later original is missing, changed or unreadable, any pending
+validated originals are preserved/read back before the local error is re-raised.
+The bad file is never uploaded or skipped, and later files are not processed.
+An ownership, transfer or readback failure during that flush propagates with
+the original local error as context; it never becomes a preservation success or
+an automatic retry.
+
 ```text
 python tools/evaluation_transfer.py --api http://127.0.0.1:8080 --symbol GOOGL --run EXISTING_RUN --root ORIGINALS --files finished-files.json --binding existing-binding.json
 ```
@@ -116,6 +124,13 @@ attempt/execution counters, input hashes, health, warning age and current messag
 output contracts, dependency lists, artifacts, measurements and duplicate graph
 data. It changes no stored record. Omit the query flag for the original full
 response (including failures/conflicts); no existing consumer is switched.
+
+Activity status comes from the full snapshot's normalized workflow nodes at the
+same server observation time. Stalled activity health and historical retirement
+markers are retained: `historical`, `retired_at`, and, for a superseded pending or
+running activity, its original `recorded_status`. Superseded is not proof of host
+termination. The projection requires those normalized nodes when activities
+exist; it does not invent activity health or reconstruct missing timings.
 
 Use compact responses for progress display and event acknowledgements only.
 Fetch full detail for complete contracts, dispatch, recovery, measurements,

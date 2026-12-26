@@ -116,10 +116,21 @@ def preserve_files(prefix, root, files, request, *, output_binding=None, roles=N
     # Keep a bounded group in memory; finish each group before reading more
     # originals. Large originals are independently checked before the next file.
     for pin in files:
-        raw = _read(root, pin)
-        if pending and (len(pending) == MAX_ENTRIES or budget + len(raw) > CHUNK_BYTES):
+        # Published pins declare the byte budget; flush a complete group before
+        # touching another original (which can have disappeared or changed).
+        if pending and (len(pending) == MAX_ENTRIES or budget == CHUNK_BYTES
+                        or (type(pin['bytes']) is int and budget + pin['bytes'] > CHUNK_BYTES)):
             flush()
             pending, budget = [], 0
+        try:
+            raw = _read(root, pin)
+        except (ValueError, OSError):
+            # Only already-validated originals may be flushed. Any ownership,
+            # transport or independent-readback failure still propagates, with
+            # this local error as context; never retry or skip the bad file.
+            if pending:
+                flush()
+            raise
         if len(raw) > CHUNK_BYTES:
             offset = 0
             while offset < len(raw):

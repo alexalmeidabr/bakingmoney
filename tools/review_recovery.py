@@ -104,15 +104,42 @@ def preserve(plan,root,files,request):
     return dict(status='bundle_verified',manifest=pin,scope='Archive integrity only; analytical validation remains required')
 
 
+def legacy_manifest(plan,root,request):
+    """Preserve explicitly inventoried old bytes, without retrospective contracts."""
+    from legacy_review_recovery import VERSION
+    keys={'version','binding','dispatch','dependencies','files','handoff','host_receipt'}
+    if not isinstance(plan,dict) or set(plan)!=keys or plan['version']!='review_legacy_archive_plan_v1':
+        raise ValueError('Complete explicit legacy preservation plan required')
+    run=get_run(plan,request);s=target(run,plan['binding']['stage'])
+    if s.get('reservation') or s.get('output_contract') or s.get('output_bundle') or s['status'] not in {'blocked','failed'}:
+        raise ValueError('Only untracked blocked legacy originals can use this preservation path')
+    deps=pins(plan['dependencies']);files=pins(plan['files'])
+    if plan['dispatch'] not in deps or plan['handoff'] not in files:
+        raise ValueError('Original dispatch and complete checked handoff required')
+    all_files=pins(deps+files+[plan['host_receipt']])
+    check_ownership(run,plan['binding'],files,new_destinations=False)
+    prefix='/api/evaluations/'+run['symbol']+'/'+run['id']
+    for pin in all_files:put_file(prefix,pin,_read(Path(root).resolve(),pin),request)
+    manifest=dict(plan,version=VERSION)
+    raw=json.dumps(manifest,sort_keys=True,ensure_ascii=False,allow_nan=False).encode()
+    name='legacy-validation-'+hashlib.sha256(raw).hexdigest()+'.json';pin=_pin(name,raw)
+    put_file(prefix,pin,raw,request,role='audit')
+    get_run(plan,request)
+    return dict(status='legacy_originals_preserved',manifest=pin,
+                scope='No output contract, local host approval, analytical stage or author dispatch created')
+
+
 def restore(run_id,stage,root,request,activity_id=None):
     token(run_id)
     plan=request('/api/review-runs/'+run_id+'/recovery')['recovery']
     p=plan['activities'][activity_id] if activity_id else plan['stages'][stage]
-    if p['output_state']!='bundle_verified': raise ValueError('No complete verified bundle; recover exact missing originals first')
+    if p['output_state'] not in {'bundle_verified','legacy_originals_verified'}:
+        raise ValueError('No complete verified originals; recover exact missing files first')
     prefix='/api/evaluations/'+plan['symbol']+'/'+run_id
     raw=get_file(prefix,p['manifest'],request); manifest=_json(raw)
     root=Path(root).resolve();root.mkdir(parents=True,exist_ok=True)
-    files=pins([*p['dependencies'],*manifest['files'],p['manifest']])
+    extra=[manifest['host_receipt']] if p['output_state']=='legacy_originals_verified' else []
+    files=pins([*p['dependencies'],*manifest['files'],*extra,p['manifest']])
     for pin in files:
         data=get_file(prefix,pin,request)
         path=root/token(pin['path'])
@@ -128,30 +155,35 @@ def restore(run_id,stage,root,request,activity_id=None):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('command',choices=['register','preserve','restore','status','reserve','activate','cancel-reservation','reconcile-reservation','approve-stop'])
+    p.add_argument('command',choices=['register','preserve','restore','status','reserve','activate','cancel-reservation','reconcile-reservation','approve-stop','legacy-manifest','approve-legacy','recover-legacy'])
     p.add_argument('--api',default='http://127.0.0.1:8080')
     p.add_argument('--root',default='.')
     p.add_argument('--plan');p.add_argument('--files');p.add_argument('--run');p.add_argument('--stage');p.add_argument('--activity');p.add_argument('--event')
     p.add_argument('--database');p.add_argument('--archive-root');p.add_argument('--operator')
     a=p.parse_args(); request=HTTPStore(a.api).request
-    if a.command=='approve-stop':
+    if a.command in {'approve-stop','approve-legacy'}:
         if not all([a.database,a.archive_root,a.operator,a.run,a.stage,a.event]):p.error('Local approval requires --database --archive-root --operator --run --stage --event')
         from review_runs import ReviewRunStore
         from evaluation_archive import EvaluationArchive
-        from review_reservations import approve_stop
+        if a.command=='approve-stop':
+            from review_reservations import approve_stop as approve
+        else:
+            from legacy_review_recovery import approve
         if not Path(a.database).is_file():raise ValueError('Existing deployed database required')
-        result=approve_stop(ReviewRunStore(a.database,archive=EvaluationArchive(a.archive_root)),a.run,a.stage,_json(Path(a.event).read_bytes()),a.operator)
-    elif a.command in {'reserve','activate','cancel-reservation','reconcile-reservation'}:
+        result=approve(ReviewRunStore(a.database,archive=EvaluationArchive(a.archive_root)),a.run,a.stage,_json(Path(a.event).read_bytes()),a.operator)
+    elif a.command in {'reserve','activate','cancel-reservation','reconcile-reservation','recover-legacy'}:
         if not a.run or not a.event:p.error('Lifecycle event requires --run and --event')
         event=_json(Path(a.event).read_bytes())
-        if event.get('action')!=a.command.replace('-','_') or not event.get('event_id') or type(event.get('expected_revision')) is not int:
+        action='recover_legacy_output' if a.command=='recover-legacy' else a.command.replace('-','_')
+        if event.get('action')!=action or not event.get('event_id') or type(event.get('expected_revision')) is not int:
             raise ValueError('Exact action, stable event_id and original expected_revision required')
         result=request('/api/review-runs/'+token(a.run)+'/events',event)
     elif a.command=='status': result=request('/api/review-runs/'+token(a.run)+'/recovery')
     elif a.command=='restore': result=restore(a.run,a.stage,a.root,request,a.activity)
     else:
         plan=_json(Path(a.plan).read_bytes())
-        result=register(plan,a.root,request) if a.command=='register' else preserve(plan,a.root,_json(Path(a.files).read_bytes()),request)
+        if a.command=='legacy-manifest':result=legacy_manifest(plan,a.root,request)
+        else:result=register(plan,a.root,request) if a.command=='register' else preserve(plan,a.root,_json(Path(a.files).read_bytes()),request)
     print(json.dumps(result,indent=2))
 
 

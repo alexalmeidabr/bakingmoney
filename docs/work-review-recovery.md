@@ -195,6 +195,124 @@ the other invocation's immutable destination.
 
 ## Waiting reservations and bounded execution
 
+### Untracked legacy originals: validation-only reconciliation
+
+This separate path applies only to tracked author invocations whose **original
+frozen dispatch predates** `review_recovery_v1`/`review_reservations_v1`. They have
+an original lease/author/input hash, are explicitly blocked/failed, and have no
+reservation, durable output contract or output bundle. Modern invocations cannot
+skip contract registration and later claim this exception. Analytical failures,
+changed inputs, incomplete prior gates and restored-run holds remain blocked.
+
+This is not retrospective registration of a pre-dispatch contract. A new
+`review_legacy_output_v1` manifest inventories existing exact originals and a
+current checked structural handoff. Its separately named journal checkpoint
+preserves the full prior invocation state and old failure/timing records. It
+never creates an author, changes its lease/attempt/agent/input/methodology pins,
+refunds an execution, sets a financial decision or completes a role. No missing
+original or host evidence may be reconstructed.
+
+1. Recheck the live baseline, original run pins, current deployment readiness and
+   source freshness without repinning historical work. Capabilities must expose
+   `legacy_output_recovery_version: review_legacy_output_v1` alongside the six
+   existing features. Retrieve the exact original dispatch report, its original
+   plan if recorded, all complete dependencies, every original/companion and
+   additional finding. Generate a **newly dated coordinator handoff** using the
+   ordinary `handoff` helper. Its historical feature check is read-only and does
+   not authorize new dispatch. Keep original generations and acceptance separate.
+2. Obtain the genuine original host-controller terminal receipt independently.
+   It must contain `receipt_source: host_controller`, the full exact invocation
+   `binding`, matching `host_agent_id`, stable nonempty `host_event_id`, and
+   `state: stopped` or `completed`. `not_found`, `unknown`, a coordinator narrative
+   or an absence of output is insufficient. A never-activated declaration
+   contradicts this executed-output path. If the controller cannot supply genuine
+   bound evidence, **hold**. Normal fresh reserve/contract/activate does not
+   require this exceptional recovery evidence at startup.
+3. Inventory and archive the complete explicit preservation plan:
+
+   ```json
+   {
+     "version":"review_legacy_archive_plan_v1",
+     "binding":{"run_id":"existing_run","symbol":"TICKER","base_version_id":123,
+       "stage":"variable_challenger","attempt":1,"lease_id":"original-lease",
+       "agent_id":"original-host","input_hash":"original-canonical-hash",
+       "methodology_hashes":{"complete original dependency map":"original digest"}},
+     "dispatch":{"path":"original-dispatch.json","sha256":"actual digest","bytes":123},
+     "dependencies":[{"path":"every-complete-original-dependency","sha256":"actual digest","bytes":123}],
+     "files":[{"path":"original.json","sha256":"actual digest","bytes":123},
+       {"path":"current-checked-handoff.json","sha256":"actual digest","bytes":123}],
+     "handoff":{"path":"current-checked-handoff.json","sha256":"actual digest","bytes":123},
+     "host_receipt":{"path":"original-host-terminal.json","sha256":"actual digest","bytes":123}
+   }
+   ```
+
+   Replace every placeholder and include **all** originals, companions, source
+   receipts, manifests, errata and unexpected findings. `dependencies` includes
+   all ten original canonical files, complete role input, exact original dispatch,
+   every file in its inventory and its original plan if recorded. The handoff
+   lists exactly every original in `files` except itself. If a CLI handoff records
+   a `plan_file`, preserve that exact plan in `dependencies` too. A handoff is an
+   administrative coordinator artifact, never a recovered author original.
+
+   ```powershell
+   python tools/review_recovery.py legacy-manifest --root C:\recovery --plan C:\recovery\legacy-plan.json
+   ```
+
+   The helper uploads and independently retrieves each original before proceeding
+   to the next, writes a content-addressed `legacy-validation-<sha>.json`, and
+   checks unchanged invocation pins again. It creates no journal contract, stage
+   transition or local approval. An interrupted or uncertain operation is read
+   and reconciled, never automatically repeated with a new event identity.
+4. Prepare the exact event with `action: recover_legacy_output`, current
+   `expected_revision`, stable `event_id`, original `stage`/`lease_id`, returned
+   manifest receipt, `worker_stopped: true`, recoverable `failure_kind` and a
+   substantive `reason`. An identified local BakingMoney administrator must
+   independently verify the host evidence's origin and that it proves terminal
+   state for that invocation. Schema/checksum checks do not prove provenance.
+
+   ```powershell
+   python tools/review_recovery.py approve-legacy --database C:\deployment\bakingmoney.operations.db --archive-root C:\deployment\Evaluations --operator actual-verifier --run existing_run --stage variable_challenger --event C:\recovery\exact-event.json
+   ```
+
+   Use actual configured paths. This command is local-only; there is no HTTP/MCP
+   approval action. It checks every archived dependency and output, reruns the
+   full structural handoff from those bytes, verifies the host receipt binding
+   and records an immutable purpose-tagged approval in the existing operations
+   database. It shares the existing archive-lock/SQLite transaction order.
+   Approval cannot approve itself from uploaded JSON and cannot release/refund a
+   waiting reservation. Backups preserve the approval and existing restore hold.
+5. Submit the unchanged exact event through the existing journal tool or:
+
+   ```powershell
+   python tools/review_recovery.py recover-legacy --run existing_run --event C:\recovery\exact-event.json
+   ```
+
+   The server independently rechecks original bytes, full input/role/lease/map,
+   local approval, handoff and still-completed predecessor gates. It records
+   `legacy_output_recovery`, preserves `prior_state`, and resumes **validation
+   only** on the same invocation without consuming/refunding an execution. Exact
+   event replay is idempotent. No host is dispatched and no historical reading
+   or duration is reconstructed. The normal named recovery GET reports
+   `legacy_originals_verified` / `resume_validation_only`; `restore` can retrieve
+   these originals into a fresh private directory without overwriting files.
+   If validation itself is interrupted again, reconcile any restored-run hold
+   first, then use a new explicit recovery event with the current revision and
+   the **same immutable manifest**. All byte/approval/stop checks run again;
+   append-only validation-resumption records preserve the first checkpoint and
+   original prior state. Neither replay nor another interruption dispatches an
+   author or grants execution credit.
+6. Complete the ordinary substantive role/evidence checks separately. A later
+   `complete` event must retain every original/companion, checked handoff and the
+   legacy manifest. Missing/corrupt bytes block completion again. All source,
+   independence, financial, five-author, economic, dry-run and approval gates
+   remain mandatory. New material evidence requires explicit eligible affected
+   reassessment under the unchanged budget and normal reserve/activate protocol.
+
+No deployment or test of this code reconciles a live META/other-company review.
+The existing source judgments and any separate challenge intake retain their
+own scope. In particular, a real recovery remains held when genuine terminal host
+evidence is unavailable, even after its research files have been recovered.
+
 For tracked analytical author stages, record `reserve` with a stable `event_id`,
 current `expected_revision`, real waiting `agent_id` and complete `input_hash`.
 Dependencies must already be complete. The returned `attempt` is an immutable,

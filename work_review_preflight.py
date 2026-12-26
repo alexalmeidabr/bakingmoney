@@ -21,6 +21,7 @@ def capabilities(root=None):
         except OSError as exc:
             raise ValueError('Deployed methodology file unavailable: ' + name) from exc
     return dict(capabilities_version=CAPABILITIES_VERSION, economic_review_version=VERSION,
+        legacy_output_recovery_version='review_legacy_output_v1',
         policy_version=POLICY, candidate_preflight_version=CANDIDATE_VERSION,
         economic_review_required_for='new_full_v2_work_submissions',
         methodology_hashes=hashes, features=list(FEATURES),

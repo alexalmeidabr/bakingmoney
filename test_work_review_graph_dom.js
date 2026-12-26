@@ -105,6 +105,21 @@ test('historical inspector never substitutes current attempt recovery state',asy
  assert.equal(calls.filter(u=>u.endsWith('/recovery')).length,0);b.renderer.clear();
 });
 
+test('legacy validation checkpoint exposes an integrity check without claiming a tracked bundle or new author',async()=>{
+ const identity={run_id:'run',symbol:'TEST',stage:'evidence_assembler',attempt:1,lease_id:'OLD',agent_id:'original-author',input_hash:'a'.repeat(64),methodology_hashes:{method:'b'.repeat(64)}};
+ const b=browser(async()=>new Response(JSON.stringify({recovery:{stages:{evidence_assembler:{
+  binding:identity,output_state:'legacy_originals_verified',analytical_gate:'running',next_action:'resume_validation_only',missing_files:[],invalid_files:[]}},activities:{}}})));
+ const current=run();Object.assign(current.workflow.nodes[0],{stage:'evidence_assembler',origin:'stage',
+  lease_id:'OLD',legacy_output_recovery:{binding:identity,at:100}});
+ b.renderer.render(current,{mode:'company',versionId:1});b.button('Details and files for Author').click();
+ const dialog=b.doc.body.querySelector('dialog');
+ const check=dialog.querySelectorAll('button').find(n=>n.textContent==='Check durable recovery');
+ assert(check,'Legacy originals must have a current integrity check');check.click();await settle();await settle();
+ assert.match(dialog.textContent,/Legacy originals reconciled/);assert.match(dialog.textContent,/legacy originals verified/);
+ assert.match(dialog.textContent,/resume validation only/);assert.doesNotMatch(dialog.textContent,/Complete bundle verified/);
+ b.renderer.clear();
+});
+
 test('current inspector rejects a recovery response for a superseding lease',async()=>{
  const b=browser(async url=>new Response(JSON.stringify(url.endsWith('/recovery')?{recovery:{stages:{evidence_assembler:{
   output_state:'bundle_verified',analytical_gate:'completed',next_action:'retain_completed',missing_files:[],invalid_files:[],binding:{lease_id:'NEW'}}},activities:{}}}:{})));

@@ -163,7 +163,7 @@ class _InputFiles:
             reading_scope='Full current mandatory reading and independent discovery remain required.')
 
 
-def _dispatch(root, plan, files):
+def _dispatch(root, plan, files, historical=False):
     fields = {'version', 'run_id', 'role', 'requirements', 'capabilities', 'methodology', 'input', 'contracts', 'outputs'}
     if not isinstance(plan, dict) or set(plan) != fields or plan['version'] != 'review_dispatch_v1':
         raise ValueError('Explicit review_dispatch_v1 plan required')
@@ -173,8 +173,11 @@ def _dispatch(root, plan, files):
     requirements = _json(files.read(plan['requirements']))
     deployed = _json(files.read(plan['capabilities']))
     startup = check_startup(deployed, requirements)
-    if not set(FEATURES) <= set(requirements.get('required_features', [])):
-        raise ValueError('Declare all four adopted required features')
+    # A handoff rechecks an immutable past dispatch, not a new authorization.
+    # Keep its original feature receipt; fresh dispatch still requires every
+    # currently adopted feature. All byte/contract/input checks below apply.
+    if not historical and not set(FEATURES) <= set(requirements.get('required_features', [])):
+        raise ValueError('Declare all adopted required features before new dispatch')
     methods = plan['methodology']
     if not isinstance(methods, list):
         raise ValueError('All ten complete methodology files required')
@@ -234,7 +237,7 @@ def handoff_report(root, plan):
     if not isinstance(saved, dict) or not isinstance(saved.get('plan'), dict):
         raise ValueError('Pinned dispatch report required')
     files = _InputFiles(root)
-    expected = _dispatch(root, saved['plan'], files)
+    expected = _dispatch(root, saved['plan'], files, historical=True)
     original = {key: value for key, value in saved.items() if key != 'plan_file'}
     if canonical_hash(original) != canonical_hash(expected):
         raise ValueError('Dispatch report differs from its verified plan')

@@ -66,6 +66,11 @@ def check_ownership(run, identity, outputs, new_destinations=True):
             *[h['state'] for h in run.get('stage_history',[])]]
     names={p['path'].casefold() for p in outputs}
     for state in states:
+        legacy=state.get('legacy_output_recovery')
+        if legacy and legacy['binding']!=identity:
+            reserved=legacy['files']+(legacy['dependencies'] if new_destinations else [])
+            if names & {p['path'].casefold() for p in reserved}:
+                raise ValueError('Output belongs to a preserved legacy invocation')
         prior=state.get('output_contract')
         if prior and prior['binding']!=identity:
             reserved=prior['outputs']+state.get('output_bundle',{}).get('files',[])
@@ -216,6 +221,17 @@ def recovery_plan(archive, run):
             missing_files=[],invalid_files=[],preserved_files=[],execution_budget_used=used(s),
             reservation=copy.deepcopy(s.get('reservation')))
         c=s.get('output_contract')
+        if s.get('legacy_output_recovery'):
+            legacy=s['legacy_output_recovery']
+            p.update(binding=legacy['binding'],manifest=legacy['manifest'],
+                     dependencies=legacy['dependencies'],preserved_files=legacy['files'])
+            try:
+                from legacy_review_recovery import verify
+                verify(archive,run,stage,legacy['manifest'])
+                p.update(output_state='legacy_originals_verified',
+                         next_action='retain_completed' if s['status']=='completed' else 'resume_validation_only')
+            except (KeyError,OSError,ValueError) as exc:
+                p.update(output_state='unverifiable',next_action='reconcile_artifacts',error=str(exc))
         if c:
             p.update(binding=c['binding'],dependencies=c['dependencies'],outputs=c['outputs'])
             try: m=archive.get(run['symbol'],run['id'])

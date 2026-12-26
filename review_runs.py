@@ -253,6 +253,10 @@ class ReviewRunStore:
             return
         if r.get('restore_reconciliation_required') and action != 'cancel':
             raise RunConflict('Reconcile restored run and artifacts before continuing')
+        if action == 'recover_legacy_output':
+            from legacy_review_recovery import transition
+            transition(self,r,e,now)
+            return
         from review_reservations import ACTIONS as RESERVATION_ACTIONS, transition as reservation_transition
         if action in RESERVATION_ACTIONS:
             reservation_transition(self,r,e,now,STAGES)
@@ -383,6 +387,12 @@ class ReviewRunStore:
                     b=read_bundle(self.archive,r,stage,s['output_bundle']['manifest'])
                     if any(pin not in artifacts for pin in b['files']):
                         raise ValueError('Completion must retain every original bundle artifact')
+                if s.get('legacy_output_recovery'):
+                    from legacy_review_recovery import verify
+                    pin=s['legacy_output_recovery']['manifest']
+                    b=verify(self.archive,r,stage,pin)
+                    if any(p not in artifacts for p in b['files']+[pin]):
+                        raise ValueError('Legacy completion must retain every original, companion and manifest')
                 s.update(status='completed', artifacts=artifacts, finished_at=now, progress_at=now, message=message)
                 if 'saved_version_id' in e:
                     s['saved_version_id'] = e['saved_version_id']
@@ -391,7 +401,7 @@ class ReviewRunStore:
         elif action == 'retry':
             if s.get('reservation',{}).get('phase')=='reserved':
                 raise RunConflict('Cancel a proven never-activated reservation explicitly; uncertain dispatch must be held')
-            if s.get('output_bundle') and s.get('failure',{}).get('kind')!='analytical_validation':
+            if (s.get('output_bundle') or s.get('legacy_output_recovery')) and s.get('failure',{}).get('kind')!='analytical_validation':
                 raise RunConflict('Reconcile preserved bundle and resume validation before author retry')
             health = self._snapshot(r)['stages'][stage]['health']
             if s['status'] != 'failed' and health != 'blocked':

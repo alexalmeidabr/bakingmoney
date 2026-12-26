@@ -1,5 +1,18 @@
 # BakingMoney Project Source adoption
 
+Legacy validation-only recovery (26 December 2026): after deploying matching code
+and helper, replace the supporting `work-review-recovery.md`,
+`work-review-preparation.md` and `project-sources.md` attachments. The ten canonical
+methodology files and historical company/input pins are unchanged. Capabilities
+now additionally report `legacy_output_recovery_version: review_legacy_output_v1`;
+the existing six required features and named journal/recovery tools remain.
+No live invocation is migrated or resumed by deployment. Reconciliation requires
+the complete original dispatch/dependency/output handoff, genuine original
+terminal host evidence independently approved by an identified local operator,
+and the explicit revision-bound `recover_legacy_output` event. Neither an uploaded
+JSON assertion nor a missing controller lookup proves a host stopped. Missing
+evidence stays blocked; no new run, author retry or counter refund substitutes.
+
 Corrective reservation adoption (25 December 2026): after merging and deploying
 the matching code/helper, replace exactly these supporting Project attachments:
 `work-review-recovery.md`, `work-review-preparation.md`, and `project-sources.md`.

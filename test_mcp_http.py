@@ -227,7 +227,10 @@ class McpHttpTests(unittest.TestCase):
                                   ({"Content-Length": "-1"}, 400),
                                   ({"Transfer-Encoding": "chunked"}, 400)):
             with self.subTest(headers=headers):
-                self.assertEqual(self.app.request(raw=b"{}", headers=headers)[0], expected)
+                # Send headers first: the server rejects the framing before
+                # the body. Unread bytes on Windows can reset a closing socket
+                # and discard the response to an intentionally invalid body.
+                self.assertEqual(self.app.request(raw=b"", headers=headers)[0], expected)
         self.assertEqual(self.app.receipts, [])
 
     def test_notifications_methods_and_health_identity(self):

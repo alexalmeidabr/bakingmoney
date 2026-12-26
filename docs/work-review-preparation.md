@@ -281,6 +281,17 @@ never coerce missing information to zero or discard findings outside a template.
 
 ### Check completed originals promptly
 
+Historical `handoff` rechecks the exact original dispatch plan, requirements,
+capability observation, ten methodology files, full contracts, complete role input
+and every supplied original/companion. It retains that dispatch's feature set;
+later feature adoption does not require rewriting historical files. This is a
+read-only structural check, never permission to dispatch on obsolete features.
+Fresh `dispatch` continues to require all currently adopted features. Changed
+historical bytes, missing contracts, altered inputs and malformed outputs still
+fail. For an explicitly blocked untracked pre-durability invocation, follow the
+separate legacy validation-only reconciliation in `work-review-recovery.md`;
+a successful handoff alone cannot reopen or complete its journal stage.
+
 ```powershell
 python tools/review_prepare.py handoff --root C:\run --file handoff-a-plan.json --output handoff-a.json
 ```

@@ -80,6 +80,8 @@ def approve_stop(store, run_id, stage, event, operator):
         row=c.execute('SELECT data FROM work_review_stop_approvals WHERE run_id=? AND lease_id=?',(run_id,state['lease_id'])).fetchone()
         if row:
             old=json.loads(row[0])
+            if old.get('approval_kind')=='legacy_output_validation':
+                raise RunConflict('Legacy validation approval cannot release a reservation')
             if old['binding']!=identity or old['proof']!=proof or old['operator']!=operator or old['reason']!=event['reason']:
                 raise RunConflict('Local approval is immutable')
             return old
@@ -153,7 +155,7 @@ def transition(store, run, event, now, stages):
     with store.connect() as c:
         row=c.execute('SELECT data FROM work_review_stop_approvals WHERE run_id=? AND lease_id=?',(run['id'],state['lease_id'])).fetchone()
     approval=json.loads(row[0]) if row else None
-    if not approval or approval['binding']!=binding(run,stage) or approval['proof']!=proof:
+    if not approval or approval.get('approval_kind')=='legacy_output_validation' or approval['binding']!=binding(run,stage) or approval['proof']!=proof:
         raise ValueError('Independent local administrator approval of genuine host evidence required; uploaded JSON alone is insufficient')
     record=dict(action=action,at=now,binding=binding(run,stage),proof=proof,host_receipt=host_receipt,
         approval=approval,reason=event['reason'],prior_attempt=state['attempt'],execution_attempts=count)

@@ -119,8 +119,16 @@ class ReviewRunStore:
             r['status'] = 'failed' if 'failed' in states else 'blocked' if 'blocked' in states or open_blockers else 'running'
         from review_execution import execution_state
         r.update(execution_state(r, now, end, STAGES, self._closed_activity_updates(r)))
+        from review_presentation import presentation, node_presentation
+        from review_execution import lifecycle_events, runtime_accounting
+        with self.connect() as connection:
+            events = lifecycle_events(connection, r)
+        r.update(presentation(r, end if end is not None else now, STAGES, events))
+        r.update(runtime_accounting(r, now, end, r, events))
         if include_workflow:
             r['workflow'] = workflow(r, STAGES)
+            from review_coordinator import coordinator_summary
+            r['workflow']['coordinator'] = coordinator_summary(r, events, end if end is not None else now)
             for node in r['workflow']['nodes']:
                 node_end = node.get('finished_at')
                 if node.get('historical'):
@@ -131,47 +139,24 @@ class ReviewRunStore:
                         node['status'] = 'superseded'
                     node['health'] = node['status']
                 else:
-                    if node_end is None: node_end = now
+                    if node_end is None:
+                        node_end = end if end is not None else (None if r['status'] in TERMINAL else now)
                 node['elapsed_seconds'] = (None if node_end is None or
+                    (node.get('started_at') is not None and node['started_at'] > node_end) or
                     ((node.get('phase') or node.get('historical')) and 'started_at' not in node) else
                     max(0, node_end - node.get('started_at', node_end)))
                 if node['status'] == 'running' and not node.get('historical'):
                     age = max(0, now - node.get('progress_at', now))
                     node['health'] = 'blocked' if age >= r['blocked_seconds'] else 'warning' if age >= r['warning_seconds'] else 'ok'
+                node['presentation_status'] = node_presentation(node, r, end if end is not None else now)
         else:
             r.pop('workflow', None)
         return r
 
     def _closed_activity_updates(self, run):
-        """Project activity evidence through closure by immutable event order.
-
-        Wall-clock comparisons cannot distinguish a pre-close start during clock
-        rollback from a genuinely late archival activity. Do not rewrite either.
-        """
-        if run['status'] not in TERMINAL or not run.get('activities'):
-            return None
-        final = 'readback' if run['save_required'] else 'scenario_validation'
-        with self.connect() as c:
-            closed = c.execute("""SELECT revision FROM work_review_events
-                WHERE run_id=? AND revision<=? AND (
-                    json_extract(data,'$.action') IN ('cancel','abandon_and_replace') OR
-                    (json_extract(data,'$.action')='complete' AND json_extract(data,'$.stage')=?) OR
-                    (json_extract(data,'$.action')='challenge_decision' AND
-                     json_extract(data,'$.decision') IN ('no_change','supplement_only')))
-                ORDER BY revision DESC LIMIT 1""", (run['id'], run['revision'], final)).fetchone()
-            if closed is None:
-                return None  # Historical closure evidence missing; retain unknowns.
-            rows = c.execute("""SELECT json_extract(data,'$.activity.id'),
-                    json_extract(data,'$.activity.status'), json_extract(data,'$.at')
-                FROM work_review_events WHERE run_id=? AND revision<=?
-                    AND json_extract(data,'$.action')='activity'
-                ORDER BY revision""", (run['id'], closed[0])).fetchall()
-        updates = {}
-        for name, status, at in rows:
-            history = updates.setdefault(name, [])
-            prior_status = history[-1]['status'] if history else None
-            history.append(dict(status=status if status is not None else prior_status, at=at))
-        return updates
+        from review_execution import closed_activity_updates
+        with self.connect() as connection:
+            return closed_activity_updates(connection, run)
 
     def _remember_saved_view(self, run, now):
         save = run['stages'].get('save', {})
@@ -206,6 +191,8 @@ class ReviewRunStore:
                 result['workflow'] = dict(nodes=[node], edges=[], historical_gaps=True)
         result['status'] = 'historical'
         result['execution_status'] = 'historical'
+        result.update(presentation_status='historical', presentation_label='Historical',
+                      execution_clock_running=False, active_work_count=0, progress_warning_nodes=[])
         result['version_view'] = dict(saved_version_id=version_id, historical=True,
                                       snapshot_available=bool(frozen))
         return result
@@ -244,7 +231,10 @@ class ReviewRunStore:
         if summary:
             return [{**{key: r.get(key) for key in ('id','symbol','base_version_id','review_kind','parent_run_id',
                         'status','review_outcome','created_at','updated_at','finished_at','elapsed_seconds',
-                        'execution_status','execution_started_at','execution_elapsed_seconds','abandonment','replaces_run_id')},
+                        'execution_status','execution_started_at','execution_elapsed_seconds','abandonment','replaces_run_id',
+                        'presentation_status','presentation_label','unresolved_blockers','active_work_count',
+                        'progress_warning_nodes','total_elapsed_seconds','execution_time_quality','execution_time_note',
+                        'execution_excluded_seconds','execution_clock_running')},
                      'saved_version_id': r['stages'].get('save', {}).get('saved_version_id')} for r in results]
         return results
 

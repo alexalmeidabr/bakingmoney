@@ -167,16 +167,17 @@
     const details = win.document.getElementById('work-review-details');
     const summary = win.document.getElementById('work-review-summary');
     if (details) details.hidden = !run && !graph;
-    const reviewStatus = run && (run.execution_status==='prepared'?'Prepared — awaiting start':run.status);
+    const reviewStatus = run && (win.WorkReviewGraph?.reviewStatus(run) || run.presentation_label ||
+     (run.execution_status==='prepared'?'Prepared – awaiting start':run.status));
     if (summary) summary.textContent = run ? `Work review: ${reviewStatus}` : 'Work review status';
     if (graph) graph.render(run, {mode,versionId,runs,selectedRunId});
     else panel.textContent = '';
     if (run && !graph) {
      const stages = Object.entries(run.stages || {}).filter(([,s]) => s.status !== 'pending');
-     panel.textContent = `Work review ${reviewStatus} — ${stages.map(([name,s]) => `${name.replaceAll('_',' ')}: ${s.health}${s.message ? ' (' + s.message + ')' : ''}`).join('; ')}. External workers are coordinated in Work.`;
+     panel.textContent = `Work review ${reviewStatus} - ${stages.map(([name,s]) => `${name.replaceAll('_',' ')}: ${(s.status==='running'?'running':s.health||s.status||'unknown').replaceAll('_',' ')}${s.message ? ' (' + s.message + ')' : ''}`).join('; ')}. External workers are coordinated in Work.`;
     }
     polling = Boolean(graph && mode==='company' || run && ongoing(run));
-    if (run?.status !== 'running') delay = mode==='company'&&graph?15000:30000;
+    if (run && !run.presentation_status?.startsWith('running') && run.status !== 'running') delay = mode==='company'&&graph?15000:30000;
     failures = 0;
    } catch (error) {
     if (current !== generation || !visible()) return;

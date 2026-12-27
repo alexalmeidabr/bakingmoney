@@ -23,6 +23,27 @@ function readerHarness(fetcher,layout=false){
 }
 function response(title='News',agents=[]){return new Response(JSON.stringify({story:{title,status:'no_change',development:'developing',summary:'Summary',revision:1,sources:[],agents},history:[]}));}
 
+for(const monitor of [true,false])test(`${monitor?'Monitor':'Company'} displays current running remediation separately from factual blockers`,async()=>{
+ const fixture=require('./tests/fixtures/meta_review_revision75_presentation.json');
+ const blockers=Object.values(fixture.run.blockers).filter(b=>b.category==='evidence_amendment');
+ const story={id:'event',title:'META review',status:'blocked',development:'developing',revision:1,sources:[],agents:[],
+  review_execution:{presentation_label:'Running – resolving blockers',execution_elapsed_seconds:5155,total_elapsed_seconds:90061,
+   execution_time_quality:'estimated',unresolved_blockers:blockers,failures:[{kind:'infrastructure_interruption',invocation:'old-host',reason:'Old outage',last_progress_at:1,elapsed_seconds:45}]}};
+ const h=readerHarness(url=>new Response(JSON.stringify(url.includes('/stories/')?{story,history:[]}:{stories:[story]})));
+ const host=monitor?h.host:h.company;
+ if(monitor) await h.reader.openMonitorStory(host,'META','event',()=>{},()=>{});
+ else {h.reader.setCompany('META');h.reader.open();await settle();
+  assert.match(visibleText(host),/Work review: Running – resolving blockers/);
+  host.querySelectorAll('button').find(n=>n.textContent==='META review').click();await settle();}
+ assert.match(visibleText(host),/Work review: Running – resolving blockers/);
+ assert.match(visibleText(host),/dividend date contradicts its primary source/);
+ assert.match(visibleText(host),/01h 25m 55s \(estimated\)/);
+ assert.match(visibleText(host),/25h 01m 01s/);
+ assert.doesNotMatch(visibleText(host),/old-host|Old outage|review was interrupted/);
+ assert.match(host.querySelector('.news-execution-log').textContent,/Old outage/);
+ h.reader.close();
+});
+
 function visibleText(node) {
  if(node.tagName==='details'&&!node.open)return node.querySelector('summary')?.textContent||'';
  return node.ownText+node.children.map(visibleText).join(' ');
@@ -78,6 +99,61 @@ for(const monitor of [true,false])for(const [kind,message] of [
 });
 
 const panActor={id:'a',label:'Evidence agent',stage:'Evidence',state:'completed',inputs:[],artifacts:[]};
+for(const monitor of [true,false])for(const [state,label] of [['active','Active - recorded task'],['waiting','Waiting'],['interrupted','Interrupted - recorded infrastructure failure'],['completed','Completed']])
+ test(`${monitor?'News Monitor':'Company News'} separates recorded ${state} coordination from completed tasks`,async()=>{
+  const actors=[{id:'task',label:'Prepare full verifier inputs',kind:'coordinator',stage:'preparation',state:'completed',
+   started_at:'2026-12-27T10:00:00Z',ended_at:'2026-12-27T10:01:00Z',inputs:[],artifacts:[]},
+   {id:'lead',label:'Lead analytical decision',stage:'lead',state:'running',inputs:[{agent_id:'task',artifact_names:[]}],artifacts:[]}];
+  const story={title:'News event',status:'blocked',development:'developing',revision:1,sources:[],agents:actors,
+   review_execution:{coordinator:{status:state,label,reason:'Recorded fixture state',task_count:1,historical_task_count:0,as_of_revision:87,
+    latest_activity:{label:'Verifier output contract registered',revision:87,at:1}}}};
+  const h=readerHarness(url=>new Response(JSON.stringify(url.includes('/stories/')?{story,history:[]}:{stories:[{...story,id:'event'}]})),true);
+  const host=monitor?h.host:h.company;
+  if(monitor)await h.reader.openMonitorStory(host,'META','event',()=>{},()=>{});
+  else {h.reader.setCompany('META');h.reader.open();await settle();host.querySelectorAll('button').find(n=>n.textContent==='News event').click();await settle();}
+  assert.equal(host.querySelector('.wr-coordinator-status').textContent,label);
+  assert.match(host.querySelector('.wr-coordinator-latest').textContent,/Verifier output contract registered.*Revision 87/);
+  const task=host.querySelector('.wr-coordinator-task');assert.equal(task.querySelector('.wr-kind').textContent,'Coordinator task');
+  assert.match(task.textContent,/Completed.*00h 01m 00s/);
+  const edges=()=>host.querySelector('svg').querySelectorAll('path').filter(n=>n.getAttribute('marker-end'));
+  assert.equal(edges().length,1);
+  // Browsers return a NodeList, which is iterable but has no Array.find method.
+  const coordinator=host.querySelector('.wr-coordinator-summary');
+  const query=coordinator.querySelectorAll.bind(coordinator);
+  coordinator.querySelectorAll=selector=>{
+   const nodes=query(selector);
+   return {...nodes,length:nodes.length,item:index=>nodes[index]||null,
+    forEach:nodes.forEach.bind(nodes),[Symbol.iterator]:nodes[Symbol.iterator].bind(nodes)};
+  };
+  assert.equal(coordinator.querySelectorAll('button').find,undefined);
+  const click=name=>host.querySelectorAll('button').find(n=>n.textContent===name).click();
+  click('Collapse coordinator tasks');assert.match(host.querySelector('.news-graph').className,/wr-tasks-collapsed/);assert.equal(edges().length,1);
+  task.querySelector('button').click();assert.match(h.document.body.querySelector('dialog').textContent,/Coordinator task.*Completed/);
+  h.document.body.querySelector('dialog').querySelector('button').click();
+  click('Expand coordinator tasks');click('Hide coordinator & system steps');
+  assert.equal(host.querySelectorAll('.wr-coordinator-task').length,0);
+  assert(host.querySelector('.wr-analytical-review'),'Lead is distinct and remains visible');
+  click('Show coordinator & system steps');assert.equal(host.querySelectorAll('.wr-coordinator-task').length,1);
+  h.reader.close();
+ });
+
+test('historical News revision never borrows current linked coordinator status and legacy coordinator tasks keep originals',async()=>{
+ const actor={id:'coordinator',stage:'source_verification',label:'Coordinator — verify source pins',state:'completed',inputs:[],
+  artifacts:[{name:'original.txt',sha256:'abc',bytes:5,origin_revision:1}]};
+ const story={title:'Old news',status:'blocked',development:'developing',revision:1,sources:[],agents:[actor],
+  review_execution:{coordinator:{status:'active',label:'Active - recorded task',task_count:1,historical_task_count:0,as_of_revision:100}}};
+ const h=readerHarness(url=>new Response(JSON.stringify(url.includes('/artifacts/')?{sha256:'abc',bytes:5,content:'Brief'}:
+  {story,history:[{revision:1,status:'blocked',updated_at:'2026-12-27T10:00:00Z'}]})));
+ await h.reader.openMonitorStory(h.host,'META','event',()=>{},()=>{});
+ h.host.querySelectorAll('button').find(n=>n.textContent.startsWith('Revision 1')).click();await settle();
+ assert.equal(h.host.querySelector('.wr-coordinator-status').textContent,'Status not recorded');
+ const task=h.host.querySelector('.wr-coordinator-task');assert.equal(task.querySelector('.wr-kind').textContent,'Coordinator task');
+ h.host.querySelectorAll('button').find(n=>n.textContent==='Collapse coordinator tasks').click();task.querySelector('button').click();await settle();
+ assert.match(h.document.body.querySelector('dialog').textContent,/Brief/);
+ assert.equal(h.calls.at(-1),'/api/company-news/META/stories/event/artifacts/coordinator/original.txt?revision=1');
+ assert.equal(h.document.body.querySelector('dialog').querySelector('a').hidden,false);h.reader.close();
+});
+
 function pointer(viewport,name,extra={}) {
  const event={target:viewport,pointerId:1,isPrimary:true,pointerType:'mouse',button:0,buttons:1,clientX:200,clientY:180,
   prevented:false,stopped:false,preventDefault(){this.prevented=true;},stopImmediatePropagation(){this.stopped=true;},...extra};

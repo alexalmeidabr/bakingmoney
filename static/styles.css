@@ -2124,6 +2124,24 @@ th.sortable[data-sort-direction='desc']::after {
 .wr-node strong { margin: .5rem 1rem .5rem 0; font-size: .92rem; }
 .wr-node small { color: #677489; font-size: .75rem; }
 .wr-kind { text-transform: uppercase; letter-spacing: .05em; }
+.wr-coordinator-summary { position: relative; border: 1px solid #c7d7e8; border-left: 4px solid #687c9d; border-radius: .5rem; padding: .8rem 1rem; margin: .8rem 0; background: #f0f4fa; }
+.wr-coordinator-summary h4 { margin: 0 2rem .4rem 0; }
+.wr-coordinator-summary > .wr-info { position: absolute; top: .6rem; right: .6rem; }
+.wr-coordinator-latest { font-size: .85rem; overflow-wrap: anywhere; }
+.wr-with-coordinator { --wr-coordinator-width: 15rem; }
+.wr-with-coordinator::before { content: ''; position: absolute; inset: 0 auto 0 0; width: var(--wr-coordinator-width); border: 1px solid #c7d7e8; border-radius: .5rem; background: #edf2f8; pointer-events: none; }
+.wr-with-coordinator > .wr-level { display: grid; grid-template-columns: var(--wr-coordinator-width) minmax(12.5rem, 1fr); align-items: start; }
+.wr-coordinator-lane, .wr-analytical-lane { display: flex; flex-wrap: wrap; justify-content: center; gap: 1rem; min-width: 0; }
+.wr-coordinator-lane { position: relative; padding: .5rem; box-sizing: border-box; }
+.wr-lane-label { position: relative; width: 100%; color: #536884; font-size: .75rem; }
+.wr-node.wr-coordinator-task { border-style: dashed; background: #f9fbfe; }
+.wr-node.wr-analytical-review { border-left: 4px solid #7863ad; }
+.wr-tasks-collapsed { --wr-coordinator-width: 11rem; }
+.wr-tasks-collapsed .wr-coordinator-task { padding: .4rem; width: 100%; box-shadow: none; }
+.wr-tasks-collapsed .news-node.wr-coordinator-task { flex-basis: auto; }
+.wr-tasks-collapsed .wr-coordinator-task strong { font-size: .75rem; margin: .2rem 1rem .2rem 0; }
+.wr-tasks-collapsed .wr-coordinator-task small, .wr-tasks-collapsed .wr-coordinator-task .wr-status { font-size: .68rem; margin-bottom: .15rem; }
+.wr-tasks-collapsed .wr-coordinator-task .wr-task-metadata { display: none; }
 .wr-status { font-size: .82rem; margin-bottom: .6rem; }
 .wr-node .wr-info { position: absolute; top: .4rem; right: .4rem; border: 0; background: transparent; padding: .15rem .35rem; font-size: 1.1rem; color: #526785; }
 .wr-historical { opacity: .7; border-style: dashed; }

@@ -1,0 +1,1336 @@
+{
+  "provenance": {
+    "run_id": "META_20261227_dutch_replacement_983",
+    "revision": 75,
+    "source_response_revision": 77,
+    "description": "Read-only MCP response contained revision 77 (revision query is not historical selection). Revisions 76 and 77 only change the two current stages' progress/message/heartbeat. Those fields and update tails are rolled back to the exact preceding recorded updates; revision/updated_at use event 75. This is a reduced presentation fixture, not an original journal or analytical input.",
+    "omitted": "Archive contracts/bundles, artifact content, event analytical payloads, and calculated snapshot fields. All retained timestamps, IDs, blocker reasons and lifecycle transitions are original recorded values.",
+    "observed_at": 1798401598.6553555
+  },
+  "run": {
+    "id": "META_20261227_dutch_replacement_983",
+    "symbol": "META",
+    "base_version_id": 983,
+    "save_required": false,
+    "revision": 75,
+    "created_at": 1798366841.8721619,
+    "updated_at": 1798401598.6553555,
+    "status": "blocked",
+    "warning_seconds": 180,
+    "blocked_seconds": 300,
+    "review_kind": "full",
+    "parent_run_id": "META_20261225_dutch_targeted_983",
+    "replaces_run_id": "META_20261225_dutch_targeted_983",
+    "input_hashes": {
+      "BakingMoney_Stock_Analysis_Methodology.md": "b35ea23042f01906abee2efc21ff865f64aba42bd255fd1b49347cc60e7710cc",
+      "BakingMoney_Analysis_Common_Methodology.md": "4182e4baad2bd0a083ce999f7591e544a1c5c2aeb4896bca8a366611b941b803",
+      "BakingMoney_Core_Evidence_Pack_Methodology.md": "28251341e9315062c103d8127da16fe62bf1fa747fbbdb1e25dce3e808a915b3",
+      "BakingMoney_Key_Variables_Methodology.md": "0d96ffe56e4c75d7046721c73a1cdaff6bbb020d73f97fdf0c27c01d35c15a9e",
+      "BakingMoney_Five_Year_Scenarios_Methodology.md": "a4c063785fa6f0dd84d7cce372854586092013e07efafdbed9fc0f8e7e0155ea",
+      "BakingMoney_Work_Review_Operations.md": "64838eeacb27b73c8abf3eba98110fdbe38750a4a0a4a93afed259ef54b222b9",
+      "BakingMoney_Agentic_Methodology_Reinforcement_2026-12-07.md": "cab18f82f9f4efc7fdffe9a99f76c1057f77839531a5f5fe5f69e239eca3172f",
+      "BakingMoney_Technical_Architecture_and_Calculations.md": "d7f0a9b0df49918c62b450abf8a2a0a31fccec6cd0898ae2e2f59333fc64fa72",
+      "BakingMoney_MCP_Documentation.md": "d20eaf9c906d126137788b8c39b0e16f56725ec192716a771ecfcd785c2bda80",
+      "agent-scenario-api.md": "a6eb3b9a63934ea94370ca0bd3c971eb9276e4422491e9d2576a6749514b5e1d"
+    },
+    "stages": {
+      "evidence_assembler": {
+        "status": "running",
+        "attempt": 3,
+        "execution_attempts": 3,
+        "lease_id": "fe418c1c-c8e9-4d27-b782-082904edee58",
+        "agent_id": "/root/meta_resume_assembler",
+        "input_hash": "ab9b037dbbbe643ce5f504a2b8ed9e2a3f81f355e7a343d378249c1a4f0fbbb3",
+        "reserved_at": 1798401221.0350258,
+        "progress_at": 1798401383.2211487,
+        "heartbeat_at": 1798401383.2211487,
+        "started_at": 1798401293.7232122,
+        "updates": [
+          {
+            "at": 1798401221.0350258,
+            "status": "reserved",
+            "message": "Reserved and waiting; no analytical activation authorized"
+          },
+          {
+            "at": 1798401293.7232122,
+            "status": "running",
+            "message": "Activation committed; host dispatch acknowledgement must be reconciled before any repeat"
+          },
+          {
+            "at": 1798401383.2211487,
+            "status": "running",
+            "message": "Actual new author acknowledged one assignment, verified all319 exact dependency pins and complete contracts, and reports mandatory reading underway. This is host-observed reading/provenance progress only; no factual or stage acceptance."
+          }
+        ],
+        "message": "Actual new author acknowledged one assignment, verified all319 exact dependency pins and complete contracts, and reports mandatory reading underway. This is host-observed reading/provenance progress only; no factual or stage acceptance."
+      },
+      "omission_auditor": {
+        "status": "running",
+        "attempt": 3,
+        "execution_attempts": 3,
+        "lease_id": "e530ec2a-4e11-4ad7-bc35-c2d0aac44fd8",
+        "agent_id": "/root/meta_resume_omission",
+        "input_hash": "ab9b037dbbbe643ce5f504a2b8ed9e2a3f81f355e7a343d378249c1a4f0fbbb3",
+        "reserved_at": 1798401226.485339,
+        "progress_at": 1798401389.9679732,
+        "heartbeat_at": 1798401389.9679732,
+        "started_at": 1798401300.564624,
+        "updates": [
+          {
+            "at": 1798401226.485339,
+            "status": "reserved",
+            "message": "Reserved and waiting; no analytical activation authorized"
+          },
+          {
+            "at": 1798401300.564624,
+            "status": "running",
+            "message": "Activation committed; host dispatch acknowledgement must be reconciled before any repeat"
+          },
+          {
+            "at": 1798401389.9679732,
+            "status": "running",
+            "message": "Actual new author acknowledged one assignment, verified all319 exact dependency pins and complete contracts, and reports mandatory reading underway. This is host-observed reading/provenance progress only; no factual or stage acceptance."
+          }
+        ],
+        "message": "Actual new author acknowledged one assignment, verified all319 exact dependency pins and complete contracts, and reports mandatory reading underway. This is host-observed reading/provenance progress only; no factual or stage acceptance."
+      },
+      "evidence_verifier": {
+        "status": "pending",
+        "attempt": 1,
+        "execution_attempts": 1
+      },
+      "evidence_preflight": {
+        "status": "pending",
+        "attempt": 0,
+        "execution_attempts": 0
+      },
+      "variable_evidence": {
+        "status": "pending",
+        "attempt": 0,
+        "execution_attempts": 0
+      },
+      "variable_challenger": {
+        "status": "pending",
+        "attempt": 0,
+        "execution_attempts": 0
+      },
+      "variable_impact": {
+        "status": "pending",
+        "attempt": 0,
+        "execution_attempts": 0
+      },
+      "lead": {
+        "status": "pending",
+        "attempt": 0,
+        "execution_attempts": 0
+      },
+      "variables_preflight": {
+        "status": "pending",
+        "attempt": 0,
+        "execution_attempts": 0
+      },
+      "scenario_a": {
+        "status": "pending",
+        "attempt": 0,
+        "execution_attempts": 0
+      },
+      "scenario_b": {
+        "status": "pending",
+        "attempt": 0,
+        "execution_attempts": 0
+      },
+      "scenario_c": {
+        "status": "pending",
+        "attempt": 0,
+        "execution_attempts": 0
+      },
+      "scenario_d": {
+        "status": "pending",
+        "attempt": 0,
+        "execution_attempts": 0
+      },
+      "scenario_e": {
+        "status": "pending",
+        "attempt": 0,
+        "execution_attempts": 0
+      },
+      "scenario_validation": {
+        "status": "pending",
+        "attempt": 0,
+        "execution_attempts": 0
+      },
+      "save": {
+        "status": "pending",
+        "attempt": 0,
+        "execution_attempts": 0
+      },
+      "readback": {
+        "status": "pending",
+        "attempt": 0,
+        "execution_attempts": 0
+      }
+    },
+    "activities": {
+      "meta_replacement_prepared_20261227": {
+        "id": "meta_replacement_prepared_20261227",
+        "status": "completed",
+        "agent_id": "/root",
+        "input_hash": "162695e419bd2d32d6af855d63bb2466bd1ee7b5c41c85770ccdb6af670aaf4a",
+        "progress_at": 1798366914.831787,
+        "started_at": 1798366914.831787,
+        "finished_at": 1798366914.831787,
+        "kind": "coordinator",
+        "label": "Abandonment verified; Dutch replacement prepared",
+        "updates": [
+          {
+            "at": 1798366914.831787,
+            "status": "completed",
+            "message": "Independent GET/readback verified parent r54 cancelled/outcome abandoned and this linked replacement. All 116 parent archive receipts, original stages/attempts/events and DCF intake remain intact. Eight DCF intake originals plus both blocked reviewers' main originals independently hash/size checked before and after (10 files/623548 bytes). Saved analysis/all31 versions and News snapshots unchanged. Ten canonical byte pins/seven features/startup compatible. All17 analytical stages pending/attempt0; no author dispatched. External worker termination remains unverified. Continuation policy bytes match deployment; no additive continuation event was adopted or used. Historical host/queue/file-read times remain unknown."
+          }
+        ],
+        "message": "Independent GET/readback verified parent r54 cancelled/outcome abandoned and this linked replacement. All 116 parent archive receipts, original stages/attempts/events and DCF intake remain intact. Eight DCF intake originals plus both blocked reviewers' main originals independently hash/size checked before and after (10 files/623548 bytes). Saved analysis/all31 versions and News snapshots unchanged. Ten canonical byte pins/seven features/startup compatible. All17 analytical stages pending/attempt0; no author dispatched. External worker termination remains unverified. Continuation policy bytes match deployment; no additive continuation event was adopted or used. Historical host/queue/file-read times remain unknown."
+      },
+      "meta_replacement_readiness_20261227": {
+        "id": "meta_replacement_readiness_20261227",
+        "status": "completed",
+        "agent_id": "/root",
+        "input_hash": "f67a77ba059c233f4383ca1e823a353e4110027a89ec2358796dfb9f5394e3cb",
+        "progress_at": 1798377108.3157148,
+        "started_at": 1798376043.1845002,
+        "finished_at": 1798377108.3157148,
+        "kind": "coordinator",
+        "stage": "evidence_assembler",
+        "label": "Fresh replacement readiness and evidence preparation",
+        "historical": true,
+        "retired_at": 1798379983.0835187,
+        "updates": [
+          {
+            "at": 1798376043.1845002,
+            "status": "running",
+            "message": "Live Base selected/latest v31/983 (31 versions), all ten exact adopted source/run/deployment pins, seven features, replacement/legacy recovery versions and fresh executor read/write/script access verified. Managed archive created for this existing run. Two actual author hosts acknowledged waiting without reading/research; no analytical assignment or author activation yet. Preparing fresh source inventory and complete immutable contracts."
+          },
+          {
+            "at": 1798376131.9755929,
+            "status": "running",
+            "message": "All43 initial dependency/audit originals (1203443 bytes) uploaded and independently read back with local original hash/size/chunk comparisons. Ten exact source pins and policy digest match live capabilities; operational continuation policy explicitly adopted. Fresh source inventory uses newly opened court/issuer/regulator primaries; prior bibliography is unverified discovery leads only. Complete first-pass contracts being registered for two acknowledged waiting hosts. No financial author activated yet."
+          },
+          {
+            "at": 1798377108.3157148,
+            "status": "completed",
+            "message": "Exact ten canonical pins and required capabilities verified; Base983/v31 unchanged; fresh executor read/write verified. Existing replacement initial52 dependencies/contracts independently byte-read back. Current continuation policy explicitly adopted. Two real waiting hosts received complete immutable contracts, committed activations and one assignment each; both acknowledge mandatory evidence reading and independent source discovery. Administrative readiness complete; analytical acceptance pending. No valuation, trade, settings or separate DCF change."
+          }
+        ],
+        "message": "Exact ten canonical pins and required capabilities verified; Base983/v31 unchanged; fresh executor read/write verified. Existing replacement initial52 dependencies/contracts independently byte-read back. Current continuation policy explicitly adopted. Two real waiting hosts received complete immutable contracts, committed activations and one assignment each; both acknowledge mandatory evidence reading and independent source discovery. Administrative readiness complete; analytical acceptance pending. No valuation, trade, settings or separate DCF change."
+      },
+      "meta_candidate_readiness_20261227": {
+        "id": "meta_candidate_readiness_20261227",
+        "status": "completed",
+        "agent_id": "/root",
+        "input_hash": "f194bb31403b18a488bc0e964e861b0efe49d0a15a5309c679d1df6e523dc137",
+        "progress_at": 1798378447.602894,
+        "started_at": 1798378089.374787,
+        "finished_at": 1798378447.602894,
+        "kind": "coordinator",
+        "stage": "evidence_preflight",
+        "label": "Candidate readiness and verifier preparation",
+        "historical": true,
+        "retired_at": 1798379983.0835187,
+        "updates": [
+          {
+            "at": 1798378089.374787,
+            "status": "running",
+            "message": "Both fresh independent first-pass bundles complete at revisions26/28; all originals preserved and independently read back. Lead candidate includes separately discovered financial/legal developments and explicit source corrections; original outputs remain unchanged. Current activity timing starts at this observation; prior unrecorded preparation time remains unknown."
+          },
+          {
+            "at": 1798378447.602894,
+            "status": "completed",
+            "message": "Complete42-claim/77-source six-part candidate passed local review_prepare and live candidate preflight (evidence_verified=false). Exact candidate, provisional34-finding/eight-gap lead reconciliation, source aliases/errata and complete verifier inputs independently archived/read back. Real waiting verifier reserved; complete304-dependency/eight-output contract registered, activation committed before one assignment. This completes readiness only; no factual freeze, evidence-preflight completion, variable scoring or valuation approval."
+          }
+        ],
+        "message": "Complete42-claim/77-source six-part candidate passed local review_prepare and live candidate preflight (evidence_verified=false). Exact candidate, provisional34-finding/eight-gap lead reconciliation, source aliases/errata and complete verifier inputs independently archived/read back. Real waiting verifier reserved; complete304-dependency/eight-output contract registered, activation committed before one assignment. This completes readiness only; no factual freeze, evidence-preflight completion, variable scoring or valuation approval."
+      },
+      "meta_r2_preparation_20261227": {
+        "id": "meta_r2_preparation_20261227",
+        "status": "completed",
+        "agent_id": "/root",
+        "input_hash": "ab9b037dbbbe643ce5f504a2b8ed9e2a3f81f355e7a343d378249c1a4f0fbbb3",
+        "progress_at": 1798380651.8346393,
+        "started_at": 1798380332.4364078,
+        "finished_at": 1798380651.8346393,
+        "kind": "coordinator",
+        "stage": "evidence_assembler",
+        "label": "Fresh amended evidence preparation",
+        "historical": true,
+        "retired_at": 1798401193.25255,
+        "updates": [
+          {
+            "at": 1798380332.4364078,
+            "status": "running",
+            "message": "Amendment43 retained all original histories and lifetime executions, rebuilding every evidence/downstream stage. Fresh capabilities match adopted versions/features; selected/latest META remains983/v31 with31versions. Two new actual host identities acknowledged waiting without reading/work. Expanded common research inventory and all raw source/operational dependencies prepared."
+          },
+          {
+            "at": 1798380651.8346393,
+            "status": "completed",
+            "message": "All25 adopted source bytes, complete134-dependency/nine-output contracts, fresh deployment compatibility and unchanged selected/latest983/v31 verified. New input18-file originals independently managed-read back; two real waiting hosts reserved, complete contracts registered and activations committed before exactly one assignment each. Both hosts now acknowledge actual input checks/reading. Operational preparation complete; fresh evidence verification and both amendment-blocker resolutions remain mandatory. No valuation, trade, settings or separate DCF change."
+          }
+        ],
+        "message": "All25 adopted source bytes, complete134-dependency/nine-output contracts, fresh deployment compatibility and unchanged selected/latest983/v31 verified. New input18-file originals independently managed-read back; two real waiting hosts reserved, complete contracts registered and activations committed before exactly one assignment each. Both hosts now acknowledge actual input checks/reading. Operational preparation complete; fresh evidence verification and both amendment-blocker resolutions remain mandatory. No valuation, trade, settings or separate DCF change."
+      }
+    },
+    "stage_history": [
+      {
+        "stage": "evidence_assembler",
+        "retired_at": 1798379983.0835187,
+        "state": {
+          "status": "completed",
+          "attempt": 1,
+          "execution_attempts": 1,
+          "lease_id": "2ae309f4-db10-451d-9221-8c88b6db2a68",
+          "agent_id": "/root/meta_replacement_assembler",
+          "input_hash": "59921f8ccd8be3aee917d81c8446717099263d20fd3a1039308536f2f21d1c00",
+          "reserved_at": 1798376249.4530702,
+          "progress_at": 1798377907.4650738,
+          "heartbeat_at": 1798377907.4650738,
+          "started_at": 1798376332.1880944,
+          "finished_at": 1798377907.4650738,
+          "updates": [
+            {
+              "at": 1798376249.4530702,
+              "status": "reserved",
+              "message": "Reserved and waiting; no analytical activation authorized"
+            },
+            {
+              "at": 1798376332.1880944,
+              "status": "running",
+              "message": "Activation committed; host dispatch acknowledgement must be reconciled before any repeat"
+            },
+            {
+              "at": 1798376442.4043593,
+              "status": "running",
+              "message": "Actual author acknowledged activated identity and full role/output contracts; all37 exact bound dependency hashes/byte counts verified. Full mandatory substantive reading and independent primary-source discovery underway. This is author-reported input verification, not factual approval, source completion or proof of archive/analytical acceptance."
+            },
+            {
+              "at": 1798376644.0432885,
+              "status": "running",
+              "message": "Actual author reports complete mandatory evidence-stage reading and matching canonical research input hash. Independent current-source retrieval underway, including Dutch case PDF and quarterly/annual issuer disclosures. Finished originals are being preserved with complete invocation binding and independent byte readback; factual/analytical acceptance remains pending."
+            },
+            {
+              "at": 1798377639.1954641,
+              "status": "running",
+              "message": "Actual first-pass author finished all eight required originals and acknowledged complete mandatory reading. Original source/output batches independently byte-read back against local originals; final handoff companion accounting is being checked. Main findings are awaiting coordinator reconciliation and independent claim verification; no analytical acceptance or stage completion asserted. Administrative inventory ownership erratum preserves originals and excludes coordinator transport files from author analytical attribution."
+            },
+            {
+              "at": 1798377907.4650738,
+              "status": "completed",
+              "message": "Fresh independent first-pass role complete: full required reading acknowledged; immutable binding and all dependency pins checked; all eight mandatory outputs, actual source/receipt originals, additive metadata/ownership errata and coordinator checked handoff independently preserved/read back. Role breadth, full topic/claim coverage and original syntax checked. Prior scores/models/DCF not read. This completes factual draft/audit production only; lead reconciliation, separate claim verifier and ordinary evidence preflight remain required. No prior analytical acceptance transferred and no factual freeze, valuation or save authorized."
+            }
+          ],
+          "message": "Fresh independent first-pass role complete: full required reading acknowledged; immutable binding and all dependency pins checked; all eight mandatory outputs, actual source/receipt originals, additive metadata/ownership errata and coordinator checked handoff independently preserved/read back. Role breadth, full topic/claim coverage and original syntax checked. Prior scores/models/DCF not read. This completes factual draft/audit production only; lead reconciliation, separate claim verifier and ordinary evidence preflight remain required. No prior analytical acceptance transferred and no factual freeze, valuation or save authorized."
+        }
+      },
+      {
+        "stage": "omission_auditor",
+        "retired_at": 1798379983.0835187,
+        "state": {
+          "status": "completed",
+          "attempt": 1,
+          "execution_attempts": 1,
+          "lease_id": "5f99570e-fd70-4a1a-843b-bbc7c6d843cb",
+          "agent_id": "/root/meta_replacement_omission",
+          "input_hash": "59921f8ccd8be3aee917d81c8446717099263d20fd3a1039308536f2f21d1c00",
+          "reserved_at": 1798376255.7093992,
+          "progress_at": 1798377923.4378638,
+          "heartbeat_at": 1798377923.4378638,
+          "started_at": 1798376375.881323,
+          "finished_at": 1798377923.4378638,
+          "updates": [
+            {
+              "at": 1798376255.7093992,
+              "status": "reserved",
+              "message": "Reserved and waiting; no analytical activation authorized"
+            },
+            {
+              "at": 1798376375.881323,
+              "status": "running",
+              "message": "Activation committed; host dispatch acknowledgement must be reconciled before any repeat"
+            },
+            {
+              "at": 1798376452.683911,
+              "status": "running",
+              "message": "Actual independent auditor acknowledged activated identity and all37 exact dependency hashes/bytes. Full output/role contracts, research input, scope, cutoff and baseline identity read; full methodological reading underway, substantive source opening not yet reported. No reading/host duration inferred; no analytical approval."
+            },
+            {
+              "at": 1798376651.4681451,
+              "status": "running",
+              "message": "Actual author reports complete mandatory evidence-stage reading and matching canonical research input hash. Independent current-source retrieval underway, including Dutch case PDF and quarterly/annual issuer disclosures. Finished originals are being preserved with complete invocation binding and independent byte readback; factual/analytical acceptance remains pending."
+            },
+            {
+              "at": 1798377644.3884807,
+              "status": "running",
+              "message": "Actual first-pass author finished all eight required originals and acknowledged complete mandatory reading. Original source/output batches independently byte-read back against local originals; final handoff companion accounting is being checked. Main findings are awaiting coordinator reconciliation and independent claim verification; no analytical acceptance or stage completion asserted. Administrative inventory ownership erratum preserves originals and excludes coordinator transport files from author analytical attribution."
+            },
+            {
+              "at": 1798377923.4378638,
+              "status": "completed",
+              "message": "Fresh independent first-pass role complete: full required reading acknowledged; immutable binding and all dependency pins checked; all eight mandatory outputs, actual source/receipt originals, additive metadata/ownership errata and coordinator checked handoff independently preserved/read back. Role breadth, full topic/claim coverage and original syntax checked. Prior scores/models/DCF not read. This completes factual draft/audit production only; lead reconciliation, separate claim verifier and ordinary evidence preflight remain required. No prior analytical acceptance transferred and no factual freeze, valuation or save authorized."
+            }
+          ],
+          "message": "Fresh independent first-pass role complete: full required reading acknowledged; immutable binding and all dependency pins checked; all eight mandatory outputs, actual source/receipt originals, additive metadata/ownership errata and coordinator checked handoff independently preserved/read back. Role breadth, full topic/claim coverage and original syntax checked. Prior scores/models/DCF not read. This completes factual draft/audit production only; lead reconciliation, separate claim verifier and ordinary evidence preflight remain required. No prior analytical acceptance transferred and no factual freeze, valuation or save authorized."
+        }
+      },
+      {
+        "stage": "evidence_verifier",
+        "retired_at": 1798379983.0835187,
+        "state": {
+          "status": "blocked",
+          "attempt": 1,
+          "execution_attempts": 1,
+          "lease_id": "e2e85450-5a65-43de-af68-67834ce31f8b",
+          "agent_id": "/root/meta_replacement_verifier",
+          "input_hash": "f194bb31403b18a488bc0e964e861b0efe49d0a15a5309c679d1df6e523dc137",
+          "reserved_at": 1798378285.6865985,
+          "progress_at": 1798378654.0061352,
+          "heartbeat_at": 1798379679.8975806,
+          "started_at": 1798378395.8173938,
+          "finished_at": 1798379978.4212544,
+          "failure": {
+            "kind": "analytical_validation",
+            "reason": "Exact42-claim candidate cannot pass unchanged:40supported, dividend payment date contradictory, cash anchor uncertain; nine findings include omitted favorable adoption, historical legal benefit and preferred payment rights. Full195-file original/checked bundle independently preserved. Actual host completed; no analytical completion/evidence freeze. Preparing one explicit bounded material evidence amendment, also including newly reopened CMA/EC WhatsApp access measures and clearly attributed India report; preserve all original contracts, histories and consumed executions.",
+            "observed_at": 1798379679.8975806,
+            "last_progress_at": 1798378654.0061352,
+            "elapsed_seconds": 1284.080186843872
+          },
+          "updates": [
+            {
+              "at": 1798378285.6865985,
+              "status": "reserved",
+              "message": "Reserved and waiting; no analytical activation authorized"
+            },
+            {
+              "at": 1798378395.8173938,
+              "status": "running",
+              "message": "Activation committed; host dispatch acknowledgement must be reconciled before any repeat"
+            },
+            {
+              "at": 1798378480.5534568,
+              "status": "running",
+              "message": "Actual independently assigned verifier acknowledged committed identity/input; all304 complete dependency hashes/byte counts match. Full immutable output contract read; unabridged mandatory methodologies underway. This is author-reported input reading, not factual support, analytical acceptance or measured host/file-read duration."
+            },
+            {
+              "at": 1798378654.0061352,
+              "status": "running",
+              "message": "Actual verifier reports full mandatory reading completed and independently requested all77 candidate URLs plus four current official indexes/inventories. Eighty HTTP200 responses and one genuine403 are preserved; both official Dutch XML cases returned200. Explicit83-original author-only source/metadata receipt list received and local hash/byte checked for prompt managed preservation. Substantive claim/companion checks underway; HTTP success and pin matches are not factual acceptance."
+            },
+            {
+              "at": 1798379679.8975806,
+              "status": "blocked",
+              "message": "Exact42-claim candidate cannot pass unchanged:40supported, dividend payment date contradictory, cash anchor uncertain; nine findings include omitted favorable adoption, historical legal benefit and preferred payment rights. Full195-file original/checked bundle independently preserved. Actual host completed; no analytical completion/evidence freeze. Preparing one explicit bounded material evidence amendment, also including newly reopened CMA/EC WhatsApp access measures and clearly attributed India report; preserve all original contracts, histories and consumed executions."
+            }
+          ],
+          "message": "The full-company candidate omitted primary UK interim WhatsApp access directions and existing EEA access constraints, alongside attributed India complaint context. These can affect distribution, competition and fee assumptions; financial magnitude remains uncertain."
+        }
+      },
+      {
+        "stage": "evidence_assembler",
+        "retired_at": 1798401193.25255,
+        "state": {
+          "status": "blocked",
+          "attempt": 2,
+          "execution_attempts": 2,
+          "lease_id": "1b93454c-4f84-4fc1-a02e-145c5906310a",
+          "agent_id": "/root/meta_r2_assembler",
+          "input_hash": "ab9b037dbbbe643ce5f504a2b8ed9e2a3f81f355e7a343d378249c1a4f0fbbb3",
+          "reserved_at": 1798380337.0034404,
+          "progress_at": 1798380638.3551114,
+          "heartbeat_at": 1798380638.3551114,
+          "started_at": 1798380489.563803,
+          "finished_at": 1798381192.8847582,
+          "failure": {
+            "kind": "infrastructure_interruption",
+            "reason": "The real Work executor went offline after exec-server transport disconnected and recovery timed out after45seconds. /root/meta_r2_assembler reported stopping without completing its eight required analytical originals. Fresh87-source retrieval originals and full local manifests are inaccessible and not managed-preserved; all existing134 input pins/earlier bundles remain retained. No factual completion or termination of the abandoned parent is inferred.",
+            "observed_at": 1798381192.8847582,
+            "last_progress_at": 1798380638.3551114,
+            "elapsed_seconds": 703.3209552764893
+          },
+          "updates": [
+            {
+              "at": 1798380337.0034404,
+              "status": "reserved",
+              "message": "Reserved and waiting; no analytical activation authorized"
+            },
+            {
+              "at": 1798380489.563803,
+              "status": "running",
+              "message": "Activation committed; host dispatch acknowledgement must be reconciled before any repeat"
+            },
+            {
+              "at": 1798380638.3551114,
+              "status": "running",
+              "message": "Actual new assembler verified all134 exact dependency pins and authoritative_01 binding, complete output/role contracts and unabridged mandatory methodologies; reading amendment records and primary sources. This is a new independent full factual pass with no old semantic acceptance, peer draft or saved-score/model reading."
+            }
+          ],
+          "message": "The real Work executor went offline after exec-server transport disconnected and recovery timed out after45seconds. /root/meta_r2_assembler reported stopping without completing its eight required analytical originals. Fresh87-source retrieval originals and full local manifests are inaccessible and not managed-preserved; all existing134 input pins/earlier bundles remain retained. No factual completion or termination of the abandoned parent is inferred."
+        }
+      },
+      {
+        "stage": "omission_auditor",
+        "retired_at": 1798401198.5908244,
+        "state": {
+          "status": "blocked",
+          "attempt": 2,
+          "execution_attempts": 2,
+          "lease_id": "e1c82446-1936-40ae-833c-c09623aca72d",
+          "agent_id": "/root/meta_r2_omission",
+          "input_hash": "ab9b037dbbbe643ce5f504a2b8ed9e2a3f81f355e7a343d378249c1a4f0fbbb3",
+          "reserved_at": 1798380343.0347283,
+          "progress_at": 1798380647.3959987,
+          "heartbeat_at": 1798380647.3959987,
+          "started_at": 1798380516.936097,
+          "finished_at": 1798381198.0012114,
+          "failure": {
+            "kind": "infrastructure_interruption",
+            "reason": "The real Work executor went offline after exec-server transport disconnected and recovery timed out after45seconds. /root/meta_r2_omission reported stopping without completing its eight required analytical originals. Fresh87-source retrieval originals and full local manifests are inaccessible and not managed-preserved; all existing134 input pins/earlier bundles remain retained. No factual completion or termination of the abandoned parent is inferred.",
+            "observed_at": 1798381198.0012114,
+            "last_progress_at": 1798380647.3959987,
+            "elapsed_seconds": 681.0651144981384
+          },
+          "updates": [
+            {
+              "at": 1798380343.0347283,
+              "status": "reserved",
+              "message": "Reserved and waiting; no analytical activation authorized"
+            },
+            {
+              "at": 1798380516.936097,
+              "status": "running",
+              "message": "Activation committed; host dispatch acknowledgement must be reconciled before any repeat"
+            },
+            {
+              "at": 1798380647.3959987,
+              "status": "running",
+              "message": "Actual new omission auditor verified all134 exact dependency pins and authoritative_01 binding, complete full output/role contracts; unabridged mandatory reading underway before independent source reopening/discovery. No peer draft, old verdict or saved model reading."
+            }
+          ],
+          "message": "The real Work executor went offline after exec-server transport disconnected and recovery timed out after45seconds. /root/meta_r2_omission reported stopping without completing its eight required analytical originals. Fresh87-source retrieval originals and full local manifests are inaccessible and not managed-preserved; all existing134 input pins/earlier bundles remain retained. No factual completion or termination of the abandoned parent is inferred."
+        }
+      }
+    ],
+    "blockers": {
+      "META_R1_FACTUAL_CORRECTIONS": {
+        "id": "META_R1_FACTUAL_CORRECTIONS",
+        "category": "evidence_amendment",
+        "stage": "evidence_verifier",
+        "lease_id": "e2e85450-5a65-43de-af68-67834ce31f8b",
+        "status": "amendment_started",
+        "reason": "The completed first verifier cannot support the unchanged candidate: dividend date contradicts its primary source, cash anchor/companion differ, and material favorable adoption, historical comparison benefit and preferred settlement rights need inclusion/qualification.",
+        "remediation": "Adopt one explicit bounded factual amendment, preserving the complete first-pass originals and monotonic execution counters; rebuild independent assembler, omission audit and claim verifier plus all ordinary evidence/downstream gates.",
+        "completion_criteria": "Fresh three-role evidence preflight supports the exact revised pack, dispositions all prior/new material findings and preserves explicit modeling gaps before variable/scenario work.",
+        "created_at": 1798379973.5040188,
+        "updated_at": 1798379983.0835187
+      },
+      "META_R1_WHATSAPP_ACCESS": {
+        "id": "META_R1_WHATSAPP_ACCESS",
+        "category": "evidence_amendment",
+        "stage": "evidence_verifier",
+        "lease_id": "e2e85450-5a65-43de-af68-67834ce31f8b",
+        "status": "amendment_started",
+        "reason": "The full-company candidate omitted primary UK interim WhatsApp access directions and existing EEA access constraints, alongside attributed India complaint context. These can affect distribution, competition and fee assumptions; financial magnitude remains uncertain.",
+        "remediation": "Include the reopened primary operative texts and clearly attributed secondary report/gaps in the same one grouped material evidence amendment, with full fresh independent evidence passes and unchanged canonical/Base/cutoff pins.",
+        "completion_criteria": "Fresh evidence preflight verifies jurisdiction, remedies, dates/duration, interim versus final merits and reported-versus-primary status; model consequences remain explicit and thesis-neutral.",
+        "created_at": 1798379978.4212544,
+        "updated_at": 1798379983.0835187
+      },
+      "META_R2_ASSEMBLER_EXECUTOR_OFFLINE": {
+        "id": "META_R2_ASSEMBLER_EXECUTOR_OFFLINE",
+        "category": "infrastructure_interruption",
+        "stage": "evidence_assembler",
+        "lease_id": "1b93454c-4f84-4fc1-a02e-145c5906310a",
+        "status": "resolved",
+        "reason": "The real Work executor went offline after exec-server transport disconnected and recovery timed out after45seconds. /root/meta_r2_assembler reported stopping without completing its eight required analytical originals. Fresh87-source retrieval originals and full local manifests are inaccessible and not managed-preserved; all existing134 input pins/earlier bundles remain retained. No factual completion or termination of the abandoned parent is inferred.",
+        "remediation": "Restore genuine executor/file access, read the current full journal/recovery view and verify original pins/Base/cutoff and actual host state. Recover exact accessible finished originals and independently archive/read them first. If inaccessible, keep missing-original limitations explicit and plan any allowed retry/recovery under current execution budgets and trusted-host boundary; do not automatically resend, refill counters or create another journal.",
+        "completion_criteria": "Actual source/output originals and full binding are accessible and independently preserved; a real compatible host is explicitly reconciled/authorized under the existing protocol, complete mandatory reading and all factual/analytical gates finish. Original material-amendment blockers remain unresolved until fresh evidence preflight; no automatic stage completion or save.",
+        "created_at": 1798381192.8847582,
+        "resolved_at": 1798401182.182821
+      },
+      "META_R2_OMISSION_EXECUTOR_OFFLINE": {
+        "id": "META_R2_OMISSION_EXECUTOR_OFFLINE",
+        "category": "infrastructure_interruption",
+        "stage": "omission_auditor",
+        "lease_id": "e1c82446-1936-40ae-833c-c09623aca72d",
+        "status": "resolved",
+        "reason": "The real Work executor went offline after exec-server transport disconnected and recovery timed out after45seconds. /root/meta_r2_omission reported stopping without completing its eight required analytical originals. Fresh87-source retrieval originals and full local manifests are inaccessible and not managed-preserved; all existing134 input pins/earlier bundles remain retained. No factual completion or termination of the abandoned parent is inferred.",
+        "remediation": "Restore genuine executor/file access, read the current full journal/recovery view and verify original pins/Base/cutoff and actual host state. Recover exact accessible finished originals and independently archive/read them first. If inaccessible, keep missing-original limitations explicit and plan any allowed retry/recovery under current execution budgets and trusted-host boundary; do not automatically resend, refill counters or create another journal.",
+        "completion_criteria": "Actual source/output originals and full binding are accessible and independently preserved; a real compatible host is explicitly reconciled/authorized under the existing protocol, complete mandatory reading and all factual/analytical gates finish. Original material-amendment blockers remain unresolved until fresh evidence preflight; no automatic stage completion or save.",
+        "created_at": 1798381198.0012114,
+        "resolved_at": 1798401187.6153398
+      }
+    },
+    "execution_measurements": {
+      "meta_replacement_prepared_20261227": {
+        "delivered": {
+          "occurred_at": 1798366925.4829845,
+          "observed_at": 1798366925.4829845,
+          "source": "coordinator_observation",
+          "artifacts": []
+        }
+      },
+      "stage:evidence_assembler:2ae309f4-db10-451d-9221-8c88b6db2a68": {
+        "dependencies_ready": {
+          "occurred_at": 1798376326.6737769,
+          "observed_at": 1798376326.6737769,
+          "source": "coordinator_observation",
+          "artifacts": []
+        },
+        "dispatch_requested": {
+          "occurred_at": 1798376338.3393612,
+          "observed_at": 1798376338.3393612,
+          "source": "coordinator_observation",
+          "artifacts": []
+        },
+        "host_started": {
+          "occurred_at": 1798376437.0500984,
+          "observed_at": 1798376437.0500984,
+          "source": "coordinator_observation",
+          "artifacts": []
+        }
+      },
+      "stage:omission_auditor:5f99570e-fd70-4a1a-843b-bbc7c6d843cb": {
+        "dependencies_ready": {
+          "occurred_at": 1798376370.8643231,
+          "observed_at": 1798376370.8643231,
+          "source": "coordinator_observation",
+          "artifacts": []
+        },
+        "dispatch_requested": {
+          "occurred_at": 1798376381.866085,
+          "observed_at": 1798376381.866085,
+          "source": "coordinator_observation",
+          "artifacts": []
+        },
+        "host_started": {
+          "occurred_at": 1798376447.2268288,
+          "observed_at": 1798376447.2268288,
+          "source": "coordinator_observation",
+          "artifacts": []
+        }
+      },
+      "stage:evidence_verifier:e2e85450-5a65-43de-af68-67834ce31f8b": {
+        "dependencies_ready": {
+          "occurred_at": 1798378391.259809,
+          "observed_at": 1798378391.259809,
+          "source": "coordinator_observation",
+          "artifacts": []
+        },
+        "dispatch_requested": {
+          "occurred_at": 1798378401.335704,
+          "observed_at": 1798378401.335704,
+          "source": "coordinator_observation",
+          "artifacts": []
+        },
+        "host_started": {
+          "occurred_at": 1798378476.0205102,
+          "observed_at": 1798378476.0205102,
+          "source": "coordinator_observation",
+          "artifacts": []
+        }
+      },
+      "stage:evidence_assembler:1b93454c-4f84-4fc1-a02e-145c5906310a": {
+        "dependencies_ready": {
+          "occurred_at": 1798380484.972006,
+          "observed_at": 1798380484.972006,
+          "source": "coordinator_observation",
+          "artifacts": []
+        },
+        "dispatch_requested": {
+          "occurred_at": 1798380501.103588,
+          "observed_at": 1798380501.103588,
+          "source": "coordinator_observation",
+          "artifacts": []
+        },
+        "host_started": {
+          "occurred_at": 1798380629.398025,
+          "observed_at": 1798380629.398025,
+          "source": "coordinator_observation",
+          "artifacts": []
+        }
+      },
+      "stage:omission_auditor:e1c82446-1936-40ae-833c-c09623aca72d": {
+        "dependencies_ready": {
+          "occurred_at": 1798380507.372551,
+          "observed_at": 1798380507.372551,
+          "source": "coordinator_observation",
+          "artifacts": []
+        },
+        "dispatch_requested": {
+          "occurred_at": 1798380522.6903346,
+          "observed_at": 1798380522.6903346,
+          "source": "coordinator_observation",
+          "artifacts": []
+        },
+        "host_started": {
+          "occurred_at": 1798380642.8188596,
+          "observed_at": 1798380642.8188596,
+          "source": "coordinator_observation",
+          "artifacts": []
+        }
+      },
+      "stage:evidence_assembler:fe418c1c-c8e9-4d27-b782-082904edee58": {
+        "host_started": {
+          "occurred_at": 1798401592.9481072,
+          "observed_at": 1798401592.9481072,
+          "source": "coordinator_observation",
+          "artifacts": []
+        }
+      },
+      "stage:omission_auditor:e530ec2a-4e11-4ad7-bc35-c2d0aac44fd8": {
+        "host_started": {
+          "occurred_at": 1798401598.6553555,
+          "observed_at": 1798401598.6553555,
+          "source": "coordinator_observation",
+          "artifacts": []
+        }
+      }
+    }
+  },
+  "events": [
+    {
+      "event_id": "meta-replacement-prepared-readback-20261227",
+      "action": "activity",
+      "at": 1798366914.831787,
+      "revision": 1,
+      "activity": {
+        "id": "meta_replacement_prepared_20261227",
+        "status": "completed"
+      }
+    },
+    {
+      "event_id": "meta-replacement-prepared-delivered-20261227",
+      "action": "measurement",
+      "at": 1798366925.4829845,
+      "revision": 2,
+      "milestone": "delivered",
+      "source": "coordinator_observation",
+      "node_id": "meta_replacement_prepared_20261227"
+    },
+    {
+      "event_id": "meta-replacement-current-readiness-start-20261227",
+      "action": "activity",
+      "at": 1798376043.1845002,
+      "revision": 3,
+      "activity": {
+        "id": "meta_replacement_readiness_20261227",
+        "status": "running",
+        "stage": "evidence_assembler"
+      }
+    },
+    {
+      "event_id": "meta-replacement-continuation-policy-adoption-20261227",
+      "action": "adopt_recovery_policy",
+      "at": 1798376126.9293458,
+      "revision": 4
+    },
+    {
+      "event_id": "meta-replacement-readiness-archive-progress-20261227",
+      "action": "activity",
+      "at": 1798376131.9755929,
+      "revision": 5,
+      "activity": {
+        "id": "meta_replacement_readiness_20261227",
+        "status": "running"
+      }
+    },
+    {
+      "event_id": "meta-replacement-assembler-reserve-v1",
+      "action": "reserve",
+      "at": 1798376249.4530702,
+      "revision": 6,
+      "stage": "evidence_assembler"
+    },
+    {
+      "event_id": "meta-replacement-omission-reserve-v1",
+      "action": "reserve",
+      "at": 1798376255.7093992,
+      "revision": 7,
+      "stage": "omission_auditor"
+    },
+    {
+      "event_id": "meta-replacement-assembler-output-contract-v1",
+      "action": "output_contract",
+      "at": 1798376292.8140419,
+      "revision": 8,
+      "stage": "evidence_assembler",
+      "lease_id": "2ae309f4-db10-451d-9221-8c88b6db2a68"
+    },
+    {
+      "event_id": "meta-replacement-omission-output-contract-v1",
+      "action": "output_contract",
+      "at": 1798376298.292459,
+      "revision": 9,
+      "stage": "omission_auditor",
+      "lease_id": "5f99570e-fd70-4a1a-843b-bbc7c6d843cb"
+    },
+    {
+      "event_id": "meta-replacement-assembler-dependencies-ready-v1",
+      "action": "measurement",
+      "at": 1798376326.6737769,
+      "revision": 10,
+      "milestone": "dependencies_ready",
+      "source": "coordinator_observation",
+      "node_id": "stage:evidence_assembler:2ae309f4-db10-451d-9221-8c88b6db2a68"
+    },
+    {
+      "event_id": "meta-replacement-assembler-activation-v1",
+      "action": "activate",
+      "at": 1798376332.1880944,
+      "revision": 11,
+      "stage": "evidence_assembler",
+      "lease_id": "2ae309f4-db10-451d-9221-8c88b6db2a68"
+    },
+    {
+      "event_id": "meta-replacement-assembler-dispatch-requested-v1",
+      "action": "measurement",
+      "at": 1798376338.3393612,
+      "revision": 12,
+      "milestone": "dispatch_requested",
+      "source": "coordinator_observation",
+      "node_id": "stage:evidence_assembler:2ae309f4-db10-451d-9221-8c88b6db2a68"
+    },
+    {
+      "event_id": "meta-replacement-omission-dependencies-ready-v1",
+      "action": "measurement",
+      "at": 1798376370.8643231,
+      "revision": 13,
+      "milestone": "dependencies_ready",
+      "source": "coordinator_observation",
+      "node_id": "stage:omission_auditor:5f99570e-fd70-4a1a-843b-bbc7c6d843cb"
+    },
+    {
+      "event_id": "meta-replacement-omission-activation-v1",
+      "action": "activate",
+      "at": 1798376375.881323,
+      "revision": 14,
+      "stage": "omission_auditor",
+      "lease_id": "5f99570e-fd70-4a1a-843b-bbc7c6d843cb"
+    },
+    {
+      "event_id": "meta-replacement-omission-dispatch-requested-v1",
+      "action": "measurement",
+      "at": 1798376381.866085,
+      "revision": 15,
+      "milestone": "dispatch_requested",
+      "source": "coordinator_observation",
+      "node_id": "stage:omission_auditor:5f99570e-fd70-4a1a-843b-bbc7c6d843cb"
+    },
+    {
+      "event_id": "meta-replacement-assembler-host-work-observed-v1",
+      "action": "measurement",
+      "at": 1798376437.0500984,
+      "revision": 16,
+      "milestone": "host_started",
+      "source": "coordinator_observation",
+      "node_id": "stage:evidence_assembler:2ae309f4-db10-451d-9221-8c88b6db2a68"
+    },
+    {
+      "event_id": "meta-replacement-assembler-input-reading-progress-v1",
+      "action": "progress",
+      "at": 1798376442.4043593,
+      "revision": 17,
+      "stage": "evidence_assembler",
+      "lease_id": "2ae309f4-db10-451d-9221-8c88b6db2a68"
+    },
+    {
+      "event_id": "meta-replacement-omission-host-work-observed-v1",
+      "action": "measurement",
+      "at": 1798376447.2268288,
+      "revision": 18,
+      "milestone": "host_started",
+      "source": "coordinator_observation",
+      "node_id": "stage:omission_auditor:5f99570e-fd70-4a1a-843b-bbc7c6d843cb"
+    },
+    {
+      "event_id": "meta-replacement-omission-input-reading-progress-v1",
+      "action": "progress",
+      "at": 1798376452.683911,
+      "revision": 19,
+      "stage": "omission_auditor",
+      "lease_id": "5f99570e-fd70-4a1a-843b-bbc7c6d843cb"
+    },
+    {
+      "event_id": "meta-replacement-assembler-primary-discovery-progress-v1",
+      "action": "progress",
+      "at": 1798376644.0432885,
+      "revision": 20,
+      "stage": "evidence_assembler",
+      "lease_id": "2ae309f4-db10-451d-9221-8c88b6db2a68"
+    },
+    {
+      "event_id": "meta-replacement-omission-primary-discovery-progress-v1",
+      "action": "progress",
+      "at": 1798376651.4681451,
+      "revision": 21,
+      "stage": "omission_auditor",
+      "lease_id": "5f99570e-fd70-4a1a-843b-bbc7c6d843cb"
+    },
+    {
+      "event_id": "meta-replacement-readiness-complete-v2",
+      "action": "activity",
+      "at": 1798377108.3157148,
+      "revision": 22,
+      "activity": {
+        "id": "meta_replacement_readiness_20261227",
+        "status": "completed"
+      }
+    },
+    {
+      "event_id": "meta-replacement-assembler-originals-finished-progress-v1",
+      "action": "progress",
+      "at": 1798377639.1954641,
+      "revision": 23,
+      "stage": "evidence_assembler",
+      "lease_id": "2ae309f4-db10-451d-9221-8c88b6db2a68"
+    },
+    {
+      "event_id": "meta-replacement-omission-originals-finished-progress-v1",
+      "action": "progress",
+      "at": 1798377644.3884807,
+      "revision": 24,
+      "stage": "omission_auditor",
+      "lease_id": "5f99570e-fd70-4a1a-843b-bbc7c6d843cb"
+    },
+    {
+      "event_id": "meta-replacement-assembler-bundle-v1",
+      "action": "output_bundle",
+      "at": 1798377902.2192502,
+      "revision": 25,
+      "stage": "evidence_assembler",
+      "lease_id": "2ae309f4-db10-451d-9221-8c88b6db2a68"
+    },
+    {
+      "event_id": "meta-replacement-assembler-first-pass-complete-v1",
+      "action": "complete",
+      "at": 1798377907.4650738,
+      "revision": 26,
+      "stage": "evidence_assembler",
+      "lease_id": "2ae309f4-db10-451d-9221-8c88b6db2a68"
+    },
+    {
+      "event_id": "meta-replacement-omission-bundle-v1",
+      "action": "output_bundle",
+      "at": 1798377918.3297925,
+      "revision": 27,
+      "stage": "omission_auditor",
+      "lease_id": "5f99570e-fd70-4a1a-843b-bbc7c6d843cb"
+    },
+    {
+      "event_id": "meta-replacement-omission-first-pass-complete-v1",
+      "action": "complete",
+      "at": 1798377923.4378638,
+      "revision": 28,
+      "stage": "omission_auditor",
+      "lease_id": "5f99570e-fd70-4a1a-843b-bbc7c6d843cb"
+    },
+    {
+      "event_id": "meta-replacement-candidate-readiness-start-v1",
+      "action": "activity",
+      "at": 1798378089.374787,
+      "revision": 29,
+      "activity": {
+        "id": "meta_candidate_readiness_20261227",
+        "status": "running",
+        "stage": "evidence_preflight"
+      }
+    },
+    {
+      "event_id": "meta-replacement-verifier-reserve-v1",
+      "action": "reserve",
+      "at": 1798378285.6865985,
+      "revision": 30,
+      "stage": "evidence_verifier"
+    },
+    {
+      "event_id": "meta-replacement-verifier-output-contract-v1",
+      "action": "output_contract",
+      "at": 1798378384.8605878,
+      "revision": 31,
+      "stage": "evidence_verifier",
+      "lease_id": "e2e85450-5a65-43de-af68-67834ce31f8b"
+    },
+    {
+      "event_id": "meta-replacement-verifier-dependencies-ready-v1",
+      "action": "measurement",
+      "at": 1798378391.259809,
+      "revision": 32,
+      "milestone": "dependencies_ready",
+      "source": "coordinator_observation",
+      "node_id": "stage:evidence_verifier:e2e85450-5a65-43de-af68-67834ce31f8b"
+    },
+    {
+      "event_id": "meta-replacement-verifier-activation-v1",
+      "action": "activate",
+      "at": 1798378395.8173938,
+      "revision": 33,
+      "stage": "evidence_verifier",
+      "lease_id": "e2e85450-5a65-43de-af68-67834ce31f8b"
+    },
+    {
+      "event_id": "meta-replacement-verifier-dispatch-requested-v1",
+      "action": "measurement",
+      "at": 1798378401.335704,
+      "revision": 34,
+      "milestone": "dispatch_requested",
+      "source": "coordinator_observation",
+      "node_id": "stage:evidence_verifier:e2e85450-5a65-43de-af68-67834ce31f8b"
+    },
+    {
+      "event_id": "meta-replacement-candidate-readiness-complete-v1",
+      "action": "activity",
+      "at": 1798378447.602894,
+      "revision": 35,
+      "activity": {
+        "id": "meta_candidate_readiness_20261227",
+        "status": "completed"
+      }
+    },
+    {
+      "event_id": "meta-replacement-verifier-host-work-observed-v1",
+      "action": "measurement",
+      "at": 1798378476.0205102,
+      "revision": 36,
+      "milestone": "host_started",
+      "source": "coordinator_observation",
+      "node_id": "stage:evidence_verifier:e2e85450-5a65-43de-af68-67834ce31f8b"
+    },
+    {
+      "event_id": "meta-replacement-verifier-reading-progress-v1",
+      "action": "progress",
+      "at": 1798378480.5534568,
+      "revision": 37,
+      "stage": "evidence_verifier",
+      "lease_id": "e2e85450-5a65-43de-af68-67834ce31f8b"
+    },
+    {
+      "event_id": "meta-replacement-verifier-source-progress-v1",
+      "action": "progress",
+      "at": 1798378654.0061352,
+      "revision": 38,
+      "stage": "evidence_verifier",
+      "lease_id": "e2e85450-5a65-43de-af68-67834ce31f8b"
+    },
+    {
+      "event_id": "meta-replacement-verifier-original-bundle-v1",
+      "action": "output_bundle",
+      "at": 1798379674.8772776,
+      "revision": 39,
+      "stage": "evidence_verifier",
+      "lease_id": "e2e85450-5a65-43de-af68-67834ce31f8b"
+    },
+    {
+      "event_id": "meta-replacement-verifier-r1-analytical-block-v1",
+      "action": "block",
+      "at": 1798379679.8975806,
+      "revision": 40,
+      "stage": "evidence_verifier",
+      "lease_id": "e2e85450-5a65-43de-af68-67834ce31f8b",
+      "failure_kind": "analytical_validation"
+    },
+    {
+      "event_id": "meta-replacement-classify-meta_r1_factual_corrections",
+      "action": "classify_blocker",
+      "at": 1798379973.5040188,
+      "revision": 41,
+      "stage": "evidence_verifier",
+      "lease_id": "e2e85450-5a65-43de-af68-67834ce31f8b",
+      "blocker": {
+        "id": "META_R1_FACTUAL_CORRECTIONS",
+        "category": "evidence_amendment"
+      }
+    },
+    {
+      "event_id": "meta-replacement-classify-meta_r1_whatsapp_access",
+      "action": "classify_blocker",
+      "at": 1798379978.4212544,
+      "revision": 42,
+      "stage": "evidence_verifier",
+      "lease_id": "e2e85450-5a65-43de-af68-67834ce31f8b",
+      "blocker": {
+        "id": "META_R1_WHATSAPP_ACCESS",
+        "category": "evidence_amendment"
+      }
+    },
+    {
+      "event_id": "meta-replacement-material-evidence-amendment-r2-v1",
+      "action": "evidence_amendment",
+      "at": 1798379983.0835187,
+      "revision": 43
+    },
+    {
+      "event_id": "meta-replacement-r2-preparation-start-v1",
+      "action": "activity",
+      "at": 1798380332.4364078,
+      "revision": 44,
+      "activity": {
+        "id": "meta_r2_preparation_20261227",
+        "status": "running",
+        "stage": "evidence_assembler"
+      }
+    },
+    {
+      "event_id": "meta-replacement-r2-assembler-reserve-v1",
+      "action": "reserve",
+      "at": 1798380337.0034404,
+      "revision": 45,
+      "stage": "evidence_assembler"
+    },
+    {
+      "event_id": "meta-replacement-r2-omission-reserve-v1",
+      "action": "reserve",
+      "at": 1798380343.0347283,
+      "revision": 46,
+      "stage": "omission_auditor"
+    },
+    {
+      "event_id": "meta-replacement-r2-assembler-output-contract-v1",
+      "action": "output_contract",
+      "at": 1798380440.3876314,
+      "revision": 47,
+      "stage": "evidence_assembler",
+      "lease_id": "1b93454c-4f84-4fc1-a02e-145c5906310a"
+    },
+    {
+      "event_id": "meta-replacement-r2-omission-output-contract-v1",
+      "action": "output_contract",
+      "at": 1798380445.7806492,
+      "revision": 48,
+      "stage": "omission_auditor",
+      "lease_id": "e1c82446-1936-40ae-833c-c09623aca72d"
+    },
+    {
+      "event_id": "meta-replacement-r2-assembler-dependencies-ready-v1",
+      "action": "measurement",
+      "at": 1798380484.972006,
+      "revision": 49,
+      "milestone": "dependencies_ready",
+      "source": "coordinator_observation",
+      "node_id": "stage:evidence_assembler:1b93454c-4f84-4fc1-a02e-145c5906310a"
+    },
+    {
+      "event_id": "meta-replacement-r2-assembler-activation-v1",
+      "action": "activate",
+      "at": 1798380489.563803,
+      "revision": 50,
+      "stage": "evidence_assembler",
+      "lease_id": "1b93454c-4f84-4fc1-a02e-145c5906310a"
+    },
+    {
+      "event_id": "meta-replacement-r2-assembler-dispatch-requested-v1",
+      "action": "measurement",
+      "at": 1798380501.103588,
+      "revision": 51,
+      "milestone": "dispatch_requested",
+      "source": "coordinator_observation",
+      "node_id": "stage:evidence_assembler:1b93454c-4f84-4fc1-a02e-145c5906310a"
+    },
+    {
+      "event_id": "meta-replacement-r2-omission-dependencies-ready-v1",
+      "action": "measurement",
+      "at": 1798380507.372551,
+      "revision": 52,
+      "milestone": "dependencies_ready",
+      "source": "coordinator_observation",
+      "node_id": "stage:omission_auditor:e1c82446-1936-40ae-833c-c09623aca72d"
+    },
+    {
+      "event_id": "meta-replacement-r2-omission-activation-v1",
+      "action": "activate",
+      "at": 1798380516.936097,
+      "revision": 53,
+      "stage": "omission_auditor",
+      "lease_id": "e1c82446-1936-40ae-833c-c09623aca72d"
+    },
+    {
+      "event_id": "meta-replacement-r2-omission-dispatch-requested-v1",
+      "action": "measurement",
+      "at": 1798380522.6903346,
+      "revision": 54,
+      "milestone": "dispatch_requested",
+      "source": "coordinator_observation",
+      "node_id": "stage:omission_auditor:e1c82446-1936-40ae-833c-c09623aca72d"
+    },
+    {
+      "event_id": "meta-replacement-r2-assembler-host-work-observed-v1",
+      "action": "measurement",
+      "at": 1798380629.398025,
+      "revision": 55,
+      "milestone": "host_started",
+      "source": "coordinator_observation",
+      "node_id": "stage:evidence_assembler:1b93454c-4f84-4fc1-a02e-145c5906310a"
+    },
+    {
+      "event_id": "meta-replacement-r2-assembler-reading-progress-v1",
+      "action": "progress",
+      "at": 1798380638.3551114,
+      "revision": 56,
+      "stage": "evidence_assembler",
+      "lease_id": "1b93454c-4f84-4fc1-a02e-145c5906310a"
+    },
+    {
+      "event_id": "meta-replacement-r2-omission-host-work-observed-v1",
+      "action": "measurement",
+      "at": 1798380642.8188596,
+      "revision": 57,
+      "milestone": "host_started",
+      "source": "coordinator_observation",
+      "node_id": "stage:omission_auditor:e1c82446-1936-40ae-833c-c09623aca72d"
+    },
+    {
+      "event_id": "meta-replacement-r2-omission-reading-progress-v1",
+      "action": "progress",
+      "at": 1798380647.3959987,
+      "revision": 58,
+      "stage": "omission_auditor",
+      "lease_id": "e1c82446-1936-40ae-833c-c09623aca72d"
+    },
+    {
+      "event_id": "meta-replacement-r2-preparation-complete-v1",
+      "action": "activity",
+      "at": 1798380651.8346393,
+      "revision": 59,
+      "activity": {
+        "id": "meta_r2_preparation_20261227",
+        "status": "completed"
+      }
+    },
+    {
+      "event_id": "meta-replacement-classify-meta_r2_assembler_executor_offline",
+      "action": "classify_blocker",
+      "at": 1798381192.8847582,
+      "revision": 60,
+      "stage": "evidence_assembler",
+      "lease_id": "1b93454c-4f84-4fc1-a02e-145c5906310a",
+      "blocker": {
+        "id": "META_R2_ASSEMBLER_EXECUTOR_OFFLINE",
+        "category": "infrastructure_interruption"
+      }
+    },
+    {
+      "event_id": "meta-replacement-classify-meta_r2_omission_executor_offline",
+      "action": "classify_blocker",
+      "at": 1798381198.0012114,
+      "revision": 61,
+      "stage": "omission_auditor",
+      "lease_id": "e1c82446-1936-40ae-833c-c09623aca72d",
+      "blocker": {
+        "id": "META_R2_OMISSION_EXECUTOR_OFFLINE",
+        "category": "infrastructure_interruption"
+      }
+    },
+    {
+      "event_id": "meta-resume-assembler-infrastructure-resolved-v1",
+      "action": "resolve_blocker",
+      "at": 1798401182.182821,
+      "revision": 62,
+      "blocker_id": "META_R2_ASSEMBLER_EXECUTOR_OFFLINE"
+    },
+    {
+      "event_id": "meta-resume-omission-infrastructure-resolved-v1",
+      "action": "resolve_blocker",
+      "at": 1798401187.6153398,
+      "revision": 63,
+      "blocker_id": "META_R2_OMISSION_EXECUTOR_OFFLINE"
+    },
+    {
+      "event_id": "meta-resume-evidence_assembler-bounded-retry-v1",
+      "action": "retry",
+      "at": 1798401193.25255,
+      "revision": 64,
+      "stage": "evidence_assembler"
+    },
+    {
+      "event_id": "meta-resume-omission_auditor-bounded-retry-v1",
+      "action": "retry",
+      "at": 1798401198.5908244,
+      "revision": 65,
+      "stage": "omission_auditor"
+    },
+    {
+      "event_id": "meta-resume-assembler-reserve-v1",
+      "action": "reserve",
+      "at": 1798401221.0350258,
+      "revision": 66,
+      "stage": "evidence_assembler"
+    },
+    {
+      "event_id": "meta-resume-omission-reserve-v1",
+      "action": "reserve",
+      "at": 1798401226.485339,
+      "revision": 67,
+      "stage": "omission_auditor"
+    },
+    {
+      "event_id": "meta-resume-assembler-full-output-contract-v1",
+      "action": "output_contract",
+      "at": 1798401269.5347931,
+      "revision": 68,
+      "stage": "evidence_assembler",
+      "lease_id": "fe418c1c-c8e9-4d27-b782-082904edee58"
+    },
+    {
+      "event_id": "meta-resume-omission-full-output-contract-v1",
+      "action": "output_contract",
+      "at": 1798401276.3680315,
+      "revision": 69,
+      "stage": "omission_auditor",
+      "lease_id": "e530ec2a-4e11-4ad7-bc35-c2d0aac44fd8"
+    },
+    {
+      "event_id": "meta-resume-assembler-activate-v1",
+      "action": "activate",
+      "at": 1798401293.7232122,
+      "revision": 70,
+      "stage": "evidence_assembler",
+      "lease_id": "fe418c1c-c8e9-4d27-b782-082904edee58"
+    },
+    {
+      "event_id": "meta-resume-omission-activate-v1",
+      "action": "activate",
+      "at": 1798401300.564624,
+      "revision": 71,
+      "stage": "omission_auditor",
+      "lease_id": "e530ec2a-4e11-4ad7-bc35-c2d0aac44fd8"
+    },
+    {
+      "event_id": "meta-resume-assembler-host-reading-ack-v1",
+      "action": "progress",
+      "at": 1798401383.2211487,
+      "revision": 72,
+      "stage": "evidence_assembler",
+      "lease_id": "fe418c1c-c8e9-4d27-b782-082904edee58"
+    },
+    {
+      "event_id": "meta-resume-omission-host-reading-ack-v1",
+      "action": "progress",
+      "at": 1798401389.9679732,
+      "revision": 73,
+      "stage": "omission_auditor",
+      "lease_id": "e530ec2a-4e11-4ad7-bc35-c2d0aac44fd8"
+    },
+    {
+      "event_id": "meta-resume-evidence_assembler-host-start-observed-v1",
+      "action": "measurement",
+      "at": 1798401592.9481072,
+      "revision": 74,
+      "milestone": "host_started",
+      "source": "coordinator_observation",
+      "node_id": "stage:evidence_assembler:fe418c1c-c8e9-4d27-b782-082904edee58"
+    },
+    {
+      "event_id": "meta-resume-omission_auditor-host-start-observed-v1",
+      "action": "measurement",
+      "at": 1798401598.6553555,
+      "revision": 75,
+      "milestone": "host_started",
+      "source": "coordinator_observation",
+      "node_id": "stage:omission_auditor:e530ec2a-4e11-4ad7-bc35-c2d0aac44fd8"
+    }
+  ]
+}

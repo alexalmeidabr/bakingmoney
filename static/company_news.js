@@ -1,5 +1,6 @@
 /* Display recorded activity only. This module never starts a scan or mutates a review. */
 const CompanyNews = (() => {
+  const reviewUI = typeof module !== 'undefined' && module.exports ? require('./work_review_graph') : window.WorkReviewGraph;
   const labels = {
     new: 'New', reviewing: 'Reviewing', covered: 'Already covered', immaterial: 'Immaterial',
     watching: 'Watching', no_change: 'No model change', awaiting_approval: 'Awaiting approval',
@@ -24,6 +25,14 @@ const CompanyNews = (() => {
     for (const agent of agents) (levels[rank(agent)] ??= []).push(agent);
     return levels;
   }
+  function actorKind(actor) {
+    // Future records declare kind. Legacy role declarations remain readable;
+    // free-form task wording alone never identifies an overall coordinator.
+    if(['agent','coordinator','system'].includes(actor.kind))return actor.kind;
+    if(/^(coordinator|coordination|coordinator task)$/i.test(actor.stage)||/^Coordinator\s*(?:[—–:-]|$)/i.test(actor.label))return 'coordinator';
+    return 'agent';
+  }
+  function analyticalLead(actor) {return /^(lead|lead_review|lead review)$/i.test(actor.stage);}
 
   function sourceURL(raw) {
     if (typeof raw !== 'string') return null;
@@ -42,6 +51,10 @@ const CompanyNews = (() => {
     };
   }
   function failureText(execution) {
+    if(execution?.presentation_label) {
+      const blockers=(execution.unresolved_blockers||[]).map(b=>reviewUI.blockerText(b));
+      return 'Work review: '+execution.presentation_label+'.'+(blockers.length?' Unresolved blockers: '+blockers.join(' '):'');
+    }
     const messages = new Map([
       ['infrastructure_interruption','The review was interrupted by an execution-environment problem.'],
       ['missing_artifacts','Required review files are missing or unavailable.'],
@@ -54,7 +67,7 @@ const CompanyNews = (() => {
       'The review has a recorded issue that needs attention.'));
     return [...descriptions].join(' ') + ' See the execution log.';
   }
-  if (typeof document === 'undefined') return { graphLevels, sourceURL, labels, readerText, failureText };
+  if (typeof document === 'undefined') return { graphLevels, sourceURL, labels, readerText, failureText, actorKind };
   const tab = document.getElementById('analysis-detail-news-tab');
   const companyPanel = document.getElementById('analysis-news-panel');
   let panel = companyPanel, monitorBack = null, monitorCompany = null;
@@ -237,6 +250,10 @@ const CompanyNews = (() => {
         el('p','Decision: '+text.decision,'news-story-decision'),
         el('small','First seen: '+fmt(story.first_seen_at)+' · Latest material update: '+fmt(story.material_at)+' · Record '+story.revision));
       if (failureText(story.review_execution)) screen.append(el('p',failureText(story.review_execution)));
+      if (story.review_execution?.presentation_label) {
+        screen.append(el('p',reviewUI.runtimeText(story.review_execution)));
+        if(story.review_execution.execution_time_note)screen.append(el('p',story.review_execution.execution_time_note));
+      }
       const log = el('details',undefined,'news-execution-log');
       log.append(el('summary','Execution log'));
       if (story.execution_log) log.append(el('pre',story.execution_log));
@@ -246,7 +263,7 @@ const CompanyNews = (() => {
       for(const f of story.review_execution?.failures||[])
         log.append(el('p',f.kind.replaceAll('_',' ')+': '+f.invocation+' - '+f.reason+
           ' · Last confirmed progress '+fmt(new Date(f.last_progress_at*1000).toISOString())+
-          ' · Elapsed at interruption '+Math.round(f.elapsed_seconds)+'s'));
+          ' · Elapsed at interruption '+reviewUI.duration(f.elapsed_seconds)));
       const lineage = [
         story.base_version_id && 'Compared against analysis ID '+story.base_version_id,
         story.saved_version_id && 'Saved analysis ID '+story.saved_version_id,
@@ -283,7 +300,8 @@ const CompanyNews = (() => {
       log.append(el('h4','Agent flow'));
       // Attach before drawing; ResizeObserver redraws when the log is opened.
       screen.append(log);
-      if (story.agents.length) renderGraph(log,story.agents,storyURL,story.revision);
+      if (story.agents.length) renderGraph(log,story.agents,storyURL,story.revision,
+        revision ? undefined : story.review_execution?.coordinator,Boolean(revision));
       else log.append(el('p','No agent steps recorded.'));
       const history = el('details');
       history.append(el('summary','Story revision history'));
@@ -306,9 +324,13 @@ const CompanyNews = (() => {
   }
 
   const svgNS = 'http://www.w3.org/2000/svg';
-  function renderGraph(screen, agents, storyURL, revision) {
+  function renderGraph(screen, agents, storyURL, revision, coordinator, historical) {
     const markerId = 'news-arrow-' + (++graphSequence);
-    const levels = graphLevels(agents);
+    graphLevels(agents); // Validate original dependencies before projecting visibility.
+    let showSystem=true,tasksExpanded=true;
+    const recorded={nodes:agents.map(actor=>({...actor,kind:actorKind(actor),origin:analyticalLead(actor)?'stage':'activity'})),
+      edges:agents.flatMap(actor=>actor.inputs.map(ref=>({source:ref.agent_id,target:actor.id,
+        kind:ref.artifact_names.length?'handoff':'dependency',artifacts:[]})))};
     const section = el('div',undefined,'news-flow');
     const toolbar = el('div',undefined,'news-toolbar');
     const expand = button('Expand graph',() => {
@@ -318,9 +340,29 @@ const CompanyNews = (() => {
       draw();
     });
     expand.setAttribute('aria-pressed','false');
+    const visibility=button('Hide coordinator & system steps',()=>{
+      showSystem=!showSystem;visibility.textContent=showSystem?'Hide coordinator & system steps':'Show coordinator & system steps';
+      visibility.setAttribute('aria-pressed',String(showSystem));coordinatorSection.hidden=!showSystem;renderNodes();draw();
+    });visibility.setAttribute('aria-pressed','true');
     toolbar.append(el('span',agents.filter(n=>n.state==='running').length+' running · '+
-      agents.filter(n=>n.state==='completed').length+' completed · '+agents.length+' recorded steps','wr-summary'),expand);
+      agents.filter(n=>n.state==='completed').length+' completed · '+agents.length+' recorded steps','wr-summary'),visibility,expand);
     section.append(toolbar,el('p','Solid arrows: recorded file handoffs. Dashed arrows: workflow dependencies. Select ⓘ for step details and files.','wr-legend'));
+    const coordinatorSection=reviewUI.coordinatorPanel(document,coordinator,{historical,expanded:tasksExpanded,onDetails:summary=>{
+      if(dialog?.open)dialog.close();
+      const current=el('dialog',undefined,'wr-dialog');dialog=current;
+      const focus=document.activeElement;current.append(el('h3','Workflow coordinator'),el('p',summary.label),el('p',summary.reason),
+        el('p',summary.scope||'Overall coordinator status is unavailable in this record.'));
+      if(summary.latest_activity?.message)current.append(el('p',summary.latest_activity.message));
+      current.append(button('Close',()=>current.close()));
+      current.addEventListener('close',()=>{current.remove();if(dialog===current)dialog=null;if(focus?.isConnected)focus.focus();});
+      document.body.append(current);current.showModal();
+    },onToggle:()=>{
+      tasksExpanded=!tasksExpanded;graph.classList.toggle('wr-tasks-collapsed',!tasksExpanded);
+      const toggle=[...coordinatorSection.querySelectorAll('button')].find(n=>n.getAttribute('aria-expanded')!==undefined&&n.getAttribute('aria-expanded')!==null);
+      toggle.textContent=tasksExpanded?'Collapse coordinator tasks':'Expand coordinator tasks';toggle.setAttribute('aria-expanded',String(tasksExpanded));draw();
+    }});
+    if(coordinator)coordinatorSection.append(el('p','Summary from the linked Work Review. News task cards retain their own recorded revision.','wr-legend'));
+    section.append(coordinatorSection);
     const viewport = el('div',undefined,'wr-viewport news-viewport');
     viewport.setAttribute('tabindex','0');
     viewport.setAttribute('role','region');
@@ -331,24 +373,39 @@ const CompanyNews = (() => {
     svg.setAttribute('aria-hidden','true');
     graph.append(svg);
     const nodes = new Map();
-    for (const level of levels) {
-      const row = el('div',undefined,'news-level');
+    let visible;
+    function renderNodes(){
+    nodes.clear();graph.replaceChildren(svg);
+    visible=reviewUI.visibleGraph(recorded,showSystem,true);
+    const hasTasks=visible.nodes.some(node=>actorKind(node)==='coordinator'&&!analyticalLead(node));
+    graph.classList.toggle('wr-with-coordinator',hasTasks);
+    for (const level of reviewUI.levels(visible)) {
+      const row = el('div',undefined,'news-level wr-level');
+      const taskLane=el('div',undefined,'wr-coordinator-lane'),workLane=el('div',undefined,'wr-analytical-lane');
+      if(hasTasks){taskLane.setAttribute('role','group');taskLane.setAttribute('aria-label','Coordinator tasks');
+        if(level.some(n=>actorKind(n)==='coordinator'&&!analyticalLead(n)))taskLane.append(el('small','Coordinator tasks','wr-lane-label'));
+        row.append(taskLane,workLane);}
       for (const actor of level) {
         const card = el('section',undefined,'wr-node news-node');
         card.dataset.state=actor.state;
-        card.append(el('small',actor.stage,'wr-kind'));
+        const task=actorKind(actor)==='coordinator'&&!analyticalLead(actor);
+        if(task)card.classList.add('wr-coordinator-task');
+        if(analyticalLead(actor))card.classList.add('wr-analytical-review');
+        card.append(el('small',task?'Coordinator task':analyticalLead(actor)?'Analytical Lead review':actor.stage,'wr-kind'));
         const info = button('ⓘ',() => showArtifacts(storyURL,revision,actor,agents));
         info.className='wr-info';
         info.setAttribute('aria-label','Details and files for '+actor.label);
         card.append(info,el('strong',actor.label),el('span',labels[actor.state] || actor.state,'wr-status'));
         const elapsed = actor.started_at && actor.ended_at ? Math.max(0,Math.floor((new Date(actor.ended_at)-new Date(actor.started_at))/1000)) : null;
-        const timing = elapsed === null ? '' : (elapsed<60 ? elapsed+'s' : Math.floor(elapsed/60)+'m '+elapsed%60+'s')+' · ';
-        card.append(el('small',timing+actor.artifacts.length+' files'));
-        row.append(card);
+        const timing = elapsed === null ? (task?'Unavailable · ':'') : reviewUI.duration(elapsed)+' · ';
+        card.append(el('small',timing+actor.artifacts.length+' files','wr-task-metadata'));
+        (hasTasks?(task?taskLane:workLane):row).append(card);
         nodes.set(actor.id,card);
       }
       graph.append(row);
     }
+    }
+    renderNodes();
     viewport.append(graph); section.append(viewport); screen.append(section);
     const stopPan = window.WorkReviewGraph.enablePan(viewport);
 
@@ -367,8 +424,8 @@ const CompanyNews = (() => {
         return nodes.get(id).getBoundingClientRect();
       };
       const seen = new Set();
-      for (const to of agents) for (const from of to.inputs) {
-        const a=bounds(from.agent_id), b=bounds(to.id);
+      for (const edge of visible.edges) {
+        const a=bounds(edge.source), b=bounds(edge.target);
         const x1=a.left+a.width/2-root.left, y1=a.bottom-root.top;
         const x2=b.left+b.width/2-root.left, y2=b.top-root.top-2;
         const key=[x1,y1,x2,y2].join();
@@ -377,7 +434,7 @@ const CompanyNews = (() => {
         const middle=(y1+y2)/2, path=document.createElementNS(svgNS,'path');
         path.setAttribute('d','M '+x1+' '+y1+' C '+x1+' '+middle+', '+x2+' '+middle+', '+x2+' '+y2);
         path.setAttribute('marker-end','url(#'+markerId+')');
-        path.dataset.kind=from.artifact_names.length ? 'handoff' : 'dependency';
+        path.dataset.kind=edge.kind;
         svg.append(path);
       }
     }
@@ -432,7 +489,7 @@ const CompanyNews = (() => {
     const title=el('h3',actor.label);
     title.id='news-artifact-title';
     const details=el('div');
-    details.append(el('p',actor.stage+' · '+(labels[actor.state] || actor.state)),
+    details.append(el('p',(actorKind(actor)==='coordinator'&&!analyticalLead(actor)?'Coordinator task':analyticalLead(actor)?'Analytical Lead review':actor.stage)+' · '+(labels[actor.state] || actor.state)),
       el('h4','Latest progress'),el('p',actor.summary || 'No progress message recorded.'),
       el('p','Started: '+fmt(actor.started_at)+' · Ended: '+fmt(actor.ended_at)));
     details.append(el('h4','Received from'));

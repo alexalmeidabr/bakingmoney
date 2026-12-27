@@ -3,9 +3,47 @@ const {create}=require('./static/work_review_graph');
 const crypto=require('node:crypto').webcrypto;
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
 
+test('duration formatting is padded across minute, hour and multi-day boundaries',()=>{
+ const {duration}=require('./static/work_review_graph');
+ for(const [seconds,expected] of [[0,'00h 00m 00s'],[1,'00h 00m 01s'],[59,'00h 00m 59s'],
+  [60,'00h 01m 00s'],[3599,'00h 59m 59s'],[3600,'01h 00m 00s'],[5155,'01h 25m 55s'],
+  [86400,'24h 00m 00s'],[90061,'25h 01m 01s'],[360000,'100h 00m 00s']])assert.equal(duration(seconds),expected);
+ for(const missing of [null,undefined,NaN,Infinity,-1])assert.equal(duration(missing),'Unavailable');
+});
+
+test('actual META fixture renders running remediation, factual blockers and separate clocks',async()=>{
+ const {execFileSync}=require('node:child_process');
+ const record=JSON.parse(execFileSync(process.env.PYTHON || 'python3',['tests/fixtures/project_meta_review.py'],{encoding:'utf8'}));
+ const b=browser(async()=>new Response('{}'));
+ b.renderer.render(record,{mode:'company',runs:[record]});
+ assert.match(b.host.querySelector('.wr-outcome').textContent,/Running – resolving blockers/);
+ assert.match(b.host.querySelector('.wr-outcome').textContent,/Execution runtime: \d+h \d+m \d+s \(estimated\)/);
+ assert.match(b.host.querySelector('.wr-outcome').textContent,/Total elapsed time:/);
+ const blockers=b.host.querySelector('.wr-blockers');
+ assert.match(blockers.textContent,/dividend date contradicts its primary source/);
+ assert.match(blockers.textContent,/UK interim WhatsApp access directions/);
+ assert.match(blockers.textContent,/Affected stages:.*lead/);
+ assert.doesNotMatch(blockers.textContent,/executor went offline/);
+ assert.match(b.host.querySelector('.wr-summary').textContent,/2 running/);
+ const selector=b.host.querySelectorAll('select').find(s=>s.getAttribute('aria-label')==='Review run');
+ assert.match(selector.textContent,/Running – resolving blockers/);
+ assert.equal(b.host.querySelectorAll('.wr-node').filter(n=>n.querySelector('.wr-status').textContent==='Running').length,2);
+ const {install}=require('./static/review_progress');
+ const summary={textContent:''},panel={textContent:''},details={open:false,addEventListener(){}};
+ b.win.WorkReviewGraph={...require('./static/work_review_graph'),create:()=>b.renderer};
+ b.doc.hidden=false;b.doc.visibilityState='visible';
+ b.doc.getElementById=id=>({'work-review-summary':summary,'work-review-progress':panel,'work-review-details':details,
+  analysis:{classList:{contains:()=>true}},'analysis-detail-view':{classList:{contains:()=>false}}}[id]);
+ b.win.fetch=async url=>new Response(JSON.stringify(url.includes('?')?{runs:[record]}:{run:record}));
+ b.win.sessionStorage={getItem:()=>null,setItem(){}};
+ const controller=install(b.win);await controller.showCompany('META',983);
+ assert.equal(summary.textContent,'Work review: Running – resolving blockers');
+ controller.hideCompany();b.renderer.clear();
+});
+
 // Small DOM boundary double: callbacks, focus, asynchronous dialog close and
 // text/tree changes remain real behavior of the renderer under test.
-function browser(fetcher,onMode=()=>{}) {
+function browser(fetcher,onMode=()=>{},layout=false) {
  const doc={listeners:{},activeElement:null};
  class Element {
   constructor(tag){this.tagName=tag;this.children=[];this.attrs={};this.dataset={};this.className='';this.listeners={};this.open=false;this.parent=null;this.ownText='';this.scrollLeft=0;this.scrollTop=0;this.clientLeft=1;this.clientTop=1;this.clientWidth=600;this.clientHeight=400;this.captured=null;}
@@ -34,7 +72,10 @@ function browser(fetcher,onMode=()=>{}) {
    return this.children.flatMap(n=>[...(match(n)?[n]:[]),...n.querySelectorAll(selector)]);}
   querySelector(selector){return this.querySelectorAll(selector)[0]||null;}
  }
- doc.createElement=tag=>new Element(tag);doc.createElementNS=(ns,tag)=>new Element(tag);
+ let placement=0;
+ doc.createElement=tag=>{const n=new Element(tag);if(layout){const top=placement++*50;
+  n.getBoundingClientRect=()=>({left:0,top,bottom:top+40,width:100,height:40});}return n;};
+ doc.createElementNS=(ns,tag)=>doc.createElement(tag);
  doc.createTextNode=text=>{const n=new Element('#text');n.textContent=text;return n;};
  doc.addEventListener=(name,fn)=>(doc.listeners[name]??=[]).push(fn);
  doc.dispatch=(name,event)=>{for(const fn of doc.listeners[name]||[])fn(event);};
@@ -57,12 +98,12 @@ test('prepared replacement shows awaiting start without counting its journal age
  prepared.workflow.nodes=[{id:'admin',kind:'coordinator',label:'Replacement prepared',status:'completed',artifacts:[]},
   {id:'a',kind:'agent',label:'Evidence assembler',status:'pending',attempt:0,artifacts:[]}];
  b.renderer.render(prepared,{mode:'company',runs:[prepared]});
- assert.match(b.host.querySelector('.wr-outcome').textContent,/Prepared — awaiting start/);
+ assert.match(b.host.querySelector('.wr-outcome').textContent,/Prepared – awaiting start/);
  assert.match(b.host.querySelector('.wr-outcome').textContent,/Execution runtime: Not started/);
- assert.doesNotMatch(b.host.querySelector('.wr-outcome').textContent,/11m/);
+ assert.match(b.host.querySelector('.wr-outcome').textContent,/Total elapsed time: 00h 11m 00s/);
  assert.match(b.host.querySelector('.wr-summary').textContent,/0 running/);
  const selector=b.host.querySelectorAll('select').find(s=>s.getAttribute('aria-label')==='Review run');
- assert.match(selector.textContent,/Prepared — awaiting start/);b.renderer.clear();
+ assert.match(selector.textContent,/Prepared – awaiting start/);b.renderer.clear();
 });
 
 test('execution runtime uses recorded start while legacy duration remains available',()=>{
@@ -70,10 +111,10 @@ test('execution runtime uses recorded start while legacy duration remains availa
  const started={...run(),execution_status:'running',execution_started_at:1200,
   execution_elapsed_seconds:30,elapsed_seconds:230};
  b.renderer.render(started,{mode:'company'});
- assert.match(b.host.querySelector('.wr-outcome').textContent,/Execution runtime: 30s/);
- assert.doesNotMatch(b.host.querySelector('.wr-outcome').textContent,/3m 50s/);
+ assert.match(b.host.querySelector('.wr-outcome').textContent,/Execution runtime: 00h 00m 30s/);
+ assert.match(b.host.querySelector('.wr-outcome').textContent,/Total elapsed time: 00h 03m 50s/);
  b.renderer.render({...started,execution_elapsed_seconds:null},{mode:'company'});
- assert.match(b.host.querySelector('.wr-outcome').textContent,/Not recorded/);b.renderer.clear();
+ assert.match(b.host.querySelector('.wr-outcome').textContent,/Unavailable/);b.renderer.clear();
 });
 
 test('pending replacement reconciliation remains reachable after reload on new or abandoned review',()=>{
@@ -97,7 +138,7 @@ test('inspector separates observed execution intervals from unknown readings',()
  current.workflow.nodes[0].execution_measurements={dispatch_requested:{occurred_at:1003,observed_at:1005,source:'host_receipt',artifacts:[]}};
  b.renderer.render(current,{mode:'company',versionId:1});b.button('Details and files for Author').click();
  const dialog=b.doc.body.querySelector('dialog');assert.match(dialog.textContent,/Execution measurements/);
- assert.match(dialog.textContent,/Ready to dispatch: 3s/);assert.match(dialog.textContent,/Observed host span: Not recorded/);
+ assert.match(dialog.textContent,/Ready to dispatch: 00h 00m 03s/);assert.match(dialog.textContent,/Observed host span: Not recorded/);
  assert.match(dialog.textContent,/Clock inconsistent/);assert.match(dialog.textContent,/host_receipt/);
  assert.match(dialog.textContent,/File availability and handoffs do not prove agent reading/);b.renderer.clear();
 });
@@ -275,6 +316,71 @@ test('navigation and clear release a captured drag before removing its viewport'
  b.renderer.clear();assert.equal(viewport.captured,null);assert.equal(b.host.children.length,0);
 });
 const flushRender=()=>new Promise(resolve=>setTimeout(resolve,0));
+test('META revision87 separates waiting coordinator, completed task, reserved verifier and analytical Lead',()=>{
+ const {execFileSync}=require('node:child_process');
+ const record=JSON.parse(execFileSync(process.env.PYTHON || 'python3',['tests/fixtures/project_meta_review.py','87'],{encoding:'utf8'}));
+ const b=browser(async()=>new Response('{}'));b.renderer.render(record,{mode:'company',runs:[record]});
+ assert.equal(b.host.querySelector('.wr-coordinator-status').textContent,'Waiting');
+ assert.match(b.host.querySelector('.wr-coordinator-latest').textContent,/Evidence verifier: output contract registered.*Revision 87/);
+ assert.match(b.host.querySelector('.wr-coordinator-summary').textContent,/Reserved analytical work: Evidence verifier/);
+ const tasks=b.host.querySelectorAll('.wr-coordinator-task');
+ assert(tasks.some(n=>n.textContent.includes('Abandonment verified; Dutch replacement prepared')&&n.textContent.includes('Completed')));
+ assert(tasks.every(n=>n.querySelector('.wr-kind').textContent==='Coordinator task'));
+ assert(b.host.querySelectorAll('.wr-node').some(n=>n.textContent.includes('Evidence verifier')&&n.querySelector('.wr-status').textContent==='Reserved'));
+ assert(b.host.querySelectorAll('.wr-analytical-review').some(n=>n.querySelector('.wr-kind').textContent==='Analytical Lead review'));
+ const edges=record.workflow.edges.length;
+ b.button('Collapse coordinator tasks').click();assert.match(b.host.querySelector('.wr-graph').className,/wr-tasks-collapsed/);
+ assert.equal(b.host.querySelectorAll('.wr-coordinator-task').length,tasks.length);
+ assert.equal(record.workflow.edges.length,edges);
+ b.button('Expand coordinator tasks').click();assert.doesNotMatch(b.host.querySelector('.wr-graph').className,/wr-tasks-collapsed/);
+ b.renderer.clear();
+});
+
+for(const [state,label] of [['active','Active - recorded task'],['waiting','Waiting'],['interrupted','Interrupted - recorded infrastructure failure'],['completed','Completed']])
+ test('coordinator summary renders recorded '+state+' independently of completed tasks',()=>{
+  const b=browser(async()=>new Response('{}')),record=run();
+  record.workflow.coordinator={status:state,label,reason:'Recorded fixture state',as_of_revision:7,task_count:1,historical_task_count:0};
+  record.workflow.nodes.push({id:'task',kind:'coordinator',origin:'activity',label:'Prepare inputs',status:'completed',started_at:1,elapsed_seconds:30,artifacts:[]});
+  b.renderer.render(record,{mode:'company'});assert.equal(b.host.querySelector('.wr-coordinator-status').textContent,label);
+  assert.equal(b.host.querySelector('.wr-coordinator-task').querySelector('.wr-status').textContent,'Completed');
+  b.button('Coordinator status details').click();assert.match(b.doc.body.querySelector('dialog').textContent,/Recorded fixture state/);
+  b.renderer.clear();
+ });
+
+test('legacy historical graph never infers coordinator liveness or completion from review or task status',()=>{
+ const b=browser(async()=>new Response('{}')),record=run();record.status='completed';
+ record.version_view={historical:true,snapshot_available:true,saved_version_id:7};
+ record.workflow.nodes.push({id:'old',kind:'coordinator',origin:'activity',label:'Old task',status:'completed',artifacts:[]});
+ b.renderer.render(record,{mode:'viewed',versionId:7});
+ assert.equal(b.host.querySelector('.wr-coordinator-status').textContent,'Status not recorded');
+ assert.match(b.host.querySelector('.wr-coordinator-summary').textContent,/Historical coordinator status/);b.renderer.clear();
+});
+
+test('collapsed task lane preserves exact handoffs, artifacts, analytical Lead and previous attempts',async()=>{
+ const pin={path:'task.md',sha256:'c'.repeat(64),bytes:20};
+ const b=browser(async()=>new Response(JSON.stringify({evaluation:{symbol:'MU',run_id:'run',base_version_id:1,files:{'task.md':pin}}})),()=>{},true);
+ const record=run();record.workflow={nodes:[
+  {id:'a',kind:'agent',origin:'stage',label:'Evidence author',status:'completed',artifacts:[pin]},
+  {id:'task',kind:'coordinator',origin:'activity',label:'Prepare complete verifier inputs',status:'completed',started_at:10,elapsed_seconds:50,artifacts:[pin],inputs:[{node_id:'a',artifacts:[pin]}]},
+  {id:'lead',kind:'coordinator',origin:'stage',stage:'lead',label:'Lead',status:'pending',artifacts:[]},
+  {id:'old',kind:'coordinator',origin:'activity',label:'Previous preparation',status:'superseded',recorded_status:'running',historical:true,artifacts:[]}
+ ],edges:[{source:'a',target:'task',kind:'handoff',artifacts:[pin]},{source:'task',target:'lead',kind:'dependency',artifacts:[]}]};
+ b.renderer.render(record,{mode:'company'});
+ const connections=()=>b.host.querySelector('svg').querySelectorAll('path').filter(n=>n.getAttribute('marker-end'));
+ assert.deepEqual(connections().map(n=>n.dataset.kind),['handoff','dependency']);
+ b.button('Collapse coordinator tasks').click();
+ assert.deepEqual(connections().map(n=>n.dataset.kind),['handoff','dependency']);
+ const task=b.host.querySelector('.wr-coordinator-task');assert.match(task.textContent,/00h 00m 50s.*1 files/);
+ b.button('Details and files for Prepare complete verifier inputs').click();await settle();
+ assert.match(b.doc.body.querySelector('dialog').textContent,/Coordinator task.*Completed.*00h 00m 50s/);
+ assert(b.doc.body.querySelector('dialog').querySelectorAll('a').some(n=>n.textContent==='Download original'));
+ b.button('Show previous attempts').click();assert.match(b.host.textContent,/Previous preparation/);
+ b.button('Hide coordinator & system steps').click();assert.equal(b.host.querySelector('.wr-coordinator-summary'),null);
+ assert(b.host.querySelector('.wr-analytical-review'),'Analytical Lead stays visible');
+ assert.deepEqual(connections().map(n=>n.dataset.kind),['dependency']);
+ b.renderer.clear();
+});
+
 test('progress refreshes preserve a held drag and apply only the latest update after its click',async()=>{
  const b=browser(async()=>new Response('{}'));const current=run(),context={mode:'active',versionId:1};
  b.renderer.render(current,context);const viewport=b.host.querySelector('.wr-viewport');
@@ -384,9 +490,9 @@ test('cancelled unstarted phase inspector shows unmeasured duration while a meas
  b.renderer.render(current,{mode:'active',versionId:1});
  b.button('Details and files for Queued dry run').click();
  const openDialog=()=>b.doc.body.querySelectorAll('dialog').find(n=>n.open);
- assert.match(openDialog().querySelector('p').textContent,/Not recorded/);
+ assert.match(openDialog().querySelector('p').textContent,/Unavailable/);
  assert.doesNotMatch(openDialog().querySelector('p').textContent,/0s$/);
  b.button('Details and files for Immediate check').click();
- assert.match(openDialog().querySelector('p').textContent,/0s$/);
+ assert.match(openDialog().querySelector('p').textContent,/00h 00m 00s$/);
  b.renderer.clear();
 });

@@ -84,6 +84,30 @@ class RecoveryTests(unittest.TestCase):
         with self.assertRaises(RunConflict): self.event(**e)
         self.assertEqual(r['stages']['evidence_preflight']['status'],'pending')
 
+    def test_same_journal_verified_bundle_recovery_excludes_outage_without_resetting_runtime(self):
+        start = self.state['started_at']
+        now = [start + 10]
+        self.store.clock = lambda: now[0]
+        self.contract(); self.bundle()
+        now[0] = start + 50
+        self.event(action='block', stage='evidence_assembler', lease_id=self.state['lease_id'],
+            failure_kind='infrastructure_interruption', message='Fixture executor stopped')
+        now[0] = start + 1000
+        self.assertAlmostEqual(self.store.get('run')['execution_elapsed_seconds'], 50)
+        from review_recovery import validate_archive_event
+        event = dict(action='recover_output', stage='evidence_assembler', lease_id=self.state['lease_id'],
+                     worker_stopped=True, reason='Exact durable originals independently verified')
+        validate_archive_event(self.archive, self.store.get('run'), event)
+        self.event(**event)
+        now[0] = start + 1020
+        result = self.store.get('run')
+        self.assertEqual(result['id'], 'run')
+        self.assertEqual(result['stages']['evidence_assembler']['attempt'], 1)
+        self.assertAlmostEqual(result['execution_elapsed_seconds'], 70)
+        self.assertAlmostEqual(result['execution_excluded_seconds'], 950)
+        self.assertEqual(result['execution_started_at'], start)
+        self.assertEqual(result['stages']['evidence_preflight']['status'], 'pending')
+
     def test_partial_and_empty_outputs_are_not_completed_bundles(self):
         self.contract()
         p=self.plan()['stages']['evidence_assembler']

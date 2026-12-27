@@ -27,6 +27,16 @@ class NewsTests(unittest.TestCase):
         self.assertEqual(view['last_success']['checked_at'], '2026-12-18T01:00:00.000000Z')
         self.assertIsNone(self.store.list('RKLB')['last_success'])
 
+    def test_explicit_actor_kind_is_additive_and_legacy_revisions_are_unchanged(self):
+        legacy = dict(id='intake', label='Coordinator — source preparation', stage='preparation', state='completed')
+        self.store.record_story('MU', 'kind', 'legacy', story(agents=[legacy]))
+        current = dict(legacy, kind='coordinator')
+        self.store.record_story('MU', 'kind', 'explicit', story(1, agents=[current]))
+        self.assertNotIn('kind', self.store.detail('MU', 'kind', 1)['story']['agents'][0])
+        self.assertEqual(self.store.detail('MU', 'kind')['story']['agents'][0]['kind'], 'coordinator')
+        with self.assertRaises(ValueError):
+            self.store.record_story('MU', 'kind', 'invalid', story(2, agents=[dict(legacy, kind='made_up')]))
+
     def test_replay_conflict_history_and_exact_artifact(self):
         text = '# Result\r\nThe prior Base covers this.\r\n'
         first = story(sources=[{'url':'https://example.org/issuer','label':'Issuer filing','evidence':'confirmed'}],

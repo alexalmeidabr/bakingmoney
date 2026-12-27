@@ -6,13 +6,16 @@ RUN_FIELDS = ('id', 'symbol', 'base_version_id', 'input_hashes', 'save_required'
               'review_kind', 'parent_run_id', 'status', 'review_outcome', 'created_at',
               'updated_at', 'finished_at', 'elapsed_seconds', 'execution_status',
               'execution_started_at', 'execution_elapsed_seconds', 'warning_seconds',
-              'blocked_seconds', 'restore_reconciliation_required', 'abandonment', 'replaces_run_id')
+              'blocked_seconds', 'restore_reconciliation_required', 'abandonment', 'replaces_run_id',
+              'presentation_status', 'presentation_label', 'unresolved_blockers', 'active_work_count',
+              'progress_warning_nodes', 'total_elapsed_seconds', 'execution_time_quality',
+              'execution_time_note', 'execution_excluded_seconds', 'execution_clock_running')
 NODE_FIELDS = ('status', 'health', 'attempt', 'execution_attempts', 'lease_id', 'agent_id',
                'input_hash', 'required_input_hash', 'stage', 'kind', 'phase', 'label',
                'message', 'failure_kind', 'reason', 'reserved_at', 'started_at',
                'progress_at', 'heartbeat_at', 'finished_at', 'no_progress_seconds',
                'saved_version_id', 'submission_hash', 'historical', 'retired_at',
-               'recorded_status', 'elapsed_seconds')
+               'recorded_status', 'elapsed_seconds', 'presentation_status')
 
 
 def compact_status(run):

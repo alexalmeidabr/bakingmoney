@@ -1,0 +1,3476 @@
+{
+  "provenance": {
+    "run_id": "META_20261227_dutch_replacement_983",
+    "revision": 87,
+    "source_response_revision": 92,
+    "observed_at": 1798403380.411762,
+    "description": "Reduced presentation fixture derived from a read-only MCP revision 92 response. Revisions 88-92 contain only verifier dependencies_ready, activation, dispatch_requested, host_started and progress. Those events and measurements are excluded; the verifier is restored to the exact reservation update from revision 86, with its output contract registration at revision 87. No historical API snapshot was claimed. Not a recovery artifact.",
+    "omitted": "Output contracts/bundles, source/analytical payloads, and calculated snapshots. Retained task receipts are metadata only. No live journal was modified."
+  },
+  "run": {
+    "id": "META_20261227_dutch_replacement_983",
+    "symbol": "META",
+    "base_version_id": 983,
+    "save_required": false,
+    "revision": 87,
+    "created_at": 1798366841.8721619,
+    "updated_at": 1798403380.411762,
+    "status": "blocked",
+    "warning_seconds": 180,
+    "blocked_seconds": 300,
+    "review_kind": "full",
+    "parent_run_id": "META_20261225_dutch_targeted_983",
+    "replaces_run_id": "META_20261225_dutch_targeted_983",
+    "input_hashes": {
+      "BakingMoney_Stock_Analysis_Methodology.md": "b35ea23042f01906abee2efc21ff865f64aba42bd255fd1b49347cc60e7710cc",
+      "BakingMoney_Analysis_Common_Methodology.md": "4182e4baad2bd0a083ce999f7591e544a1c5c2aeb4896bca8a366611b941b803",
+      "BakingMoney_Core_Evidence_Pack_Methodology.md": "28251341e9315062c103d8127da16fe62bf1fa747fbbdb1e25dce3e808a915b3",
+      "BakingMoney_Key_Variables_Methodology.md": "0d96ffe56e4c75d7046721c73a1cdaff6bbb020d73f97fdf0c27c01d35c15a9e",
+      "BakingMoney_Five_Year_Scenarios_Methodology.md": "a4c063785fa6f0dd84d7cce372854586092013e07efafdbed9fc0f8e7e0155ea",
+      "BakingMoney_Work_Review_Operations.md": "64838eeacb27b73c8abf3eba98110fdbe38750a4a0a4a93afed259ef54b222b9",
+      "BakingMoney_Agentic_Methodology_Reinforcement_2026-12-07.md": "cab18f82f9f4efc7fdffe9a99f76c1057f77839531a5f5fe5f69e239eca3172f",
+      "BakingMoney_Technical_Architecture_and_Calculations.md": "d7f0a9b0df49918c62b450abf8a2a0a31fccec6cd0898ae2e2f59333fc64fa72",
+      "BakingMoney_MCP_Documentation.md": "d20eaf9c906d126137788b8c39b0e16f56725ec192716a771ecfcd785c2bda80",
+      "agent-scenario-api.md": "a6eb3b9a63934ea94370ca0bd3c971eb9276e4422491e9d2576a6749514b5e1d"
+    },
+    "stages": {
+      "evidence_assembler": {
+        "agent_id": "/root/meta_resume_assembler",
+        "attempt": 3,
+        "execution_attempts": 3,
+        "heartbeat_at": 1798402867.453253,
+        "input_hash": "ab9b037dbbbe643ce5f504a2b8ed9e2a3f81f355e7a343d378249c1a4f0fbbb3",
+        "lease_id": "fe418c1c-c8e9-4d27-b782-082904edee58",
+        "message": "Actual independent author finished with no pending commands. Complete51-claim/53-source/14-finding final original plus all historical draft generations, financial companions and source/tool originals preserved in28-file bundle; every original separately byte-read back and full handoff helper checked. Lead read the factual output/companions/findings and checked material original passages. Production role complete only: unresolved disclosed gaps and metadata qualifications proceed to lead reconciliation and the fresh independent verifier; no factual freeze, downstream acceptance, valuation submission or save.",
+        "progress_at": 1798402867.453253,
+        "reserved_at": 1798401221.0350258,
+        "started_at": 1798401293.7232122,
+        "status": "completed",
+        "updates": [
+          {
+            "at": 1798401221.0350258,
+            "status": "reserved",
+            "message": "Reserved and waiting; no analytical activation authorized"
+          },
+          {
+            "at": 1798401293.7232122,
+            "status": "running",
+            "message": "Activation committed; host dispatch acknowledgement must be reconciled before any repeat"
+          },
+          {
+            "at": 1798401383.2211487,
+            "status": "running",
+            "message": "Actual new author acknowledged one assignment, verified all319 exact dependency pins and complete contracts, and reports mandatory reading underway. This is host-observed reading/provenance progress only; no factual or stage acceptance."
+          },
+          {
+            "at": 1798401822.898464,
+            "status": "running",
+            "message": "Actual author reports complete latest10Q Notes1–14, eight-quarter release/guidance history and FY2025 accounting/private-investment/lease/tax notes independently inspected. New raw web/index originals separately archived/read back. Full structured facts, trajectory/cash companions and source qualifications remain in production; no factual acceptance."
+          },
+          {
+            "at": 1798402867.453253,
+            "status": "completed",
+            "message": "Actual independent author finished with no pending commands. Complete51-claim/53-source/14-finding final original plus all historical draft generations, financial companions and source/tool originals preserved in28-file bundle; every original separately byte-read back and full handoff helper checked. Lead read the factual output/companions/findings and checked material original passages. Production role complete only: unresolved disclosed gaps and metadata qualifications proceed to lead reconciliation and the fresh independent verifier; no factual freeze, downstream acceptance, valuation submission or save."
+          }
+        ],
+        "finished_at": 1798402867.453253,
+        "reservation": {
+          "phase": "activation_committed",
+          "reserved_at": 1798401221.0350258,
+          "activation": {
+            "id": "meta-resume-assembler-one-assignment-v1",
+            "at": 1798401293.7232122
+          }
+        },
+        "artifacts": [
+          {
+            "bytes": 89746,
+            "path": "resume_assembler_output.json",
+            "sha256": "20c883d5c6a5a1203f921dd88f24e096786baeafc22e5d0e8212927df0b82638"
+          },
+          {
+            "bytes": 24204,
+            "path": "resume_assembler_growth_trajectory.json",
+            "sha256": "3996837c5f9851189a31310df91cfd4b447fa6c4aeb96dbaf3a72ce9100df765"
+          },
+          {
+            "bytes": 21424,
+            "path": "resume_assembler_cash_reconciliation.json",
+            "sha256": "c63d9197dba59ae743f7a41bdd103e50fe4a43e9d6537083290ec4f16a2ce5ba"
+          },
+          {
+            "bytes": 39691,
+            "path": "resume_assembler_sources.json",
+            "sha256": "37808c4c05eee33a0ef60fc4dbaa516a53187601e9e30bf62de9fbb608bd6509"
+          },
+          {
+            "bytes": 32376,
+            "path": "resume_assembler_source_receipts.json",
+            "sha256": "e6a47db45d698724e2887f05b0d10bf30f4b49cb7dfcc8055cb9aa95e9f2003e"
+          },
+          {
+            "bytes": 4026,
+            "path": "resume_assembler_web_receipts.json",
+            "sha256": "87bde6605fd4f188d83f7285eaee81f17e699e39a52e211ae68405c80d350910"
+          },
+          {
+            "bytes": 4930,
+            "path": "resume_assembler_report.md",
+            "sha256": "706f6332d503fa9a791eb5b56f385bf65bf0c7f17583e81e330d8638a81f37d7"
+          },
+          {
+            "bytes": 99672,
+            "path": "resume_assembler_output_final.json",
+            "sha256": "de40fd56adfe6d10a4940d8a6f9e3b4ea7d9afc63816e77245900c02e49ca775"
+          },
+          {
+            "bytes": 7192,
+            "path": "resume_assembler_additional_findings.json",
+            "sha256": "f649ce041df121500c39e3fc405ed185d77fb049908e61ff5e90c026733f61b1"
+          },
+          {
+            "bytes": 16361,
+            "path": "resume_assembler_web_discovery_original_01.json",
+            "sha256": "176a31c6729470d35727735b00e1cef59a3b70bd740020d4157783f18adeaed9"
+          },
+          {
+            "bytes": 27996,
+            "path": "resume_assembler_web_open_original_02.json",
+            "sha256": "071bc22c8d1da0b55c23d39b9d21fe6c6681ad5f3a79f281eb6569839f794e64"
+          },
+          {
+            "bytes": 35280,
+            "path": "resume_assembler_web_discovery_original_03.json",
+            "sha256": "79b7b332f6c30fbfd507079bdb83ba6da618347f0bb991096acdb198e03b1244"
+          },
+          {
+            "bytes": 28470,
+            "path": "resume_assembler_web_discovery_original_04.json",
+            "sha256": "50153ec340f90580912e48574002c9fe94316c59713463480d7b5395fa55028e"
+          },
+          {
+            "bytes": 157191,
+            "path": "resume_assembler_live_sec_submissions.json",
+            "sha256": "f0fb6b99ab64b91b3694a9bf9941b1245e0fa54537502d4563eba8aa7d98ba55"
+          },
+          {
+            "bytes": 68775,
+            "path": "resume_assembler_live_ir_index.html",
+            "sha256": "ee7ed09c180fae3f9001e3b617d1ceac2af2b5545dbac21ba461ee41651433fd"
+          },
+          {
+            "bytes": 307801,
+            "path": "resume_assembler_live_news_index.html",
+            "sha256": "e91de8d720085505b13381338b8ebd215cddfa9034fe876b91532ace47b1d5f4"
+          },
+          {
+            "bytes": 372,
+            "path": "resume_assembler_live_court_index.html",
+            "sha256": "3554f377676594e750369aa13ad806d8f45074ce70cb143d27babd14d16f48fd"
+          },
+          {
+            "bytes": 86787,
+            "path": "resume_assembler_live_cma_case.html",
+            "sha256": "42782487a3902543b8d6e5a230606a7b4d5147f4684c42db9c25db6fcdf0958d"
+          },
+          {
+            "bytes": 190678,
+            "path": "resume_assembler_live_nm_index.html",
+            "sha256": "1715c8040b6ac8d766a87cc35dfe2c2ce89a0de5ed624691c6ae634409eff698"
+          },
+          {
+            "bytes": 9933,
+            "path": "resume_assembler_live_index_retrieval_original.json",
+            "sha256": "de4bc1ffbeb3763fd3d4e7cf70279823e91ed9068b198e31742a50e2f7f9ef93"
+          },
+          {
+            "bytes": 1131,
+            "path": "resume_assembler_read_source.py",
+            "sha256": "62588e1cc22296d18e5ac5d4bf9f6e8e501a158e10a7170f017185a75c34e809"
+          },
+          {
+            "bytes": 17151,
+            "path": "resume_assembler_make_trajectory.py",
+            "sha256": "d4131f78a6adda0b1b959c003387e4a0876c5eea4d1eff21d395ea7a3a0c778a"
+          },
+          {
+            "bytes": 50136,
+            "path": "resume_assembler_make_pack.py",
+            "sha256": "1406bbdfe6c82d65e48f6dc4942665775c51955c6e83523538f4a01acc609564"
+          },
+          {
+            "bytes": 4640,
+            "path": "resume_assembler_make_final.py",
+            "sha256": "f5a16b45fc68083531850c305712b9e5694609c1717647ce4acbe1dac3dc9939"
+          },
+          {
+            "bytes": 1589,
+            "path": "resume_assembler_nm_judgment_page20_ocr.txt",
+            "sha256": "640cf1eedf40dae6bff257a4461fdb063e23f6e9028c469ed02b91f4a792781b"
+          },
+          {
+            "bytes": 819,
+            "path": "resume_assembler_auxiliary_command_status.json",
+            "sha256": "44f3fb01260e4c2910f247e32c45b29327e87127b383457f4f49423affe8a15d"
+          },
+          {
+            "bytes": 14610,
+            "path": "resume_assembler_handoff.json",
+            "sha256": "35c880bdb537a55ebb1089d887cd9aba793b48a55c0bfa1980c132c8f08b3daa"
+          },
+          {
+            "bytes": 24772,
+            "path": "resume_assembler_handoff_checked.json",
+            "sha256": "461e6017f085c434bffb3a75ad77088297f39e0ddbc990dabdc49184d495d223"
+          },
+          {
+            "path": "bundle-177f8e768aef67e4c7022c94e4be755b452b5bd645d9c9c54fc5b38656cee8cc.json",
+            "sha256": "177f8e768aef67e4c7022c94e4be755b452b5bd645d9c9c54fc5b38656cee8cc",
+            "bytes": 52004
+          }
+        ]
+      },
+      "omission_auditor": {
+        "agent_id": "/root/meta_resume_omission",
+        "attempt": 3,
+        "execution_attempts": 3,
+        "heartbeat_at": 1798402975.529558,
+        "input_hash": "ab9b037dbbbe643ce5f504a2b8ed9e2a3f81f355e7a343d378249c1a4f0fbbb3",
+        "lease_id": "e530ec2a-4e11-4ad7-bc35-c2d0aac44fd8",
+        "message": "Actual independent author finished eight-topic audit with30 findings,9 explicit gaps and57 unique-URL source identities; full first and readable corrected originals/financial companions/source/tool receipts preserved in48-file bundle, separately byte-read back and full handoff helper checked. Lead read all30 final findings/financial companions and inspected material primary passages including operative court image. Production role complete only: candidate reconciliation, independent claim verification and evidence preflight remain required. No unseen assembler certification, factual freeze, valuation submission/save, or separate DCF action.",
+        "progress_at": 1798402975.529558,
+        "reserved_at": 1798401226.485339,
+        "started_at": 1798401300.564624,
+        "status": "completed",
+        "updates": [
+          {
+            "at": 1798401226.485339,
+            "status": "reserved",
+            "message": "Reserved and waiting; no analytical activation authorized"
+          },
+          {
+            "at": 1798401300.564624,
+            "status": "running",
+            "message": "Activation committed; host dispatch acknowledgement must be reconciled before any repeat"
+          },
+          {
+            "at": 1798401389.9679732,
+            "status": "running",
+            "message": "Actual new author acknowledged one assignment, verified all319 exact dependency pins and complete contracts, and reports mandatory reading underway. This is host-observed reading/provenance progress only; no factual or stage acceptance."
+          },
+          {
+            "at": 1798401830.0317347,
+            "status": "running",
+            "message": "Actual independent auditor reports latest10Q statements/Notes1–14/MD&A, eight-quarter/annual cash/lease/investment records and operative Dutch/UK/EEA texts independently read. New raw index/web originals separately archived/read back; dynamic regulator shell treated as access limitation rather than proof of no action. Full eight-topic output remains in production; no unseen assembler certification."
+          },
+          {
+            "at": 1798402975.529558,
+            "status": "completed",
+            "message": "Actual independent author finished eight-topic audit with30 findings,9 explicit gaps and57 unique-URL source identities; full first and readable corrected originals/financial companions/source/tool receipts preserved in48-file bundle, separately byte-read back and full handoff helper checked. Lead read all30 final findings/financial companions and inspected material primary passages including operative court image. Production role complete only: candidate reconciliation, independent claim verification and evidence preflight remain required. No unseen assembler certification, factual freeze, valuation submission/save, or separate DCF action."
+          }
+        ],
+        "finished_at": 1798402975.529558,
+        "reservation": {
+          "phase": "activation_committed",
+          "reserved_at": 1798401226.485339,
+          "activation": {
+            "id": "meta-resume-omission-one-assignment-v1",
+            "at": 1798401300.564624
+          }
+        },
+        "artifacts": [
+          {
+            "bytes": 3025,
+            "path": "resume_omission_fetch.py",
+            "sha256": "37864daa451c5a4f2e2b568a788369e30e03b8716e3b20a0811204b1bcb3e899"
+          },
+          {
+            "bytes": 1007,
+            "path": "resume_omission_read.py",
+            "sha256": "6eb4c9dba9b0a589fe6f556148157fc9b9505634d7674e7a7dc15e0eeea1ef10"
+          },
+          {
+            "bytes": 1188,
+            "path": "resume_omission_read_v2.py",
+            "sha256": "8a6ff4598206e8fed88b9d56723117000f8072582a64372223f70ebf9b61fdf4"
+          },
+          {
+            "bytes": 1625,
+            "path": "resume_omission_ocr.py",
+            "sha256": "a9ebdde29e7b8918a4b6ab66d6974fcca86ca43b6e4e83af51b339a6810547b3"
+          },
+          {
+            "bytes": 2435,
+            "path": "resume_omission_fetch_additional.py",
+            "sha256": "31fa36538788ded8d5d02ab6de037d8cd8ad521ce375d74ce4f84718925f2661"
+          },
+          {
+            "bytes": 19777,
+            "path": "resume_omission_write_financials.py",
+            "sha256": "0dec38fc38011a75e7139b3e71497720ceadd39ef8d424b297b6b0a5e24a6004"
+          },
+          {
+            "bytes": 35493,
+            "path": "resume_omission_write_findings.py",
+            "sha256": "062b27c831d14fc33d2ba1d10b8c4db6b27e6a347ed9402e839a4394d7eb7da4"
+          },
+          {
+            "bytes": 28208,
+            "path": "resume_omission_readability_revision.py",
+            "sha256": "dde6eb4beb1a40c2957e0f2fa98b435730b2f74e53f0624aabf98977e4cccd3c"
+          },
+          {
+            "bytes": 11611,
+            "path": "resume_omission_write_sources.py",
+            "sha256": "3abc927c1a1a0c1f03561979ac0edd28f3a894ea382c31c12818cc12991c76e6"
+          },
+          {
+            "bytes": 21290,
+            "path": "resume_omission_web_discovery_original_01.json",
+            "sha256": "71e26bcefb9ee125bf1b733f7ad551e22f3430e53193352295310dee54ca03ff"
+          },
+          {
+            "bytes": 18940,
+            "path": "resume_omission_web_discovery_original_02.json",
+            "sha256": "b50c18edd30e9452d2402836299ce03b969004a01aea9751f93fc08ca42cc490"
+          },
+          {
+            "bytes": 32658,
+            "path": "resume_omission_web_discovery_original_03.json",
+            "sha256": "cf7de24542dab2d822c7d90c6c0e61acdd82412e02efaabb45b5e42d5fcd1c3c"
+          },
+          {
+            "bytes": 19658,
+            "path": "resume_omission_live_index_receipt.json",
+            "sha256": "7c750792b576aef51dd7de1ebef813afe2778e344686d36a413e12083de3cb09"
+          },
+          {
+            "bytes": 14030,
+            "path": "resume_omission_additional_retrieval_receipt.json",
+            "sha256": "6dce915f1db030dd62781fc355f3799f4acff40c50d28c324f2ce041e2f3fcc4"
+          },
+          {
+            "bytes": 38361,
+            "path": "resume_omission_verifier_source_055_ocr.txt",
+            "sha256": "f04c01bdfa4e03591fb5bf5ac27f3b9fa8640b0706d50da7734a82c13a293ce9"
+          },
+          {
+            "bytes": 38400,
+            "path": "resume_omission_verifier_source_057_ocr.txt",
+            "sha256": "f292aa175b3c46821e3d3321930c88b3cc0b5bf35da4ae5fad35cb68ed79ae17"
+          },
+          {
+            "bytes": 3732,
+            "path": "resume_omission_ocr_receipt.json",
+            "sha256": "f4e1517c42a43594973f0d480f0ed7ead22612aacfb27239f19eb5b3f205ea67"
+          },
+          {
+            "bytes": 209018,
+            "path": "resume_omission_nm_judgment_page20.png",
+            "sha256": "2b8c60d44dd1c497cac41547ae0c37bf8ecf6d122c92248bd0d293e709cccb44"
+          },
+          {
+            "bytes": 50571,
+            "path": "resume_omission_output.json",
+            "sha256": "e2d1d77ebc2fdad8491551943792b0d97a7c27aa54b7b1bb54f9a18c62d7e0a2"
+          },
+          {
+            "bytes": 18618,
+            "path": "resume_omission_trajectory_audit.json",
+            "sha256": "d68d904588e894ac85a14e270ed2e0a16675e9cfaa8722caca07bec1b76b15da"
+          },
+          {
+            "bytes": 20143,
+            "path": "resume_omission_cash_audit.json",
+            "sha256": "a546ee22f0cfc8fac23486742e7d6dffffcaa69108f5d7c437eed10ffcff5efa"
+          },
+          {
+            "bytes": 61765,
+            "path": "resume_omission_sources.json",
+            "sha256": "c7485c9bb86542b2e2caefa71d57927faa594844536a6ef76e0773f9a8c31546"
+          },
+          {
+            "bytes": 40587,
+            "path": "resume_omission_source_receipts.json",
+            "sha256": "9a2f14098c822874cbd27edeeba70522f7cb33e2c80d1ee302c96f8a543dcce9"
+          },
+          {
+            "bytes": 38172,
+            "path": "resume_omission_web_receipts.json",
+            "sha256": "57ba4c3ad754f1b585cc5227f7825645b3401cef0a08afe849cab005b73b77a9"
+          },
+          {
+            "bytes": 25983,
+            "path": "resume_omission_report.md",
+            "sha256": "281f78c5c89b69dc9ec914de4f59ea5d2743f42d0cafe378519442e97c199ced"
+          },
+          {
+            "bytes": 55453,
+            "path": "resume_omission_output_readable_v2.json",
+            "sha256": "b384af7c607997ffed7cce89f76e84dbff20531987bf78346a54796e752e1928"
+          },
+          {
+            "bytes": 30052,
+            "path": "resume_omission_report_readable_v2.md",
+            "sha256": "90aaa8ce110d83f39b6aec0e1eabd49f9fd8cd5b308345ef00d8ece6575931b5"
+          },
+          {
+            "bytes": 157191,
+            "path": "resume_omission_live_index_00.json",
+            "sha256": "f0fb6b99ab64b91b3694a9bf9941b1245e0fa54537502d4563eba8aa7d98ba55"
+          },
+          {
+            "bytes": 68775,
+            "path": "resume_omission_live_index_01.html",
+            "sha256": "ee7ed09c180fae3f9001e3b617d1ceac2af2b5545dbac21ba461ee41651433fd"
+          },
+          {
+            "bytes": 307801,
+            "path": "resume_omission_live_index_02.html",
+            "sha256": "e91de8d720085505b13381338b8ebd215cddfa9034fe876b91532ace47b1d5f4"
+          },
+          {
+            "bytes": 190678,
+            "path": "resume_omission_live_index_03.html",
+            "sha256": "1715c8040b6ac8d766a87cc35dfe2c2ce89a0de5ed624691c6ae634409eff698"
+          },
+          {
+            "bytes": 86787,
+            "path": "resume_omission_live_index_04.html",
+            "sha256": "fc7381fad1ab2ea4808072fede92ec52e208f2e8a77e523c0ee24cf5cbab09d7"
+          },
+          {
+            "bytes": 553,
+            "path": "resume_omission_live_index_05.html",
+            "sha256": "f757d8ffcc1bdd0b5206f1850956b7b64c6539157d9b2fa988ed34585fe20524"
+          },
+          {
+            "bytes": 1361911,
+            "path": "resume_omission_live_index_06.pdf",
+            "sha256": "7c57a0a22b3b25ea57cdc5174f62b9700ea2cefdb998c96c6c31eb2a909d226d"
+          },
+          {
+            "bytes": 1826162,
+            "path": "resume_omission_live_index_07.html",
+            "sha256": "9d128d45c8e641db7f7a1284170e16cfc2a78dc667b0ba9b6b71786fd9afebb2"
+          },
+          {
+            "bytes": 59748,
+            "path": "resume_omission_live_index_08.html",
+            "sha256": "46532181d19d5f467ed8c7e469e340e30883f4da9ea09a8333a7c027c8ed6dd4"
+          },
+          {
+            "bytes": 993371,
+            "path": "resume_omission_live_index_09.html",
+            "sha256": "e8d7add1f30fc5a10229e834d9ecd0717a5461bd830ed0ce6fb7112939e3d4c3"
+          },
+          {
+            "bytes": 1289191,
+            "path": "resume_omission_additional_source_00.html",
+            "sha256": "07409c0f8dafaaa18ff1d62c722e414a407cba8d75fee4b8e005f5ae4aebca44"
+          },
+          {
+            "bytes": 420071,
+            "path": "resume_omission_additional_source_01.html",
+            "sha256": "9d7fa59fb2bc758a31057f319b361086968fee9ccb36baa4edf81a57051361ae"
+          },
+          {
+            "bytes": 827190,
+            "path": "resume_omission_additional_source_02.html",
+            "sha256": "bf52f608895cd9c9cb6444b7afb2547b39abf8b3e2870ae89fc702b03e5db5ae"
+          },
+          {
+            "bytes": 494975,
+            "path": "resume_omission_additional_source_03.html",
+            "sha256": "1f1e073841e6921617fc49e46b5206093122ba9d7d2f729f4dfe51fc42bd449a"
+          },
+          {
+            "bytes": 79253,
+            "path": "resume_omission_additional_source_04.html",
+            "sha256": "7140822c8a9d23b70570ae698b8ec93f9d1ec38a0347df5e21d386e633a52057"
+          },
+          {
+            "bytes": 915800,
+            "path": "resume_omission_additional_source_05.html",
+            "sha256": "7cce77d2d30dc0e09374dfadfbc89941dde877a4f5e37d5587f4fc679bc607da"
+          },
+          {
+            "bytes": 160628,
+            "path": "resume_omission_additional_source_06.html",
+            "sha256": "02c4bd54a9613b420c047764b7e0a40a2fff61323bc1d4244c515a90615b77bd"
+          },
+          {
+            "bytes": 3254,
+            "path": "resume_omission_read_v2_python_cache.pyc",
+            "sha256": "2d386f425c8176fe4ba182c60fb1048ea6d7e34a50646b8369519d2ee37337f4"
+          },
+          {
+            "bytes": 2535,
+            "path": "resume_omission_final_validation.json",
+            "sha256": "62f65705c38726b81b1ed4e21feb71ef32894085341082d91718de5c1c28d97e"
+          },
+          {
+            "bytes": 23458,
+            "path": "resume_omission_handoff.json",
+            "sha256": "e969c16f7997bc571df293f0adffa5726581606f5d91b29f189cd8af2d9de483"
+          },
+          {
+            "bytes": 36603,
+            "path": "resume_omission_handoff_checked.json",
+            "sha256": "95435c9580359c5ce20d049e29f69265ca699d0595f6f15280e0c7fe95339470"
+          },
+          {
+            "path": "bundle-d8dd880b97f080167388161c84a96570bb7f37fe06d90e8293cd07309c4cd60e.json",
+            "sha256": "d8dd880b97f080167388161c84a96570bb7f37fe06d90e8293cd07309c4cd60e",
+            "bytes": 54813
+          }
+        ]
+      },
+      "evidence_verifier": {
+        "agent_id": "/root/meta_resume_verifier",
+        "attempt": 2,
+        "execution_attempts": 2,
+        "input_hash": "b50028aef1a5b6dfdcfaa1da2873547b1806411ce3653aea61530d21b011c334",
+        "lease_id": "4c476dc2-4774-422a-a47a-927aead50f21",
+        "message": "Reserved and waiting; no analytical activation authorized",
+        "progress_at": 1798403346.3787134,
+        "reserved_at": 1798403346.3787134,
+        "status": "reserved",
+        "updates": [
+          {
+            "at": 1798403346.3787134,
+            "status": "reserved",
+            "message": "Reserved and waiting; no analytical activation authorized"
+          }
+        ],
+        "reservation": {
+          "phase": "reserved",
+          "reserved_at": 1798403346.3787134
+        }
+      },
+      "evidence_preflight": {
+        "attempt": 0,
+        "execution_attempts": 0,
+        "status": "pending"
+      },
+      "variable_evidence": {
+        "attempt": 0,
+        "execution_attempts": 0,
+        "status": "pending"
+      },
+      "variable_challenger": {
+        "attempt": 0,
+        "execution_attempts": 0,
+        "status": "pending"
+      },
+      "variable_impact": {
+        "attempt": 0,
+        "execution_attempts": 0,
+        "status": "pending"
+      },
+      "lead": {
+        "attempt": 0,
+        "execution_attempts": 0,
+        "status": "pending"
+      },
+      "variables_preflight": {
+        "attempt": 0,
+        "execution_attempts": 0,
+        "status": "pending"
+      },
+      "scenario_a": {
+        "attempt": 0,
+        "execution_attempts": 0,
+        "status": "pending"
+      },
+      "scenario_b": {
+        "attempt": 0,
+        "execution_attempts": 0,
+        "status": "pending"
+      },
+      "scenario_c": {
+        "attempt": 0,
+        "execution_attempts": 0,
+        "status": "pending"
+      },
+      "scenario_d": {
+        "attempt": 0,
+        "execution_attempts": 0,
+        "status": "pending"
+      },
+      "scenario_e": {
+        "attempt": 0,
+        "execution_attempts": 0,
+        "status": "pending"
+      },
+      "scenario_validation": {
+        "attempt": 0,
+        "execution_attempts": 0,
+        "status": "pending"
+      },
+      "save": {
+        "attempt": 0,
+        "execution_attempts": 0,
+        "status": "pending"
+      },
+      "readback": {
+        "attempt": 0,
+        "execution_attempts": 0,
+        "status": "pending"
+      }
+    },
+    "activities": {
+      "meta_replacement_prepared_20261227": {
+        "agent_id": "/root",
+        "input_hash": "162695e419bd2d32d6af855d63bb2466bd1ee7b5c41c85770ccdb6af670aaf4a",
+        "message": "Independent GET/readback verified parent r54 cancelled/outcome abandoned and this linked replacement. All 116 parent archive receipts, original stages/attempts/events and DCF intake remain intact. Eight DCF intake originals plus both blocked reviewers' main originals independently hash/size checked before and after (10 files/623548 bytes). Saved analysis/all31 versions and News snapshots unchanged. Ten canonical byte pins/seven features/startup compatible. All17 analytical stages pending/attempt0; no author dispatched. External worker termination remains unverified. Continuation policy bytes match deployment; no additive continuation event was adopted or used. Historical host/queue/file-read times remain unknown.",
+        "progress_at": 1798366914.831787,
+        "started_at": 1798366914.831787,
+        "status": "completed",
+        "updates": [
+          {
+            "at": 1798366914.831787,
+            "status": "completed",
+            "message": "Independent GET/readback verified parent r54 cancelled/outcome abandoned and this linked replacement. All 116 parent archive receipts, original stages/attempts/events and DCF intake remain intact. Eight DCF intake originals plus both blocked reviewers' main originals independently hash/size checked before and after (10 files/623548 bytes). Saved analysis/all31 versions and News snapshots unchanged. Ten canonical byte pins/seven features/startup compatible. All17 analytical stages pending/attempt0; no author dispatched. External worker termination remains unverified. Continuation policy bytes match deployment; no additive continuation event was adopted or used. Historical host/queue/file-read times remain unknown."
+          }
+        ],
+        "finished_at": 1798366914.831787,
+        "artifacts": [],
+        "inputs": [],
+        "id": "meta_replacement_prepared_20261227",
+        "kind": "coordinator",
+        "label": "Abandonment verified; Dutch replacement prepared",
+        "task": "Record the verified administrative replacement and intended scope only. Fresh full read-only review of the Dutch smart-glasses interim-orders development, using Base v31/ID983 and current adopted sources. Keep the December 26 DCF challenge intake separate and pending in the abandoned parent archive; do not merge or launch it. No analytical acceptance transfers. This user request prepares the replacement without dispatching authors or saving.",
+        "created_at": 1798366914.831787
+      },
+      "meta_replacement_readiness_20261227": {
+        "agent_id": "/root",
+        "input_hash": "f67a77ba059c233f4383ca1e823a353e4110027a89ec2358796dfb9f5394e3cb",
+        "message": "Exact ten canonical pins and required capabilities verified; Base983/v31 unchanged; fresh executor read/write verified. Existing replacement initial52 dependencies/contracts independently byte-read back. Current continuation policy explicitly adopted. Two real waiting hosts received complete immutable contracts, committed activations and one assignment each; both acknowledge mandatory evidence reading and independent source discovery. Administrative readiness complete; analytical acceptance pending. No valuation, trade, settings or separate DCF change.",
+        "progress_at": 1798377108.3157148,
+        "started_at": 1798376043.1845002,
+        "status": "completed",
+        "updates": [
+          {
+            "at": 1798376043.1845002,
+            "status": "running",
+            "message": "Live Base selected/latest v31/983 (31 versions), all ten exact adopted source/run/deployment pins, seven features, replacement/legacy recovery versions and fresh executor read/write/script access verified. Managed archive created for this existing run. Two actual author hosts acknowledged waiting without reading/research; no analytical assignment or author activation yet. Preparing fresh source inventory and complete immutable contracts."
+          },
+          {
+            "at": 1798376131.9755929,
+            "status": "running",
+            "message": "All43 initial dependency/audit originals (1203443 bytes) uploaded and independently read back with local original hash/size/chunk comparisons. Ten exact source pins and policy digest match live capabilities; operational continuation policy explicitly adopted. Fresh source inventory uses newly opened court/issuer/regulator primaries; prior bibliography is unverified discovery leads only. Complete first-pass contracts being registered for two acknowledged waiting hosts. No financial author activated yet."
+          },
+          {
+            "at": 1798377108.3157148,
+            "status": "completed",
+            "message": "Exact ten canonical pins and required capabilities verified; Base983/v31 unchanged; fresh executor read/write verified. Existing replacement initial52 dependencies/contracts independently byte-read back. Current continuation policy explicitly adopted. Two real waiting hosts received complete immutable contracts, committed activations and one assignment each; both acknowledge mandatory evidence reading and independent source discovery. Administrative readiness complete; analytical acceptance pending. No valuation, trade, settings or separate DCF change."
+          }
+        ],
+        "finished_at": 1798377108.3157148,
+        "artifacts": [],
+        "inputs": [],
+        "id": "meta_replacement_readiness_20261227",
+        "kind": "coordinator",
+        "label": "Fresh replacement readiness and evidence preparation",
+        "task": "Continue the already prepared META Dutch smart-glasses full read-only replacement on saved v31/ID983. Verify sources/capabilities/real executor, archive complete dependencies and current operational policy, then reserve/register/activate fresh independent evidence authors. Preserve abandoned parent and separate DCF intake. No inherited analytical acceptance and no valuation save.",
+        "stage": "evidence_assembler",
+        "historical": true,
+        "retired_at": 1798379983.0835187,
+        "created_at": 1798376043.1845002
+      },
+      "meta_candidate_readiness_20261227": {
+        "agent_id": "/root",
+        "input_hash": "f194bb31403b18a488bc0e964e861b0efe49d0a15a5309c679d1df6e523dc137",
+        "message": "Complete42-claim/77-source six-part candidate passed local review_prepare and live candidate preflight (evidence_verified=false). Exact candidate, provisional34-finding/eight-gap lead reconciliation, source aliases/errata and complete verifier inputs independently archived/read back. Real waiting verifier reserved; complete304-dependency/eight-output contract registered, activation committed before one assignment. This completes readiness only; no factual freeze, evidence-preflight completion, variable scoring or valuation approval.",
+        "progress_at": 1798378447.602894,
+        "started_at": 1798378089.374787,
+        "status": "completed",
+        "updates": [
+          {
+            "at": 1798378089.374787,
+            "status": "running",
+            "message": "Both fresh independent first-pass bundles complete at revisions26/28; all originals preserved and independently read back. Lead candidate includes separately discovered financial/legal developments and explicit source corrections; original outputs remain unchanged. Current activity timing starts at this observation; prior unrecorded preparation time remains unknown."
+          },
+          {
+            "at": 1798378447.602894,
+            "status": "completed",
+            "message": "Complete42-claim/77-source six-part candidate passed local review_prepare and live candidate preflight (evidence_verified=false). Exact candidate, provisional34-finding/eight-gap lead reconciliation, source aliases/errata and complete verifier inputs independently archived/read back. Real waiting verifier reserved; complete304-dependency/eight-output contract registered, activation committed before one assignment. This completes readiness only; no factual freeze, evidence-preflight completion, variable scoring or valuation approval."
+          }
+        ],
+        "finished_at": 1798378447.602894,
+        "artifacts": [
+          {
+            "path": "candidate_lead_reconciliation_v1.json",
+            "sha256": "76c01607c8f773a44a27191e6e56ba22b86084a4d98a03ffa6c3b9c2ff30a8a9",
+            "bytes": 13257
+          },
+          {
+            "path": "candidate_pack_v1.json",
+            "sha256": "e23b0aaa3125e1801b014ff14073c07a70d792503ddb1a432fd4c9dae29a1801",
+            "bytes": 30690
+          },
+          {
+            "path": "candidate_server_receipt_v1.json",
+            "sha256": "6ad622dbd81c155adac7365807004808d73f915c49306ba094658446a4c01dfd",
+            "bytes": 610
+          },
+          {
+            "path": "candidate_verifier_input_v1.json",
+            "sha256": "aef3acd68fd6b07fb77e40a5d6b65ca90a1494942f436069214fd5ba77cc1c34",
+            "bytes": 224812
+          },
+          {
+            "path": "verifier_archive_plan.json",
+            "sha256": "1688cf92da5dc2dc6927e8ea991c449c32a607a73e7f1cf249516381726c3575",
+            "bytes": 53355
+          },
+          {
+            "path": "verifier_dispatch_checked.json",
+            "sha256": "6b232cfa82f02cbd0f637a5d1d50a02b5190b2352d5405e861acc1e42853f90d",
+            "bytes": 16650
+          }
+        ],
+        "inputs": [],
+        "id": "meta_candidate_readiness_20261227",
+        "kind": "coordinator",
+        "label": "Candidate readiness and verifier preparation",
+        "task": "Check complete six-part42-claim candidate readiness, preserve lead source identity/date corrections and explicit factual gaps, then prepare one fresh independent claim verifier with complete immutable inputs. No factual freeze or analytical approval until ordinary verification/preflight.",
+        "stage": "evidence_preflight",
+        "historical": true,
+        "retired_at": 1798379983.0835187,
+        "created_at": 1798378089.374787
+      },
+      "meta_r2_preparation_20261227": {
+        "agent_id": "/root",
+        "input_hash": "ab9b037dbbbe643ce5f504a2b8ed9e2a3f81f355e7a343d378249c1a4f0fbbb3",
+        "message": "All25 adopted source bytes, complete134-dependency/nine-output contracts, fresh deployment compatibility and unchanged selected/latest983/v31 verified. New input18-file originals independently managed-read back; two real waiting hosts reserved, complete contracts registered and activations committed before exactly one assignment each. Both hosts now acknowledge actual input checks/reading. Operational preparation complete; fresh evidence verification and both amendment-blocker resolutions remain mandatory. No valuation, trade, settings or separate DCF change.",
+        "progress_at": 1798380651.8346393,
+        "started_at": 1798380332.4364078,
+        "status": "completed",
+        "updates": [
+          {
+            "at": 1798380332.4364078,
+            "status": "running",
+            "message": "Amendment43 retained all original histories and lifetime executions, rebuilding every evidence/downstream stage. Fresh capabilities match adopted versions/features; selected/latest META remains983/v31 with31versions. Two new actual host identities acknowledged waiting without reading/work. Expanded common research inventory and all raw source/operational dependencies prepared."
+          },
+          {
+            "at": 1798380651.8346393,
+            "status": "completed",
+            "message": "All25 adopted source bytes, complete134-dependency/nine-output contracts, fresh deployment compatibility and unchanged selected/latest983/v31 verified. New input18-file originals independently managed-read back; two real waiting hosts reserved, complete contracts registered and activations committed before exactly one assignment each. Both hosts now acknowledge actual input checks/reading. Operational preparation complete; fresh evidence verification and both amendment-blocker resolutions remain mandatory. No valuation, trade, settings or separate DCF change."
+          }
+        ],
+        "finished_at": 1798380651.8346393,
+        "artifacts": [],
+        "inputs": [],
+        "id": "meta_r2_preparation_20261227",
+        "kind": "coordinator",
+        "label": "Fresh amended evidence preparation",
+        "task": "Prepare complete amended source inputs and immutable fresh role contracts after the explicitly committed grouped material amendment. Verify unchanged original ten pins/Base/cutoff and independent byte readback; reserve and activate two real waiting hosts before one assignment each. No old semantic acceptance transfer.",
+        "stage": "evidence_assembler",
+        "historical": true,
+        "retired_at": 1798401193.25255,
+        "created_at": 1798380332.4364078
+      }
+    },
+    "stage_history": [
+      {
+        "stage": "evidence_assembler",
+        "retired_at": 1798379983.0835187,
+        "state": {
+          "agent_id": "/root/meta_replacement_assembler",
+          "attempt": 1,
+          "execution_attempts": 1,
+          "heartbeat_at": 1798377907.4650738,
+          "input_hash": "59921f8ccd8be3aee917d81c8446717099263d20fd3a1039308536f2f21d1c00",
+          "lease_id": "2ae309f4-db10-451d-9221-8c88b6db2a68",
+          "message": "Fresh independent first-pass role complete: full required reading acknowledged; immutable binding and all dependency pins checked; all eight mandatory outputs, actual source/receipt originals, additive metadata/ownership errata and coordinator checked handoff independently preserved/read back. Role breadth, full topic/claim coverage and original syntax checked. Prior scores/models/DCF not read. This completes factual draft/audit production only; lead reconciliation, separate claim verifier and ordinary evidence preflight remain required. No prior analytical acceptance transferred and no factual freeze, valuation or save authorized.",
+          "progress_at": 1798377907.4650738,
+          "reserved_at": 1798376249.4530702,
+          "started_at": 1798376332.1880944,
+          "status": "completed",
+          "updates": [
+            {
+              "at": 1798376249.4530702,
+              "status": "reserved",
+              "message": "Reserved and waiting; no analytical activation authorized"
+            },
+            {
+              "at": 1798376332.1880944,
+              "status": "running",
+              "message": "Activation committed; host dispatch acknowledgement must be reconciled before any repeat"
+            },
+            {
+              "at": 1798376442.4043593,
+              "status": "running",
+              "message": "Actual author acknowledged activated identity and full role/output contracts; all37 exact bound dependency hashes/byte counts verified. Full mandatory substantive reading and independent primary-source discovery underway. This is author-reported input verification, not factual approval, source completion or proof of archive/analytical acceptance."
+            },
+            {
+              "at": 1798376644.0432885,
+              "status": "running",
+              "message": "Actual author reports complete mandatory evidence-stage reading and matching canonical research input hash. Independent current-source retrieval underway, including Dutch case PDF and quarterly/annual issuer disclosures. Finished originals are being preserved with complete invocation binding and independent byte readback; factual/analytical acceptance remains pending."
+            },
+            {
+              "at": 1798377639.1954641,
+              "status": "running",
+              "message": "Actual first-pass author finished all eight required originals and acknowledged complete mandatory reading. Original source/output batches independently byte-read back against local originals; final handoff companion accounting is being checked. Main findings are awaiting coordinator reconciliation and independent claim verification; no analytical acceptance or stage completion asserted. Administrative inventory ownership erratum preserves originals and excludes coordinator transport files from author analytical attribution."
+            },
+            {
+              "at": 1798377907.4650738,
+              "status": "completed",
+              "message": "Fresh independent first-pass role complete: full required reading acknowledged; immutable binding and all dependency pins checked; all eight mandatory outputs, actual source/receipt originals, additive metadata/ownership errata and coordinator checked handoff independently preserved/read back. Role breadth, full topic/claim coverage and original syntax checked. Prior scores/models/DCF not read. This completes factual draft/audit production only; lead reconciliation, separate claim verifier and ordinary evidence preflight remain required. No prior analytical acceptance transferred and no factual freeze, valuation or save authorized."
+            }
+          ],
+          "finished_at": 1798377907.4650738,
+          "reservation": {
+            "phase": "activation_committed",
+            "reserved_at": 1798376249.4530702,
+            "activation": {
+              "id": "meta-replacement-assembler-dispatch-v1",
+              "at": 1798376332.1880944
+            }
+          },
+          "artifacts": [
+            {
+              "bytes": 3121,
+              "path": "assembler_author_new_originals_final.json",
+              "sha256": "ca1f11becdaddfd4c9611dc8f5bdd48cbec930effb1d07b051bd002009ca27c8"
+            },
+            {
+              "bytes": 24322,
+              "path": "assembler_author_originals_final.json",
+              "sha256": "ad4e5913f31890de626823fd95ff995e572b72939e79f16b9c272501445abe16"
+            },
+            {
+              "bytes": 1461,
+              "path": "assembler_build_adapter_v1.py",
+              "sha256": "c5733d7931fbf42e11465a2f3c7593e665308d01b5d340a6e4018631579e096e"
+            },
+            {
+              "bytes": 57201,
+              "path": "assembler_build_outputs.py",
+              "sha256": "47bb45ab89d9b3bb698ff5eb273ee6e49b7888d9960fe1ac50694b5a8e08877c"
+            },
+            {
+              "bytes": 18882,
+              "path": "assembler_cash_reconciliation.json",
+              "sha256": "9c2788681f0aecbfb99680fcaac0db1e7f0bcfb9501cccb60ae599acfadfde7a"
+            },
+            {
+              "bytes": 3488,
+              "path": "assembler_date_identity_addendum.json",
+              "sha256": "6c86e6e020a11aa0f523071c22dd4ff04cb18b51d035c4632190907edf9f6d77"
+            },
+            {
+              "bytes": 3668,
+              "path": "assembler_fetch_list_001.json",
+              "sha256": "fe1eaa887662899f12b6a7673ef2f36e4dbec4bc7a52c60b7ba7842b309c64be"
+            },
+            {
+              "bytes": 1850,
+              "path": "assembler_fetch_list_002.json",
+              "sha256": "51f1d2e2b2e9d1997c1243120b33c5497470aa25aed1f03e9c677f0e4f367d82"
+            },
+            {
+              "bytes": 187,
+              "path": "assembler_fetch_list_003.json",
+              "sha256": "c7d617612577b8be767fa4e0252a554f97ca5f0c8f4c52739c0d40006b46b9fa"
+            },
+            {
+              "bytes": 916,
+              "path": "assembler_fetch_list_004.json",
+              "sha256": "785c6166a2237cb6695d4b60065ecb50981f10ccee9518992f64f1995a6ba9ce"
+            },
+            {
+              "bytes": 243,
+              "path": "assembler_fetch_list_005.json",
+              "sha256": "c90f280b85e233cf5b79d73a26d889c9d615977286fc6ef2e324d39d48f7ebaa"
+            },
+            {
+              "bytes": 648,
+              "path": "assembler_fetch_list_006.json",
+              "sha256": "bc1d84680909c4c289f7014dccf31ca9935f08ca229f8d095df0ab63ff788a3e"
+            },
+            {
+              "bytes": 348,
+              "path": "assembler_fetch_list_007.json",
+              "sha256": "76788ecfc0a286627b78b8ec54d4d6cc0cdefc40035c2e2e8ecc38026295102c"
+            },
+            {
+              "bytes": 307,
+              "path": "assembler_fetch_list_008.json",
+              "sha256": "b7ce7ce760737f5125a0697b525e52ba6a266e69d40a0632cb556ba7cab67f81"
+            },
+            {
+              "bytes": 55663,
+              "path": "assembler_fetch_receipts_001.json",
+              "sha256": "d0bf183779f2f4e69b142c204c5a541f97e933567096a3fd1583e7a1cd0413db"
+            },
+            {
+              "bytes": 17477,
+              "path": "assembler_fetch_receipts_002.json",
+              "sha256": "bf5cf50ce69df4f38a838ccb2913858339ff4d65de69a8fd9cf3b5f20fae3148"
+            },
+            {
+              "bytes": 2702,
+              "path": "assembler_fetch_receipts_003.json",
+              "sha256": "10bdf39d0677ad8133da5ffae03cd5c4556df9d7af3e2b1f098c3088626e97ca"
+            },
+            {
+              "bytes": 13301,
+              "path": "assembler_fetch_receipts_004.json",
+              "sha256": "64e0ed904b7160c08b69c88c37d598379fbed46c86ff6d4fda492248f14494dd"
+            },
+            {
+              "bytes": 4934,
+              "path": "assembler_fetch_receipts_005.json",
+              "sha256": "54339809ad6b9e2d5b770c5b79b31fef58304b3bbb1bd7ee987a5ca07087987c"
+            },
+            {
+              "bytes": 8737,
+              "path": "assembler_fetch_receipts_006.json",
+              "sha256": "5f8542c3702f2ee3ce05166f567ce827e9310ba18f3622b295cff69458935694"
+            },
+            {
+              "bytes": 4357,
+              "path": "assembler_fetch_receipts_007.json",
+              "sha256": "5121f5badabc599b08e37d6bff894de53aa5ded77b4ed66b9f84625f62f30bc3"
+            },
+            {
+              "bytes": 1993,
+              "path": "assembler_fetch_receipts_008.json",
+              "sha256": "4f622702607ddb21da7b765877cc08733bb233e50eb71a095172abd610696b0d"
+            },
+            {
+              "bytes": 2561,
+              "path": "assembler_fetch_sources.py",
+              "sha256": "4a41832a1327bb80cdc2679d7937333fce9871369351c5a0048f4d30ad987f75"
+            },
+            {
+              "bytes": 14053,
+              "path": "assembler_finished_sources_001.json",
+              "sha256": "0e657b6f778fb53bb5a94af449bf3e56e73ba1d14ecc206ed52e405d4d165ab7"
+            },
+            {
+              "bytes": 14707,
+              "path": "assembler_finished_sources_002.json",
+              "sha256": "d07e14b4796e9148755e936254160731a34ea09a3a7f26f6df02a3f60e0b1ed9"
+            },
+            {
+              "bytes": 20050,
+              "path": "assembler_finished_sources_003.json",
+              "sha256": "726ab3ac77736f9ad013c9f1dd3a29fc0f929cc196d8b4860a3951ffbf608115"
+            },
+            {
+              "bytes": 20111,
+              "path": "assembler_growth_trajectory.json",
+              "sha256": "cd097881c6d7af9ad23abc3303e7116aff1da649d61ee188d738645cbed2bea5"
+            },
+            {
+              "bytes": 58055,
+              "path": "assembler_handoff.json",
+              "sha256": "4f7fa999a88617017f74273fc0b8a6d3d43fff073a2d99dfad84e09f41c4d7a7"
+            },
+            {
+              "bytes": 37201,
+              "path": "assembler_handoff_scope_erratum.json",
+              "sha256": "2ad611a60e5f70fe2422bceb8d80e2e3a28c4f4761d1f74faa738dc99051750d"
+            },
+            {
+              "bytes": 57606,
+              "path": "assembler_output.json",
+              "sha256": "c2b3db73cce1fd724279f979c3b707a374f70b17995f804eddb60404266c4a5d"
+            },
+            {
+              "bytes": 538889,
+              "path": "assembler_pdf_page25.png",
+              "sha256": "b8c70cec3abb4cf21186045ce310326001dc84c16ad2bf3cbb9ce86a46885d98"
+            },
+            {
+              "bytes": 5623,
+              "path": "assembler_report.md",
+              "sha256": "903aba5d7b41ac993ef4fafd7c735a2c40c8ce1d79704a4d1b69fdc7139dcead"
+            },
+            {
+              "bytes": 33435,
+              "path": "assembler_source_ap_blog.html",
+              "sha256": "9202690fa09ac9e4bef3787af5bf57c39dc019ab4e7a0989ffc6b9c77f4778c4"
+            },
+            {
+              "bytes": 7913,
+              "path": "assembler_source_ap_blog.txt",
+              "sha256": "503f5b68a870c243a7d0a0db471e17178b07c543d4178ac5317bdf8f226ff69e"
+            },
+            {
+              "bytes": 22199,
+              "path": "assembler_source_ap_tests.html",
+              "sha256": "bad4398b75a6f07ebedff37005f17cec585ac3bb4b3cab47a9458e9723e3071c"
+            },
+            {
+              "bytes": 1849,
+              "path": "assembler_source_ap_tests.txt",
+              "sha256": "0c37a8b782a8214f6eeab77748b0a9c9c40368778469f3443fa6a6199f0e4187"
+            },
+            {
+              "bytes": 186251,
+              "path": "assembler_source_court_announcement.html",
+              "sha256": "43bf946d5544e93de4fa2fde8facb0cdc36224a9fd5a495c1c564c5755d8abfb"
+            },
+            {
+              "bytes": 6895,
+              "path": "assembler_source_court_announcement.txt",
+              "sha256": "94ec3d63ee1c11d92ac6b564c76a8520bdd1dcbacb9f4aa7d8fda0803c63d118"
+            },
+            {
+              "bytes": 70926,
+              "path": "assembler_source_edpb_20261013.html",
+              "sha256": "3545018040b88f3b73ca2f16e3c940733091874857e4c62278275a6e3a4919fe"
+            },
+            {
+              "bytes": 29586,
+              "path": "assembler_source_edpb_20261013.txt",
+              "sha256": "b4e89c5074cee4dadfd19ccfc1b922c4e8f89433a01c8c1ad2b83dd76baf9db1"
+            },
+            {
+              "bytes": 75007,
+              "path": "assembler_source_financing_launch.html",
+              "sha256": "275d8a4614a54258123c73631b8e673c930021e7de9f49bb66221bfa799130f4"
+            },
+            {
+              "bytes": 19066,
+              "path": "assembler_source_financing_launch.txt",
+              "sha256": "4124303b62aead21645db3f509f9d563eb88d708115a3424afc8c4c3cd65cb02"
+            },
+            {
+              "bytes": 137151,
+              "path": "assembler_source_first_2024_release.html",
+              "sha256": "830a21e64f35b465751018c95efd136ab88374828e51abd179844120f1530f51"
+            },
+            {
+              "bytes": 19654,
+              "path": "assembler_source_first_2024_release.txt",
+              "sha256": "ced6f8fb84931746b8c99fe023ffd616fefe582b9a4532f00792386b61308b7d"
+            },
+            {
+              "bytes": 141192,
+              "path": "assembler_source_first_2025_release.html",
+              "sha256": "55de962b07242196bc0a65870bc2843940d445922d80e2066e6ee7cb0893c286"
+            },
+            {
+              "bytes": 19550,
+              "path": "assembler_source_first_2025_release.txt",
+              "sha256": "99c987f6f4636ec61a4050e5d8101758e36d8554b36a9cd0477cd9ae559dca69"
+            },
+            {
+              "bytes": 146101,
+              "path": "assembler_source_first_2026_release.html",
+              "sha256": "2b2f17b0729c54f5f19fc7f3693249b4eb5e18b7593f4b735609650098a0cfe6"
+            },
+            {
+              "bytes": 20324,
+              "path": "assembler_source_first_2026_release.txt",
+              "sha256": "71955dd98c175daad56be0ad88773cef640089bc63235b595f1a355668baf41e"
+            },
+            {
+              "bytes": 2369881,
+              "path": "assembler_source_form10k_2024.html",
+              "sha256": "8dfbcd75bf6175784bcd3bbbf020e16c4a9dee36c4c28d88fc9b0f3febde330a"
+            },
+            {
+              "bytes": 515861,
+              "path": "assembler_source_form10k_2024.txt",
+              "sha256": "7959e1019e825acae0170a2bd9f5a4d9f14e9d2319b2aa24152f3c3644e9f977"
+            },
+            {
+              "bytes": 2371862,
+              "path": "assembler_source_form10k_2025.html",
+              "sha256": "70a37ee62cee650e4f21dca962716d9446b2bf8bbc76ca670cce86f5e320c7ee"
+            },
+            {
+              "bytes": 532090,
+              "path": "assembler_source_form10k_2025.txt",
+              "sha256": "050869aa5aa3fcc65adf9ce115e15953c2c448ac6575b678aa7f4748a9d2e36d"
+            },
+            {
+              "bytes": 190036,
+              "path": "assembler_source_fourth_2024_release.html",
+              "sha256": "0b51752c0e1b73feb847df21c4b360cf04d1ddcd6487a5dc330313b61fca7b7e"
+            },
+            {
+              "bytes": 24109,
+              "path": "assembler_source_fourth_2024_release.txt",
+              "sha256": "558c4389c3ae4730aadf609261c3f3bb8b3390adddfa65860f1c9cc7ee9c8460"
+            },
+            {
+              "bytes": 186905,
+              "path": "assembler_source_fourth_2025_release.html",
+              "sha256": "89e7a5d7332a4033678bd87ce88463cac92fd858476f3319181d14fa1e61bfbc"
+            },
+            {
+              "bytes": 24041,
+              "path": "assembler_source_fourth_2025_release.txt",
+              "sha256": "14246b9daadd341e80cee2480f9aee1b3c10811091d0a9500c8d6ed617fe8f7c"
+            },
+            {
+              "bytes": 993296,
+              "path": "assembler_source_ftc_appeal.html",
+              "sha256": "b6b0570d8d71709be280934b02225f7c9298781cd8206dc6820e3fde58422044"
+            },
+            {
+              "bytes": 9662,
+              "path": "assembler_source_ftc_appeal.txt",
+              "sha256": "75225725afb9705e44c1c748e2f61d9d2e01f006826c0a711962fbccc5b6fafa"
+            },
+            {
+              "bytes": 98807,
+              "path": "assembler_source_judgment_12601_data.html",
+              "sha256": "ff872c847660eadc2a4897a8c0627b3cb00e1305dbfc9a543b1d0a86abc49329"
+            },
+            {
+              "bytes": 69809,
+              "path": "assembler_source_judgment_12601_data.txt",
+              "sha256": "6253d4351e69238608f392a8e6b156ac652f417458d45384ef19dee8ce588476"
+            },
+            {
+              "bytes": 3892,
+              "path": "assembler_source_judgment_12601_xml.html",
+              "sha256": "36069482a44139f041698d456792c914c8209e59d2671f8f167b9d5d61d9596e"
+            },
+            {
+              "bytes": 37,
+              "path": "assembler_source_judgment_12601_xml.txt",
+              "sha256": "aafde4664adf0eb52b7f31f258cb8bbe7cbe13579f481f64b8e27ec08ebab768"
+            },
+            {
+              "bytes": 74130,
+              "path": "assembler_source_judgment_12602_data.html",
+              "sha256": "38c6d7497e269250dc39c65292bde6f7d94be7e2708040219c85629a1ea34df9"
+            },
+            {
+              "bytes": 52866,
+              "path": "assembler_source_judgment_12602_data.txt",
+              "sha256": "584f0e15b36751f757d4e8c7bdb180e2c1c16c6a67e526b99ce1899b10832639"
+            },
+            {
+              "bytes": 3892,
+              "path": "assembler_source_judgment_12602_xml.html",
+              "sha256": "36069482a44139f041698d456792c914c8209e59d2671f8f167b9d5d61d9596e"
+            },
+            {
+              "bytes": 37,
+              "path": "assembler_source_judgment_12602_xml.txt",
+              "sha256": "aafde4664adf0eb52b7f31f258cb8bbe7cbe13579f481f64b8e27ec08ebab768"
+            },
+            {
+              "bytes": 1826162,
+              "path": "assembler_source_lead_01.html",
+              "sha256": "9d128d45c8e641db7f7a1284170e16cfc2a78dc667b0ba9b6b71786fd9afebb2"
+            },
+            {
+              "bytes": 429912,
+              "path": "assembler_source_lead_01.txt",
+              "sha256": "b962b8beb621c8fcace887a32fd5f696fe7cf2a5c741eb7c89423ac2c0110999"
+            },
+            {
+              "bytes": 68134,
+              "path": "assembler_source_lead_02.html",
+              "sha256": "3f2f4d62f7e24a2c4d5d650a47960cc77cfb9e2ce771075fafa9bf7b4c4a6603"
+            },
+            {
+              "bytes": 15376,
+              "path": "assembler_source_lead_02.txt",
+              "sha256": "ca48eb5dc20b5268d7324dcf818ec14941c2ee57e59116c55e0467cac9710d20"
+            },
+            {
+              "bytes": 34880,
+              "path": "assembler_source_lead_03.html",
+              "sha256": "8fae61816a1663ec8329c55438164b77da41b924ac557888f794a393aa5c5d89"
+            },
+            {
+              "bytes": 7197,
+              "path": "assembler_source_lead_03.txt",
+              "sha256": "109b2c74dbdd1bb71bf5bc4b11b8f14766baad825ee4bddd90397b12efe000e6"
+            },
+            {
+              "bytes": 26032,
+              "path": "assembler_source_lead_04.html",
+              "sha256": "70d124117a4b723924dcb9e3b3e69be85c0941246d781900e70b6cf21404a3d4"
+            },
+            {
+              "bytes": 6426,
+              "path": "assembler_source_lead_04.txt",
+              "sha256": "745526b6a2c080542677ffcca6ee7b27fb6fabd162b17793478a4ed2551eeed1"
+            },
+            {
+              "bytes": 39135,
+              "path": "assembler_source_lead_05.html",
+              "sha256": "4bb75e7115b75e137f6d75f3a5ddad46ad085d4f538de5731c5b8d6cc085c57c"
+            },
+            {
+              "bytes": 7092,
+              "path": "assembler_source_lead_05.txt",
+              "sha256": "4347bafa0f1fee3b476b850e1b2a5542fa880778004e4ca5e26e315d7cb3676a"
+            },
+            {
+              "bytes": 35256,
+              "path": "assembler_source_lead_06.html",
+              "sha256": "d680fce86ec6054e924e60ed4def4f329c0e7008eb1b09b168bba9aa1cfb09b0"
+            },
+            {
+              "bytes": 4077,
+              "path": "assembler_source_lead_06.txt",
+              "sha256": "493711c01a425d000c54707615e980cfffc2c6eb3518766ac17d15c21d9cfd54"
+            },
+            {
+              "bytes": 56440,
+              "path": "assembler_source_lead_07.html",
+              "sha256": "ff0bc8b548fce8a683d93e1c5795786bc3fa20fb8cf1962cd3f9331470b69dd1"
+            },
+            {
+              "bytes": 23773,
+              "path": "assembler_source_lead_07.txt",
+              "sha256": "cddb3d4f05ec59b5d40a71ef8b9cd9949f3067c5fc533cef4fcc463a347a4c7e"
+            },
+            {
+              "bytes": 38635,
+              "path": "assembler_source_lead_08.html",
+              "sha256": "5303c6d6a80dff9f4b5c434a92f6b334501c5f7d0339018acbdc4ea0db93a6ba"
+            },
+            {
+              "bytes": 9623,
+              "path": "assembler_source_lead_08.txt",
+              "sha256": "5024d1c8ce8d68d4721a33e75a88729bf69d50d7c38ad411cf459c900b7295a6"
+            },
+            {
+              "bytes": 266502,
+              "path": "assembler_source_lead_09.html",
+              "sha256": "a7b8bd2a5fa76135f13c30dc06ee8299d238b359dbb88681f97aa4e8418565c2"
+            },
+            {
+              "bytes": 162906,
+              "path": "assembler_source_lead_09.txt",
+              "sha256": "fa0c21be5c1b4ec01ca2b11492c1ea26a15c77d153eb8eb785e8dd1d7f6fc791"
+            },
+            {
+              "bytes": 160872,
+              "path": "assembler_source_lead_10.html",
+              "sha256": "e9c1f7ebc1be2027ffc8e6595d444ed15e666effb594b56dccec29242fde7c79"
+            },
+            {
+              "bytes": 85815,
+              "path": "assembler_source_lead_10.txt",
+              "sha256": "4c8656b0ba4e926e644a915a49f27ea804d07994dae47ab63d5abdd3e40c09e8"
+            },
+            {
+              "bytes": 53842,
+              "path": "assembler_source_lead_11.html",
+              "sha256": "d452bf96ac3d306dd1d3933b247a43eacb44aab4475268135981ce55fc3ac495"
+            },
+            {
+              "bytes": 2504,
+              "path": "assembler_source_lead_11.txt",
+              "sha256": "176cfd3b33ba8e373b968ccc74307b947bfe8c8b5cfe5f41f7c6556c15ddabdc"
+            },
+            {
+              "bytes": 514649,
+              "path": "assembler_source_lead_12.html",
+              "sha256": "25f2b9dabb810b27abfe537a6e0e3745975f491a692946aa6b11bc58bf02c56d"
+            },
+            {
+              "bytes": 9826,
+              "path": "assembler_source_lead_12.txt",
+              "sha256": "dddd727957e245662cc8234158cc710a4c5040dccbcc79f0209952d3b818b696"
+            },
+            {
+              "bytes": 486864,
+              "path": "assembler_source_lead_13.html",
+              "sha256": "7ea807e32c39346ab793a592517ffc0a4c3ac04d70df913edbec967c82094201"
+            },
+            {
+              "bytes": 9446,
+              "path": "assembler_source_lead_13.txt",
+              "sha256": "69730bdd024efebfefcda299c53779b969d1496c332c5c79228de442263ad25b"
+            },
+            {
+              "bytes": 705738,
+              "path": "assembler_source_lead_14.html",
+              "sha256": "49e9d6c24355144143c80f61a2868ffab9c00487f5de3f7b0a73213f290c4b6f"
+            },
+            {
+              "bytes": 13252,
+              "path": "assembler_source_lead_14.txt",
+              "sha256": "cc074e608b3279054c329d450dee1237e88a5d4c7fe00bc8005b4da55a31b804"
+            },
+            {
+              "bytes": 63363,
+              "path": "assembler_source_lead_15.html",
+              "sha256": "eb69ad3a04460104198fdaecc5cb541c13912180610c2bf72507f461960af5f4"
+            },
+            {
+              "bytes": 9172,
+              "path": "assembler_source_lead_15.txt",
+              "sha256": "eb3ff4ce8a490ec384c6dc4586825f4e8f6228eeb2caa2dd8623507dd79f7838"
+            },
+            {
+              "bytes": 10224,
+              "path": "assembler_source_lead_16.html",
+              "sha256": "758e6774446209118f36f037197d3a836ea35ca5869c5c9bf285563b322b297d"
+            },
+            {
+              "bytes": 1703,
+              "path": "assembler_source_lead_16.txt",
+              "sha256": "ed30fb19ee717ccf683507f2e89b4c6045d0d2263998629b7c4f59c11f8e8a65"
+            },
+            {
+              "bytes": 50154,
+              "path": "assembler_source_lead_17.html",
+              "sha256": "cfe1c5b69c838e81a7f9326132b9754677efd75e8f7d97d5ec99f5fdc8a0863f"
+            },
+            {
+              "bytes": 2489,
+              "path": "assembler_source_lead_17.txt",
+              "sha256": "cf8a4a49827303ea994141875ba459b1cff55eb782b6bfdb9cd056c95848e98b"
+            },
+            {
+              "bytes": 650991,
+              "path": "assembler_source_lead_18.html",
+              "sha256": "05a76f9067302b12785cd8252cebd86a892fdc584356fdc95a620942293387a0"
+            },
+            {
+              "bytes": 12783,
+              "path": "assembler_source_lead_18.txt",
+              "sha256": "6d2c5b778c59707b42e8c3a92578e1fe72d114d7bb0ddb11dcd70c80c5a9b549"
+            },
+            {
+              "bytes": 631083,
+              "path": "assembler_source_lead_19.html",
+              "sha256": "edfac38ad987cba3b8dd427c07e4b52be675d7e0d5c598606d5bf2cfd0b5b009"
+            },
+            {
+              "bytes": 12008,
+              "path": "assembler_source_lead_19.txt",
+              "sha256": "305a3c4180b2588b01d1a93273a11d9b3d5dd8fd4566aa448965eb35744cd10f"
+            },
+            {
+              "bytes": 335468,
+              "path": "assembler_source_lead_20.html",
+              "sha256": "d1ca82cd08b0b440c95f8894671b83d70337c5f38cb22e84b065747a04f0a827"
+            },
+            {
+              "bytes": 9851,
+              "path": "assembler_source_lead_20.txt",
+              "sha256": "001202460e7bb9841e9998fb494ade30015c8fcfa0663ef2ba3da794b66f16fd"
+            },
+            {
+              "bytes": 3892,
+              "path": "assembler_source_lead_21.html",
+              "sha256": "36069482a44139f041698d456792c914c8209e59d2671f8f167b9d5d61d9596e"
+            },
+            {
+              "bytes": 37,
+              "path": "assembler_source_lead_21.txt",
+              "sha256": "aafde4664adf0eb52b7f31f258cb8bbe7cbe13579f481f64b8e27ec08ebab768"
+            },
+            {
+              "bytes": 3892,
+              "path": "assembler_source_lead_22.html",
+              "sha256": "36069482a44139f041698d456792c914c8209e59d2671f8f167b9d5d61d9596e"
+            },
+            {
+              "bytes": 37,
+              "path": "assembler_source_lead_22.txt",
+              "sha256": "aafde4664adf0eb52b7f31f258cb8bbe7cbe13579f481f64b8e27ec08ebab768"
+            },
+            {
+              "bytes": 2829988,
+              "path": "assembler_source_lead_23.pdf",
+              "sha256": "b54ab6f5adc19ff714d00bf729c0b7b4d0910a0bbce266166fddc7b5ed906738"
+            },
+            {
+              "bytes": 107233,
+              "path": "assembler_source_lead_23_pdftext.txt",
+              "sha256": "bacda56bbe1c371c4a3a9bf852739a98680d1e554331be2d8d9cd38e07766919"
+            },
+            {
+              "bytes": 44259,
+              "path": "assembler_source_lead_24.html",
+              "sha256": "8b7ffc2b401dd16d8b1870f2d5422a181e517e8428f5d9d695619a8544d94569"
+            },
+            {
+              "bytes": 60373,
+              "path": "assembler_source_lead_24.txt",
+              "sha256": "5a8e431da23901829366117b828525b9d9329258c39458f65987b845c5c25d8d"
+            },
+            {
+              "bytes": 54114,
+              "path": "assembler_source_lead_24_decoded.txt",
+              "sha256": "f3a5bdc7824d67cb0989de76434db8c29440346d99a281c34ef94f6139c5ef8b"
+            },
+            {
+              "bytes": 68775,
+              "path": "assembler_source_lead_25.html",
+              "sha256": "ee7ed09c180fae3f9001e3b617d1ceac2af2b5545dbac21ba461ee41651433fd"
+            },
+            {
+              "bytes": 1403,
+              "path": "assembler_source_lead_25.txt",
+              "sha256": "751515539dbeeb22e4f90909a7f238d12dae4e47ad2dddbff0de5200602d38e4"
+            },
+            {
+              "bytes": 307801,
+              "path": "assembler_source_meta_newsroom.html",
+              "sha256": "e91de8d720085505b13381338b8ebd215cddfa9034fe876b91532ace47b1d5f4"
+            },
+            {
+              "bytes": 8416,
+              "path": "assembler_source_meta_newsroom.txt",
+              "sha256": "e9a26e30575bca3da1aefd8ba5fe0d4e7f98396bd67491147eda4ec45bfc0c44"
+            },
+            {
+              "bytes": 280553,
+              "path": "assembler_source_meta_q3_2026_release.html",
+              "sha256": "1787fcc567444497766417412052bfb61602e1d33b4a5949c94bdc605be48dbe"
+            },
+            {
+              "bytes": 28231,
+              "path": "assembler_source_meta_q3_2026_release.txt",
+              "sha256": "33ee7ad11d718e2ff9c501332c7b0133f84497234d1661b291f8bc46078567a1"
+            },
+            {
+              "bytes": 1103202,
+              "path": "assembler_source_news_0.html",
+              "sha256": "af9b5512e503e6a68e0d46b96de71dda9dda96d3ff96e4d541cf887688e53bcd"
+            },
+            {
+              "bytes": 22348,
+              "path": "assembler_source_news_0.txt",
+              "sha256": "4ed505954c0a79323e883269d16fbf6c547c8f1398911301578338b45bd57513"
+            },
+            {
+              "bytes": 597976,
+              "path": "assembler_source_news_1.html",
+              "sha256": "cb647ff99e57895bf5a89c1953d6e54ada8a29c213515ffbbdf157b3cfb0216b"
+            },
+            {
+              "bytes": 11492,
+              "path": "assembler_source_news_1.txt",
+              "sha256": "a87a25f7675ad9e84b8ed844f6f1478633d0d30ead6151015a68266e2ef218b4"
+            },
+            {
+              "bytes": 692789,
+              "path": "assembler_source_news_2.html",
+              "sha256": "24472bee3869ac1b356b39278b47e2ffab770bd943e9463cd4e74406abe6e8d3"
+            },
+            {
+              "bytes": 13096,
+              "path": "assembler_source_news_2.txt",
+              "sha256": "29872c200db3b5bb909deacf228624326b6a951c47993ca862a3dfc034d4e29b"
+            },
+            {
+              "bytes": 348552,
+              "path": "assembler_source_news_3.html",
+              "sha256": "f7c42c18b5a4efae1e00765d8e824c0f992d8fa86fd60aa4ab00b8931355565b"
+            },
+            {
+              "bytes": 11274,
+              "path": "assembler_source_news_3.txt",
+              "sha256": "abcb002783e285c572fd2ebccd0ff5770c0781df2440d22d6d82ff12daca76df"
+            },
+            {
+              "bytes": 669800,
+              "path": "assembler_source_news_4.html",
+              "sha256": "f8dff309932df7810552e8043f2e50b09a62c93ab6df1ab3b53b073262936959"
+            },
+            {
+              "bytes": 12606,
+              "path": "assembler_source_news_4.txt",
+              "sha256": "f2ae0dbcaf9cbd675daf5f6e09e0addf12e8e678505c13514c53b2a05021e4cd"
+            },
+            {
+              "bytes": 133215,
+              "path": "assembler_source_receipts.json",
+              "sha256": "808ea0a7fa6a88842f4ce54bae4f2acb50ad888e124ee59af529c1481dcbf98c"
+            },
+            {
+              "bytes": 241078,
+              "path": "assembler_source_reuters_mirror.html",
+              "sha256": "fc82a8a678c2548e597ffbd3d33a79a2acef4638ae421b2c64fd04ca9c1391c6"
+            },
+            {
+              "bytes": 8015,
+              "path": "assembler_source_reuters_mirror.txt",
+              "sha256": "5a1dd0ef1038fa9498cc84a0e6dbbc7d43c3f7082c3131176db0ce3de9d302ba"
+            },
+            {
+              "bytes": 2810958,
+              "path": "assembler_source_sec_facts.html",
+              "sha256": "f8e539cea9d363752df2f9bb33078c19ae897ff7f34d49fe4d9a732d032b94f7"
+            },
+            {
+              "bytes": 2810958,
+              "path": "assembler_source_sec_facts.txt",
+              "sha256": "f8e539cea9d363752df2f9bb33078c19ae897ff7f34d49fe4d9a732d032b94f7"
+            },
+            {
+              "bytes": 157191,
+              "path": "assembler_source_sec_submissions.html",
+              "sha256": "f0fb6b99ab64b91b3694a9bf9941b1245e0fa54537502d4563eba8aa7d98ba55"
+            },
+            {
+              "bytes": 157191,
+              "path": "assembler_source_sec_submissions.txt",
+              "sha256": "f0fb6b99ab64b91b3694a9bf9941b1245e0fa54537502d4563eba8aa7d98ba55"
+            },
+            {
+              "bytes": 183719,
+              "path": "assembler_source_second_2024_release.html",
+              "sha256": "a1d2d910de070491c9861e92df98dc5e828080606b05de74886611c62640cc04"
+            },
+            {
+              "bytes": 21898,
+              "path": "assembler_source_second_2024_release.txt",
+              "sha256": "f8c1af0562da116790b86a3d86b2aedabe49b0e3a6900d101e4490eb195fe182"
+            },
+            {
+              "bytes": 181319,
+              "path": "assembler_source_second_2025_release.html",
+              "sha256": "a218e5ef505bd536407d1fa4f72f0f83f11ec737c9003bc226fd9793aa32aad9"
+            },
+            {
+              "bytes": 23353,
+              "path": "assembler_source_second_2025_release.txt",
+              "sha256": "1d305f7fa0a56832dda11e59f723d938b71a32292749e3e8f6811f034d6aa07c"
+            },
+            {
+              "bytes": 184114,
+              "path": "assembler_source_second_2026_release.html",
+              "sha256": "4f944d02d487e5cde32fc3df901d857e9e2f4a4606244fceaea14683c9025e35"
+            },
+            {
+              "bytes": 22142,
+              "path": "assembler_source_second_2026_release.txt",
+              "sha256": "f0fa5dc8e156568a39e9c6af9737feac0299d63f3948043471554552051d5759"
+            },
+            {
+              "bytes": 181079,
+              "path": "assembler_source_third_2024_release.html",
+              "sha256": "906436a6081e27d514098d6bcbb541c94a60ef2b90fc5077557c3edca73c02c0"
+            },
+            {
+              "bytes": 21758,
+              "path": "assembler_source_third_2024_release.txt",
+              "sha256": "f8efaaf433b0d4763c7cd2dc04f6b71533a5662967d5d8286ebc624a993c5e49"
+            },
+            {
+              "bytes": 309837,
+              "path": "assembler_source_third_2025_release.html",
+              "sha256": "47b63379efd1e171ee8ed9882c5f378e2889a8fd61d817301639332cb98812ee"
+            },
+            {
+              "bytes": 25345,
+              "path": "assembler_source_third_2025_release.txt",
+              "sha256": "43c0a2d7bae6479970fc11a9967f0264d15d28259a720989419b868f368c884e"
+            },
+            {
+              "bytes": 46701,
+              "path": "assembler_sources.json",
+              "sha256": "13885f756692399165a86e987a47dbd4875a7389d397e2ef3a6e365ca8fc72c4"
+            },
+            {
+              "bytes": 27040,
+              "path": "assembler_web_original_001.json",
+              "sha256": "0e60bd2f02250462df226039e307cc29e5c559593ecaff28d829748276a94e27"
+            },
+            {
+              "bytes": 28866,
+              "path": "assembler_web_original_002.json",
+              "sha256": "c3409f45177c870132a23669e0602dc93f4551cb94478a97141f69c1dc79cd70"
+            },
+            {
+              "bytes": 26282,
+              "path": "assembler_web_original_003.json",
+              "sha256": "a2485298f1df451a2ec529e4e1cd00f9916a31309b0be9df85556d6db121b271"
+            },
+            {
+              "bytes": 27378,
+              "path": "assembler_web_original_004.json",
+              "sha256": "f475930c822859d79f17f7544a01303a5b535281d607dd62213b1572b3251c2f"
+            },
+            {
+              "bytes": 36758,
+              "path": "assembler_web_original_005.json",
+              "sha256": "8d587e499b8aee01131471804cdf379aafdafdfe3e983116664373be859e8730"
+            },
+            {
+              "bytes": 12867,
+              "path": "assembler_web_original_006.json",
+              "sha256": "d301b43a29863d4d47c45577f2a8799483527dadeb8387cbe82a04d48b2bd453"
+            },
+            {
+              "bytes": 8381,
+              "path": "assembler_web_original_007.json",
+              "sha256": "0cc9d1ec65df66ab06a7b8bb31b0ba665c98bc7ee18ce82c29ce737d27fad086"
+            },
+            {
+              "bytes": 171372,
+              "path": "assembler_web_receipts.json",
+              "sha256": "90ec2b4b0db640431fe40646fe8f9c793e88951177dc678a25301fe441dc32a8"
+            },
+            {
+              "bytes": 100936,
+              "path": "assembler_handoff_checked.json",
+              "sha256": "7fe69835a964b616978e24f962ec99e306b63a6e607e91f20df1257f97d8bd8d"
+            }
+          ]
+        }
+      },
+      {
+        "stage": "omission_auditor",
+        "retired_at": 1798379983.0835187,
+        "state": {
+          "agent_id": "/root/meta_replacement_omission",
+          "attempt": 1,
+          "execution_attempts": 1,
+          "heartbeat_at": 1798377923.4378638,
+          "input_hash": "59921f8ccd8be3aee917d81c8446717099263d20fd3a1039308536f2f21d1c00",
+          "lease_id": "5f99570e-fd70-4a1a-843b-bbc7c6d843cb",
+          "message": "Fresh independent first-pass role complete: full required reading acknowledged; immutable binding and all dependency pins checked; all eight mandatory outputs, actual source/receipt originals, additive metadata/ownership errata and coordinator checked handoff independently preserved/read back. Role breadth, full topic/claim coverage and original syntax checked. Prior scores/models/DCF not read. This completes factual draft/audit production only; lead reconciliation, separate claim verifier and ordinary evidence preflight remain required. No prior analytical acceptance transferred and no factual freeze, valuation or save authorized.",
+          "progress_at": 1798377923.4378638,
+          "reserved_at": 1798376255.7093992,
+          "started_at": 1798376375.881323,
+          "status": "completed",
+          "updates": [
+            {
+              "at": 1798376255.7093992,
+              "status": "reserved",
+              "message": "Reserved and waiting; no analytical activation authorized"
+            },
+            {
+              "at": 1798376375.881323,
+              "status": "running",
+              "message": "Activation committed; host dispatch acknowledgement must be reconciled before any repeat"
+            },
+            {
+              "at": 1798376452.683911,
+              "status": "running",
+              "message": "Actual independent auditor acknowledged activated identity and all37 exact dependency hashes/bytes. Full output/role contracts, research input, scope, cutoff and baseline identity read; full methodological reading underway, substantive source opening not yet reported. No reading/host duration inferred; no analytical approval."
+            },
+            {
+              "at": 1798376651.4681451,
+              "status": "running",
+              "message": "Actual author reports complete mandatory evidence-stage reading and matching canonical research input hash. Independent current-source retrieval underway, including Dutch case PDF and quarterly/annual issuer disclosures. Finished originals are being preserved with complete invocation binding and independent byte readback; factual/analytical acceptance remains pending."
+            },
+            {
+              "at": 1798377644.3884807,
+              "status": "running",
+              "message": "Actual first-pass author finished all eight required originals and acknowledged complete mandatory reading. Original source/output batches independently byte-read back against local originals; final handoff companion accounting is being checked. Main findings are awaiting coordinator reconciliation and independent claim verification; no analytical acceptance or stage completion asserted. Administrative inventory ownership erratum preserves originals and excludes coordinator transport files from author analytical attribution."
+            },
+            {
+              "at": 1798377923.4378638,
+              "status": "completed",
+              "message": "Fresh independent first-pass role complete: full required reading acknowledged; immutable binding and all dependency pins checked; all eight mandatory outputs, actual source/receipt originals, additive metadata/ownership errata and coordinator checked handoff independently preserved/read back. Role breadth, full topic/claim coverage and original syntax checked. Prior scores/models/DCF not read. This completes factual draft/audit production only; lead reconciliation, separate claim verifier and ordinary evidence preflight remain required. No prior analytical acceptance transferred and no factual freeze, valuation or save authorized."
+            }
+          ],
+          "finished_at": 1798377923.4378638,
+          "reservation": {
+            "phase": "activation_committed",
+            "reserved_at": 1798376255.7093992,
+            "activation": {
+              "id": "meta-replacement-omission-dispatch-v1",
+              "at": 1798376375.881323
+            }
+          },
+          "artifacts": [
+            {
+              "bytes": 677413,
+              "path": "omission_ai_complaint_filed.pdf",
+              "sha256": "36c76b55952bae7fe9363bde3b894207aa3bf7cbcf46454ee3e18cc793e8334c"
+            },
+            {
+              "bytes": 421770,
+              "path": "omission_ai_pi_motion.pdf",
+              "sha256": "1012554665c0a77ecb0d3ccd0a86620898c2f20d5d3c09458410e44a9b928742"
+            },
+            {
+              "bytes": 9272,
+              "path": "omission_cash_audit.json",
+              "sha256": "5442cb5c454555d7f0879e653eb0d12b40c94c3714b1ba0e8cb262da53162075"
+            },
+            {
+              "bytes": 48058,
+              "path": "omission_download_receipt_01.json",
+              "sha256": "b90b81bbba771fd83f675260f892cec1ce3e6e650325e25709c6fc84204c2361"
+            },
+            {
+              "bytes": 40366,
+              "path": "omission_download_receipt_02.json",
+              "sha256": "822d2726fd6769534e077887745fdd32052dae57a44a024e4c767313815c57db"
+            },
+            {
+              "bytes": 20306,
+              "path": "omission_download_receipt_03.json",
+              "sha256": "44ff5b9c1db4ddf0ba58d161aeabab7a0aefbfbc8e89a59e6c231d6a099756ec"
+            },
+            {
+              "bytes": 481,
+              "path": "omission_download_receipt_04.json",
+              "sha256": "5fb3eb87e56262fce61288c4f1b955b39254c6bafcb180e70485f463968ed572"
+            },
+            {
+              "bytes": 542,
+              "path": "omission_download_receipt_05.json",
+              "sha256": "b144f11c0c9ed674e833773df805c643cd6c07f0f6253a291c3c44c711112dbd"
+            },
+            {
+              "bytes": 1519,
+              "path": "omission_download_receipt_06.json",
+              "sha256": "57504ef47b9062a9a45b9b66a6443ce2fda3a0fd39bcec1e403d749cd2c1e42b"
+            },
+            {
+              "bytes": 2441,
+              "path": "omission_download_receipt_07.json",
+              "sha256": "fd8920b5ada757ce20fcd85594f5f35752c60dc8dddb01648ab1f9c12abf798e"
+            },
+            {
+              "bytes": 9925,
+              "path": "omission_finished_sources_round2.json",
+              "sha256": "b575a74b98afd2346606fc79b059c444d26c11ee06f6af83c7d6479af3fe74b2"
+            },
+            {
+              "bytes": 26780,
+              "path": "omission_handoff.json",
+              "sha256": "2271be37e40038b4d587d397336b684aba48e06533c8cec6db8cb37f64f156f1"
+            },
+            {
+              "bytes": 1103202,
+              "path": "omission_highlights_2026.html",
+              "sha256": "af9b5512e503e6a68e0d46b96de71dda9dda96d3ff96e4d541cf887688e53bcd"
+            },
+            {
+              "bytes": 181381,
+              "path": "omission_judgment_page_24.png",
+              "sha256": "ee27e7a5d7dd2ee83b0f890017aa9cfaef7578ef8e562a214305a5cd23f05742"
+            },
+            {
+              "bytes": 297911,
+              "path": "omission_judgment_page_25.png",
+              "sha256": "37664271e916428d54e07eca480b04dad06249c55062b791410ae2525db8ae9e"
+            },
+            {
+              "bytes": 5276,
+              "path": "omission_judgment_page_26.png",
+              "sha256": "fc5a02ca9dc732d04a11b231780dfb551faccb223ecd12f2d501f2277e868d73"
+            },
+            {
+              "bytes": 233034,
+              "path": "omission_judgment_page_27.png",
+              "sha256": "99567b2a76c2e4f86723f70c9f2d8a3bd05fda9675b510e83fa7ec5d45553d05"
+            },
+            {
+              "bytes": 287937,
+              "path": "omission_judgment_page_3.png",
+              "sha256": "5d60853ca3c97404e6f7cbb804552f1d6e9c6e9429493eaac8247bf5e2cc0e02"
+            },
+            {
+              "bytes": 123586,
+              "path": "omission_judgment_page_37.png",
+              "sha256": "810bcc74d3280d59abd65b52cab4c20265fa72c61e104095fed19e10dee45a5c"
+            },
+            {
+              "bytes": 4696,
+              "path": "omission_judgment_page_38.png",
+              "sha256": "36a3a44280fe6ba721be0fb250593fa3f0526ddc42e50a05e2ea61b1bad85eb3"
+            },
+            {
+              "bytes": 1826162,
+              "path": "omission_meta_2026q3_10q_original.html",
+              "sha256": "9d128d45c8e641db7f7a1284170e16cfc2a78dc667b0ba9b6b71786fd9afebb2"
+            },
+            {
+              "bytes": 597976,
+              "path": "omission_muse_network.html",
+              "sha256": "cb647ff99e57895bf5a89c1953d6e54ada8a29c213515ffbbdf157b3cfb0216b"
+            },
+            {
+              "bytes": 1450350,
+              "path": "omission_nm_court_judgment.pdf",
+              "sha256": "ca0672396bd6f02a7c7fd9928cb3c1d36332a662def2782ab5da3a9d51993522"
+            },
+            {
+              "bytes": 112197,
+              "path": "omission_nm_judgment_page20.png",
+              "sha256": "62687bc45919dfb041f5f16b6c1feb81427acbb162c1eaa44a5012559c33dc80"
+            },
+            {
+              "bytes": 39231,
+              "path": "omission_output.json",
+              "sha256": "2ccc27469254888d9c72accbe84e3da36c5349f082c2aed8e285dd6ce363a43e"
+            },
+            {
+              "bytes": 15292,
+              "path": "omission_report.md",
+              "sha256": "ed78a8c8b66fa291524bef39cbc5c69ed2e84d7cd9faec271ada86ab535521a5"
+            },
+            {
+              "bytes": 1884952,
+              "path": "omission_sec_20240930_10q.html",
+              "sha256": "d9d288b3cc71907f34327285d97917f4f45806aa5da9c19c6f4449e697dfc979"
+            },
+            {
+              "bytes": 2369881,
+              "path": "omission_sec_20241231_10k.html",
+              "sha256": "8dfbcd75bf6175784bcd3bbbf020e16c4a9dee36c4c28d88fc9b0f3febde330a"
+            },
+            {
+              "bytes": 29730,
+              "path": "omission_sec_20250129_8k.html",
+              "sha256": "c0d0a55ffc643b06e3484e1a0015a62fa6b764b4a212a68c2611e8c72a6c5343"
+            },
+            {
+              "bytes": 300459,
+              "path": "omission_sec_20250129_release.html",
+              "sha256": "65218c1cb95eff0a4983ce5c12427794bd327364b5242947a120cc42a3c1fbd3"
+            },
+            {
+              "bytes": 1489028,
+              "path": "omission_sec_20250331_10q.html",
+              "sha256": "1620ca1936789421b1fef6dfb323e2ab943434938b4711a8f8a037a6cf01e3a9"
+            },
+            {
+              "bytes": 28981,
+              "path": "omission_sec_20250430_8k.html",
+              "sha256": "1b13a5309dfbdd9c07e04f953de048a477f6110703a88a65da9d80b7165400ef"
+            },
+            {
+              "bytes": 203164,
+              "path": "omission_sec_20250430_release.html",
+              "sha256": "17b22955a679d3110d03c9274c9604cf2342caa83289afd6af7e26ca9e573923"
+            },
+            {
+              "bytes": 1717281,
+              "path": "omission_sec_20250630_10q.html",
+              "sha256": "81e97e2a17a7ebaff9a49cd99e51f99b811cd1b5d6fa17d28cd1945f031f7be4"
+            },
+            {
+              "bytes": 28670,
+              "path": "omission_sec_20250730_8k.html",
+              "sha256": "c47d0206e6d45fd0f48852af0b4560f249d0238ede50e31bd5f02ead8ff312d6"
+            },
+            {
+              "bytes": 268128,
+              "path": "omission_sec_20250730_release.html",
+              "sha256": "fd571ab1e862e8149f4e16931a83ea2d08e0b46dfee275ea4ed59d1175a1da81"
+            },
+            {
+              "bytes": 1798561,
+              "path": "omission_sec_20250930_10q.html",
+              "sha256": "0494c0e70cbcc6b74fc5e61bb604fbca21d7857ac7c067914f638e18c9dc6536"
+            },
+            {
+              "bytes": 28686,
+              "path": "omission_sec_20251029_8k.html",
+              "sha256": "5d7259a99ea7f627fd4dd0e0f37f758d3ec9816242d7d11b5aedb52041372c81"
+            },
+            {
+              "bytes": 274789,
+              "path": "omission_sec_20251029_release.html",
+              "sha256": "2934833ce042a429c91b3533db9869aa127e72542e5058e1f3eb6033a139cac2"
+            },
+            {
+              "bytes": 2371862,
+              "path": "omission_sec_20251231_10k.html",
+              "sha256": "70a37ee62cee650e4f21dca962716d9446b2bf8bbc76ca670cce86f5e320c7ee"
+            },
+            {
+              "bytes": 29290,
+              "path": "omission_sec_20260128_8k.html",
+              "sha256": "4d98c4abef976a3f72ab3b114e7c63bb43da8883358efa5fcb68d5535fdd1b22"
+            },
+            {
+              "bytes": 288684,
+              "path": "omission_sec_20260128_release.html",
+              "sha256": "563c80a7a692fb19936c28de15784178e606eb726bca5ea7a5176bea349a1751"
+            },
+            {
+              "bytes": 1486018,
+              "path": "omission_sec_20260331_10q.html",
+              "sha256": "51c7ea3e2f439ec7c28bee54ca17db9b324749e1e98610c1f3e67cb6e6b08d4a"
+            },
+            {
+              "bytes": 29069,
+              "path": "omission_sec_20260429_8k.html",
+              "sha256": "c1e7241e562ce98228b2755a4306c6a49ce3a193a0da51162741d4cdc7b2c130"
+            },
+            {
+              "bytes": 208259,
+              "path": "omission_sec_20260429_release.html",
+              "sha256": "7faa6e2434ef672559c7a27ab9b0144dca90ea78fa4c90d77bc4c6490b595f2a"
+            },
+            {
+              "bytes": 1784006,
+              "path": "omission_sec_20260630_10q.html",
+              "sha256": "470695af1926f43b5c68ce23e7e06cb9214edb53d029c32db2e4e3b70a6eccc9"
+            },
+            {
+              "bytes": 28356,
+              "path": "omission_sec_20260729_8k.html",
+              "sha256": "c1a46a5bcc774a92457282ac58dc145d5cdcaa523bd23464ba6dd019ec4e7fcc"
+            },
+            {
+              "bytes": 273740,
+              "path": "omission_sec_20260729_release.html",
+              "sha256": "350a755573009df3820565bdd592d647588dc4cfa76cee93f3f38ccc68aec920"
+            },
+            {
+              "bytes": 1826162,
+              "path": "omission_sec_20260930_10q.html",
+              "sha256": "9d128d45c8e641db7f7a1284170e16cfc2a78dc667b0ba9b6b71786fd9afebb2"
+            },
+            {
+              "bytes": 50015,
+              "path": "omission_sec_20261019_8k.html",
+              "sha256": "0edfb91ef929515e3e52dde3591eea36e6a04acd0dd7629dbf45823016fa83bb"
+            },
+            {
+              "bytes": 287681,
+              "path": "omission_sec_20261019_release.html",
+              "sha256": "9c7e0bbc18d069e42b3257f0ae8946e2df6eb5d1807fff0171004d93e9989a9d"
+            },
+            {
+              "bytes": 157191,
+              "path": "omission_sec_submissions_original.json",
+              "sha256": "f0fb6b99ab64b91b3694a9bf9941b1245e0fa54537502d4563eba8aa7d98ba55"
+            },
+            {
+              "bytes": 186251,
+              "path": "omission_source_00000.html",
+              "sha256": "43bf946d5544e93de4fa2fde8facb0cdc36224a9fd5a495c1c564c5755d8abfb"
+            },
+            {
+              "bytes": 6866,
+              "path": "omission_source_00000.txt",
+              "sha256": "6098652712d7da55c9a066be8c6c728f768df19cc20ec19ad70005a6b63821dc"
+            },
+            {
+              "bytes": 70926,
+              "path": "omission_source_00002.html",
+              "sha256": "3545018040b88f3b73ca2f16e3c940733091874857e4c62278275a6e3a4919fe"
+            },
+            {
+              "bytes": 29468,
+              "path": "omission_source_00002.txt",
+              "sha256": "bab4205a5318a1f8203a87d0d20a8f5a9822145e69310af204dd06ebcc5a5c9e"
+            },
+            {
+              "bytes": 1826162,
+              "path": "omission_source_00004.html",
+              "sha256": "9d128d45c8e641db7f7a1284170e16cfc2a78dc667b0ba9b6b71786fd9afebb2"
+            },
+            {
+              "bytes": 433917,
+              "path": "omission_source_00004.txt",
+              "sha256": "266443c50f0429d72cab3349862b58610c0cf33776f53f4a28aaa738edb346c1"
+            },
+            {
+              "bytes": 34880,
+              "path": "omission_source_00006.html",
+              "sha256": "8fae61816a1663ec8329c55438164b77da41b924ac557888f794a393aa5c5d89"
+            },
+            {
+              "bytes": 7084,
+              "path": "omission_source_00006.txt",
+              "sha256": "07875908e453e9b3200d925e1328f3a25c49d1b0f1b972e7d49479c482595ec3"
+            },
+            {
+              "bytes": 26032,
+              "path": "omission_source_00007.html",
+              "sha256": "70d124117a4b723924dcb9e3b3e69be85c0941246d781900e70b6cf21404a3d4"
+            },
+            {
+              "bytes": 6153,
+              "path": "omission_source_00007.txt",
+              "sha256": "7367967611c74790d976f8036af22998b3ae3f07235c46471eb45f54f824ff5a"
+            },
+            {
+              "bytes": 39135,
+              "path": "omission_source_00008.html",
+              "sha256": "4bb75e7115b75e137f6d75f3a5ddad46ad085d4f538de5731c5b8d6cc085c57c"
+            },
+            {
+              "bytes": 7184,
+              "path": "omission_source_00008.txt",
+              "sha256": "b3c20c6016094847b330fd7374c4039e895b3c01261f176adf6dc90de3480050"
+            },
+            {
+              "bytes": 35256,
+              "path": "omission_source_00009.html",
+              "sha256": "d680fce86ec6054e924e60ed4def4f329c0e7008eb1b09b168bba9aa1cfb09b0"
+            },
+            {
+              "bytes": 4171,
+              "path": "omission_source_00009.txt",
+              "sha256": "3b5390db8f84d19cb5f0f1e373d651b510b823759bcf6398bf54adafade0c5a7"
+            },
+            {
+              "bytes": 56440,
+              "path": "omission_source_00010.html",
+              "sha256": "ff0bc8b548fce8a683d93e1c5795786bc3fa20fb8cf1962cd3f9331470b69dd1"
+            },
+            {
+              "bytes": 23510,
+              "path": "omission_source_00010.txt",
+              "sha256": "b46b7bf343ab436e89bf5ae8a8b635c41237889159d1ae86852397000c908268"
+            },
+            {
+              "bytes": 38635,
+              "path": "omission_source_00011.html",
+              "sha256": "5303c6d6a80dff9f4b5c434a92f6b334501c5f7d0339018acbdc4ea0db93a6ba"
+            },
+            {
+              "bytes": 9502,
+              "path": "omission_source_00011.txt",
+              "sha256": "82d650ba7c4c209be3b6acf8047e1fe4f95753c4b4d37cead2851fe22ee59cdb"
+            },
+            {
+              "bytes": 266502,
+              "path": "omission_source_00012.html",
+              "sha256": "a7b8bd2a5fa76135f13c30dc06ee8299d238b359dbb88681f97aa4e8418565c2"
+            },
+            {
+              "bytes": 162069,
+              "path": "omission_source_00012.txt",
+              "sha256": "4965569fbd790f5c5a99e9e43947969f79be03fb05e838839f2f036ef96c59e1"
+            },
+            {
+              "bytes": 160872,
+              "path": "omission_source_00013.html",
+              "sha256": "e9c1f7ebc1be2027ffc8e6595d444ed15e666effb594b56dccec29242fde7c79"
+            },
+            {
+              "bytes": 84798,
+              "path": "omission_source_00013.txt",
+              "sha256": "ebedd0f1cf34e1bb0fac068f355b14a5bc7c5d3c585120d2a1edd8b03db1797f"
+            },
+            {
+              "bytes": 514649,
+              "path": "omission_source_00015.html",
+              "sha256": "25f2b9dabb810b27abfe537a6e0e3745975f491a692946aa6b11bc58bf02c56d"
+            },
+            {
+              "bytes": 9791,
+              "path": "omission_source_00015.txt",
+              "sha256": "516f9594805d352725379fe93767e73072fd66a8cb39c78adb5297871885ce8d"
+            },
+            {
+              "bytes": 486864,
+              "path": "omission_source_00016.html",
+              "sha256": "7ea807e32c39346ab793a592517ffc0a4c3ac04d70df913edbec967c82094201"
+            },
+            {
+              "bytes": 9411,
+              "path": "omission_source_00016.txt",
+              "sha256": "bd073b832aae9e7eef1354d9a0a8dd342cd1c8ecfe599f0d1556825e62fa875a"
+            },
+            {
+              "bytes": 705738,
+              "path": "omission_source_00017.html",
+              "sha256": "49e9d6c24355144143c80f61a2868ffab9c00487f5de3f7b0a73213f290c4b6f"
+            },
+            {
+              "bytes": 13217,
+              "path": "omission_source_00017.txt",
+              "sha256": "53eac3af89b676a4660a2783e122e0c4dae474bf07b970a27d08107b3b43d75e"
+            },
+            {
+              "bytes": 10224,
+              "path": "omission_source_00019.html",
+              "sha256": "758e6774446209118f36f037197d3a836ea35ca5869c5c9bf285563b322b297d"
+            },
+            {
+              "bytes": 1601,
+              "path": "omission_source_00019.txt",
+              "sha256": "5ef1fb24d1fd3ded4d74b2b2e10fdf6a4fedadc13e1ab574d368218696026371"
+            },
+            {
+              "bytes": 50154,
+              "path": "omission_source_00020.html",
+              "sha256": "cfe1c5b69c838e81a7f9326132b9754677efd75e8f7d97d5ec99f5fdc8a0863f"
+            },
+            {
+              "bytes": 2425,
+              "path": "omission_source_00020.txt",
+              "sha256": "74154d65c46343a9178f56781b126576a8d9dc53708ccffe3d2833221430397d"
+            },
+            {
+              "bytes": 650991,
+              "path": "omission_source_00021.html",
+              "sha256": "05a76f9067302b12785cd8252cebd86a892fdc584356fdc95a620942293387a0"
+            },
+            {
+              "bytes": 12748,
+              "path": "omission_source_00021.txt",
+              "sha256": "da49a9c56ae89f181c95eeec9baf061a3403326f754d948954914762aeda84d9"
+            },
+            {
+              "bytes": 631083,
+              "path": "omission_source_00022.html",
+              "sha256": "edfac38ad987cba3b8dd427c07e4b52be675d7e0d5c598606d5bf2cfd0b5b009"
+            },
+            {
+              "bytes": 11973,
+              "path": "omission_source_00022.txt",
+              "sha256": "72f0aa9a3e9ceb3cd5ce5a70e52cf74029032186e12ff3213561fc5e91231a09"
+            },
+            {
+              "bytes": 335468,
+              "path": "omission_source_00023.html",
+              "sha256": "d1ca82cd08b0b440c95f8894671b83d70337c5f38cb22e84b065747a04f0a827"
+            },
+            {
+              "bytes": 9800,
+              "path": "omission_source_00023.txt",
+              "sha256": "aa7e8f0c68bfb8208c8c6e9eef3cd63804d8936ceb925ecfbf88b600820aa43c"
+            },
+            {
+              "bytes": 2829988,
+              "path": "omission_source_00026.pdf",
+              "sha256": "b54ab6f5adc19ff714d00bf729c0b7b4d0910a0bbce266166fddc7b5ed906738"
+            },
+            {
+              "bytes": 77810,
+              "path": "omission_source_00026.txt",
+              "sha256": "8e75964e6a76f6561c57248899a1d4ee3e482beaa70625ec226138952440d754"
+            },
+            {
+              "bytes": 44259,
+              "path": "omission_source_00027.html",
+              "sha256": "8b7ffc2b401dd16d8b1870f2d5422a181e517e8428f5d9d695619a8544d94569"
+            },
+            {
+              "bytes": 49831,
+              "path": "omission_source_00027.txt",
+              "sha256": "09f4d20ca1fb5c10cb5f641e5e77fb09c720c3953d311b1f8c4c59627433d136"
+            },
+            {
+              "bytes": 782,
+              "path": "omission_source_metadata_errata.json",
+              "sha256": "08e2fd9ef0f75f039953133b4e4377b48e65477e02e6935961136058a314a475"
+            },
+            {
+              "bytes": 143266,
+              "path": "omission_source_receipts.json",
+              "sha256": "8e476d6b79e5b2c5621e7b761435ccfd3fe063bc74b651c473b89eb3dcfd1bcb"
+            },
+            {
+              "bytes": 44056,
+              "path": "omission_sources.json",
+              "sha256": "b1cd4af1c280d784608a6ddc17ed7e46165d85e4322fcb021ae932c2f329300c"
+            },
+            {
+              "bytes": 15871,
+              "path": "omission_trajectory_audit.json",
+              "sha256": "1eb632dbae96bdc809751d6856503cb226454a783721f67963a6d1dc2f16ef06"
+            },
+            {
+              "bytes": 27388,
+              "path": "omission_web_original_01.json",
+              "sha256": "8e945435b66d23a3bee153dd13bd455d2cb14ab3ac40b1da129d6d2c5528f2a8"
+            },
+            {
+              "bytes": 18061,
+              "path": "omission_web_original_02.json",
+              "sha256": "f7a8a422bccdb2e4e9b48dfd90d3201b23d226da46ba4d97b2008a6a0cf40176"
+            },
+            {
+              "bytes": 33874,
+              "path": "omission_web_original_03.json",
+              "sha256": "9a814e46150eeda6d9f3c03d6ebff072061775dc24027f25eb6bbbbda91978c3"
+            },
+            {
+              "bytes": 34761,
+              "path": "omission_web_original_04.json",
+              "sha256": "c9d79a0e2754bf6066537ba2a41a1c63ba0ef9b149af4e54772e56c9671b379b"
+            },
+            {
+              "bytes": 32678,
+              "path": "omission_web_original_05.json",
+              "sha256": "327b08d1296c5499c0c152c5d5ffd3d7a6ab18b64d927343b1a384b10039bb75"
+            },
+            {
+              "bytes": 38446,
+              "path": "omission_web_original_06.json",
+              "sha256": "0e4a009666f607f53dc82052b3c94c05b465692468fb721e005b854e49257d27"
+            },
+            {
+              "bytes": 25175,
+              "path": "omission_web_original_07.json",
+              "sha256": "8cb494b423e181d7f01253a198045fec5042b80e6d52cbdaf596d162cfceb81e"
+            },
+            {
+              "bytes": 37558,
+              "path": "omission_web_original_08.json",
+              "sha256": "cb3f7780059a08496a5297abdc06e9b3a3b708e447d0c7e91ec2c21084ac2adf"
+            },
+            {
+              "bytes": 36467,
+              "path": "omission_web_original_09.json",
+              "sha256": "942a589d445a5773270536ea9c19cc87fa39677957ff549f9875418bdd286cf2"
+            },
+            {
+              "bytes": 19326,
+              "path": "omission_web_original_10.json",
+              "sha256": "64b85146ac34c89bcd62d69ae83b18c8c815aaee9490e49105acd9c46fa49513"
+            },
+            {
+              "bytes": 32316,
+              "path": "omission_web_original_11.json",
+              "sha256": "57109d907aa37c2b53b2c4c05e1bd6a6f7bfe55a3e358ce1569777f6f81a2c28"
+            },
+            {
+              "bytes": 340771,
+              "path": "omission_web_receipts.json",
+              "sha256": "43959f5d4969223f13890022d86ff877a44af23321045fc8b3e34a1eb7948b21"
+            },
+            {
+              "bytes": 71442,
+              "path": "omission_handoff_checked.json",
+              "sha256": "db56de99a9a59247fafb885b754553fd2099831e284cc2efd19ac08bd11242c9"
+            }
+          ]
+        }
+      },
+      {
+        "stage": "evidence_verifier",
+        "retired_at": 1798379983.0835187,
+        "state": {
+          "agent_id": "/root/meta_replacement_verifier",
+          "attempt": 1,
+          "execution_attempts": 1,
+          "heartbeat_at": 1798379679.8975806,
+          "input_hash": "f194bb31403b18a488bc0e964e861b0efe49d0a15a5309c679d1df6e523dc137",
+          "lease_id": "e2e85450-5a65-43de-af68-67834ce31f8b",
+          "message": "The full-company candidate omitted primary UK interim WhatsApp access directions and existing EEA access constraints, alongside attributed India complaint context. These can affect distribution, competition and fee assumptions; financial magnitude remains uncertain.",
+          "progress_at": 1798378654.0061352,
+          "reserved_at": 1798378285.6865985,
+          "started_at": 1798378395.8173938,
+          "status": "blocked",
+          "updates": [
+            {
+              "at": 1798378285.6865985,
+              "status": "reserved",
+              "message": "Reserved and waiting; no analytical activation authorized"
+            },
+            {
+              "at": 1798378395.8173938,
+              "status": "running",
+              "message": "Activation committed; host dispatch acknowledgement must be reconciled before any repeat"
+            },
+            {
+              "at": 1798378480.5534568,
+              "status": "running",
+              "message": "Actual independently assigned verifier acknowledged committed identity/input; all304 complete dependency hashes/byte counts match. Full immutable output contract read; unabridged mandatory methodologies underway. This is author-reported input reading, not factual support, analytical acceptance or measured host/file-read duration."
+            },
+            {
+              "at": 1798378654.0061352,
+              "status": "running",
+              "message": "Actual verifier reports full mandatory reading completed and independently requested all77 candidate URLs plus four current official indexes/inventories. Eighty HTTP200 responses and one genuine403 are preserved; both official Dutch XML cases returned200. Explicit83-original author-only source/metadata receipt list received and local hash/byte checked for prompt managed preservation. Substantive claim/companion checks underway; HTTP success and pin matches are not factual acceptance."
+            },
+            {
+              "at": 1798379679.8975806,
+              "status": "blocked",
+              "message": "Exact42-claim candidate cannot pass unchanged:40supported, dividend payment date contradictory, cash anchor uncertain; nine findings include omitted favorable adoption, historical legal benefit and preferred payment rights. Full195-file original/checked bundle independently preserved. Actual host completed; no analytical completion/evidence freeze. Preparing one explicit bounded material evidence amendment, also including newly reopened CMA/EC WhatsApp access measures and clearly attributed India report; preserve all original contracts, histories and consumed executions."
+            }
+          ],
+          "finished_at": 1798379978.4212544,
+          "failure": {
+            "kind": "analytical_validation",
+            "reason": "Exact42-claim candidate cannot pass unchanged:40supported, dividend payment date contradictory, cash anchor uncertain; nine findings include omitted favorable adoption, historical legal benefit and preferred payment rights. Full195-file original/checked bundle independently preserved. Actual host completed; no analytical completion/evidence freeze. Preparing one explicit bounded material evidence amendment, also including newly reopened CMA/EC WhatsApp access measures and clearly attributed India report; preserve all original contracts, histories and consumed executions.",
+            "observed_at": 1798379679.8975806,
+            "last_progress_at": 1798378654.0061352,
+            "elapsed_seconds": 1284.080186843872
+          },
+          "reservation": {
+            "phase": "activation_committed",
+            "reserved_at": 1798378285.6865985,
+            "activation": {
+              "id": "meta-replacement-verifier-dispatch-v1",
+              "at": 1798378395.8173938
+            }
+          }
+        }
+      },
+      {
+        "stage": "evidence_assembler",
+        "retired_at": 1798401193.25255,
+        "state": {
+          "agent_id": "/root/meta_r2_assembler",
+          "attempt": 2,
+          "execution_attempts": 2,
+          "heartbeat_at": 1798380638.3551114,
+          "input_hash": "ab9b037dbbbe643ce5f504a2b8ed9e2a3f81f355e7a343d378249c1a4f0fbbb3",
+          "lease_id": "1b93454c-4f84-4fc1-a02e-145c5906310a",
+          "message": "The real Work executor went offline after exec-server transport disconnected and recovery timed out after45seconds. /root/meta_r2_assembler reported stopping without completing its eight required analytical originals. Fresh87-source retrieval originals and full local manifests are inaccessible and not managed-preserved; all existing134 input pins/earlier bundles remain retained. No factual completion or termination of the abandoned parent is inferred.",
+          "progress_at": 1798380638.3551114,
+          "reserved_at": 1798380337.0034404,
+          "started_at": 1798380489.563803,
+          "status": "blocked",
+          "updates": [
+            {
+              "at": 1798380337.0034404,
+              "status": "reserved",
+              "message": "Reserved and waiting; no analytical activation authorized"
+            },
+            {
+              "at": 1798380489.563803,
+              "status": "running",
+              "message": "Activation committed; host dispatch acknowledgement must be reconciled before any repeat"
+            },
+            {
+              "at": 1798380638.3551114,
+              "status": "running",
+              "message": "Actual new assembler verified all134 exact dependency pins and authoritative_01 binding, complete output/role contracts and unabridged mandatory methodologies; reading amendment records and primary sources. This is a new independent full factual pass with no old semantic acceptance, peer draft or saved-score/model reading."
+            }
+          ],
+          "finished_at": 1798381192.8847582,
+          "failure": {
+            "kind": "infrastructure_interruption",
+            "reason": "The real Work executor went offline after exec-server transport disconnected and recovery timed out after45seconds. /root/meta_r2_assembler reported stopping without completing its eight required analytical originals. Fresh87-source retrieval originals and full local manifests are inaccessible and not managed-preserved; all existing134 input pins/earlier bundles remain retained. No factual completion or termination of the abandoned parent is inferred.",
+            "observed_at": 1798381192.8847582,
+            "last_progress_at": 1798380638.3551114,
+            "elapsed_seconds": 703.3209552764893
+          },
+          "reservation": {
+            "phase": "activation_committed",
+            "reserved_at": 1798380337.0034404,
+            "activation": {
+              "id": "meta-replacement-r2-assembler-dispatch-v1",
+              "at": 1798380489.563803
+            }
+          }
+        }
+      },
+      {
+        "stage": "omission_auditor",
+        "retired_at": 1798401198.5908244,
+        "state": {
+          "agent_id": "/root/meta_r2_omission",
+          "attempt": 2,
+          "execution_attempts": 2,
+          "heartbeat_at": 1798380647.3959987,
+          "input_hash": "ab9b037dbbbe643ce5f504a2b8ed9e2a3f81f355e7a343d378249c1a4f0fbbb3",
+          "lease_id": "e1c82446-1936-40ae-833c-c09623aca72d",
+          "message": "The real Work executor went offline after exec-server transport disconnected and recovery timed out after45seconds. /root/meta_r2_omission reported stopping without completing its eight required analytical originals. Fresh87-source retrieval originals and full local manifests are inaccessible and not managed-preserved; all existing134 input pins/earlier bundles remain retained. No factual completion or termination of the abandoned parent is inferred.",
+          "progress_at": 1798380647.3959987,
+          "reserved_at": 1798380343.0347283,
+          "started_at": 1798380516.936097,
+          "status": "blocked",
+          "updates": [
+            {
+              "at": 1798380343.0347283,
+              "status": "reserved",
+              "message": "Reserved and waiting; no analytical activation authorized"
+            },
+            {
+              "at": 1798380516.936097,
+              "status": "running",
+              "message": "Activation committed; host dispatch acknowledgement must be reconciled before any repeat"
+            },
+            {
+              "at": 1798380647.3959987,
+              "status": "running",
+              "message": "Actual new omission auditor verified all134 exact dependency pins and authoritative_01 binding, complete full output/role contracts; unabridged mandatory reading underway before independent source reopening/discovery. No peer draft, old verdict or saved model reading."
+            }
+          ],
+          "finished_at": 1798381198.0012114,
+          "failure": {
+            "kind": "infrastructure_interruption",
+            "reason": "The real Work executor went offline after exec-server transport disconnected and recovery timed out after45seconds. /root/meta_r2_omission reported stopping without completing its eight required analytical originals. Fresh87-source retrieval originals and full local manifests are inaccessible and not managed-preserved; all existing134 input pins/earlier bundles remain retained. No factual completion or termination of the abandoned parent is inferred.",
+            "observed_at": 1798381198.0012114,
+            "last_progress_at": 1798380647.3959987,
+            "elapsed_seconds": 681.0651144981384
+          },
+          "reservation": {
+            "phase": "activation_committed",
+            "reserved_at": 1798380343.0347283,
+            "activation": {
+              "id": "meta-replacement-r2-omission-dispatch-v1",
+              "at": 1798380516.936097
+            }
+          }
+        }
+      }
+    ],
+    "blockers": {
+      "META_R1_FACTUAL_CORRECTIONS": {
+        "id": "META_R1_FACTUAL_CORRECTIONS",
+        "category": "evidence_amendment",
+        "owner": "/root",
+        "reason": "The completed first verifier cannot support the unchanged candidate: dividend date contradicts its primary source, cash anchor/companion differ, and material favorable adoption, historical comparison benefit and preferred settlement rights need inclusion/qualification.",
+        "remediation": "Adopt one explicit bounded factual amendment, preserving the complete first-pass originals and monotonic execution counters; rebuild independent assembler, omission audit and claim verifier plus all ordinary evidence/downstream gates.",
+        "completion_criteria": "Fresh three-role evidence preflight supports the exact revised pack, dispositions all prior/new material findings and preserves explicit modeling gaps before variable/scenario work.",
+        "evidence": [
+          {
+            "path": "verifier_output_readable_v2.json",
+            "sha256": "894253d590695210bb2b766b0b5e38847a4a257cc27223c1cf7ee7927d8cf043",
+            "bytes": 33623
+          },
+          {
+            "path": "verifier_growth_cash_audit.json",
+            "sha256": "e78703da8615df079bbf5ed403cde68480ca95aa0527fd5ba77bd9ef08fe3b69",
+            "bytes": 30039
+          },
+          {
+            "path": "verifier_handoff.json",
+            "sha256": "c5dde891d3d42f3ea19ed6491e2fecf9468b0cac92ef46c94e4a8956f0bc357e",
+            "bytes": 74327
+          }
+        ],
+        "stage": "evidence_verifier",
+        "lease_id": "e2e85450-5a65-43de-af68-67834ce31f8b",
+        "status": "amendment_started",
+        "created_at": 1798379973.5040188,
+        "amendment_id": "meta-replacement-material-evidence-amendment-r2-v1",
+        "updated_at": 1798379983.0835187
+      },
+      "META_R1_WHATSAPP_ACCESS": {
+        "id": "META_R1_WHATSAPP_ACCESS",
+        "category": "evidence_amendment",
+        "owner": "/root",
+        "reason": "The full-company candidate omitted primary UK interim WhatsApp access directions and existing EEA access constraints, alongside attributed India complaint context. These can affect distribution, competition and fee assumptions; financial magnitude remains uncertain.",
+        "remediation": "Include the reopened primary operative texts and clearly attributed secondary report/gaps in the same one grouped material evidence amendment, with full fresh independent evidence passes and unchanged canonical/Base/cutoff pins.",
+        "completion_criteria": "Fresh evidence preflight verifies jurisdiction, remedies, dates/duration, interim versus final merits and reported-versus-primary status; model consequences remain explicit and thesis-neutral.",
+        "evidence": [
+          {
+            "path": "coordinator_amend_source_cma_directions.pdf",
+            "sha256": "71edfc7271c9265575d299047825bcde0c25be8308d9d3082519a2d0b4d0a60d",
+            "bytes": 137516
+          },
+          {
+            "path": "coordinator_amend_source_ec_decision.pdf",
+            "sha256": "7c57a0a22b3b25ea57cdc5174f62b9700ea2cefdb998c96c6c31eb2a909d226d",
+            "bytes": 1361911
+          },
+          {
+            "path": "coordinator_amend_primary_web_original.json",
+            "sha256": "9de21b53e71abb199c97a6a8ba91db9cbb29e394f2f873834a13e1fc16e41912",
+            "bytes": 35046
+          },
+          {
+            "path": "amendment_scope_r2.json",
+            "sha256": "71a4256db358711adba64e81021bf802d31ff3b1c95aa0fc8f6d146a465d2741",
+            "bytes": 2662
+          }
+        ],
+        "stage": "evidence_verifier",
+        "lease_id": "e2e85450-5a65-43de-af68-67834ce31f8b",
+        "status": "amendment_started",
+        "created_at": 1798379978.4212544,
+        "amendment_id": "meta-replacement-material-evidence-amendment-r2-v1",
+        "updated_at": 1798379983.0835187
+      },
+      "META_R2_ASSEMBLER_EXECUTOR_OFFLINE": {
+        "id": "META_R2_ASSEMBLER_EXECUTOR_OFFLINE",
+        "category": "infrastructure_interruption",
+        "owner": "/root",
+        "reason": "The real Work executor went offline after exec-server transport disconnected and recovery timed out after45seconds. /root/meta_r2_assembler reported stopping without completing its eight required analytical originals. Fresh87-source retrieval originals and full local manifests are inaccessible and not managed-preserved; all existing134 input pins/earlier bundles remain retained. No factual completion or termination of the abandoned parent is inferred.",
+        "remediation": "Restore genuine executor/file access, read the current full journal/recovery view and verify original pins/Base/cutoff and actual host state. Recover exact accessible finished originals and independently archive/read them first. If inaccessible, keep missing-original limitations explicit and plan any allowed retry/recovery under current execution budgets and trusted-host boundary; do not automatically resend, refill counters or create another journal.",
+        "completion_criteria": "Actual source/output originals and full binding are accessible and independently preserved; a real compatible host is explicitly reconciled/authorized under the existing protocol, complete mandatory reading and all factual/analytical gates finish. Original material-amendment blockers remain unresolved until fresh evidence preflight; no automatic stage completion or save.",
+        "evidence": [
+          {
+            "path": "coordinator_executor_offline_observation_20261227.json",
+            "sha256": "850c17a00e672609bd513c5db0200272f7bc94760592b1c097b501e9aef91cae",
+            "bytes": 8380
+          },
+          {
+            "path": "coordinator_recovery_snapshot_offline_20261227.json",
+            "sha256": "feaf13277469caa4ca94fa0a8ef3a249bb845be5bfbc0f59ea5578335d17cef2",
+            "bytes": 72428
+          },
+          {
+            "path": "coordinator_executor_offline_checkpoint_20261227.md",
+            "sha256": "a863418a6cdb1bf0d2d85d9044b54aee61721efd2ac9936bf874d63b4f186198",
+            "bytes": 1702
+          }
+        ],
+        "stage": "evidence_assembler",
+        "lease_id": "1b93454c-4f84-4fc1-a02e-145c5906310a",
+        "status": "resolved",
+        "created_at": 1798381192.8847582,
+        "resolved_at": 1798401182.182821,
+        "resolution": {
+          "reason": "Actual executor read/write access restored; all180 recovered source/receipt originals independently archived/read back with exact full bindings/pins. Old R2 author explicitly stopped incomplete and is absent from live host manager. Operational cause cleared only; full analytical originals never existed and all fresh reading/factual/analytical gates remain pending. New real waiting host will receive a complete ordinary bounded retry, not uncertain assignment resend or fabricated recovery-adapter execution. No parent termination or analytical acceptance inferred.",
+          "evidence": [
+            {
+              "path": "resume_infrastructure_reconciliation.json",
+              "sha256": "c69bf7fbbaf6fdb45cad22e564c691d1a8ed7add37683a8853261dd3fbabbbb4",
+              "bytes": 3470
+            }
+          ]
+        }
+      },
+      "META_R2_OMISSION_EXECUTOR_OFFLINE": {
+        "id": "META_R2_OMISSION_EXECUTOR_OFFLINE",
+        "category": "infrastructure_interruption",
+        "owner": "/root",
+        "reason": "The real Work executor went offline after exec-server transport disconnected and recovery timed out after45seconds. /root/meta_r2_omission reported stopping without completing its eight required analytical originals. Fresh87-source retrieval originals and full local manifests are inaccessible and not managed-preserved; all existing134 input pins/earlier bundles remain retained. No factual completion or termination of the abandoned parent is inferred.",
+        "remediation": "Restore genuine executor/file access, read the current full journal/recovery view and verify original pins/Base/cutoff and actual host state. Recover exact accessible finished originals and independently archive/read them first. If inaccessible, keep missing-original limitations explicit and plan any allowed retry/recovery under current execution budgets and trusted-host boundary; do not automatically resend, refill counters or create another journal.",
+        "completion_criteria": "Actual source/output originals and full binding are accessible and independently preserved; a real compatible host is explicitly reconciled/authorized under the existing protocol, complete mandatory reading and all factual/analytical gates finish. Original material-amendment blockers remain unresolved until fresh evidence preflight; no automatic stage completion or save.",
+        "evidence": [
+          {
+            "path": "coordinator_executor_offline_observation_20261227.json",
+            "sha256": "850c17a00e672609bd513c5db0200272f7bc94760592b1c097b501e9aef91cae",
+            "bytes": 8380
+          },
+          {
+            "path": "coordinator_recovery_snapshot_offline_20261227.json",
+            "sha256": "feaf13277469caa4ca94fa0a8ef3a249bb845be5bfbc0f59ea5578335d17cef2",
+            "bytes": 72428
+          },
+          {
+            "path": "coordinator_executor_offline_checkpoint_20261227.md",
+            "sha256": "a863418a6cdb1bf0d2d85d9044b54aee61721efd2ac9936bf874d63b4f186198",
+            "bytes": 1702
+          }
+        ],
+        "stage": "omission_auditor",
+        "lease_id": "e1c82446-1936-40ae-833c-c09623aca72d",
+        "status": "resolved",
+        "created_at": 1798381198.0012114,
+        "resolved_at": 1798401187.6153398,
+        "resolution": {
+          "reason": "Actual executor read/write access restored; all180 recovered source/receipt originals independently archived/read back with exact full bindings/pins. Old R2 author explicitly stopped incomplete and is absent from live host manager. Operational cause cleared only; full analytical originals never existed and all fresh reading/factual/analytical gates remain pending. New real waiting host will receive a complete ordinary bounded retry, not uncertain assignment resend or fabricated recovery-adapter execution. No parent termination or analytical acceptance inferred.",
+          "evidence": [
+            {
+              "path": "resume_infrastructure_reconciliation.json",
+              "sha256": "c69bf7fbbaf6fdb45cad22e564c691d1a8ed7add37683a8853261dd3fbabbbb4",
+              "bytes": 3470
+            }
+          ]
+        }
+      }
+    },
+    "execution_measurements": {
+      "meta_replacement_prepared_20261227": {
+        "delivered": {
+          "occurred_at": 1798366925.4829845,
+          "observed_at": 1798366925.4829845,
+          "source": "coordinator_observation",
+          "artifacts": []
+        }
+      },
+      "stage:evidence_assembler:2ae309f4-db10-451d-9221-8c88b6db2a68": {
+        "dependencies_ready": {
+          "occurred_at": 1798376326.6737769,
+          "observed_at": 1798376326.6737769,
+          "source": "coordinator_observation",
+          "artifacts": []
+        },
+        "dispatch_requested": {
+          "occurred_at": 1798376338.3393612,
+          "observed_at": 1798376338.3393612,
+          "source": "coordinator_observation",
+          "artifacts": []
+        },
+        "host_started": {
+          "occurred_at": 1798376437.0500984,
+          "observed_at": 1798376437.0500984,
+          "source": "coordinator_observation",
+          "artifacts": []
+        }
+      },
+      "stage:omission_auditor:5f99570e-fd70-4a1a-843b-bbc7c6d843cb": {
+        "dependencies_ready": {
+          "occurred_at": 1798376370.8643231,
+          "observed_at": 1798376370.8643231,
+          "source": "coordinator_observation",
+          "artifacts": []
+        },
+        "dispatch_requested": {
+          "occurred_at": 1798376381.866085,
+          "observed_at": 1798376381.866085,
+          "source": "coordinator_observation",
+          "artifacts": []
+        },
+        "host_started": {
+          "occurred_at": 1798376447.2268288,
+          "observed_at": 1798376447.2268288,
+          "source": "coordinator_observation",
+          "artifacts": []
+        }
+      },
+      "stage:evidence_verifier:e2e85450-5a65-43de-af68-67834ce31f8b": {
+        "dependencies_ready": {
+          "occurred_at": 1798378391.259809,
+          "observed_at": 1798378391.259809,
+          "source": "coordinator_observation",
+          "artifacts": []
+        },
+        "dispatch_requested": {
+          "occurred_at": 1798378401.335704,
+          "observed_at": 1798378401.335704,
+          "source": "coordinator_observation",
+          "artifacts": []
+        },
+        "host_started": {
+          "occurred_at": 1798378476.0205102,
+          "observed_at": 1798378476.0205102,
+          "source": "coordinator_observation",
+          "artifacts": []
+        }
+      },
+      "stage:evidence_assembler:1b93454c-4f84-4fc1-a02e-145c5906310a": {
+        "dependencies_ready": {
+          "occurred_at": 1798380484.972006,
+          "observed_at": 1798380484.972006,
+          "source": "coordinator_observation",
+          "artifacts": []
+        },
+        "dispatch_requested": {
+          "occurred_at": 1798380501.103588,
+          "observed_at": 1798380501.103588,
+          "source": "coordinator_observation",
+          "artifacts": []
+        },
+        "host_started": {
+          "occurred_at": 1798380629.398025,
+          "observed_at": 1798380629.398025,
+          "source": "coordinator_observation",
+          "artifacts": []
+        }
+      },
+      "stage:omission_auditor:e1c82446-1936-40ae-833c-c09623aca72d": {
+        "dependencies_ready": {
+          "occurred_at": 1798380507.372551,
+          "observed_at": 1798380507.372551,
+          "source": "coordinator_observation",
+          "artifacts": []
+        },
+        "dispatch_requested": {
+          "occurred_at": 1798380522.6903346,
+          "observed_at": 1798380522.6903346,
+          "source": "coordinator_observation",
+          "artifacts": []
+        },
+        "host_started": {
+          "occurred_at": 1798380642.8188596,
+          "observed_at": 1798380642.8188596,
+          "source": "coordinator_observation",
+          "artifacts": []
+        }
+      },
+      "stage:evidence_assembler:fe418c1c-c8e9-4d27-b782-082904edee58": {
+        "host_started": {
+          "occurred_at": 1798401592.9481072,
+          "observed_at": 1798401592.9481072,
+          "source": "coordinator_observation",
+          "artifacts": []
+        },
+        "host_finished": {
+          "occurred_at": 1798402873.5070863,
+          "observed_at": 1798402873.5070863,
+          "source": "coordinator_observation",
+          "artifacts": [
+            {
+              "path": "bundle-177f8e768aef67e4c7022c94e4be755b452b5bd645d9c9c54fc5b38656cee8cc.json",
+              "sha256": "177f8e768aef67e4c7022c94e4be755b452b5bd645d9c9c54fc5b38656cee8cc",
+              "bytes": 52004
+            }
+          ]
+        },
+        "archive_verified": {
+          "occurred_at": 1798402879.7180028,
+          "observed_at": 1798402879.7180028,
+          "source": "coordinator_observation",
+          "artifacts": [
+            {
+              "path": "bundle-177f8e768aef67e4c7022c94e4be755b452b5bd645d9c9c54fc5b38656cee8cc.json",
+              "sha256": "177f8e768aef67e4c7022c94e4be755b452b5bd645d9c9c54fc5b38656cee8cc",
+              "bytes": 52004
+            }
+          ]
+        }
+      },
+      "stage:omission_auditor:e530ec2a-4e11-4ad7-bc35-c2d0aac44fd8": {
+        "host_started": {
+          "occurred_at": 1798401598.6553555,
+          "observed_at": 1798401598.6553555,
+          "source": "coordinator_observation",
+          "artifacts": []
+        },
+        "host_finished": {
+          "occurred_at": 1798402982.1154659,
+          "observed_at": 1798402982.1154659,
+          "source": "coordinator_observation",
+          "artifacts": [
+            {
+              "path": "bundle-d8dd880b97f080167388161c84a96570bb7f37fe06d90e8293cd07309c4cd60e.json",
+              "sha256": "d8dd880b97f080167388161c84a96570bb7f37fe06d90e8293cd07309c4cd60e",
+              "bytes": 54813
+            }
+          ]
+        },
+        "archive_verified": {
+          "occurred_at": 1798402989.0715585,
+          "observed_at": 1798402989.0715585,
+          "source": "coordinator_observation",
+          "artifacts": [
+            {
+              "path": "bundle-d8dd880b97f080167388161c84a96570bb7f37fe06d90e8293cd07309c4cd60e.json",
+              "sha256": "d8dd880b97f080167388161c84a96570bb7f37fe06d90e8293cd07309c4cd60e",
+              "bytes": 54813
+            }
+          ]
+        }
+      },
+      "stage:evidence_verifier:4c476dc2-4774-422a-a47a-927aead50f21": {}
+    }
+  },
+  "events": [
+    {
+      "action": "activity",
+      "at": 1798366914.831787,
+      "event_id": "meta-replacement-prepared-readback-20261227",
+      "revision": 1,
+      "activity": {
+        "id": "meta_replacement_prepared_20261227",
+        "status": "completed",
+        "kind": "coordinator",
+        "label": "Abandonment verified; Dutch replacement prepared"
+      }
+    },
+    {
+      "action": "measurement",
+      "at": 1798366925.4829845,
+      "event_id": "meta-replacement-prepared-delivered-20261227",
+      "revision": 2,
+      "milestone": "delivered",
+      "source": "coordinator_observation",
+      "node_id": "meta_replacement_prepared_20261227"
+    },
+    {
+      "action": "activity",
+      "at": 1798376043.1845002,
+      "event_id": "meta-replacement-current-readiness-start-20261227",
+      "revision": 3,
+      "activity": {
+        "id": "meta_replacement_readiness_20261227",
+        "status": "running",
+        "kind": "coordinator",
+        "label": "Fresh replacement readiness and evidence preparation",
+        "stage": "evidence_assembler"
+      }
+    },
+    {
+      "action": "adopt_recovery_policy",
+      "at": 1798376126.9293458,
+      "event_id": "meta-replacement-continuation-policy-adoption-20261227",
+      "revision": 4
+    },
+    {
+      "action": "activity",
+      "at": 1798376131.9755929,
+      "event_id": "meta-replacement-readiness-archive-progress-20261227",
+      "revision": 5,
+      "activity": {
+        "id": "meta_replacement_readiness_20261227",
+        "status": "running"
+      }
+    },
+    {
+      "action": "reserve",
+      "at": 1798376249.4530702,
+      "event_id": "meta-replacement-assembler-reserve-v1",
+      "revision": 6,
+      "stage": "evidence_assembler"
+    },
+    {
+      "action": "reserve",
+      "at": 1798376255.7093992,
+      "event_id": "meta-replacement-omission-reserve-v1",
+      "revision": 7,
+      "stage": "omission_auditor"
+    },
+    {
+      "action": "output_contract",
+      "at": 1798376292.8140419,
+      "event_id": "meta-replacement-assembler-output-contract-v1",
+      "revision": 8,
+      "stage": "evidence_assembler",
+      "lease_id": "2ae309f4-db10-451d-9221-8c88b6db2a68"
+    },
+    {
+      "action": "output_contract",
+      "at": 1798376298.292459,
+      "event_id": "meta-replacement-omission-output-contract-v1",
+      "revision": 9,
+      "stage": "omission_auditor",
+      "lease_id": "5f99570e-fd70-4a1a-843b-bbc7c6d843cb"
+    },
+    {
+      "action": "measurement",
+      "at": 1798376326.6737769,
+      "event_id": "meta-replacement-assembler-dependencies-ready-v1",
+      "revision": 10,
+      "milestone": "dependencies_ready",
+      "source": "coordinator_observation",
+      "node_id": "stage:evidence_assembler:2ae309f4-db10-451d-9221-8c88b6db2a68"
+    },
+    {
+      "action": "activate",
+      "at": 1798376332.1880944,
+      "event_id": "meta-replacement-assembler-activation-v1",
+      "revision": 11,
+      "stage": "evidence_assembler",
+      "lease_id": "2ae309f4-db10-451d-9221-8c88b6db2a68"
+    },
+    {
+      "action": "measurement",
+      "at": 1798376338.3393612,
+      "event_id": "meta-replacement-assembler-dispatch-requested-v1",
+      "revision": 12,
+      "milestone": "dispatch_requested",
+      "source": "coordinator_observation",
+      "node_id": "stage:evidence_assembler:2ae309f4-db10-451d-9221-8c88b6db2a68"
+    },
+    {
+      "action": "measurement",
+      "at": 1798376370.8643231,
+      "event_id": "meta-replacement-omission-dependencies-ready-v1",
+      "revision": 13,
+      "milestone": "dependencies_ready",
+      "source": "coordinator_observation",
+      "node_id": "stage:omission_auditor:5f99570e-fd70-4a1a-843b-bbc7c6d843cb"
+    },
+    {
+      "action": "activate",
+      "at": 1798376375.881323,
+      "event_id": "meta-replacement-omission-activation-v1",
+      "revision": 14,
+      "stage": "omission_auditor",
+      "lease_id": "5f99570e-fd70-4a1a-843b-bbc7c6d843cb"
+    },
+    {
+      "action": "measurement",
+      "at": 1798376381.866085,
+      "event_id": "meta-replacement-omission-dispatch-requested-v1",
+      "revision": 15,
+      "milestone": "dispatch_requested",
+      "source": "coordinator_observation",
+      "node_id": "stage:omission_auditor:5f99570e-fd70-4a1a-843b-bbc7c6d843cb"
+    },
+    {
+      "action": "measurement",
+      "at": 1798376437.0500984,
+      "event_id": "meta-replacement-assembler-host-work-observed-v1",
+      "revision": 16,
+      "milestone": "host_started",
+      "source": "coordinator_observation",
+      "node_id": "stage:evidence_assembler:2ae309f4-db10-451d-9221-8c88b6db2a68"
+    },
+    {
+      "action": "progress",
+      "at": 1798376442.4043593,
+      "event_id": "meta-replacement-assembler-input-reading-progress-v1",
+      "revision": 17,
+      "stage": "evidence_assembler",
+      "lease_id": "2ae309f4-db10-451d-9221-8c88b6db2a68"
+    },
+    {
+      "action": "measurement",
+      "at": 1798376447.2268288,
+      "event_id": "meta-replacement-omission-host-work-observed-v1",
+      "revision": 18,
+      "milestone": "host_started",
+      "source": "coordinator_observation",
+      "node_id": "stage:omission_auditor:5f99570e-fd70-4a1a-843b-bbc7c6d843cb"
+    },
+    {
+      "action": "progress",
+      "at": 1798376452.683911,
+      "event_id": "meta-replacement-omission-input-reading-progress-v1",
+      "revision": 19,
+      "stage": "omission_auditor",
+      "lease_id": "5f99570e-fd70-4a1a-843b-bbc7c6d843cb"
+    },
+    {
+      "action": "progress",
+      "at": 1798376644.0432885,
+      "event_id": "meta-replacement-assembler-primary-discovery-progress-v1",
+      "revision": 20,
+      "stage": "evidence_assembler",
+      "lease_id": "2ae309f4-db10-451d-9221-8c88b6db2a68"
+    },
+    {
+      "action": "progress",
+      "at": 1798376651.4681451,
+      "event_id": "meta-replacement-omission-primary-discovery-progress-v1",
+      "revision": 21,
+      "stage": "omission_auditor",
+      "lease_id": "5f99570e-fd70-4a1a-843b-bbc7c6d843cb"
+    },
+    {
+      "action": "activity",
+      "at": 1798377108.3157148,
+      "event_id": "meta-replacement-readiness-complete-v2",
+      "revision": 22,
+      "activity": {
+        "id": "meta_replacement_readiness_20261227",
+        "status": "completed"
+      }
+    },
+    {
+      "action": "progress",
+      "at": 1798377639.1954641,
+      "event_id": "meta-replacement-assembler-originals-finished-progress-v1",
+      "revision": 23,
+      "stage": "evidence_assembler",
+      "lease_id": "2ae309f4-db10-451d-9221-8c88b6db2a68"
+    },
+    {
+      "action": "progress",
+      "at": 1798377644.3884807,
+      "event_id": "meta-replacement-omission-originals-finished-progress-v1",
+      "revision": 24,
+      "stage": "omission_auditor",
+      "lease_id": "5f99570e-fd70-4a1a-843b-bbc7c6d843cb"
+    },
+    {
+      "action": "output_bundle",
+      "at": 1798377902.2192502,
+      "event_id": "meta-replacement-assembler-bundle-v1",
+      "revision": 25,
+      "stage": "evidence_assembler",
+      "lease_id": "2ae309f4-db10-451d-9221-8c88b6db2a68"
+    },
+    {
+      "action": "complete",
+      "at": 1798377907.4650738,
+      "event_id": "meta-replacement-assembler-first-pass-complete-v1",
+      "revision": 26,
+      "stage": "evidence_assembler",
+      "lease_id": "2ae309f4-db10-451d-9221-8c88b6db2a68"
+    },
+    {
+      "action": "output_bundle",
+      "at": 1798377918.3297925,
+      "event_id": "meta-replacement-omission-bundle-v1",
+      "revision": 27,
+      "stage": "omission_auditor",
+      "lease_id": "5f99570e-fd70-4a1a-843b-bbc7c6d843cb"
+    },
+    {
+      "action": "complete",
+      "at": 1798377923.4378638,
+      "event_id": "meta-replacement-omission-first-pass-complete-v1",
+      "revision": 28,
+      "stage": "omission_auditor",
+      "lease_id": "5f99570e-fd70-4a1a-843b-bbc7c6d843cb"
+    },
+    {
+      "action": "activity",
+      "at": 1798378089.374787,
+      "event_id": "meta-replacement-candidate-readiness-start-v1",
+      "revision": 29,
+      "activity": {
+        "id": "meta_candidate_readiness_20261227",
+        "status": "running",
+        "kind": "coordinator",
+        "label": "Candidate readiness and verifier preparation",
+        "stage": "evidence_preflight"
+      }
+    },
+    {
+      "action": "reserve",
+      "at": 1798378285.6865985,
+      "event_id": "meta-replacement-verifier-reserve-v1",
+      "revision": 30,
+      "stage": "evidence_verifier"
+    },
+    {
+      "action": "output_contract",
+      "at": 1798378384.8605878,
+      "event_id": "meta-replacement-verifier-output-contract-v1",
+      "revision": 31,
+      "stage": "evidence_verifier",
+      "lease_id": "e2e85450-5a65-43de-af68-67834ce31f8b"
+    },
+    {
+      "action": "measurement",
+      "at": 1798378391.259809,
+      "event_id": "meta-replacement-verifier-dependencies-ready-v1",
+      "revision": 32,
+      "milestone": "dependencies_ready",
+      "source": "coordinator_observation",
+      "node_id": "stage:evidence_verifier:e2e85450-5a65-43de-af68-67834ce31f8b"
+    },
+    {
+      "action": "activate",
+      "at": 1798378395.8173938,
+      "event_id": "meta-replacement-verifier-activation-v1",
+      "revision": 33,
+      "stage": "evidence_verifier",
+      "lease_id": "e2e85450-5a65-43de-af68-67834ce31f8b"
+    },
+    {
+      "action": "measurement",
+      "at": 1798378401.335704,
+      "event_id": "meta-replacement-verifier-dispatch-requested-v1",
+      "revision": 34,
+      "milestone": "dispatch_requested",
+      "source": "coordinator_observation",
+      "node_id": "stage:evidence_verifier:e2e85450-5a65-43de-af68-67834ce31f8b"
+    },
+    {
+      "action": "activity",
+      "at": 1798378447.602894,
+      "event_id": "meta-replacement-candidate-readiness-complete-v1",
+      "revision": 35,
+      "activity": {
+        "id": "meta_candidate_readiness_20261227",
+        "status": "completed"
+      }
+    },
+    {
+      "action": "measurement",
+      "at": 1798378476.0205102,
+      "event_id": "meta-replacement-verifier-host-work-observed-v1",
+      "revision": 36,
+      "milestone": "host_started",
+      "source": "coordinator_observation",
+      "node_id": "stage:evidence_verifier:e2e85450-5a65-43de-af68-67834ce31f8b"
+    },
+    {
+      "action": "progress",
+      "at": 1798378480.5534568,
+      "event_id": "meta-replacement-verifier-reading-progress-v1",
+      "revision": 37,
+      "stage": "evidence_verifier",
+      "lease_id": "e2e85450-5a65-43de-af68-67834ce31f8b"
+    },
+    {
+      "action": "progress",
+      "at": 1798378654.0061352,
+      "event_id": "meta-replacement-verifier-source-progress-v1",
+      "revision": 38,
+      "stage": "evidence_verifier",
+      "lease_id": "e2e85450-5a65-43de-af68-67834ce31f8b"
+    },
+    {
+      "action": "output_bundle",
+      "at": 1798379674.8772776,
+      "event_id": "meta-replacement-verifier-original-bundle-v1",
+      "revision": 39,
+      "stage": "evidence_verifier",
+      "lease_id": "e2e85450-5a65-43de-af68-67834ce31f8b"
+    },
+    {
+      "action": "block",
+      "at": 1798379679.8975806,
+      "event_id": "meta-replacement-verifier-r1-analytical-block-v1",
+      "revision": 40,
+      "stage": "evidence_verifier",
+      "lease_id": "e2e85450-5a65-43de-af68-67834ce31f8b",
+      "failure_kind": "analytical_validation"
+    },
+    {
+      "action": "classify_blocker",
+      "at": 1798379973.5040188,
+      "event_id": "meta-replacement-classify-meta_r1_factual_corrections",
+      "revision": 41,
+      "stage": "evidence_verifier",
+      "lease_id": "e2e85450-5a65-43de-af68-67834ce31f8b",
+      "blocker": {
+        "id": "META_R1_FACTUAL_CORRECTIONS",
+        "category": "evidence_amendment"
+      }
+    },
+    {
+      "action": "classify_blocker",
+      "at": 1798379978.4212544,
+      "event_id": "meta-replacement-classify-meta_r1_whatsapp_access",
+      "revision": 42,
+      "stage": "evidence_verifier",
+      "lease_id": "e2e85450-5a65-43de-af68-67834ce31f8b",
+      "blocker": {
+        "id": "META_R1_WHATSAPP_ACCESS",
+        "category": "evidence_amendment"
+      }
+    },
+    {
+      "action": "evidence_amendment",
+      "at": 1798379983.0835187,
+      "event_id": "meta-replacement-material-evidence-amendment-r2-v1",
+      "revision": 43
+    },
+    {
+      "action": "activity",
+      "at": 1798380332.4364078,
+      "event_id": "meta-replacement-r2-preparation-start-v1",
+      "revision": 44,
+      "activity": {
+        "id": "meta_r2_preparation_20261227",
+        "status": "running",
+        "kind": "coordinator",
+        "label": "Fresh amended evidence preparation",
+        "stage": "evidence_assembler"
+      }
+    },
+    {
+      "action": "reserve",
+      "at": 1798380337.0034404,
+      "event_id": "meta-replacement-r2-assembler-reserve-v1",
+      "revision": 45,
+      "stage": "evidence_assembler"
+    },
+    {
+      "action": "reserve",
+      "at": 1798380343.0347283,
+      "event_id": "meta-replacement-r2-omission-reserve-v1",
+      "revision": 46,
+      "stage": "omission_auditor"
+    },
+    {
+      "action": "output_contract",
+      "at": 1798380440.3876314,
+      "event_id": "meta-replacement-r2-assembler-output-contract-v1",
+      "revision": 47,
+      "stage": "evidence_assembler",
+      "lease_id": "1b93454c-4f84-4fc1-a02e-145c5906310a"
+    },
+    {
+      "action": "output_contract",
+      "at": 1798380445.7806492,
+      "event_id": "meta-replacement-r2-omission-output-contract-v1",
+      "revision": 48,
+      "stage": "omission_auditor",
+      "lease_id": "e1c82446-1936-40ae-833c-c09623aca72d"
+    },
+    {
+      "action": "measurement",
+      "at": 1798380484.972006,
+      "event_id": "meta-replacement-r2-assembler-dependencies-ready-v1",
+      "revision": 49,
+      "milestone": "dependencies_ready",
+      "source": "coordinator_observation",
+      "node_id": "stage:evidence_assembler:1b93454c-4f84-4fc1-a02e-145c5906310a"
+    },
+    {
+      "action": "activate",
+      "at": 1798380489.563803,
+      "event_id": "meta-replacement-r2-assembler-activation-v1",
+      "revision": 50,
+      "stage": "evidence_assembler",
+      "lease_id": "1b93454c-4f84-4fc1-a02e-145c5906310a"
+    },
+    {
+      "action": "measurement",
+      "at": 1798380501.103588,
+      "event_id": "meta-replacement-r2-assembler-dispatch-requested-v1",
+      "revision": 51,
+      "milestone": "dispatch_requested",
+      "source": "coordinator_observation",
+      "node_id": "stage:evidence_assembler:1b93454c-4f84-4fc1-a02e-145c5906310a"
+    },
+    {
+      "action": "measurement",
+      "at": 1798380507.372551,
+      "event_id": "meta-replacement-r2-omission-dependencies-ready-v1",
+      "revision": 52,
+      "milestone": "dependencies_ready",
+      "source": "coordinator_observation",
+      "node_id": "stage:omission_auditor:e1c82446-1936-40ae-833c-c09623aca72d"
+    },
+    {
+      "action": "activate",
+      "at": 1798380516.936097,
+      "event_id": "meta-replacement-r2-omission-activation-v1",
+      "revision": 53,
+      "stage": "omission_auditor",
+      "lease_id": "e1c82446-1936-40ae-833c-c09623aca72d"
+    },
+    {
+      "action": "measurement",
+      "at": 1798380522.6903346,
+      "event_id": "meta-replacement-r2-omission-dispatch-requested-v1",
+      "revision": 54,
+      "milestone": "dispatch_requested",
+      "source": "coordinator_observation",
+      "node_id": "stage:omission_auditor:e1c82446-1936-40ae-833c-c09623aca72d"
+    },
+    {
+      "action": "measurement",
+      "at": 1798380629.398025,
+      "event_id": "meta-replacement-r2-assembler-host-work-observed-v1",
+      "revision": 55,
+      "milestone": "host_started",
+      "source": "coordinator_observation",
+      "node_id": "stage:evidence_assembler:1b93454c-4f84-4fc1-a02e-145c5906310a"
+    },
+    {
+      "action": "progress",
+      "at": 1798380638.3551114,
+      "event_id": "meta-replacement-r2-assembler-reading-progress-v1",
+      "revision": 56,
+      "stage": "evidence_assembler",
+      "lease_id": "1b93454c-4f84-4fc1-a02e-145c5906310a"
+    },
+    {
+      "action": "measurement",
+      "at": 1798380642.8188596,
+      "event_id": "meta-replacement-r2-omission-host-work-observed-v1",
+      "revision": 57,
+      "milestone": "host_started",
+      "source": "coordinator_observation",
+      "node_id": "stage:omission_auditor:e1c82446-1936-40ae-833c-c09623aca72d"
+    },
+    {
+      "action": "progress",
+      "at": 1798380647.3959987,
+      "event_id": "meta-replacement-r2-omission-reading-progress-v1",
+      "revision": 58,
+      "stage": "omission_auditor",
+      "lease_id": "e1c82446-1936-40ae-833c-c09623aca72d"
+    },
+    {
+      "action": "activity",
+      "at": 1798380651.8346393,
+      "event_id": "meta-replacement-r2-preparation-complete-v1",
+      "revision": 59,
+      "activity": {
+        "id": "meta_r2_preparation_20261227",
+        "status": "completed"
+      }
+    },
+    {
+      "action": "classify_blocker",
+      "at": 1798381192.8847582,
+      "event_id": "meta-replacement-classify-meta_r2_assembler_executor_offline",
+      "revision": 60,
+      "stage": "evidence_assembler",
+      "lease_id": "1b93454c-4f84-4fc1-a02e-145c5906310a",
+      "blocker": {
+        "id": "META_R2_ASSEMBLER_EXECUTOR_OFFLINE",
+        "category": "infrastructure_interruption"
+      }
+    },
+    {
+      "action": "classify_blocker",
+      "at": 1798381198.0012114,
+      "event_id": "meta-replacement-classify-meta_r2_omission_executor_offline",
+      "revision": 61,
+      "stage": "omission_auditor",
+      "lease_id": "e1c82446-1936-40ae-833c-c09623aca72d",
+      "blocker": {
+        "id": "META_R2_OMISSION_EXECUTOR_OFFLINE",
+        "category": "infrastructure_interruption"
+      }
+    },
+    {
+      "action": "resolve_blocker",
+      "at": 1798401182.182821,
+      "event_id": "meta-resume-assembler-infrastructure-resolved-v1",
+      "revision": 62,
+      "blocker_id": "META_R2_ASSEMBLER_EXECUTOR_OFFLINE"
+    },
+    {
+      "action": "resolve_blocker",
+      "at": 1798401187.6153398,
+      "event_id": "meta-resume-omission-infrastructure-resolved-v1",
+      "revision": 63,
+      "blocker_id": "META_R2_OMISSION_EXECUTOR_OFFLINE"
+    },
+    {
+      "action": "retry",
+      "at": 1798401193.25255,
+      "event_id": "meta-resume-evidence_assembler-bounded-retry-v1",
+      "revision": 64,
+      "stage": "evidence_assembler"
+    },
+    {
+      "action": "retry",
+      "at": 1798401198.5908244,
+      "event_id": "meta-resume-omission_auditor-bounded-retry-v1",
+      "revision": 65,
+      "stage": "omission_auditor"
+    },
+    {
+      "action": "reserve",
+      "at": 1798401221.0350258,
+      "event_id": "meta-resume-assembler-reserve-v1",
+      "revision": 66,
+      "stage": "evidence_assembler"
+    },
+    {
+      "action": "reserve",
+      "at": 1798401226.485339,
+      "event_id": "meta-resume-omission-reserve-v1",
+      "revision": 67,
+      "stage": "omission_auditor"
+    },
+    {
+      "action": "output_contract",
+      "at": 1798401269.5347931,
+      "event_id": "meta-resume-assembler-full-output-contract-v1",
+      "revision": 68,
+      "stage": "evidence_assembler",
+      "lease_id": "fe418c1c-c8e9-4d27-b782-082904edee58"
+    },
+    {
+      "action": "output_contract",
+      "at": 1798401276.3680315,
+      "event_id": "meta-resume-omission-full-output-contract-v1",
+      "revision": 69,
+      "stage": "omission_auditor",
+      "lease_id": "e530ec2a-4e11-4ad7-bc35-c2d0aac44fd8"
+    },
+    {
+      "action": "activate",
+      "at": 1798401293.7232122,
+      "event_id": "meta-resume-assembler-activate-v1",
+      "revision": 70,
+      "stage": "evidence_assembler",
+      "lease_id": "fe418c1c-c8e9-4d27-b782-082904edee58"
+    },
+    {
+      "action": "activate",
+      "at": 1798401300.564624,
+      "event_id": "meta-resume-omission-activate-v1",
+      "revision": 71,
+      "stage": "omission_auditor",
+      "lease_id": "e530ec2a-4e11-4ad7-bc35-c2d0aac44fd8"
+    },
+    {
+      "action": "progress",
+      "at": 1798401383.2211487,
+      "event_id": "meta-resume-assembler-host-reading-ack-v1",
+      "revision": 72,
+      "stage": "evidence_assembler",
+      "lease_id": "fe418c1c-c8e9-4d27-b782-082904edee58"
+    },
+    {
+      "action": "progress",
+      "at": 1798401389.9679732,
+      "event_id": "meta-resume-omission-host-reading-ack-v1",
+      "revision": 73,
+      "stage": "omission_auditor",
+      "lease_id": "e530ec2a-4e11-4ad7-bc35-c2d0aac44fd8"
+    },
+    {
+      "action": "measurement",
+      "at": 1798401592.9481072,
+      "event_id": "meta-resume-evidence_assembler-host-start-observed-v1",
+      "revision": 74,
+      "milestone": "host_started",
+      "source": "coordinator_observation",
+      "node_id": "stage:evidence_assembler:fe418c1c-c8e9-4d27-b782-082904edee58"
+    },
+    {
+      "action": "measurement",
+      "at": 1798401598.6553555,
+      "event_id": "meta-resume-omission_auditor-host-start-observed-v1",
+      "revision": 75,
+      "milestone": "host_started",
+      "source": "coordinator_observation",
+      "node_id": "stage:omission_auditor:e530ec2a-4e11-4ad7-bc35-c2d0aac44fd8"
+    },
+    {
+      "action": "progress",
+      "at": 1798401822.898464,
+      "event_id": "meta-resume-assembler-source-review-progress-v1",
+      "revision": 76,
+      "stage": "evidence_assembler",
+      "lease_id": "fe418c1c-c8e9-4d27-b782-082904edee58"
+    },
+    {
+      "action": "progress",
+      "at": 1798401830.0317347,
+      "event_id": "meta-resume-omission-source-review-progress-v1",
+      "revision": 77,
+      "stage": "omission_auditor",
+      "lease_id": "e530ec2a-4e11-4ad7-bc35-c2d0aac44fd8"
+    },
+    {
+      "action": "output_bundle",
+      "at": 1798402860.346126,
+      "event_id": "meta-resume-assembler-output-bundle-v1",
+      "revision": 78,
+      "stage": "evidence_assembler",
+      "lease_id": "fe418c1c-c8e9-4d27-b782-082904edee58"
+    },
+    {
+      "action": "complete",
+      "at": 1798402867.453253,
+      "event_id": "meta-resume-assembler-complete-v1",
+      "revision": 79,
+      "stage": "evidence_assembler",
+      "lease_id": "fe418c1c-c8e9-4d27-b782-082904edee58"
+    },
+    {
+      "action": "measurement",
+      "at": 1798402873.5070863,
+      "event_id": "meta-resume-assembler-host_finished-observed-v1",
+      "revision": 80,
+      "milestone": "host_finished",
+      "source": "coordinator_observation",
+      "node_id": "stage:evidence_assembler:fe418c1c-c8e9-4d27-b782-082904edee58"
+    },
+    {
+      "action": "measurement",
+      "at": 1798402879.7180028,
+      "event_id": "meta-resume-assembler-archive_verified-observed-v1",
+      "revision": 81,
+      "milestone": "archive_verified",
+      "source": "coordinator_observation",
+      "node_id": "stage:evidence_assembler:fe418c1c-c8e9-4d27-b782-082904edee58"
+    },
+    {
+      "action": "output_bundle",
+      "at": 1798402968.455932,
+      "event_id": "meta-resume-omission-output-bundle-v1",
+      "revision": 82,
+      "stage": "omission_auditor",
+      "lease_id": "e530ec2a-4e11-4ad7-bc35-c2d0aac44fd8"
+    },
+    {
+      "action": "complete",
+      "at": 1798402975.529558,
+      "event_id": "meta-resume-omission-complete-v1",
+      "revision": 83,
+      "stage": "omission_auditor",
+      "lease_id": "e530ec2a-4e11-4ad7-bc35-c2d0aac44fd8"
+    },
+    {
+      "action": "measurement",
+      "at": 1798402982.1154659,
+      "event_id": "meta-resume-omission-host_finished-observed-v1",
+      "revision": 84,
+      "milestone": "host_finished",
+      "source": "coordinator_observation",
+      "node_id": "stage:omission_auditor:e530ec2a-4e11-4ad7-bc35-c2d0aac44fd8"
+    },
+    {
+      "action": "measurement",
+      "at": 1798402989.0715585,
+      "event_id": "meta-resume-omission-archive_verified-observed-v1",
+      "revision": 85,
+      "milestone": "archive_verified",
+      "source": "coordinator_observation",
+      "node_id": "stage:omission_auditor:e530ec2a-4e11-4ad7-bc35-c2d0aac44fd8"
+    },
+    {
+      "action": "reserve",
+      "at": 1798403346.3787134,
+      "event_id": "meta-resume-verifier-reserve-v1",
+      "revision": 86,
+      "stage": "evidence_verifier"
+    },
+    {
+      "action": "output_contract",
+      "at": 1798403380.411762,
+      "event_id": "meta-resume-verifier-full-output-contract-v1",
+      "revision": 87,
+      "stage": "evidence_verifier",
+      "lease_id": "4c476dc2-4774-422a-a47a-927aead50f21"
+    }
+  ]
+}

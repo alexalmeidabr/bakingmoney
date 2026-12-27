@@ -129,6 +129,9 @@ def _amendment(store, run, event, now, stages):
     check_host_certainty(run)
     if run['stages']['save'].get('status') == 'completed':
         raise RunConflict('A saved run cannot be amended through operational continuation')
+    if store.unsaved_validator is None:
+        raise RunConflict('Durable saved-result verification is unavailable; evidence amendment remains held')
+    store.unsaved_validator(run)
     if event.get('worker_stopped') is not True:
         raise RunConflict('Confirm affected hosts stopped before evidence amendment')
     for state in run['stages'].values():

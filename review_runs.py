@@ -29,10 +29,11 @@ def relative_artifact(value):
 
 class ReviewRunStore:
 
-    def __init__(self, db_path, clock=time.time, archive=None):
+    def __init__(self, db_path, clock=time.time, archive=None, unsaved_validator=None):
         self.db_path = str(db_path)
         self.clock = clock
         self.archive = archive
+        self.unsaved_validator = unsaved_validator
         with self.connect() as c:
             c.execute('CREATE TABLE IF NOT EXISTS work_review_stop_approvals(run_id TEXT,lease_id TEXT,data TEXT NOT NULL,PRIMARY KEY(run_id,lease_id))')
             c.executescript('\n   CREATE TABLE IF NOT EXISTS work_review_runs(id TEXT PRIMARY KEY,symbol TEXT NOT NULL,\n     terminal INTEGER NOT NULL,updated REAL NOT NULL,data TEXT NOT NULL);\n   CREATE UNIQUE INDEX IF NOT EXISTS work_review_one_active_symbol\n     ON work_review_runs(symbol) WHERE terminal=0;\n   CREATE TABLE IF NOT EXISTS work_review_events(run_id TEXT,event_id TEXT,digest TEXT,\n     revision INTEGER,data TEXT,PRIMARY KEY(run_id,event_id));\n   ')

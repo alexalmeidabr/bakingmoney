@@ -420,6 +420,13 @@ def validate_review_base(symbol, base_version_id):
         conn.close()
 
 
+def validate_review_unsaved(run):
+    """Protected actual-result check shared by amendment and replacement."""
+    from review_saved_results import require_unsaved
+    with closing(get_db_connection()) as conn:
+        require_unsaved(conn, run)
+
+
 def validate_review_readback(run, saved_version_id):
     save = run['stages']['save']
     if save.get('status') != 'completed' or save.get('saved_version_id') != saved_version_id:
@@ -10432,6 +10439,27 @@ def _legacy_economic_review_receipt(conn, symbol, payload):
 
 
 def submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=False):
+    # Match amendment/replacement lock order. Hold the operations writer until
+    # the actual valuation commit, including when its response is lost.
+    from evaluation_archive import LOCK
+    from contextlib import ExitStack
+    from review_saved_results import check_submission
+    with LOCK, ExitStack() as stack:
+        if operational_db_path().exists():
+            store = ReviewRunStore(operational_db_path())
+            c = stack.enter_context(store.connect())
+            c.execute('BEGIN IMMEDIATE')
+            if isinstance(payload,dict):
+                try:
+                    check_submission(c,symbol,payload)
+                except ValueError as exc:
+                    raise AnalysisConflictError(str(exc)) from exc
+        elif isinstance(payload,dict) and payload.get('work_review_run_id'):
+            raise AnalysisConflictError('Work review journal is unavailable')
+        return _submit_agent_scenarios(conn,symbol,payload,economic_context_only=economic_context_only)
+
+
+def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=False):
     """Import Work-agent passes using the existing scenario and probability calculations."""
     if not isinstance(payload, dict):
         raise ValueError("JSON object is required")
@@ -10671,6 +10699,8 @@ def submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=False
         raise ValueError("core_evidence_pack is required when submitting revised key variables")
     if evidence is not None and evidence_receipt is None:
         evidence = validate_core_evidence_pack(evidence, symbol)
+    if payload.get('work_review_run_id') is not None:
+        preview['work_review_run_id'] = payload['work_review_run_id']
     provenance_receipt = None
     economic_receipt = None
     if supplied_variables is not None and score_methodology == FIVE_YEAR_OUTCOME_V2:
@@ -17058,7 +17088,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
                              'History is local diagnostics and is excluded from portfolio backups. No data exists before monitoring was installed.']
             return self._send_json(sm.bound_response(data))
         if dispatch_operational_request(self, 'GET', path, query,
-                lambda: ReviewRunStore(operational_db_path(), archive=evaluation_archive()), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts):
+                lambda: ReviewRunStore(operational_db_path(), archive=evaluation_archive(), unsaved_validator=validate_review_unsaved), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts):
             return
         if dispatch_evaluation_request(self, 'GET', path, query, evaluation_archive(),
                 validate_review_base, verify_archive_version, evaluation_version_context,
@@ -17188,7 +17218,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
         if path == '/api/ib-connections/refresh':
             return self.handle_ib_connections_refresh()
         if dispatch_operational_request(self, 'POST', path, parse_qs(urlparse(self.path).query),
-                lambda: ReviewRunStore(operational_db_path(), archive=evaluation_archive()), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts):
+                lambda: ReviewRunStore(operational_db_path(), archive=evaluation_archive(), unsaved_validator=validate_review_unsaved), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts):
             return
         if dispatch_evaluation_request(self, 'POST', path, parse_qs(urlparse(self.path).query),
                 evaluation_archive(), validate_review_base, verify_archive_version, evaluation_version_context,

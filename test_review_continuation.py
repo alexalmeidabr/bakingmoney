@@ -20,7 +20,8 @@ class ContinuationTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.archive = EvaluationArchive(self.root / 'archive')
-        self.store = ReviewRunStore(self.root / 'ops.db', archive=self.archive, clock=lambda: 1000)
+        self.store = ReviewRunStore(self.root / 'ops.db', archive=self.archive, clock=lambda: 1000,
+            unsaved_validator=lambda run: None)  # Synthetic operations-only fixture: no valuations.
         import recovery_test_support as support
         self.pins, self.method_refs = support.methods(self.root)
         self.pins['research_cutoff'] = 'b' * 64

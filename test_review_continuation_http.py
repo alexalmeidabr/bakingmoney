@@ -76,3 +76,40 @@ class ContinuationHTTPTests(unittest.TestCase):
         self.assertEqual(recovery['continuation']['blockers']['contract']['category'],'unsupported_contract')
         with self.assertRaises(HTTPStatusError):
             self.f.event('complete',stage='evidence_assembler',lease_id=r['stages']['evidence_assembler']['lease_id'],artifacts=[artifact])
+
+    def test_http_acknowledgement_reconciles_delivery_while_evidence_remains_blocked(self):
+        import json
+        from review_continuation import dispatch_identity
+        from tools.review_recovery import preserve
+        plan = self.f.start()
+        register(plan, self.f.root, self.f.http)
+        files = []
+        for out in plan['outputs']:
+            raw = json.dumps({'original': out['path']}).encode()
+            (self.f.root / out['path']).write_bytes(raw)
+            files.append(dict(path=out['path'], sha256=hashlib.sha256(raw).hexdigest(), bytes=len(raw)))
+        preserve(plan, self.f.root, files, self.f.http)
+        self.adopt()
+        b = plan['binding']; dispatch = dispatch_identity(b)
+        self.f.event('block', stage=b['stage'], lease_id=b['lease_id'],
+                     failure_kind='infrastructure_interruption', message='Synthetic transport loss')
+        stopped = self.upload('http-host-stop.json', json.dumps(dict(receipt_source='host_controller',
+            binding=b, host_agent_id=b['agent_id'], state='stopped', host_event_id='http-stop')).encode())
+        self.f.event('recovery_dispatch', stage=b['stage'], lease_id=b['lease_id'], dispatch_id=dispatch,
+                     claimant_id='http-owner', host_receipt=stopped, reason='Actual byte readback and stopped fixture host')
+        finding = self.upload('http-new-fact.json', b'{"finding":"amend the scope"}')
+        self.f.event('classify_blocker', stage=b['stage'], lease_id=b['lease_id'], blocker=dict(
+            id='new-fact', category='evidence_amendment', owner='Lead', reason='New material scope',
+            remediation='Fresh full evidence review', completion_criteria='Matching preflight', evidence=[finding]))
+        ack = self.upload('http-host-ack.json', json.dumps(dict(receipt_source='host_controller',
+            binding=b, dispatch_id=dispatch, status='accepted', host_event_id='http-ack',
+            validator_host_id='fixture-validator')).encode())
+        r = self.f.event('recovery_dispatch_receipt', stage=b['stage'], lease_id=b['lease_id'],
+                         dispatch_id=dispatch, host_receipt=ack)
+        self.assertEqual(r['recovery_dispatches'][dispatch]['state'], 'accepted')
+        self.assertEqual(r['blockers']['new-fact']['status'], 'open')
+        self.assertEqual(r['stages'][b['stage']]['status'], 'blocked')
+        self.assertEqual(r['stages'][b['stage']]['attempt'], 1)
+        with self.assertRaises(HTTPStatusError):
+            self.f.event('resolve_blocker', blocker_id='new-fact', reason='Receipt is not evidence verification',
+                         evidence=[ack])

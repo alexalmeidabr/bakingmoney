@@ -101,6 +101,23 @@ def required_dependencies(run):
     return list({pin['path']: pin for pin in refs}.values())
 
 
+def amendment_blockers(run, event):
+    # Keep the original single-blocker wire form. A group must be explicit and
+    # unambiguous so adding findings cannot silently consume extra allowances.
+    if ('blocker_id' in event) == ('blocker_ids' in event):
+        raise ValueError('Specify exactly one of blocker_id or blocker_ids')
+    ids = [event['blocker_id']] if 'blocker_id' in event else event['blocker_ids']
+    if not isinstance(ids, list) or not 1 <= len(ids) <= 500:
+        raise ValueError('A nonempty bounded blocker ID list is required')
+    ids = [_id(id) for id in ids]
+    if len(set(ids)) != len(ids):
+        raise ValueError('Duplicate amendment blocker ID')
+    blockers = [run.get('blockers', {}).get(id) for id in ids]
+    if any(not b or b['category'] != 'evidence_amendment' or b['status'] != 'open' for b in blockers):
+        raise ValueError('Every covered blocker must be an open evidence-amendment finding')
+    return ids, blockers
+
+
 def _amendment(store, run, event, now, stages):
     from evidence_provenance import pack_claims
     from review_runs import RunConflict
@@ -108,9 +125,7 @@ def _amendment(store, run, event, now, stages):
     policy = _policy(run)
     if len(policy['amendments']) >= MAX_AMENDMENTS:
         raise RunConflict('Evidence amendment budget exhausted; explicit escalation required')
-    blocker = run.get('blockers', {}).get(event.get('blocker_id'))
-    if not blocker or blocker['category'] != 'evidence_amendment' or blocker['status'] != 'open':
-        raise ValueError('Open evidence-amendment blocker required')
+    blocker_ids, blockers = amendment_blockers(run, event)
     check_host_certainty(run)
     if run['stages']['save'].get('status') == 'completed':
         raise RunConflict('A saved run cannot be amended through operational continuation')
@@ -122,9 +137,13 @@ def _amendment(store, run, event, now, stages):
     pin = receipt(event.get('manifest'))
     record = _json(check_file(store.archive, run, pin))
     keys = {'version', 'run_id', 'base_version_id', 'input_hashes', 'prior_pack', 'proposed_pack', 'changes'}
-    if (not isinstance(record, dict) or set(record) != keys or record['version'] != 'review_evidence_amendment_v1'
+    if (not isinstance(record, dict) or set(record) not in (keys, keys | {'blocker_ids'})
+            or record['version'] != 'review_evidence_amendment_v1'
             or any(record[k] != run[k] for k in ('base_version_id', 'input_hashes')) or record['run_id'] != run['id']):
         raise ValueError('Complete amendment manifest bound to original run and pins required')
+    if ('blocker_ids' in event and 'blocker_ids' not in record) or (
+            'blocker_ids' in record and record['blocker_ids'] != blocker_ids):
+        raise ValueError('Archive the exact covered blocker ID list in the amendment manifest')
     prior = _json(check_file(store.archive, run, record['prior_pack']))
     proposed = _json(check_file(store.archive, run, record['proposed_pack']))
     if (not isinstance(prior, dict) or not isinstance(proposed, dict)
@@ -162,9 +181,10 @@ def _amendment(store, run, event, now, stages):
         run['stages'][name] = dict(status='pending', attempt=state['attempt'], execution_attempts=_used(state))
     amendment = dict(id=event['event_id'], at=now, reason=_text(event.get('reason')),
                      manifest=pin, prior_pack=receipt(record['prior_pack']), proposed_pack=receipt(record['proposed_pack']),
-                     execution_baselines=baselines, changes=copy.deepcopy(changes))
+                     blocker_ids=copy.deepcopy(blocker_ids), execution_baselines=baselines, changes=copy.deepcopy(changes))
     policy['amendments'].append(amendment)
-    blocker.update(status='amendment_started', amendment_id=event['event_id'], updated_at=now)
+    for blocker in blockers:
+        blocker.update(status='amendment_started', amendment_id=event['event_id'], updated_at=now)
     # It holds its original stage (usually lead) until explicit disposition after
     # the fresh evidence preflight. Evidence predecessors can run normally.
     run['status'] = 'running'
@@ -187,7 +207,7 @@ def transition(store, run, event, now, stages):
         run['continuation'] = dict(policy_version=VERSION, document=doc, adopted_at=now,
             reason=event['reason'], input_hashes=copy.deepcopy(run['input_hashes']), amendments=[])
         return
-    _policy(run)
+    policy = _policy(run)
     if action in {'recovery_dispatch', 'recovery_dispatch_receipt'}:
         _dispatch(store, run, event, now, stages)
         return
@@ -218,8 +238,17 @@ def transition(store, run, event, now, stages):
         if blocker['category'] == 'evidence_amendment':
             if blocker['status'] != 'amendment_started' or run['stages']['evidence_preflight']['status'] != 'completed':
                 raise RunConflict('Complete fresh independent evidence review/preflight before resolving amendment')
-        blocker.update(status='resolved', resolved_at=now, resolution=dict(reason=_text(event.get('reason')),
-                       evidence=_evidence(store.archive, run, event.get('evidence'))))
+            amendment = next((a for a in policy['amendments'] if a['id'] == blocker.get('amendment_id')), None)
+            if not amendment or ('blocker_ids' in amendment and blocker['id'] not in amendment['blocker_ids']):
+                raise RunConflict('The finding must be explicitly bound to its recorded amendment')
+        resolution = dict(reason=_text(event.get('reason')),
+                          evidence=_evidence(store.archive, run, event.get('evidence')))
+        if blocker['category'] == 'evidence_amendment':
+            resolution.update(amendment_id=amendment['id'], evidence_revision=policy['amendments'][-1]['id'],
+                evidence_preflight={k: copy.deepcopy(run['stages']['evidence_preflight'][k])
+                                    for k in ('lease_id', 'input_hash', 'artifacts')
+                                    if k in run['stages']['evidence_preflight']})
+        blocker.update(status='resolved', resolved_at=now, resolution=resolution)
         return
     if action == 'evidence_amendment':
         _amendment(store, run, event, now, stages)
@@ -269,8 +298,8 @@ def _dispatch(store, run, event, now, stages):
     dispatch_id = dispatch_identity(identity)
     if event.get('dispatch_id') != dispatch_id: raise ValueError('Stable bound recovery dispatch ID required')
     existing = run.get('recovery_dispatches', {}).get(dispatch_id)
-    check_recovery_gate(run, stage, stages)
     if event['action'] == 'recovery_dispatch':
+        check_recovery_gate(run, stage, stages)
         claimant_id = _id(event.get('claimant_id'))
         if existing: raise RunConflict('Dispatch already committed; reconcile host acknowledgement, never resend')
         pin = receipt(event.get('host_receipt'))
@@ -285,6 +314,10 @@ def _dispatch(store, run, event, now, stages):
         return
     if not existing or existing['state'] != 'committed':
         raise RunConflict('Only an unresolved dispatch commitment can receive a host acknowledgement')
+    # Acknowledging a delivery is metadata reconciliation, not permission to
+    # resume analysis. Keep accepting the exact controller receipt if validation
+    # has since raised a finding; otherwise that finding and the unresolved
+    # commitment can block each other's only supported continuation paths.
     pin = receipt(event.get('host_receipt'))
     record = _json(check_file(store.archive, run, pin))
     if (not isinstance(record, dict) or record.get('receipt_source') != 'host_controller'

@@ -103,6 +103,99 @@ class ContinuationTests(unittest.TestCase):
                           new=proposed['cash_flow_and_balance_sheet'][0], reason='Correct lease cash scope', sources=[source])]))
         return manifest, new
 
+    def finish_fresh_evidence(self, manifest, new):
+        from review_continuation import required_dependencies
+        from review_recovery import binding
+        for stage in ('evidence_assembler','omission_auditor','evidence_verifier'):
+            full_input={'role':stage,'proposed_pack':new,'amendment':manifest}
+            dep=self.upload('fresh-input-'+stage+'.json',full_input)
+            r=self.event('reserve',stage=stage,agent_id='fresh-host-'+stage,input_hash=canonical_hash(full_input))
+            lease=r['stages'][stage]['lease_id']
+            outputs=[dict(path='fresh-'+stage+'.json',kind='output'),dict(path='fresh-'+stage+'-handoff.json',kind='handoff')]
+            deps=[dep,*self.method_refs,*required_dependencies(r)]
+            with self.assertRaises((ValueError,RunConflict)):
+                self.event('output_contract',stage=stage,lease_id=lease,dependencies=[dep,*self.method_refs],outputs=outputs)
+            r=self.event('output_contract',stage=stage,lease_id=lease,dependencies=deps,outputs=outputs)
+            r=self.event('activate',stage=stage,lease_id=lease,activation_id='activate-fresh-'+stage)
+            if stage=='evidence_verifier':
+                self.assertEqual(r['stages'][stage]['attempt'],3)
+                self.assertEqual(r['stages'][stage]['execution_attempts'],3)
+            files=[self.upload(out['path'],{'original':'fresh independent synthetic output'}) for out in outputs]
+            bundle=self.upload('fresh-'+stage+'-bundle.json',dict(version='review_output_bundle_v1',
+                binding=binding(r,stage),contract=r['stages'][stage]['output_contract'],files=files))
+            self.event('output_bundle',stage=stage,lease_id=lease,manifest=bundle)
+            r=self.event('complete',stage=stage,lease_id=lease,artifacts=files)
+        return r
+
+    def grouped_amendment(self):
+        proposed = copy.deepcopy(self.old)
+        proposed['cash_flow_and_balance_sheet'][0] = 'Cash includes advance lease payments.'
+        proposed['capital_structure_and_dilution'][0] = 'Award settlement also requires funding.'
+        new = self.upload('grouped-proposed-pack.json', proposed)
+        source = self.upload('grouped-source.txt', b'Synthetic primary footnotes for both corrections')
+        ids = ['late-fact', 'second-fact']
+        manifest = self.upload('grouped-amendment.json', dict(
+            version='review_evidence_amendment_v1', run_id='run', base_version_id=1,
+            input_hashes=self.pins, prior_pack=self.old_pin, proposed_pack=new, blocker_ids=ids,
+            changes=[dict(path='/' + field + '/0', prior=self.old[field][0], new=proposed[field][0],
+                          reason='Material factual scope correction', sources=[source])
+                     for field in ('cash_flow_and_balance_sheet', 'capital_structure_and_dilution')]))
+        return manifest, new, ids
+
+    def test_one_verified_amendment_resolves_multiple_explicitly_bound_findings(self):
+        self.late_fixture(); self.classify('second-fact', 'evidence_amendment')
+        manifest, new, ids = self.grouped_amendment()
+        before = self.store.get('run')
+        event = dict(action='evidence_amendment', blocker_ids=ids, manifest=manifest,
+                     worker_stopped=True, reason='One fresh pack addresses both findings',
+                     expected_revision=before['revision'], event_id='grouped-revision')
+        r = self.store.update('run', event)
+        self.assertEqual(self.store.update('run', event), r)
+        amendment = r['continuation']['amendments'][0]
+        self.assertEqual(amendment['blocker_ids'], ids)
+        self.assertEqual(len(r['continuation']['amendments']), 1)
+        self.assertEqual(r['stages']['evidence_verifier']['execution_attempts'], 2)
+        self.assertEqual(r['input_hashes'], before['input_hashes'])
+        for id in ids:
+            self.assertEqual(r['blockers'][id]['amendment_id'], amendment['id'])
+            self.assertEqual(r['blockers'][id]['status'], 'amendment_started')
+            with self.assertRaises(RunConflict):
+                self.event('resolve_blocker', blocker_id=id, evidence=[manifest], reason='Preflight is not ready')
+        self.finish_fresh_evidence(manifest, new)
+        run = self.event('start', stage='evidence_preflight', agent_id='preflight-system',
+                         input_hash=canonical_hash({'pack': new, 'manifest': manifest}))
+        lease = run['stages']['evidence_preflight']['lease_id']
+        proof = self.upload('grouped-preflight.json', {'scope': 'Synthetic journal fixture, no real factual certification'})
+        run = self.event('complete', stage='evidence_preflight', lease_id=lease, artifacts=[proof])
+        for id in ids:
+            run = self.event('resolve_blocker', blocker_id=id, evidence=[manifest, proof],
+                             reason='Fresh full evidence review covers this finding')
+            resolution = run['blockers'][id]['resolution']
+            self.assertEqual(resolution['amendment_id'], amendment['id'])
+            self.assertEqual(resolution['evidence_revision'], amendment['id'])
+            self.assertEqual(resolution['evidence_preflight']['lease_id'], lease)
+        self.assertEqual(len(run['continuation']['amendments']), 1)
+        self.assertEqual(run['stages']['evidence_verifier']['execution_attempts'], 3)
+        self.assertEqual(run['blockers']['sotp']['status'], 'open')
+        self.assertEqual(run['blockers']['funding']['status'], 'open')
+        from review_continuation import check_gate
+        with self.assertRaises(RunConflict): check_gate(run, 'lead', STAGES)
+
+    def test_grouped_amendment_rejects_invalid_or_unbound_blocker_sets_atomically(self):
+        self.late_fixture(); self.classify('second-fact', 'evidence_amendment')
+        manifest, _, ids = self.grouped_amendment()
+        invalid = [dict(blocker_ids=[]), dict(blocker_ids='late-fact'),
+                   dict(blocker_ids=['late-fact', 'late-fact']), dict(blocker_ids=['late-fact', 'unknown']),
+                   dict(blocker_ids=['late-fact', 'sotp']), dict(blocker_ids=['late-fact']),
+                   dict(blocker_id='late-fact', blocker_ids=ids), dict(blocker_id='late-fact')]
+        for fields in invalid:
+            with self.subTest(fields=fields):
+                before = self.store.get('run')
+                with self.assertRaises((ValueError, RunConflict)):
+                    self.event('evidence_amendment', manifest=manifest, worker_stopped=True,
+                               reason='Ambiguous or unsupported group must not consume an allowance', **fields)
+                self.assertEqual(self.store.get('run'), before)
+
     def test_explicit_adoption_preserves_pins_and_requires_exact_archived_policy(self):
         r = self.adopt()
         self.assertEqual(r['input_hashes'], self.pins)
@@ -154,27 +247,7 @@ class ContinuationTests(unittest.TestCase):
         self.late_fixture();manifest,new=self.amendment('end-to-end')
         self.event('evidence_amendment',blocker_id='late-fact',manifest=manifest,
                    worker_stopped=True,reason='Full fresh evidence generation')
-        from review_continuation import required_dependencies
-        from review_recovery import binding
-        for stage in ('evidence_assembler','omission_auditor','evidence_verifier'):
-            full_input={'role':stage,'proposed_pack':new,'amendment':manifest}
-            dep=self.upload('fresh-input-'+stage+'.json',full_input)
-            r=self.event('reserve',stage=stage,agent_id='fresh-host-'+stage,input_hash=canonical_hash(full_input))
-            lease=r['stages'][stage]['lease_id']
-            outputs=[dict(path='fresh-'+stage+'.json',kind='output'),dict(path='fresh-'+stage+'-handoff.json',kind='handoff')]
-            deps=[dep,*self.method_refs,*required_dependencies(r)]
-            with self.assertRaises((ValueError,RunConflict)):
-                self.event('output_contract',stage=stage,lease_id=lease,dependencies=[dep,*self.method_refs],outputs=outputs)
-            r=self.event('output_contract',stage=stage,lease_id=lease,dependencies=deps,outputs=outputs)
-            r=self.event('activate',stage=stage,lease_id=lease,activation_id='activate-fresh-'+stage)
-            if stage=='evidence_verifier':
-                self.assertEqual(r['stages'][stage]['attempt'],3)
-                self.assertEqual(r['stages'][stage]['execution_attempts'],3)
-            files=[self.upload(out['path'],{'original':'fresh independent synthetic output'}) for out in outputs]
-            bundle=self.upload('fresh-'+stage+'-bundle.json',dict(version='review_output_bundle_v1',
-                binding=binding(r,stage),contract=r['stages'][stage]['output_contract'],files=files))
-            self.event('output_bundle',stage=stage,lease_id=lease,manifest=bundle)
-            r=self.event('complete',stage=stage,lease_id=lease,artifacts=files)
+        r=self.finish_fresh_evidence(manifest,new)
         self.assertEqual(r['stages']['evidence_verifier']['status'],'completed')
         self.assertEqual(r['stages']['evidence_preflight']['status'],'pending')
         self.assertEqual(r['blockers']['sotp']['status'],'open')

@@ -86,6 +86,84 @@ class OrchestratorTests(unittest.TestCase):
         self.run_adapter(host=self.host)
         self.assertEqual(len(self.host.calls),1)
 
+    def test_acknowledgement_after_new_finding_preserves_the_analytical_hold(self):
+        original = self.host.resume_validation
+        def find_before_ack(dispatch_id, assignment):
+            acknowledgement = original(dispatch_id, assignment)
+            self.f.event(action='classify_blocker', event_id='new-evidence-before-ack',
+                stage='evidence_assembler', lease_id=self.f.state['lease_id'],
+                blocker=dict(id='new-evidence', category='evidence_amendment', owner='Validation lead',
+                    reason='A material fact needs correction', remediation='Amend and verify the pack',
+                    completion_criteria='Fresh independent evidence preflight', evidence=[self.f.dep]))
+            return acknowledgement
+        self.host.resume_validation = find_before_ack
+        result = self.run_adapter(host=self.host)
+        self.assertEqual(result['status'], 'dispatched')
+        run = self.f.store.get('run')
+        self.assertEqual(next(iter(run['recovery_dispatches'].values()))['state'], 'accepted')
+        self.assertEqual(run['blockers']['new-evidence']['status'], 'open')
+        self.assertEqual(run['stages']['evidence_assembler']['status'], 'blocked')
+        from review_continuation import check_host_certainty, check_gate
+        from review_runs import STAGES
+        check_host_certainty(run)
+        with self.assertRaises(RunConflict): check_gate(run, 'evidence_assembler', STAGES)
+        self.assertEqual(len(self.host.calls), 1)
+
+    def test_acknowledgement_can_reconcile_terminal_and_restore_records_without_reopening(self):
+        for condition in ('completed', 'restored'):
+            with self.subTest(condition=condition):
+                t = OrchestratorTests(); t.setUp()
+                try:
+                    original = t.host.resume_validation
+                    def state_changes_before_ack(dispatch_id, assignment):
+                        acknowledgement = original(dispatch_id, assignment)
+                        # Isolated fixtures model completion/restore racing with
+                        # a host response; they certify no actual analysis.
+                        with t.f.store.connect() as c:
+                            run = json.loads(c.execute('SELECT data FROM work_review_runs').fetchone()[0])
+                            if condition == 'completed':
+                                run.update(status='completed', finished_at=1234)
+                            else:
+                                run['restore_reconciliation_required'] = True
+                            c.execute('UPDATE work_review_runs SET data=?, terminal=?',
+                                      (json.dumps(run), int(condition == 'completed')))
+                        return acknowledgement
+                    t.host.resume_validation = state_changes_before_ack
+                    result = t.run_adapter(host=t.host)
+                    self.assertEqual(result['status'], 'dispatched')
+                    run = t.f.store.get('run')
+                    self.assertEqual(next(iter(run['recovery_dispatches'].values()))['state'], 'accepted')
+                    if condition == 'completed':
+                        self.assertEqual(run['status'], 'completed')
+                        self.assertEqual(run['finished_at'], 1234)
+                    else:
+                        self.assertTrue(run['restore_reconciliation_required'])
+                        self.assertEqual(run['status'], 'blocked')
+                    with self.assertRaises(RunConflict):
+                        t.f.event(action='retry', stage='evidence_assembler', worker_stopped=True,
+                                  reason='Acknowledgement is not approval to restart')
+                finally:
+                    t.doCleanups()
+
+    def test_bad_acknowledgement_is_still_rejected_under_a_new_analytical_hold(self):
+        original = self.host.resume_validation
+        def bad_ack(dispatch_id, assignment):
+            acknowledgement = original(dispatch_id, assignment)
+            self.f.event(action='classify_blocker', event_id='hold-before-bad-ack',
+                stage='evidence_assembler', lease_id=self.f.state['lease_id'],
+                blocker=dict(id='material', category='analytical_validation', owner='Lead',
+                    reason='An identity needs correction', remediation='Reconcile the model',
+                    completion_criteria='Independent validation', evidence=[self.f.dep]))
+            acknowledgement['binding'] = dict(acknowledgement['binding'], agent_id='wrong-host')
+            return acknowledgement
+        self.host.resume_validation = bad_ack
+        result = self.run_adapter(host=self.host)
+        self.assertEqual(result['status'], 'held')
+        run = self.f.store.get('run')
+        self.assertEqual(next(iter(run['recovery_dispatches'].values()))['state'], 'committed')
+        self.assertEqual(run['blockers']['material']['status'], 'open')
+        self.assertEqual(len(self.host.calls), 1)
+
     def test_lost_host_acknowledgement_is_held_without_redispatch(self):
         self.host.lose_ack=True
         first=self.run_adapter(host=self.host)

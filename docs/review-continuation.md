@@ -44,16 +44,26 @@ separate findings. No inferred category or automatic analytical clearance.
 The explicit lead disposition remains recorded; it does not mark a stage complete,
 restart a host, or remove independent analytical validation requirements.
 
-`evidence_amendment` requires blocker_id of an open evidence_amendment blocker,
-worker_stopped true, reason and manifest receipt. Manifest JSON has exactly:
+`evidence_amendment` requires either the original single blocker_id or an explicit
+blocker_ids list of 1–500 distinct open evidence_amendment blockers, never both.
+It also requires worker_stopped true, reason and manifest receipt. Manifest JSON has:
 version `review_evidence_amendment_v1`, run_id, base_version_id, input_hashes
 (the original complete map), prior_pack/proposed_pack receipts, and changes.
+The grouped form additionally requires the exact same ordered blocker_ids list in
+the archived manifest. Every listed finding binds to that one amendment; unrelated
+findings remain open. The group consumes one amendment allowance, independent of
+its finding count. Legacy single-blocker events/manifests remain supported without
+rewriting or repinning originals.
 Each change has path, prior/new exact text (null for additions/removals), reason,
 and sources (nonempty source-byte receipts). Every changed factual claim must be
 covered exactly once. Symbol/cutoff stay unchanged. These are proposals, not
 verified facts. Full evidence roles, ordinary preflights and independent gates
 remain mandatory. Include the manifest receipt in all new author contracts.
 New author executions use reserve → complete contract → activate, never legacy start.
+After the full fresh evidence preflight, resolve each covered finding explicitly.
+Its resolution records the originating amendment, the current evidence revision,
+and the preflight lease/input/artifact binding. These journal references record
+which review supports the disposition; they do not certify factual correctness.
 
 ## Recovery host boundary
 
@@ -94,6 +104,12 @@ Resolve committed uncertainty through that receipt before retry, invalidation,
 amendment or cancellation can retire its binding. Missing controller evidence
 remains held. JSON schemas and hashes prove integrity, not controller provenance;
 only a trusted installed adapter should supply these receipts.
+
+A receipt records delivery, rather than authorizing further work. A valid exact
+receipt can therefore be reconciled after a new material blocker, run completion
+or restore hold. All original receipt validation, CAS and replay checks still
+apply. Recording it leaves blockers, stage status, terminal state, finished time
+and restore-reconciliation requirements unchanged; it never reopens a review.
 
 ```text
 python tools/review_orchestrator.py --api http://127.0.0.1:8080 --run EXISTING_RUN

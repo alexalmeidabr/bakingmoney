@@ -231,7 +231,7 @@ class ReviewRunStore:
             now = self.clock()
             if type(event.get('expected_revision')) is not int or event['expected_revision'] != r['revision']:
                 raise RunConflict('Revision changed; refresh before updating')
-            if r['status'] in TERMINAL and event.get('action') not in {'activity', 'measurement'}:
+            if r['status'] in TERMINAL and event.get('action') not in {'activity', 'measurement', 'recovery_dispatch_receipt'}:
                 raise RunConflict('Review is closed')
             self._transition(r, event, now)
             r['revision'] += 1
@@ -252,7 +252,7 @@ class ReviewRunStore:
                 raise ValueError('Restore reconciliation needs verified artifacts, stopped workers and a reason')
             r['restore_reconciliation_required'] = False
             return
-        if r.get('restore_reconciliation_required') and action != 'cancel':
+        if r.get('restore_reconciliation_required') and action not in {'cancel', 'recovery_dispatch_receipt'}:
             raise RunConflict('Reconcile restored run and artifacts before continuing')
         from review_continuation import ACTIONS as CONTINUATION_ACTIONS, transition as continue_review, check_gate, check_budget
         if action in CONTINUATION_ACTIONS:

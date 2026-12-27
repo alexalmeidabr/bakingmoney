@@ -55,3 +55,12 @@ Never substitute an in-app AI scenario rerun for the Work-agent submission workf
 For development, test using isolated temporary databases and mocked model/IB boundaries. Do not use the user's live database, environment secrets, paid model calls or live company saves as regression fixtures. Keep app AI jobs serialized in the bounded worker; preserve transaction, latest-version and exact-replay protections.
 
 For new Work reviews, follow `docs/evaluation-archive.md`: upload completed artifacts to the managed company/run archive, verify receipts before completing journal stages, and bind accepted component references only after independent saved-version readback. Archive failure after save is recovered without creating another valuation.
+
+For explicit blocker classification and bounded material evidence amendments,
+see `docs/review-continuation.md`. Discover `review_continuation_v1`, archive and
+read its exact policy, and record adoption before using its additive events.
+Never infer extra executions from changed hashes, refund committed attempts,
+silently migrate pins or reuse verification semantically. The optional recovery
+orchestrator plans by default; execution requires a genuine trusted host adapter,
+exact complete original byte readback and durable exclusive dispatch claims.
+Unsupported economic contracts and unresolved analytical/host findings remain held.

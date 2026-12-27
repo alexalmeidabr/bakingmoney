@@ -467,3 +467,30 @@ the Project and require `review_recovery_v1` for new adoption. The ten canonical
 analytical methodology files are unchanged. Existing reviews retain original pins;
 adopt contracts explicitly at a new invocation boundary after compatibility and
 dependency checks, never by relabeling historical individual files as bundles.
+
+## Optional explicit blocker continuation
+
+[review-continuation.md](review-continuation.md) defines a separately adopted,
+archived operational supplement for typed blockers and bounded material evidence
+amendments. Its recorded allowances preserve consumed executions and originals;
+ordinary retry/invalidation and journals without that adoption retain the rules
+above. Adoption changes no canonical methodology or economic contract. Its
+optional recovery helper requires a real trusted host adapter; planning/status
+alone cannot resume a stopped ChatGPT conversation or satisfy analytical gates.
+
+
+### Combined continuation and administrative abandonment
+
+Ordinary cancellation/retry/invalidation/amendment cannot retire an uncertain
+committed recovery dispatch. Explicit user-authorized administrative abandonment
+is separately fenced: it preserves that dispatch, all original outputs, attempts
+and historical pins, and worker termination remains unverified. Abandoned
+journals reject all new events, including acknowledgements, and recovery GET
+retains integrity inventories with `historical_only` next actions. No host-stop
+proof, budget refund or analytical acceptance is inferred.
+
+Actual committed Work versions/external sets hold both amendment and replacement
+until save/readback reconciliation, even when the journal save receipt is missing.
+The shared check and Work submission use archive-lock then operations-writer order.
+Discover all current features (seven in combined deployment); continuation requires
+explicit adoption, while dated historical feature/source contracts stay unchanged.

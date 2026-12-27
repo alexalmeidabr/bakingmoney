@@ -150,6 +150,9 @@ def validate_archive_event(archive, run, event):
             raise ValueError('Register fresh output destinations before dispatch; do not relabel existing files')
         from review_preparation import _json
         from agentic_review_provenance import canonical_hash
+        from review_continuation import required_dependencies
+        if any(pin not in c['dependencies'] for pin in required_dependencies(run)):
+            raise ValueError('Include the full current amendment manifest in every new author contract')
         declared={p['path']:p['sha256'] for p in c['dependencies']}
         if any(declared.get(name)!=digest for name,digest in run['input_hashes'].items() if name in METHOD_FILES):
             raise ValueError('Archive all complete pinned canonical methodology files before dispatch')
@@ -211,6 +214,8 @@ def recovery_plan(archive, run):
         revision=run['revision'],base_version_id=run['base_version_id'],input_hashes=run['input_hashes'],
         saved_version_id=run['stages'].get('save',{}).get('saved_version_id'),stages={},activities={},
         scope='Archive integrity only; no analytical approval, dispatch, repinning or valuation save')
+    result.update(status=run['status'], abandonment=copy.deepcopy(run.get('abandonment')),
+                  parent_run_id=run.get('parent_run_id'), replaces_run_id=run.get('replaces_run_id'))
     invocations=[(stage,None,s) for stage,s in run['stages'].items()]
     invocations += [(s['stage'],aid,s) for aid,s in run.get('activities',{}).items()
                     if s.get('output_contract') and not s.get('historical')]
@@ -258,9 +263,15 @@ def recovery_plan(archive, run):
                     p.update(output_state='unverifiable',next_action='reconcile_artifacts',error=str(exc))
             if p['invalid_files']: p.update(output_state='unverifiable',next_action='reconcile_artifacts')
             if s.get('failure',{}).get('kind')=='analytical_validation': p['next_action']='resolve_analytical_failure'
+        if run.get('abandonment'):
+            # Preserve integrity findings, originals and budgets, while making
+            # every invocation explicitly non-actionable after abandonment.
+            p['next_action'] = 'historical_only'
         for key in ('missing_files','invalid_files'): p[key].sort()
         p['preserved_files'].sort(key=lambda x:x['path'])
         result['activities' if aid else 'stages'][aid or stage]=p
+    from review_continuation import summary
+    result['continuation'] = summary(run)
     return result
 
 

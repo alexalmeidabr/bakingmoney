@@ -78,6 +78,12 @@ ID. The new record has both `parent_run_id` and `replaces_run_id`. Company histo
 full GET and opt-in compact status retain this lineage. No host-stop receipt or
 local recovery approval is fabricated or required for this distinct operation.
 Existing strict same-invocation recovery/stop/refund safeguards are unchanged.
+Ordinary cancellation, retry, invalidation and amendment still require genuine
+acknowledgement reconciliation for unresolved committed dispatches. Explicitly
+authorized administrative abandonment is a distinct publication-fencing action: it
+preserves the unresolved dispatch, original attempts and unverified worker status.
+The abandoned journal rejects new acknowledgements too; recovery inventories
+remain readable with historical-only actions, never a suggestion to dispatch.
 
 The exact event/body can be reconciled idempotently; reusing its ID with changed
 content conflicts. An uncertain reply must be checked through the old full GET
@@ -120,7 +126,9 @@ occurs after restore.
 
 Deploy app, MCP and static assets together and refresh discovery for the new
 named tool. Optional capabilities report `review_replacement_version:
-review_replacement_v1`; the six features and ten canonical source hashes do not
-change. Adopt this supporting document and updated `work-review-recovery.md` and
+review_replacement_v1`. Discover the complete current feature set; combined
+continuation/replacement deployment advertises seven features, including
+`review_continuation_v1`. All ten canonical source hashes remain unchanged.
+Continuation requires explicit per-run adoption of the exact supported policy. Adopt this supporting document and updated `work-review-recovery.md` and
 `project-sources.md` when using this workflow. No active company, historical
 record or old source attachment is changed by deployment.

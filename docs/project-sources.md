@@ -3,7 +3,9 @@
 Explicit abandonment adoption: deploy matching app/MCP/UI with optional
 `review_replacement_version: review_replacement_v1`, add `review-replacement.md`
 and replace this supporting document and `work-review-recovery.md`. Ten canonical
-hashes and the six required features do not change. Only a separate explicit user
+hashes remain unchanged. Discover the complete current feature set; a combined
+continuation/replacement deployment has seven features. Archive/read the exact
+continuation policy and record explicit per-run adoption before using it. Only a separate explicit user
 abandonment/replacement decision can use the new action. Deployment does not
 cancel or replace any live review. Preserve unrelated challenge intake and all
 historical source pins. Every later Work submission for a company with abandoned

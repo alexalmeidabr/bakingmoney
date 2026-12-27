@@ -1,10 +1,10 @@
 """Explicit abandonment fences old Work publications; it never stops a host."""
-import copy
 import hashlib
 import json
 import re
 
 from evaluation_archive import LOCK
+from review_saved_results import check_submission
 
 VERSION = 'review_replacement_v1'
 
@@ -81,24 +81,3 @@ def replace(store, run_id, body, validate_new=None, validate_old=None):
         event = dict(body, action='abandon_and_replace', at=now, revision=old['revision'])
         c.execute('INSERT INTO work_review_events VALUES(?,?,?,?,?)', (run_id,event_id,fingerprint,old['revision'],json.dumps(event)))
     return dict(abandoned=store.get(run_id), replacement=store.get(new['id']))
-
-
-def check_submission(c, symbol, payload):
-    """Called while holding the operations transaction until submission finishes."""
-    from review_runs import RunConflict
-    # Journal insertion order is stable. updated_at also changes for legitimate
-    # historical system observations and must never select a superseded review.
-    rows = c.execute('SELECT data FROM work_review_runs WHERE symbol=? ORDER BY rowid DESC', (symbol,)).fetchall()
-    runs = {r['id']:r for r in (json.loads(row[0]) for row in rows)}
-    supplied = payload.get('work_review_run_id')
-    fenced = any(r.get('abandonment') for r in runs.values())
-    if supplied is None and not fenced:
-        return  # Existing unbound Work submissions remain compatible elsewhere.
-    run = runs.get(supplied) if isinstance(supplied,str) else None
-    active = [r for r in runs.values() if r['status'] not in {'cancelled','completed'}]
-    current = active[0] if active else next(iter(runs.values()),None)
-    if (not run or current is None or run['id'] != current['id'] or run.get('abandonment')
-            or run['status'] == 'cancelled' or run.get('restore_reconciliation_required')
-            or run['base_version_id'] != payload.get('base_version_id')):
-        raise RunConflict('Work submission requires the current unfinished review ID and matching Base; abandoned work cannot publish')
-    return copy.deepcopy(run)

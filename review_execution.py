@@ -8,7 +8,8 @@ def lifecycle_events(connection, run):
     Reading SQL projections avoids loading large immutable archive contracts into
     status responses. No telemetry or analytical event is added by a status read.
     """
-    fields = dict(action='action', at='at', stage='stage', failure_kind='failure_kind', event_id='event_id',
+    fields = dict(action='action', at='at', stage='stage', failure_kind='failure_kind',
+        lease_id='lease_id', event_id='event_id',
         activity_id='activity.id', activity_status='activity.status', activity_stage='activity.stage',
         blocker_id='blocker.id', category='blocker.category', decision='decision',
         resolved_id='blocker_id', activity_target='activity_id')
@@ -63,15 +64,14 @@ def runtime_accounting(run, now, end, origin, events):
         return dict(execution_elapsed_seconds=None, total_elapsed_seconds=total,
             execution_time_quality='unavailable', execution_time_note='Historical lifecycle events are incomplete; execution runtime is unavailable.',
             execution_excluded_seconds=None, execution_clock_running=False)
-    active, held, blockers = set(), set(), {}
-    recovery_work = False
+    active, held = set(), set()
     inactive_latch = False
     approval = False
     excluded = 0
     cursor = started
     previous = run['created_at']
     failed_at = None
-    for index, event in enumerate(relevant):
+    for event in relevant:
         at, action, stage = event['at'], event['action'], event['stage']
         if type(at) not in (int, float) or not math.isfinite(at) or at < previous or at > cutoff:
             return dict(execution_elapsed_seconds=None, total_elapsed_seconds=total,
@@ -79,7 +79,7 @@ def runtime_accounting(run, now, end, origin, events):
                 execution_excluded_seconds=None, execution_clock_running=False)
         previous = at
         if at >= started:
-            if (held or inactive_latch or approval) and not active and not recovery_work:
+            if (held or inactive_latch or approval) and not active:
                 excluded += at - cursor
             cursor = at
         key = 'activity:' + event['activity_id'] if event['activity_id'] else 'stage:' + str(stage)
@@ -90,13 +90,14 @@ def runtime_accounting(run, now, end, origin, events):
             held.discard(key)
             inactive_latch = False
             failed_at = None
-            recovery_work = False
             if stage in {'save', 'readback'}:
                 approval = False
         elif action == 'activity':
             state = event['activity_status']
             if state == 'running':
-                active.add(key); held.discard(key); inactive_latch = False; failed_at = None
+                # Timed recovery activity contributes while running, but does
+                # not clear the interrupted run's pause after that activity ends.
+                active.add(key); held.discard(key); failed_at = None
             elif state in {'completed', 'cancelled', 'blocked', 'failed'}:
                 active.discard(key)
                 if state in {'blocked', 'failed'}:
@@ -104,9 +105,6 @@ def runtime_accounting(run, now, end, origin, events):
                     if state == 'failed' and not active: failed_at = at
         elif action in {'block', 'fail', 'classify_blocker'}:
             active.discard(key); held.add(key); inactive_latch = True
-            recovery_work = False
-            if action == 'classify_blocker':
-                blockers[event['blocker_id']] = (key, event['category'])
             if event['category'] == 'infrastructure_interruption' or event['failure_kind'] == 'infrastructure_interruption':
                 quality = 'estimated'
                 note = ('Estimated from recorded lifecycle observations. Actual host outage boundaries and recovery work before its first recorded signal are unknown.')
@@ -115,15 +113,11 @@ def runtime_accounting(run, now, end, origin, events):
             active.discard(key)
             if stage == 'scenario_validation':
                 approval = True
-                recovery_work = False
         elif action == 'resolve_blocker':
-            binding = blockers.get(event['resolved_id'])
-            if binding:
-                held.discard(binding[0])
-                if binding[1] == 'infrastructure_interruption':
-                    # The coordinator is now doing recorded recovery work. This
-                    # does not mark any author running or backdate host recovery.
-                    recovery_work = True
+            # Resolving a cause neither resumes its still-blocked invocation nor
+            # records a coordinator execution interval. Only explicit running
+            # work, activation or verified output recovery can resume that clock.
+            pass
         elif action in {'retry', 'invalidate', 'evidence_amendment'}:
             from review_continuation import descendants
             from review_runs import STAGES
@@ -131,15 +125,17 @@ def runtime_accounting(run, now, end, origin, events):
                         {stage} if action == 'retry' else descendants(stage, STAGES))
             active = {k for k in active if not k.startswith('stage:') or k[6:] not in affected}
             held = {k for k in held if not k.startswith('stage:') or k[6:] not in affected}
-            # Stage-associated activities are retired by the same transition.
-            retired = {'activity:' + e['activity_id'] for e in relevant[:index]
-                       if e['action'] == 'activity' and e['activity_stage'] in affected}
+            # Use preserve_attempts' original retirement markers. Its closure
+            # includes dependencies and file handoffs, not just explicit stages.
+            # Activity IDs are immutable per invocation and cannot be reused.
+            retired = {'activity:' + id for id, node in run.get('activities', {}).items()
+                       if node.get('historical') and node.get('retired_at') == at}
             active -= retired; held -= retired
             if action == 'invalidate' and stage == 'all':
                 active.clear(); held.clear()  # retire_all also includes unbound activities.
         elif action in {'cancel_reservation', 'reconcile_reservation'}:
             active.discard(key)
-    paused = bool((held or inactive_latch or approval) and not active and not recovery_work)
+    paused = bool((held or inactive_latch or approval) and not active)
     if paused:
         excluded += cutoff - cursor
     if failed_at is not None and run.get('presentation_status') == 'failed' and end is None:

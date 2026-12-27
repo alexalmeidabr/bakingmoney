@@ -121,9 +121,9 @@ class ReviewRunStore:
         r.update(execution_state(r, now, end, STAGES, self._closed_activity_updates(r)))
         from review_presentation import presentation, node_presentation
         from review_execution import lifecycle_events, runtime_accounting
-        r.update(presentation(r, end if end is not None else now, STAGES))
         with self.connect() as connection:
             events = lifecycle_events(connection, r)
+        r.update(presentation(r, end if end is not None else now, STAGES, events))
         r.update(runtime_accounting(r, now, end, r, events))
         if include_workflow:
             r['workflow'] = workflow(r, STAGES)

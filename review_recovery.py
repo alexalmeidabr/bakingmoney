@@ -322,8 +322,8 @@ def linked_execution(connection, symbol, run_id):
     # This is presentation only, on the same connection/snapshot as the story.
     from review_execution import closed_activity_updates
     run.update(execution_state(run, now, end, STAGES, closed_activity_updates(connection, run)))
-    run.update(presentation(run, end if end is not None else now, STAGES))
     events = lifecycle_events(connection, run)
+    run.update(presentation(run, end if end is not None else now, STAGES, events))
     run.update(runtime_accounting(run, now, end, run, events))
     from review_coordinator import coordinator_summary
     result['coordinator'] = coordinator_summary(run, events, end if end is not None else now)

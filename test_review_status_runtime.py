@@ -206,7 +206,7 @@ class StatusRuntimeTests(unittest.TestCase):
         self.assertEqual([b['category'] for b in result['unresolved_blockers']], ['evidence_amendment']*2)
         self.assertTrue(all('lead' in b['affected_stages'] for b in result['unresolved_blockers']))
         times = {e['revision']: e['at'] for e in fixture['events']}
-        expected = times[75] - times[3] - (times[44]-times[40]) - (times[62]-times[61])
+        expected = times[75] - times[3] - (times[44]-times[40]) - (times[70]-times[61])
         self.assertAlmostEqual(result['execution_elapsed_seconds'], expected)
         self.assertGreater(result['execution_excluded_seconds'], 19000)
         self.assertEqual(result['execution_time_quality'], 'estimated')

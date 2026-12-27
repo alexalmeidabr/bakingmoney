@@ -18,6 +18,34 @@ def finite(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
+def represents_failure(blocker, node, events):
+    """Match one recorded failure, not every future failure on the same lease."""
+    if (not node.get('lease_id') or blocker.get('stage') != node.get('stage') or
+            blocker.get('lease_id') != node['lease_id']):
+        return False
+    failure = node.get('failure')
+    if failure:
+        at = failure.get('observed_at')
+        matches = (finite(at) and at == blocker.get('created_at') and
+                   failure.get('kind') == blocker.get('category') and
+                   failure.get('reason') == blocker.get('reason'))
+    else:
+        # Some typed blockers have no failure_kind. Missing history proves no match.
+        at = node.get('finished_at')
+        matches = (finite(at) and at == blocker.get('created_at') and
+                   node.get('message') == blocker.get('reason'))
+    if not matches:
+        return False
+    # Timestamps/reasons can collide. Immutable revision order distinguishes a
+    # later block/fail after recovery, even within the same server clock tick.
+    source = next((event for event in reversed(events or [])
+        if event.get('stage') == node.get('stage') and event.get('lease_id') == node['lease_id']
+        and event.get('at') == at and event.get('action') in {'block', 'fail', 'classify_blocker'}
+        and (not failure or (event.get('category') if event['action'] == 'classify_blocker'
+                            else event.get('failure_kind')) == failure.get('kind'))), None)
+    return bool(source and source['action'] == 'classify_blocker' and source.get('blocker_id') == blocker.get('id'))
+
+
 def node_presentation(node, run, now):
     if node.get('historical') or node.get('status') != 'running':
         return node.get('status', 'pending')
@@ -34,7 +62,7 @@ def node_presentation(node, run, now):
     return 'running'
 
 
-def presentation(run, now, stage_names):
+def presentation(run, now, stage_names, events=None):
     from review_continuation import descendants
     unresolved = []
     for blocker in run.get('blockers', {}).values():
@@ -52,8 +80,7 @@ def presentation(run, now, stage_names):
             continue
         # A resolved infrastructure finding must not reappear from its old stage
         # failure record while an explicit retry is being prepared.
-        classified = any(b.get('stage') == node.get('stage') and b.get('lease_id') == node.get('lease_id')
-                         for b in run.get('blockers', {}).values()) if node.get('lease_id') else False
+        classified = any(represents_failure(b, node, events) for b in run.get('blockers', {}).values())
         if classified:
             continue
         failure = node.get('failure', {})

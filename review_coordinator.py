@@ -5,7 +5,7 @@ journal events establish the summary; neither an open review nor a running
 analytical Lead establishes a live coordinator. Missing historical evidence is
 reported, not reconstructed. The original task nodes and edges stay untouched.
 """
-from review_presentation import finite, node_presentation
+from review_presentation import finite, node_presentation, represents_failure
 
 
 OPERATIONS = {
@@ -30,7 +30,7 @@ def coordinator_summary(run, events, now):
                 node.get('failure', {}).get('kind') != 'infrastructure_interruption'):
             return False
         classified = [b for b in run.get('blockers', {}).values()
-                      if b.get('lease_id') and b['lease_id'] == node.get('lease_id')]
+                      if represents_failure(b, node, events)]
         return not classified or any(b.get('status') != 'resolved' for b in classified)
     final = 'readback' if run.get('save_required') else 'scenario_validation'
     relevant, latest, closure = [], None, None
@@ -98,7 +98,8 @@ def coordinator_summary(run, events, now):
     elif any(b.get('status') != 'resolved' and b.get('category') == 'infrastructure_interruption'
              for b in run.get('blockers', {}).values()) or any(
              unclassified_interruption(node)
-             for node in [*current.values(), *run.get('stages', {}).values()]):
+             for node in [*current.values(), *(dict(node, stage=name)
+                 for name, node in run.get('stages', {}).items())]):
         result.update(status='interrupted', label='Interrupted - recorded infrastructure failure',
             reason='An unresolved infrastructure interruption is recorded. No coordinator task is recorded as running.')
     elif any(node.get('status') in {'failed', 'blocked'} for node in current.values()) or run.get('restore_reconciliation_required'):

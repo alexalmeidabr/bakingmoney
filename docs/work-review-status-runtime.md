@@ -28,6 +28,10 @@ and affected downstream stages. Resolved infrastructure findings do not reappear
 as current factual blockers. A fresh recorded host-start milestone is a progress
 signal; readiness/dispatch/file handoffs do not prove source reading or acceptance.
 
+A classification suppresses only its specific recorded failure, matched by lease,
+timestamp, cause and immutable event order. Later failures on the same lease remain
+visible, even with identical timestamps/reasons. Missing evidence proves no match.
+
 News decision badges retain the publisher's decision. Linked Work status and
 current findings appear separately; the execution log retains recorded failures.
 
@@ -42,14 +46,18 @@ current findings appear separately; the execution log retains recorded failures.
   agents are represented as simultaneous states, never summed durations.
 - A block/failure pauses execution only when no other work is running. Explicit
   running recovery activities and verified output recovery count as execution.
-  An infrastructure-resolution event is a recorded coordinator recovery signal;
-  it does not mark any author running or backdate the host's return.
+  Resolving an infrastructure blocker does not itself open an execution interval
+  or resume the blocked invocation. Recovery activities contribute only within
+  their explicitly recorded running intervals; activation or verified output
+  recovery resumes the invocation without backdating the host's return.
 - `execution_excluded_seconds`, `execution_clock_running`, `execution_time_quality`
   and `execution_time_note` explain the accounting. Stale signals do not pause it.
 
 All lifecycle events are read in immutable revision order, using a small SQL
 projection without loading archive contracts. Accounting is not based on the
 public last-100-event tail. Retries/amendments retain previous execution time.
+Retirement uses the original markers produced by the workflow's full dependency
+and file-handoff closure, including activities with no explicit stage association.
 Terminal boundaries ignore subsequent archive events; graph durations freeze too.
 No status read writes the journal or invents historical measurement events.
 

@@ -189,6 +189,23 @@ class MobileHTTPTests(unittest.TestCase):
         self.assertEqual(self.request('/api/analysis')[0], 403)
         self.assertEqual(FakeBackend.calls, [])
 
+    def test_dotted_news_story_requires_authentication_and_cannot_escape_read_policy(self):
+        route = '/api/company-news/TEST/stories/synthetic.disclosure.v2'
+        self.assertEqual(self.request(route)[0], 401)
+        self.assertEqual(FakeBackend.calls, [])
+        self.login()
+        self.assertEqual(self.request(route + '?revision=1')[0], 200)
+        self.assertEqual(FakeBackend.calls[-1][1], route + '?revision=1')
+        FakeBackend.calls.clear()
+        for target in (route + '/artifacts/author/file.md', route + '?refresh=1',
+                       '/api/company-news/TEST/stories/../mcp',
+                       '/api/company-news/TEST/stories/%2e%2e',
+                       '/api/company-news/TEST/stories/.hidden',
+                       '/api/company-news/TEST/stories/' + 'a' * 101):
+            self.assertEqual(self.request(target)[0], 403)
+        self.assertEqual(self.request(route, 'POST', b'{}')[0], 403)
+        self.assertEqual(FakeBackend.calls, [])
+
     def test_revocation_disablement_expiry_and_restart(self):
         self.login()
         state = self.store.read()

@@ -47,8 +47,17 @@ if ($Action -eq 'RemoveFirewall') {
 $statePath = Join-Path $env:LOCALAPPDATA 'BakingMoney\MobileAccess\mobile.json'
 $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
 if (-not $PythonPath) { throw 'Supply -PythonPath with the exact venv python.exe that will run the gateway.' }
-$program = (Resolve-Path -LiteralPath $PythonPath).Path
-if ([System.IO.Path]::GetFileName($program) -ne 'python.exe') { throw 'PythonPath must name python.exe.' }
+$launcher = (Resolve-Path -LiteralPath $PythonPath).Path
+if ([System.IO.Path]::GetFileName($launcher) -ne 'python.exe') { throw 'PythonPath must name python.exe.' }
+# Windows venv python.exe redirects to the base interpreter. Firewall application
+# filters must use that listening process image, including the overlap audit.
+# This isolated stdlib-only probe imports no app/site packages and opens no socket.
+$runtime = & $launcher -I -S (Join-Path $PSScriptRoot 'mobile_runtime_image.py') | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or -not $runtime.image -or -not [System.IO.Path]::IsPathRooted([string]$runtime.image)) {
+    throw 'Unable to identify the actual Python process image. No firewall rules were changed.'
+}
+$program = (Resolve-Path -LiteralPath ([string]$runtime.image)).Path
+if ([System.IO.Path]::GetFileName($program) -ne 'python.exe') { throw 'Runtime image must name python.exe.' }
 if ($state.bind -notmatch '^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)' -or
     [int]$state.port -lt 1024 -or [int]$state.port -gt 65535 -or [int]$state.port -in @(8080, 8081)) {
     throw 'Invalid mobile bind address or port.'
@@ -77,7 +86,7 @@ foreach ($rule in Get-NetFirewallRule -PolicyStore ActiveStore -Enabled True -Di
     if (Test-PortOverlap $port.LocalPort ([int]$state.port)) { $conflicts += $rule.Name }
 }
 if ($conflicts.Count) { throw ('Review overlapping inbound rules before setup; no rules were changed: ' + ($conflicts -join ', ')) }
-if ($PSCmdlet.ShouldProcess("$($state.bind):$($state.port), $subnet, $($profile.InterfaceAlias)", 'Create private-subnet HTTPS rule')) {
+if ($PSCmdlet.ShouldProcess("$($state.bind):$($state.port), $subnet, $($profile.InterfaceAlias), $program", 'Create private-subnet HTTPS rule')) {
     Get-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     New-NetFirewallRule -Name $ruleName -DisplayName 'BakingMoney mobile read-only HTTPS' `
         -Direction Inbound -Action Allow -Enabled True -Profile Private -Protocol TCP `

@@ -128,7 +128,14 @@ silently leaving a broad exception effective. Review any reported rules in
 Windows Firewall; this helper does not delete unrelated rules. Its conflict
 check is deliberately conservative, including rules on unrelated interfaces.
 
-The single named rule permits TCP 8443 only for the selected Python executable,
+The helper launches the supplied Python using an isolated, stdlib-only process
+image probe. A Windows venv's `python.exe` is a redirector: the rule and overlap
+checks use the actual underlying interpreter image returned by Windows, rather
+than `sys.executable` or the venv launcher path. `-WhatIf` shows the resolved image.
+The probe does not import the app, load site packages, open a socket or restart
+any service. If resolution fails, no rule is changed.
+
+The single named rule permits TCP 8443 only for that actual Python process image,
 local IP, interface and exact remote subnet, on the Private profile, with edge
 traversal blocked. It prints the installed rule's filters for inspection.
 It never adds Public/Domain exceptions, changes firewall profiles, opens
@@ -215,8 +222,8 @@ Run with temporary databases and fresh synthetic credentials/certificates only:
 
 ```powershell
 .\venv\Scripts\python.exe -m pip install -r requirements-mobile-test.txt
-.\venv\Scripts\python.exe -m unittest -v test_mobile_access test_mobile_backend
-.\tools\test_mobile_firewall.ps1
+.\venv\Scripts\python.exe -m unittest -v test_mobile_access test_mobile_backend test_mobile_runtime_image
+.\tools\test_mobile_firewall.ps1 -PythonPath .\venv\Scripts\python.exe
 $env:BAKINGMONEY_TEST_PYTHON = (Resolve-Path .\venv\Scripts\python.exe).Path
 node tools/mobile_viewport_smoke.cjs
 ```

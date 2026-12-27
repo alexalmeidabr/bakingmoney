@@ -31,6 +31,7 @@ COOKIE = '__Host-bakingmoney-mobile'
 SESSION_SECONDS = 8 * 60 * 60
 MAX_RESPONSE = 32 * 1024 * 1024
 ID = r'[A-Za-z0-9_-]{1,120}'
+NEWS_STORY_ID = r'[A-Za-z0-9_][A-Za-z0-9._-]{0,99}'
 SYMBOL = r'[A-Za-z0-9._ -]{1,30}'
 # This list is deliberately independent of the desktop router. No wildcard API
 # prefixes, broker refresh, configuration, downloads, archive, recovery or jobs.
@@ -42,7 +43,7 @@ READ_ROUTES = (
     (r'/api/analysis/versions/[0-9]+/external-scenarios', set()),
     (r'/api/company-news', {'symbol', 'status', 'development', 'q', 'offset', 'limit'}),
     (r'/api/company-news/' + SYMBOL, {'status', 'offset', 'limit'}),
-    (r'/api/company-news/' + SYMBOL + '/stories/' + ID, {'revision', 'offset'}),
+    (r'/api/company-news/' + SYMBOL + '/stories/' + NEWS_STORY_ID, {'revision', 'offset'}),
     (r'/api/review-runs', {'symbol', 'version_id', 'status', 'limit', 'include_workflow', 'summary'}),
     (r'/api/review-runs/' + ID, {'summary'}),
 )

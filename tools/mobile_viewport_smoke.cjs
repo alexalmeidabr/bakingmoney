@@ -104,6 +104,8 @@ async function main() {
     await evaluate("document.querySelector('[data-view=news-monitor]').click()");
     await eventually(()=>evaluate("Boolean(document.querySelector('.monitor-dashboard'))"),'news monitor');
     assert(await evaluate("document.documentElement.scrollWidth<=innerWidth+1"),'News Monitor overflow');
+    await evaluate("navigateToScreen({view:'news-monitor',detail:{kind:'news-story',symbol:'NVDA',storyId:'synthetic.disclosure.v2'}})");
+    await eventually(()=>evaluate("document.querySelector('#news-monitor-content')?.innerText.includes('Dotted identifier mobile review fixture')"),'dotted News story details');
     assert.equal(await evaluate("localStorage.getItem(POSITIONS_CACHE_KEY)"),null);
     assert.deepEqual(exceptions,[]);
     console.log(JSON.stringify({passed:true,viewports:[390,844,1440],graph,exceptions}));

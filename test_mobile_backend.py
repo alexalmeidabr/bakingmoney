@@ -77,6 +77,18 @@ class MobileBackendTests(unittest.TestCase):
                              ('POST', '/mcp'), ('DELETE', '/api/analysis/NVDA')]:
             self.assertEqual(self.request(path, method)[0], 403)
 
+    def test_valid_dotted_news_story_remains_read_only_and_available(self):
+        story_id = 'synthetic.disclosure.v2'
+        NewsStore(fixtures.web.operational_db_path()).record_story('NVDA', story_id, 'first', story())
+        route = '/api/company-news/NVDA/stories/' + story_id
+        self.assertEqual(self.request(route, mobile=False)[0], 200)
+        status, headers, body = self.request(route)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body['story']['id'], story_id)
+        self.assertEqual(headers['X-BakingMoney-Mobile-Read'], 'enforced-v1')
+        self.assertEqual(self.request(route, 'POST')[0], 403)
+        self.assertEqual(self.request(route + '/artifacts/author/file.md')[0], 403)
+
     def test_database_enforcement_and_context_cleanup(self):
         with monitoring.read_only_scope():
             with closing(fixtures.web.get_db_connection()) as conn:

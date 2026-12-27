@@ -11,14 +11,14 @@ used. The optional gateway was never started on a LAN interface during developme
 
 | Check | Result |
 | --- | --- |
-| Focused Python security/startup/status/concurrency/MCP/database/backup suite | 95 tests passed |
+| Focused Python security/startup/status/concurrency/MCP/database/backup suite | 99 tests passed after review corrections |
 | Additional action-plan/simulation/submission/manual-execution compatibility modules | 94 tests passed |
 | Focused company details, review/graph, News, navigation and portfolio JavaScript suite | 117 tests passed |
 | Mocked Windows NetSecurity behavioral tests | Passed |
 | Isolated headless Edge viewport test | Passed at 390, 844 and 1440 CSS pixels |
 | Python compilation and `git diff --check` | Passed |
 
-The focused Python suite comprises `test_mobile_access`, `test_mobile_backend`,
+The focused Python suite comprises `test_mobile_access`, `test_mobile_backend`, `test_mobile_runtime_image`,
 `test_start`, `test_company_news_http`, `test_http_concurrency`,
 `test_database_monitoring`, `test_review_runs`, `test_bakingmoney_mcp_server` and
 `test_backup_restore`. Security/TLS tests ran under Python 3.14 with the test-only
@@ -68,9 +68,34 @@ with two failures, 32 errors and four skips. The final change ran in 283.238 s;
 baseline ran in 280.484 s. Comparison of all 34 failure/error IDs found identical
 sets: no new or resolved IDs. Findings include existing Windows socket/file
 cleanup and symlink privilege limitations plus older Alerts UI source assertions.
-The additional mobile modules were tested separately (14 tests) because their
+The additional mobile modules were tested separately (18 tests after review corrections) because their
 certificate-generation test dependency is installed in the Python 3.14 test
 environment, while the existing isolated IB dependencies target Python 3.12.
+
+## PR #144 review corrections
+
+The Windows setup now probes the selected launcher's actual process image with
+`GetModuleFileNameW`, using `-I -S` and a stdlib-only helper. The resulting image
+is used both to audit overlapping rules and to create the scoped allow rule.
+It does not rely on `sys.executable`, which remains the venv redirector path.
+A new regression test creates a real temporary Windows venv, confirms the two
+paths differ, runs setup with all NetSecurity cmdlets mocked and verifies both
+the allow-rule program and refusal of a broad rule for the underlying image.
+The test failed against the reviewed setup and passes after the fix. Both
+runtime tests also passed independently under Python 3.12.
+
+The gateway now uses a separate News-story ID pattern matching the existing
+publisher's allowed characters and 100-character limit. Dotted IDs are accepted;
+review-run IDs retain their existing restrictions. New tests reproduced desktop
+200/mobile 403 for `synthetic.disclosure.v2` before the fix, and verify authenticated
+HTTPS reads and backend read-only acknowledgements after the fix. Unauthenticated
+reads, POSTs, artifact paths, traversal, unknown query keys and oversized/leading-dot
+IDs remain denied. The isolated browser fixture also opens the dotted story
+through News Monitor with the actual read-only backend.
+
+After both corrections: 99 focused Python tests and 117 focused JavaScript
+tests passed. The mobile/runtime subset comprises 18 passing tests. No real
+firewall, live database, broker, evaluation or deployed process was changed.
 
 ## Deployment acceptance still required
 

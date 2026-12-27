@@ -21,6 +21,15 @@ def orchestrate(run_id, request, host=None):
     route = '/api/review-runs/' + run_id
     run = request(route)['run']
     c = current(run)
+    if (host is not None and c and c['status'] == 'held'
+            and c.get('hold', {}).get('kind') in {'host_uncertainty', 'readiness'}):
+        try:
+            resumed = request(route + '/events', dict(action='resume_evidence_correction',
+                event_id='resume-' + str(uuid.uuid4()), expected_revision=run['revision'], correction_id=c['id'],
+                reason='Recheck recorded transient hold after host/archive/database reconciliation'))
+            run = resumed['run']; c = current(run)
+        except (ValueError, KeyError, OSError, TimeoutError) as exc:
+            return dict(status='held', reason=str(exc))
     task = 'correct' if c and c['status'] == 'queued' else 'continue' if c and c['status'] == 'accepted' else None
     if host is None:
         return dict(status='plan_only', task=task, correction=copy.deepcopy(c),
@@ -47,7 +56,7 @@ def orchestrate(run_id, request, host=None):
         assignment = assignment_record(run, task)
         prefix = '/api/evaluations/' + run['symbol'] + '/' + run_id
         # Full contracts, every mandatory dependency and every preserved original.
-        refs = dependencies(run) + [run['continuation']['document']]
+        refs = dependencies(run) + [run['continuation']['document'], *run.get('recovery_validator_stops', {}).values()]
         states = [*run['stages'].values(), *run.get('activities', {}).values(),
                   *[entry['state'] for entry in run.get('stage_history', [])]]
         for state in states:

@@ -63,6 +63,38 @@ Rejected or insufficient work is blocked, never coordinator approved. A second
 cycle is allowed only on a fresh archived independent finding and remaining
 original execution allowance. Repeating hashes/findings cannot loop or refill it.
 
+Intake records transient host uncertainty separately from exhausted budgets and
+independent analytical rejection. After `resolve_blocker` or a genuine
+`recovery_dispatch_receipt` reconciles all host uncertainty, the server rechecks
+the unchanged invocation, original archive and remaining execution allowance,
+then requeues that same correction. The original hold and its resolution event
+remain recorded. Reconciliation neither accepts evidence nor refunds an attempt;
+independent rejection and exhausted budgets remain held.
+If archive or saved-result readiness is unavailable, the genuine host receipt
+or resolution still commits and continuation stays in a typed readiness hold.
+`resume_evidence_correction` with the exact correction_id and reason can recheck
+only that transient hold after recovery. The bounded host helper uses this action
+before any new phase claim; it never resends an assigned phase or retries an
+analytical rejection. Missing receipt/readiness evidence still holds work.
+
+A recovery acknowledgement proves delivery, not validation-worker termination.
+Before a correction or linked broader amendment retires that invocation, include
+`host_stops[recovery_dispatch_id]` with an archived host-controller receipt naming
+the exact original binding, dispatch_id, actual validator host_agent_id, stopped
+state and host_event_id. The original author's stop cannot substitute for the
+validator's. Verified terminal receipts remain available for later handoffs.
+
+A rejected correction can be carried into an otherwise valid full material
+amendment with archived manifest field `supersedes_correction` containing the
+exact `correction_id` and a nonempty `reason`. This records an explicit generation
+handoff and retains the original assessment. The rejected finding remains
+`amendment_started`, holding downstream conclusions until the full fresh evidence
+roles and matching preflight pass and its disposition is explicitly recorded.
+It consumes the existing amendment allowance, without changing lifetime counters.
+If the broader candidate still omits a proposed removed claim, its research gap
+must be disclosed; restoring the claim through fresh full verification retains
+the rejected proposal in history without imposing a no-longer-applicable gap.
+
 Evidence preflight/freeze and all descendants remain gated until acceptance.
 The normal full evidence preflight still runs and must preserve every correction
 gap in evidence_provenance.lead.gaps, including its modeling impact. Its actual
@@ -113,6 +145,10 @@ the complete evidence/variable/scenario/economic gates still apply. Add this
 supporting policy to Project Sources when explicitly adopting the supplement.
 Existing runs continue under their original policy unless explicitly adopted;
 this change neither modifies nor resumes META_20261227_dutch_replacement_983.
+Unfinished correction reviews require the correction-specific submission binding.
+A completed read-only dry run awaiting approval remains protected at its same
+Base. Completed history does not constrain an unrelated later-Base unbound review;
+explicit historical bindings and the separate abandonment fence remain enforced.
 
 The preserved META r95 report envelope is supported losslessly: all invocation
 identity fields must match, evidence_revision must equal the current ordinal

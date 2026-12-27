@@ -62,8 +62,16 @@ def check_submission(c, symbol, payload):
     runs = {r['id']:r for r in (json.loads(row[0]) for row in rows)}
     supplied = payload.get('work_review_run_id')
     fenced = any(r.get('abandonment') for r in runs.values())
+    # Match the financial endpoint's accepted Base conversion before deciding
+    # that an unbound request targets a different historical generation.
+    try:
+        requested_base = int(payload.get('base_version_id'))
+    except (TypeError, ValueError, OverflowError):
+        requested_base = None  # The ordinary financial validator rejects it.
     correction_tracked = any(r.get('evidence_correction', {}).get('cycles') and not r.get('abandonment')
-                             and r['status'] != 'cancelled' for r in runs.values())
+        and (r['status'] not in {'cancelled', 'completed'} or
+             (r['status'] == 'completed' and r.get('review_outcome') in {'dry_run_complete', 'awaiting_approval'}
+              and r['base_version_id'] == requested_base)) for r in runs.values())
     if supplied is None and not fenced and not correction_tracked:
         return  # Existing unbound Work submissions remain compatible elsewhere.
     run = runs.get(supplied) if isinstance(supplied,str) else None

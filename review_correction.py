@@ -1,5 +1,6 @@
 """Explicit bounded correction. Archive integrity never supplies analytical approval."""
 import copy
+import sqlite3
 from pathlib import Path
 
 from agentic_review_provenance import canonical_hash
@@ -13,7 +14,7 @@ from review_workflow import receipt, preserve_attempts
 VERSION = 'review_evidence_correction_v1'
 MAX_CORRECTIONS = 2
 ACTIONS = {'adopt_evidence_correction', 'verification_finding', 'correction_candidate',
-           'correction_verification', 'correction_dispatch', 'correction_dispatch_receipt'}
+           'correction_verification', 'correction_dispatch', 'correction_dispatch_receipt', 'resume_evidence_correction'}
 LIVE = {'queued', 'verifying'}
 
 
@@ -102,6 +103,14 @@ def transition(store, run, event, now, stages):
     if action in {'correction_dispatch', 'correction_dispatch_receipt'}:
         dispatch(store, run, event, now)
         return
+    if action == 'resume_evidence_correction':
+        c = current(run)
+        if (not c or event.get('correction_id') != c['id'] or c['status'] != 'held'
+                or c.get('hold', {}).get('kind') not in {'host_uncertainty', 'readiness'}):
+            raise RunConflict('Only a recorded transient correction hold can be reconsidered')
+        _text(event.get('reason'))
+        resume_reconciled_hold(store, run, event, now)
+        return
     _unsaved(store, run)
     if action == 'verification_finding':
         check_dispatch_certainty(run)
@@ -135,14 +144,18 @@ def transition(store, run, event, now, stages):
         key = canonical_hash(dict(candidate=candidate_pin, report=report_pin, path=path, finding_id=finding_id))
         if any(c['finding_key'] == key for c in p['cycles']):
             raise RunConflict('Finding already recorded; no automatic replay or allowance refill')
-        reason = None
+        reason, hold = None, None
         if len(p['cycles']) >= MAX_CORRECTIONS:
             reason = 'Correction budget exhausted; explicit escalation required'
         try:
             check_budget(run, 'evidence_verifier')
-            check_host_certainty(run)
         except RunConflict as exc:
-            reason = str(exc)
+            reason, hold = str(exc), dict(kind='budget')
+        if hold is None:
+            try:
+                check_host_certainty(run)
+            except RunConflict as exc:
+                reason, hold = str(exc), dict(kind='host_uncertainty', resume_status='queued')
         cycle = dict(id=event['event_id'], finding_key=key, at=now, status='held' if reason else 'queued',
             trigger_event_id=event.get('trigger_event_id', event['event_id']),
             original_report_binding=copy.deepcopy(report['binding']),
@@ -150,6 +163,8 @@ def transition(store, run, event, now, stages):
             candidate=candidate_pin, report=report_pin, path=path, finding_id=finding_id,
             finding=copy.deepcopy(finding), check=copy.deepcopy(check), prior=claim,
             coordinator_id=coordinator, original_binding=binding(run, 'evidence_verifier'), dispatches={})
+        if hold:
+            cycle['hold'] = dict(hold, reason=reason, at=now)
         # Exhausted requests are retained once, without increasing the bounded cycle count.
         if len(p['cycles']) >= MAX_CORRECTIONS:
             if p.get('escalation'):
@@ -213,6 +228,7 @@ def transition(store, run, event, now, stages):
                 raise RunConflict('Reconcile waiting reservations before correction')
             if requires_stop(s) or (s.get('lease_id') and s['status'] in {'running', 'blocked', 'failed'}):
                 host_stop(_read(store, run, stops.get(name)), binding(run, name))
+        verify_recovery_validators_stopped(store, run, affected, stops)
         # Active dependent activities must also be positively stopped, not inferred.
         probe = copy.deepcopy(run)
         preserve_attempts(probe, affected, now)
@@ -361,6 +377,96 @@ def check_dispatch_certainty(run):
             raise RunConflict('Reconcile committed correction host acknowledgement; never resend')
 
 
+def resume_reconciled_hold(store, run, event, now):
+    """Requeue only a recorded transient intake hold, never an analytical verdict."""
+    from review_runs import RunConflict
+    c = current(run)
+    if (not c or c['status'] != 'held' or c.get('hold', {}).get('kind') not in {'host_uncertainty', 'readiness'}
+            or c.get('assessment') or c.get('manifest') or run.get('restore_reconciliation_required')
+            or run.get('abandonment') or run['status'] in {'completed', 'cancelled'}):
+        return
+    policy(run)
+    try:
+        check_host_certainty(run)
+    except RunConflict:
+        return
+    budget_reason = None
+    try:
+        check_budget(run, 'evidence_verifier')
+    except RunConflict as exc:
+        budget_reason = str(exc)
+    readiness_reason = budget_reason
+    if not budget_reason:
+        try:
+            if binding(run, 'evidence_verifier') != c['original_binding']:
+                raise RunConflict('Original correction invocation changed; explicit lineage reconciliation required')
+            _unsaved(store, run)
+            _bundle_report(store, run, c['report'])
+        except (ValueError, KeyError, OSError, sqlite3.Error) as exc:
+            readiness_reason = ('Correction readiness unavailable: ' + str(exc))[:2000]
+    if readiness_reason and c['hold'].get('reason') == readiness_reason:
+        return  # Repeated observation is not a new hold or execution.
+    # Keep the original hold and a durable server-timed disposition. The finding
+    # stays open; only the full independent correction path can accept it.
+    c.setdefault('hold_history', []).append(dict(c['hold'], resolved_at=now,
+        resolution_event_id=event['event_id'], resolution_action=event['action']))
+    c.pop('hold')
+    if readiness_reason:
+        c['hold'] = dict(kind='budget' if budget_reason else 'readiness', reason=readiness_reason, at=now)
+        c['reason'] = readiness_reason
+        run['blockers'][c['blocker_id']]['reason'] = readiness_reason
+        run['stages']['evidence_verifier']['message'] = readiness_reason
+        return  # Preserve real acknowledgements without authorizing unsafe work.
+    reason = 'Host uncertainty reconciled; independent finding queued for source-backed correction'
+    c.update(status='queued', reason=reason, resumed_at=now)
+    run['blockers'][c['blocker_id']]['reason'] = reason
+    run['stages']['evidence_verifier']['message'] = reason
+    run['status'] = 'running'
+
+
+def verify_recovery_validators_stopped(store, run, affected, stops):
+    """Accepted recovery delivery never proves its validation worker terminated."""
+    for dispatch in run.get('recovery_dispatches', {}).values():
+        if dispatch['state'] != 'accepted' or dispatch['binding']['stage'] not in affected:
+            continue
+        pin = stops.get(dispatch['id']) or run.get('recovery_validator_stops', {}).get(dispatch['id'])
+        if pin is None:
+            raise ValueError('Exact terminal recovery-validator host receipt required before retiring its binding')
+        record = _read(store, run, pin)
+        if (not isinstance(record, dict) or record.get('receipt_source') != 'host_controller'
+                or record.get('binding') != dispatch['binding'] or record.get('dispatch_id') != dispatch['id']
+                or record.get('host_agent_id') != dispatch['validator_host_id']
+                or record.get('state') != 'stopped' or not record.get('host_event_id')):
+            raise ValueError('Exact terminal recovery-validator host receipt required before retiring its binding')
+        run.setdefault('recovery_validator_stops', {})[dispatch['id']] = receipt(pin)
+
+
+def amendment_supersession(run, manifest, blocker_ids):
+    """Bind a broader amendment to the old finding without accepting that finding."""
+    from review_runs import RunConflict
+    c = current(run)
+    link = manifest.get('supersedes_correction')
+    if link is not None:
+        if (not c or not isinstance(link, dict) or set(link) != {'correction_id', 'reason'}
+                or link['correction_id'] != c['id']):
+            raise ValueError('Exact current correction and archived supersession reason required')
+        _text(link['reason'])
+    if not c or c['status'] == 'superseded':
+        if link is not None:
+            raise RunConflict('Only a current unsuperseded correction can be carried into an amendment')
+        return None
+    if c['status'] == 'held' and c['blocker_id'] not in blocker_ids and link is None:
+        raise RunConflict('Explicitly carry the rejected correction into the broader amendment manifest')
+    if c['status'] not in {'held', 'accepted'}:
+        raise RunConflict('Finish or reconcile the current correction before broader amendment')
+    expected_hash = c.get('new_input_hash', c['original_binding']['input_hash'])
+    if run['stages']['evidence_verifier'].get('input_hash') != expected_hash:
+        raise RunConflict('Broader amendment must retain the current correction input lineage')
+    return dict(correction_id=c['id'], blocker_id=c['blocker_id'], prior_status=c['status'],
+                assessment=copy.deepcopy(c.get('assessment')),
+                reason=link['reason'] if link else 'Full evidence amendment supersedes the current correction generation')
+
+
 def dispatch_binding(run, c, task):
     return dict(run_id=run['id'], base_version_id=run['base_version_id'], input_hashes=run['input_hashes'],
                 correction_id=c['id'], task=task,
@@ -426,7 +532,7 @@ def assignment_record(run, task):
             'review_kind', 'parent_run_id', 'stages', 'activities', 'stage_history',
             'continuation', 'evidence_correction', 'blockers', 'execution_measurements',
             'recovery_dispatches', 'reservation_reconciliations', 'challenge_decisions',
-            'challenge_decision', 'replaces_run_id', 'restore_reconciliation_required')
+            'challenge_decision', 'replaces_run_id', 'restore_reconciliation_required', 'recovery_validator_stops')
     journal = {key: copy.deepcopy(run[key]) for key in keys if key in run}
     # Per-stage health/no_progress are projections, not immutable invocation data.
     for state in journal['stages'].values():
@@ -467,8 +573,8 @@ def validate_preflight(store, run, artifacts):
         if actual != candidate or agents['claim_verifier']['input_hash'] != run['stages']['evidence_verifier']['input_hash']:
             raise ValueError('Preflight must retain the exact independently corrected candidate')
         gaps = proof['lead'].get('gaps', [])
-        for cycle in run['evidence_correction']['cycles']:
-            if cycle.get('accepted_removal') and cycle['gap'] not in gaps:
+        for gap in required_gaps(run, pack):
+            if gap not in gaps:
                 raise ValueError('Removed claim research gap and modeling impact must remain disclosed')
         if (response.get('ok') is True and response.get('symbol') == run['symbol']
                 and response.get('core_evidence_pack') == pack
@@ -519,9 +625,15 @@ def check_submission(run, payload, archive):
                                     agents['omission_auditor']['output'], proof['source_manifest'])
     if actual != candidate:
         raise RunConflict('Work evidence proof differs from corrected complete candidate')
-    for cycle in run['evidence_correction']['cycles']:
-        if cycle.get('accepted_removal') and cycle['gap'] not in proof['lead'].get('gaps', []):
+    for gap in required_gaps(run, pack):
+        if gap not in proof['lead'].get('gaps', []):
             raise RunConflict('Work submission must preserve removed-claim research gaps and modeling impact')
+
+
+def required_gaps(run, pack):
+    claims = list(pack_claims(pack).values())
+    return [c['gap'] for c in run['evidence_correction']['cycles'] if c.get('gap') and
+            (c.get('accepted_removal') or (c.get('supersession') and c['prior'] not in claims))]
 
 
 def observe_bundle(store, run, stage, now, stages, event):

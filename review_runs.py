@@ -308,6 +308,9 @@ class ReviewRunStore:
         from review_continuation import ACTIONS as CONTINUATION_ACTIONS, transition as continue_review, check_gate, check_budget
         if action in CONTINUATION_ACTIONS:
             continue_review(self, r, e, now, STAGES)
+            if action in {'resolve_blocker', 'recovery_dispatch_receipt'}:
+                from review_correction import resume_reconciled_hold
+                resume_reconciled_hold(self, r, e, now)
             return
         if action in {'start', 'reserve', 'activate', 'complete'}:
             check_gate(r, stage, STAGES)

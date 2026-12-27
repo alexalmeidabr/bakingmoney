@@ -109,7 +109,7 @@ class CorrectionTests(unittest.TestCase):
             candidate=self.input_pin, report=self.report_pin, path=self.fixture['path'],
             finding_id=self.fixture['finding']['id'], coordinator_id='real-coordinator')
 
-    def propose(self, mode='wording', mutate=None):
+    def propose(self, mode='wording', mutate=None, extra_host_stops=None):
         c = current(self.snapshot())
         proposed = copy.deepcopy(self.old)
         path = self.fixture['path']
@@ -133,7 +133,8 @@ class CorrectionTests(unittest.TestCase):
         identity = binding(self.snapshot(), 'evidence_verifier')
         stop = self.upload('original-verifier-stop.json', dict(receipt_source='host_controller', binding=identity,
             host_agent_id=identity['agent_id'], state='stopped', host_event_id='fixture-stop'))
-        self.event('correction_candidate', correction_id=c['id'], manifest=manifest, host_stops={'evidence_verifier': stop})
+        self.event('correction_candidate', correction_id=c['id'], manifest=manifest,
+                   host_stops={'evidence_verifier': stop, **(extra_host_stops or {})})
         self.proposed, self.proposed_pin = proposed, pin
         return proposed, pin
 

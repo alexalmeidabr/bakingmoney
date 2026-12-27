@@ -117,6 +117,8 @@ class ReviewRunStore:
             states = [s['health'] for s in r['stages'].values()]
             open_blockers = any(b['status'] in {'open','amendment_started'} for b in r.get('blockers', {}).values())
             r['status'] = 'failed' if 'failed' in states else 'blocked' if 'blocked' in states or open_blockers else 'running'
+        from review_execution import execution_state
+        r.update(execution_state(r, now, end, STAGES))
         if include_workflow:
             r['workflow'] = workflow(r, STAGES)
             for node in r['workflow']['nodes']:
@@ -164,12 +166,15 @@ class ReviewRunStore:
                         'revision', 'created_at', 'updated_at', 'warning_seconds', 'blocked_seconds')}
             retained.update(stages={'save': save}, input_hashes={}, status='historical')
             result = self._snapshot(retained, False, save.get('finished_at'))
+            # A retained save receipt cannot establish the missing execution origin.
+            result.update(execution_started_at=None, execution_elapsed_seconds=None)
             if include_workflow:
                 node = dict(result['stages']['save'], id=stage_node_id('save', save), label='Save',
                             stage='save', kind='system', origin='stage', inputs=[],
                             elapsed_seconds=max(0, save.get('finished_at', 0) - save.get('started_at', 0)))
                 result['workflow'] = dict(nodes=[node], edges=[], historical_gaps=True)
         result['status'] = 'historical'
+        result['execution_status'] = 'historical'
         result['version_view'] = dict(saved_version_id=version_id, historical=True,
                                       snapshot_available=bool(frozen))
         return result
@@ -207,7 +212,8 @@ class ReviewRunStore:
                    if version_id is not None else self._snapshot(json.loads(x[0]), include_workflow) for x in rows]
         if summary:
             return [{**{key: r.get(key) for key in ('id','symbol','base_version_id','review_kind','parent_run_id',
-                        'status','review_outcome','created_at','updated_at','finished_at','elapsed_seconds','abandonment','replaces_run_id')},
+                        'status','review_outcome','created_at','updated_at','finished_at','elapsed_seconds',
+                        'execution_status','execution_started_at','execution_elapsed_seconds','abandonment','replaces_run_id')},
                      'saved_version_id': r['stages'].get('save', {}).get('saved_version_id')} for r in results]
         return results
 

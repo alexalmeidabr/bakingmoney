@@ -134,12 +134,17 @@ class ReservationHTTPTests(unittest.TestCase):
 
     def test_reservation_contract_then_activation_counts_execution_once(self):
         self.fixture();r=self.reserve();s=r['stages']['evidence_assembler']
+        self.assertEqual(r.get('execution_status'),'prepared')
+        self.assertEqual(r.get('execution_elapsed_seconds'),0)
         self.assertEqual((s['status'],s['execution_attempts']),('reserved',0))
         self.assertNotIn('started_at',s)
         with self.assertRaises(HTTPStatusError):self.event('activate',stage='evidence_assembler',lease_id=s['lease_id'],activation_id='dispatch-1')
         register(self.plan(r),self.root,self.http)
         r=self.event('activate',stage='evidence_assembler',lease_id=s['lease_id'],activation_id='dispatch-1')
         self.assertEqual((r['stages']['evidence_assembler']['status'],r['stages']['evidence_assembler']['execution_attempts']),('running',1))
+        self.assertEqual(r.get('execution_status'),'running')
+        self.assertEqual(r.get('execution_started_at'),r['stages']['evidence_assembler']['started_at'])
+        self.assertGreaterEqual(r.get('execution_elapsed_seconds'),0)
         with self.assertRaises(HTTPStatusError):self.event('activate',stage='evidence_assembler',lease_id=s['lease_id'],activation_id='dispatch-2')
 
     def test_confirmed_never_activated_reservation_can_be_cancelled_without_execution_credit(self):

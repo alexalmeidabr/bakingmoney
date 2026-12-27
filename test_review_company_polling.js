@@ -67,6 +67,17 @@ test('empty, completed and cancelled journals are read once without a recurring 
  }
 });
 
+test('prepared review header awaits start and polling detects a later analytical start',async()=>{
+ let started=false;
+ const h=harness(async()=>reply([{...run('running'),execution_status:started?'running':'prepared',
+  stages:started?run('running').stages:{evidence_assembler:{status:'pending',attempt:0}}}]));
+ await h.controller.showCompany('TEST');
+ assert.equal(h.summary.textContent,'Work review: Prepared — awaiting start');
+ assert.match(h.panel.textContent,/Prepared — awaiting start/);
+ await h.toggle(true);started=true;await h.tick();
+ assert.equal(h.summary.textContent,'Work review: running');h.controller.hideCompany();
+});
+
 test('running reviews refresh after five seconds and stop when completed',async()=>{
  let calls=0;const h=harness(async()=>reply([run(++calls===1?'running':'completed')]));
  await h.controller.showCompany('NU');

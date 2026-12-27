@@ -291,6 +291,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(view['stages']['save']['saved_version_id'], 200)
         self.assertFalse(view['version_view']['snapshot_available'])
         self.assertEqual([n['stage'] for n in view['workflow']['nodes']], ['save'])
+        self.assertIsNone(view.get('execution_started_at'))
+        self.assertIsNone(view.get('execution_elapsed_seconds'))
 
 
 if __name__ == '__main__':

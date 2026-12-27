@@ -32,7 +32,7 @@ All ten canonical source files and both continuation/replacement policy document
 remain byte-identical to the base release. Only the supporting runtime guide
 changes. Updated script URLs invalidate cached graph/header assets.
 
-## Validation
+## Initial PR validation
 
 Base: main `92b78845545f9cfe8a4f2bbb6485d043b2480248`, tree
 `0fd9b41f7f5f2bf2055364f6179fd896fa527f6c`. The clean local starting tree was
@@ -73,3 +73,35 @@ Execution runtime is journal wall time after recorded work starts, including
 subsequent coordination and waiting. It does not claim host CPU/model time,
 agent reading or that a committed activation reached an external host. Existing
 host-measurement evidence and analytical gates retain their meanings.
+
+## Code review corrections
+
+The activity clock now uses the first explicit running event, retaining unknown
+timings for completed-only analytical records and leaving never-running
+cancellations prepared. It ignores synthetic `started_at` values assigned on
+direct cancellation/completion without rewriting their originals.
+
+Closed activity evidence is projected through the original closing event's
+revision, including carry-forward statuses on partial progress events. Original
+work with a start after the terminal timestamp produces unknown elapsed time;
+late archival work cannot start or modify the closed clock, even with backward
+timestamps. Imported partial activity history stays readable and unknown.
+
+Ten additional synthetic regressions cover cancelled pending authors,
+completed-only authors/challenges, stage and activity clock rollback, backwards
+post-close timestamps, post-close starts of previously pending activities,
+synthetic block timestamps, backwards progress and missing imported origin events.
+The original review examples and the additional progress/history-gap cases failed
+before their matching corrections. Reads preserve original rows and journals.
+
+| Post-review check | Result |
+| --- | --- |
+| Focused Python journal/history/challenge/recovery/HTTP/save checks | 137 passed; 42 subtests |
+| Full Python suite | 1,447 passed, the same 2 Alerts failures, 2 skipped; 649 subtests; 172.98 s |
+| Full JavaScript suite | 494 passed, the same 2 Linear failures |
+| Compilation, whitespace, canonical/policy byte checks | Passed; source/policy bytes unchanged |
+
+The reviewed cases run through actual disposable journal transitions and full,
+list/summary and compact projections. No legacy activity timestamp is edited,
+no host state or start is invented, and no existing analytical, archive,
+reservation, recovery, submission or save gate is relaxed.

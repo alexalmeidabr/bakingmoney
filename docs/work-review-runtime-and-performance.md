@@ -27,6 +27,19 @@ creation time is never substituted. Original starts retained in attempt history
 survive retry/invalidation, and a distinct replacement starts with its own
 pending execution clock.
 
+Activity start evidence comes from its first explicit running event in journal
+order. The activity recorder also assigns `started_at` on direct completion or
+cancellation; those synthetic timestamps do not prove execution. A never-running
+pending/cancelled activity leaves the review prepared, while completed-only
+analytical records retain unknown start/runtime values. No original field changes.
+
+For closed journals, immutable event revisions determine which activity updates
+preceded closure. Later archive/checker updates cannot start or alter closed
+execution, even when wall-clock timestamps move backwards. A recorded original
+start after the terminal timestamp remains visible with an unknown duration;
+it is never discarded as late work or converted to zero. Missing imported
+activity-origin events remain readable with unknown execution timing.
+
 These are read-only projections of existing records. No schema migration,
 historical timestamp rewrite, source-pin change, worker dispatch or acceptance
 transfer is performed. Separate challenge intake remains in its original journal

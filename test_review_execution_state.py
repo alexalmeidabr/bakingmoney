@@ -229,6 +229,138 @@ class ExecutionStateTests(unittest.TestCase):
         self.assertEqual(result['stage_history'][0]['state']['started_at'], 1200)
         self.assertEqual(self.raw(), before)
 
+    def test_pending_agent_cancelled_without_running_stays_prepared(self):
+        self.event('activity', activity=dict(id='waiting', label='Waiting author', kind='agent',
+            agent_id='waiting-host', input_hash='b'*64, status='pending'))
+        self.now = 1200
+        self.event('activity', activity=dict(id='waiting', status='cancelled'))
+        before = self.raw()
+        self.now = 1500
+        for result in [self.store.get('review'), self.store.list(summary=True)[0],
+                       compact_status(self.store.get('review'))]:
+            self.assertEqual(result['execution_status'], 'prepared')
+            self.assertIsNone(result['execution_started_at'])
+            self.assertEqual(result['execution_elapsed_seconds'], 0)
+        self.assertEqual(self.raw(), before)
+        # Preserve the producer's legacy timestamp; it is not start evidence.
+        self.assertEqual(self.run['activities']['waiting']['started_at'], 1200)
+
+    def test_completed_only_agent_does_not_invent_an_execution_start(self):
+        self.now = 1200
+        self.event('activity', activity=dict(id='legacy', label='Completed reviewer', kind='agent',
+            agent_id='legacy-host', input_hash='b'*64, status='completed'))
+        before = self.raw()
+        self.now = 1500
+        result = self.store.get('review')
+        self.assertEqual(result['execution_status'], 'running')
+        self.assertIsNone(result['execution_started_at'])
+        self.assertIsNone(result['execution_elapsed_seconds'])
+        self.assertEqual(self.raw(), before)
+
+    def test_completed_only_challenge_timings_remain_unknown_after_closure(self):
+        self.event('cancel', reason='Use distinct synthetic challenge')
+        self.run = self.store.create('TEST', 1, {'method': 'a'*64}, run_id='challenge',
+                                     review_kind='challenge', save_required=False)
+        refs = [dict(path='review.json', sha256='c'*64, bytes=2)]
+        for i in range(3):
+            self.now = 1200 + i*100
+            self.event('activity', activity=dict(id='reviewer'+str(i), label='Reviewer', kind='agent',
+                agent_id='host'+str(i), input_hash='b'*64, status='completed', artifacts=refs))
+        self.now = 1500
+        self.event('challenge_decision', decision='no_change', reason='Synthetic no-change disposition',
+                   reviewers=['reviewer0','reviewer1','reviewer2'], artifacts=refs)
+        before = self.raw('challenge')
+        self.assertIsNone(self.run['execution_started_at'])
+        self.assertIsNone(self.run['execution_elapsed_seconds'])
+        self.assertEqual(self.run['status'], 'completed')
+        self.assertEqual(self.raw('challenge'), before)
+
+    def test_stage_start_after_cancel_timestamp_reports_unknown_not_zero(self):
+        self.start()
+        self.now = 1100
+        self.event('cancel', reason='Synthetic wall-clock rollback')
+        before = self.raw()
+        self.now = 1500
+        for result in [self.store.get('review'), self.store.list(summary=True)[0],
+                       compact_status(self.store.get('review'))]:
+            self.assertEqual(result['execution_status'], 'cancelled')
+            self.assertEqual(result['execution_started_at'], 1200)
+            self.assertIsNone(result['execution_elapsed_seconds'])
+        self.assertEqual(self.raw(), before)
+
+    def test_original_agent_start_after_cancel_timestamp_uses_event_order(self):
+        self.now = 1200
+        self.event('activity', activity=dict(id='original', label='Original author', kind='agent',
+            agent_id='host', input_hash='b'*64, status='running'))
+        self.now = 1100
+        self.event('cancel', reason='Synthetic wall-clock rollback')
+        self.now = 1500
+        result = self.store.get('review')
+        self.assertEqual(result['execution_started_at'], 1200)
+        self.assertIsNone(result['execution_elapsed_seconds'])
+
+    def test_late_agent_cannot_start_closed_clock_even_with_backward_timestamp(self):
+        self.now = 1250
+        self.event('cancel', reason='Close an unstarted synthetic journal')
+        self.now = 1100
+        self.event('activity', activity=dict(id='late', label='Post-close archive checker', kind='agent',
+            agent_id='archive-host', input_hash='b'*64, status='running'))
+        self.now = 2000
+        result = self.store.get('review')
+        self.assertEqual(result['execution_status'], 'cancelled')
+        self.assertIsNone(result['execution_started_at'])
+        self.assertEqual(result['execution_elapsed_seconds'], 0)
+
+    def test_pending_activity_started_after_closure_does_not_count_as_original_work(self):
+        self.event('activity', activity=dict(id='pending', label='Pending checker', kind='agent',
+            agent_id='checker', input_hash='b'*64, status='pending'))
+        self.now = 1250
+        self.event('cancel', reason='Synthetic closure before checking')
+        self.now = 1300
+        self.event('activity', activity=dict(id='pending', status='running'))
+        self.assertIsNone(self.run['execution_started_at'])
+        self.assertEqual(self.run['execution_elapsed_seconds'], 0)
+
+    def test_first_explicit_running_update_replaces_an_earlier_synthetic_block_timestamp(self):
+        self.now = 1100
+        self.event('activity', activity=dict(id='research', label='Research', kind='coordinator',
+            agent_id='coordinator', input_hash='b'*64, status='blocked'))
+        self.now = 1200
+        self.event('activity', activity=dict(id='research', status='running'))
+        self.now = 1230
+        result = self.store.get('review')
+        self.assertEqual(result['activities']['research']['started_at'], 1100)
+        self.assertEqual(result['execution_started_at'], 1200)
+        self.assertEqual(result['execution_elapsed_seconds'], 30)
+
+    def test_running_progress_with_a_backward_clock_does_not_replace_original_start(self):
+        self.now = 1200
+        self.event('activity', activity=dict(id='author', label='Author', kind='agent',
+            agent_id='host', input_hash='b'*64, status='running'))
+        self.now = 1100
+        self.event('activity', activity=dict(id='author', message='Progress after wall-clock adjustment'))
+        self.now = 1150
+        self.event('cancel', reason='Synthetic closure after rollback')
+        self.assertEqual(self.run['execution_started_at'], 1200)
+        self.assertIsNone(self.run['execution_elapsed_seconds'])
+
+    def test_partial_legacy_activity_history_remains_readable_with_unknown_runtime(self):
+        self.event('activity', event_id='legacy-origin', activity=dict(id='legacy', label='Legacy author',
+            kind='agent', agent_id='host', input_hash='b'*64, status='running'))
+        self.now = 1100
+        self.event('activity', activity=dict(id='legacy', message='Recorded partial update'))
+        self.now = 1200
+        self.event('cancel', reason='Synthetic historical closure')
+        # Model an older imported journal with a missing activity-origin event.
+        with self.store.connect() as connection:
+            connection.execute('DELETE FROM work_review_events WHERE event_id=?', ('legacy-origin',))
+        before = self.raw()
+        result = self.store.get('review')
+        self.assertEqual(result['execution_status'], 'cancelled')
+        self.assertIsNone(result['execution_started_at'])
+        self.assertIsNone(result['execution_elapsed_seconds'])
+        self.assertEqual(self.raw(), before)
+
 
 if __name__ == '__main__':
     unittest.main()

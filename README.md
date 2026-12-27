@@ -130,3 +130,9 @@ admission, TWS ownership, safe saves and exclusive backup maintenance.
 Company detail includes **Evaluation files**. [Archive, historical import and MCP instructions](docs/evaluation-archive.md) explain accepted document references and resumable uploads. New backups include the review operations database and evaluation files; legacy restores explicitly disclose missing history.
 
 Paper Trading uses compact status cards, parameter help buttons and a displayed-account confirmation dialog. Browser status refreshes every five seconds during active work, once per minute for an armed idle schedule, and on demand while paused/idle. Pending orders are counted across all history pages. See docs/paper-dashboard-redesign.md.
+## Optional private Wi-Fi mobile reader
+
+For password-protected, read-only HTTPS access from a phone, see
+[Windows and Android setup](docs/mobile-access.md). This separate listener is
+disabled by default; desktop/MCP/IB startup remains unchanged. Install/restart
+only when evaluation work is idle.

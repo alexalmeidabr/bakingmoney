@@ -1,5 +1,7 @@
 """Bounded aggregate telemetry; never retains SQL, parameters or request bodies."""
 import json
+from contextlib import contextmanager
+from contextvars import ContextVar
 import math
 import os
 from pathlib import Path
@@ -8,6 +10,19 @@ import sqlite3
 import threading
 import time
 import system_monitor as sm
+
+# Request-local: mobile reads cannot change any database, while desktop writes
+# and running workers retain their ordinary connections on other threads.
+READ_ONLY_REQUEST = ContextVar('bakingmoney_read_only_request', default=False)
+
+
+@contextmanager
+def read_only_scope():
+    token = READ_ONLY_REQUEST.set(True)
+    try:
+        yield
+    finally:
+        READ_ONLY_REQUEST.reset(token)
 
 LIMITS = (1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 120000)
 RETENTION = 7 * 86400
@@ -276,7 +291,12 @@ class TimedConnection(sqlite3.Connection):
 
 
 def connect(path, timeout=5, label='main'):
-    connection = sqlite3.connect(path, timeout=timeout, factory=TimedConnection)
+    if READ_ONLY_REQUEST.get():
+        connection = sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True,
+                                     timeout=timeout, factory=TimedConnection)
+        connection.execute('PRAGMA query_only=ON')
+    else:
+        connection = sqlite3.connect(path, timeout=timeout, factory=TimedConnection)
     connection.metric_label = label
     with monitor.lock:
         monitor.connections[label] += 1

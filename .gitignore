@@ -14,6 +14,12 @@ env/
 # Env / secrets
 .env
 .envrc
+# Mobile credentials belong only in the ACL-protected LocalAppData directory.
+*.dpapi
+*-key.pem
+rootCA-key.pem
+mobile.json
+tls-*
 .mcp-tunnel.json
 bakingmoney-tunnel.yaml
 

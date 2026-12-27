@@ -358,7 +358,7 @@ const CompanyNews = (() => {
       document.body.append(current);current.showModal();
     },onToggle:()=>{
       tasksExpanded=!tasksExpanded;graph.classList.toggle('wr-tasks-collapsed',!tasksExpanded);
-      const toggle=coordinatorSection.querySelectorAll('button').find(n=>n.getAttribute('aria-expanded')!==undefined&&n.getAttribute('aria-expanded')!==null);
+      const toggle=[...coordinatorSection.querySelectorAll('button')].find(n=>n.getAttribute('aria-expanded')!==undefined&&n.getAttribute('aria-expanded')!==null);
       toggle.textContent=tasksExpanded?'Collapse coordinator tasks':'Expand coordinator tasks';toggle.setAttribute('aria-expanded',String(tasksExpanded));draw();
     }});
     if(coordinator)coordinatorSection.append(el('p','Summary from the linked Work Review. News task cards retain their own recorded revision.','wr-legend'));

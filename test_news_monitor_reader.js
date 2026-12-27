@@ -117,6 +117,15 @@ for(const monitor of [true,false])for(const [state,label] of [['active','Active 
   assert.match(task.textContent,/Completed.*00h 01m 00s/);
   const edges=()=>host.querySelector('svg').querySelectorAll('path').filter(n=>n.getAttribute('marker-end'));
   assert.equal(edges().length,1);
+  // Browsers return a NodeList, which is iterable but has no Array.find method.
+  const coordinator=host.querySelector('.wr-coordinator-summary');
+  const query=coordinator.querySelectorAll.bind(coordinator);
+  coordinator.querySelectorAll=selector=>{
+   const nodes=query(selector);
+   return {...nodes,length:nodes.length,item:index=>nodes[index]||null,
+    forEach:nodes.forEach.bind(nodes),[Symbol.iterator]:nodes[Symbol.iterator].bind(nodes)};
+  };
+  assert.equal(coordinator.querySelectorAll('button').find,undefined);
   const click=name=>host.querySelectorAll('button').find(n=>n.textContent===name).click();
   click('Collapse coordinator tasks');assert.match(host.querySelector('.news-graph').className,/wr-tasks-collapsed/);assert.equal(edges().length,1);
   task.querySelector('button').click();assert.match(h.document.body.querySelector('dialog').textContent,/Coordinator task.*Completed/);

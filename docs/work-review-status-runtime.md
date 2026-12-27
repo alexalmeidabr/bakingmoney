@@ -132,6 +132,32 @@ or invented transfers. Inspectors still expose original task descriptions,
 progress, duration, attempts, files and archive checks. Panning, expanded view and
 previous-attempt controls retain their existing behavior.
 
+News task expansion handles the browser's iterable `NodeList` explicitly instead
+of calling Array-only methods on it. Regression fixtures expose a NodeList-like
+button collection without `.find`, and the combined mobile/desktop browser check
+exercises collapse and expansion in both Work Review and News Monitor while
+preserving information controls, coordinator status and graph connections.
+
+## Integration with optional mobile access (PR #144)
+
+The status/runtime and coordinator changes were checked together with PR #144
+at `ad074692187e455be63e89a803204064512a6a21`. The sole overlapping file is
+`review_runs.py`. Its three-way merge from main `7d7e05d` is clean and retains
+both the lifecycle/coordinator projections and the mobile request-local read-only
+database guard, including the prohibition on schema initialization by mobile reads.
+
+The combined supported Python sweep ran 336 tests: 335 passed and one platform
+skip. The full JavaScript sweep ran 517 tests: 515 passed and the same two known
+Linear UI assertions failed as on unchanged main. The browser-only NodeList bug
+was reproduced before its one-line correction; eight coordinator-state regressions
+now use a browser-like collection without Array.find and pass. Isolated headless
+Edge checks passed at 390/844/1440 widths, including native touch scrolling,
+read-only portfolio/company/News access and coordinator task collapse/expansion
+in both Work Review and News Monitor. A completed synthetic administrative task
+coexists with an ongoing review and a Waiting coordinator summary in both views.
+No live review, source pins, archive, valuation, broker, firewall or deployed
+process was changed by these integration checks.
+
 The tracked `lead` stage is labeled **Analytical Lead review** and
 `scenario_validation` is **Analytical validation**. They remain analytical stages
 with the original kind/status fields and gates. Hiding coordinator/system steps

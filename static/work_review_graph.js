@@ -2,11 +2,24 @@
 (function (scope) {
  'use strict';
  const ongoing = run => ['running','blocked','failed'].includes(run.status);
- const reviewStatus = run => run.execution_status==='prepared' ? 'Prepared — awaiting start' : run.status;
+ const reviewStatus = run => run.presentation_label || (run.execution_status==='prepared' ? 'Prepared – awaiting start' : run.status);
  const outcomes={no_change:'No change',supplement_only:'Evidence supplement only',awaiting_approval:'Awaiting approval',
   re_evaluation_required:'Re-evaluation in progress',dry_run_complete:'Dry run complete'};
- const outcomeLabel=run=>run.abandonment?'Abandoned — worker termination unverified':['cancelled','failed','blocked'].includes(run.status)?run.status:
-  run.execution_status==='prepared'?reviewStatus(run):outcomes[run.review_outcome]||run.status;
+ const outcomeLabel=run=>run.presentation_label || (run.abandonment?'Abandoned - worker termination unverified':['cancelled','failed','blocked'].includes(run.status)?run.status:
+  run.execution_status==='prepared'?reviewStatus(run):outcomes[run.review_outcome]||run.status);
+ const duration = seconds => {
+  if(typeof seconds!=='number'||!Number.isFinite(seconds)||seconds<0)return 'Unavailable';
+  const n=Math.floor(seconds),pad=value=>String(value).padStart(2,'0');
+  return pad(Math.floor(n/3600))+'h '+pad(Math.floor(n/60)%60)+'m '+pad(n%60)+'s';
+ };
+ const runtimeText = run => {
+  const value=run.execution_status==='prepared'?'Not started':
+   duration(Object.hasOwn(run,'execution_elapsed_seconds')?run.execution_elapsed_seconds:null);
+  return 'Execution runtime: '+value+(run.execution_time_quality==='estimated'?' (estimated)':'')+
+   ' · Total elapsed time: '+duration(Object.hasOwn(run,'total_elapsed_seconds')?run.total_elapsed_seconds:run.elapsed_seconds);
+ };
+ const blockerText = blocker => (blocker.stage||'Review')+' · '+blocker.category.replaceAll('_',' ')+': '+blocker.reason+
+  (blocker.affected_stages?.length?' Affected stages: '+blocker.affected_stages.join(', ')+'.':'');
  function selectRun(runs, mode, version) {
   if (mode === 'company') return runs.find(ongoing) || runs[0] || null;
   return (mode === 'active' ? runs.find(ongoing) : runs.find(r =>
@@ -114,7 +127,6 @@
   const requests = new WeakMap();
   const el = (tag,text,cls) => { const n=doc.createElement(tag); if (text !== undefined) n.textContent=text; if (cls) n.className=cls; return n; };
   const button = (text,fn) => {const n=el('button',text);n.type='button';n.addEventListener('click',fn);return n;};
-  const duration = seconds => {if(seconds==null)return 'Not recorded';const n=Math.max(0,Math.floor(seconds));return n<60?n+'s':Math.floor(n/60)+'m '+n%60+'s';};
   const stamp = seconds => seconds ? new Date(seconds*1000).toLocaleString() : 'Not recorded';
   function closeDialog() { if (dialog?.open) dialog.close(); }
   function discardPendingRender() {
@@ -285,6 +297,8 @@
    } else box.append(el('p',edge.viaHidden?'Workflow dependency through hidden coordinator/system steps. No direct file handoff is implied.':'Workflow dependency. Exact transferred files were not recorded for this connection.'));
   }
   function status(node) {
+   if(node.presentation_status==='running_progress_warning')return 'Running – progress warning';
+   if(node.presentation_status==='running')return 'Running';
    if (node.status==='running' && ['warning','blocked'].includes(node.health)) return 'Running · '+(node.health==='warning'?'progress overdue':'no recent progress');
    return node.status==='pending'?'Pending':node.status[0].toUpperCase()+node.status.slice(1);
   }
@@ -343,10 +357,15 @@
    toolbar.append(button(expanded?'Exit expanded view':'Expand graph',()=>{expanded=!expanded;render(currentRun,context);}));
    host.append(toolbar);
    if (!run) {host.append(el('p',context.mode==='viewed'?'No recorded review produced this version. Select Company reviews to inspect other work.':context.mode==='company'?'No reviews recorded yet. New work will appear while this section is open.':'No active review is recorded for this company.','status'));return;}
-   const runtime = run.execution_status==='prepared' ? 'Not started' :
-    duration(Object.hasOwn(run,'execution_elapsed_seconds')?run.execution_elapsed_seconds:run.elapsed_seconds);
    host.append(el('p',(run.review_kind==='challenge'?'Challenge review':'Review')+' · '+
-    outcomeLabel(run)+' · Execution runtime: '+runtime,'wr-outcome'));
+    outcomeLabel(run)+' · '+runtimeText(run),'wr-outcome'));
+   if(run.execution_time_note)host.append(el('p',run.execution_time_note,'wr-legend'));
+   if(run.progress_warning_nodes?.length)host.append(el('p','Recorded workers have stale progress or heartbeat signals. This does not confirm an interruption.','wr-progress-warning'));
+   if(run.unresolved_blockers?.length) {
+    const blockers=el('section',undefined,'wr-blockers');blockers.append(el('h4','Unresolved blockers'));
+    for(const blocker of run.unresolved_blockers)blockers.append(el('p',blockerText(blocker)));
+    host.append(blockers);
+   }
    const reason=run.challenge_decision?.reason||run.events?.at(-1)?.reason;
    if(reason) host.append(el('p',reason,'wr-legend'));
    host.append(el('p',run.id+' · Starting version ID '+run.base_version_id+
@@ -382,7 +401,7 @@
    for(const row of rows) {
     const line=el('div',undefined,'wr-level');
     for(const node of row) {
-     const card=el('section',undefined,'wr-node');card.dataset.state=node.health==='ok'?node.status:node.health||node.status;
+     const card=el('section',undefined,'wr-node');card.dataset.state=node.presentation_status==='running_progress_warning'?'warning':node.presentation_status==='running'?'running':node.health==='ok'?node.status:node.health||node.status;
      if(node.historical) card.classList.add('wr-historical');
      card.append(el('small',node.kind==='agent'?'Agent':node.kind==='system'?'System step':'Coordinator','wr-kind'));
      const info=button('ⓘ',()=>showNode(node));info.className='wr-info';info.dataset.workflowNode=node.id;
@@ -422,7 +441,7 @@
   doc.addEventListener('keydown',e=>{if(e.key==='Escape'&&expanded&&!dialog?.open){expanded=false;render(currentRun,context);}});
   return {render,clear};
  }
- const api={selectRun,visibleGraph,levels,readArtifact,enablePan,reviewStatus,create};
+ const api={selectRun,visibleGraph,levels,readArtifact,enablePan,reviewStatus,duration,runtimeText,blockerText,create};
  if(typeof module!=='undefined')module.exports=api;
  if(scope)scope.WorkReviewGraph=api;
 })(typeof window!=='undefined'?window:null);

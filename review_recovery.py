@@ -306,4 +306,25 @@ def linked_execution(connection, symbol, run_id):
     if not run_id: return None
     if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_review_runs'").fetchone(): return None
     row=connection.execute('SELECT data FROM work_review_runs WHERE id=? AND symbol=?',(run_id,symbol)).fetchone()
-    return execution_summary(json.loads(row[0])) if row else None
+    if not row: return None
+    run = json.loads(row[0])
+    result = execution_summary(run)
+    from review_execution import execution_state, lifecycle_events, runtime_accounting
+    from review_presentation import presentation
+    from review_runs import STAGES, TERMINAL
+    import time
+    now = time.time()
+    end = run.get('finished_at')
+    if run['status'] == 'completed' and end is None:
+        end = run['stages'].get('readback' if run['save_required'] else 'scenario_validation', {}).get('finished_at')
+    run['elapsed_seconds'] = (None if run['status'] in TERMINAL and end is None else
+        max(0, (end if end is not None else now) - run['created_at']))
+    # This is presentation only, on the same connection/snapshot as the story.
+    from review_execution import closed_activity_updates
+    run.update(execution_state(run, now, end, STAGES, closed_activity_updates(connection, run)))
+    run.update(presentation(run, end if end is not None else now, STAGES))
+    run.update(runtime_accounting(run, now, end, run, lifecycle_events(connection, run)))
+    from review_status import RUN_FIELDS
+    result.update({k: run[k] for k in RUN_FIELDS if k in run and k not in {
+        'id', 'input_hashes', 'base_version_id', 'parent_run_id', 'symbol'}})
+    return result

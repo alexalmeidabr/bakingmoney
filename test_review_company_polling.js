@@ -72,10 +72,20 @@ test('prepared review header awaits start and polling detects a later analytical
  const h=harness(async()=>reply([{...run('running'),execution_status:started?'running':'prepared',
   stages:started?run('running').stages:{evidence_assembler:{status:'pending',attempt:0}}}]));
  await h.controller.showCompany('TEST');
- assert.equal(h.summary.textContent,'Work review: Prepared — awaiting start');
- assert.match(h.panel.textContent,/Prepared — awaiting start/);
+ assert.equal(h.summary.textContent,'Work review: Prepared – awaiting start');
+ assert.match(h.panel.textContent,/Prepared – awaiting start/);
  await h.toggle(true);started=true;await h.tick();
  assert.equal(h.summary.textContent,'Work review: running');h.controller.hideCompany();
+});
+
+test('active blocker remediation and progress warnings poll at the running cadence despite legacy blocked status',async()=>{
+ for(const state of ['running_resolving_blockers','running_progress_warning']) {
+  const record={...run('blocked'),presentation_status:state,presentation_label:state==='running_resolving_blockers'?
+   'Running – resolving blockers':'Running – progress warning'};
+  const h=harness(async()=>reply([record]));await h.controller.showCompany('META',983);
+  assert.equal(h.summary.textContent,'Work review: '+record.presentation_label);
+  assert.equal([...h.timers.values()][0].delay,5000);h.controller.hideCompany();
+ }
 });
 
 test('running reviews refresh after five seconds and stop when completed',async()=>{

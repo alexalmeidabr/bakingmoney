@@ -142,6 +142,7 @@ class ExecutionStateTests(unittest.TestCase):
         result = self.store.get('review')
         self.assertEqual(result.get('execution_elapsed_seconds'), 50)
         self.assertEqual(result.get('execution_status'), 'completed')
+        self.assertEqual(result.get('presentation_status'), 'awaiting_approval')
 
     def test_legacy_recorded_work_without_start_time_remains_unknown(self):
         raw = json.loads(self.raw())
@@ -170,6 +171,7 @@ class ExecutionStateTests(unittest.TestCase):
         self.now = 2000
         parent, replacement = self.store.get('review'), self.store.get('replacement')
         self.assertEqual(parent.get('execution_status'), 'cancelled')
+        self.assertEqual(parent.get('presentation_status'), 'abandoned')
         self.assertEqual(parent.get('execution_elapsed_seconds'), 50)
         self.assertEqual(parent['activities']['separate_dcf'], intake)
         self.assertEqual(parent['events'], result['abandoned']['events'])

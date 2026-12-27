@@ -1,5 +1,6 @@
 /* Display recorded activity only. This module never starts a scan or mutates a review. */
 const CompanyNews = (() => {
+  const reviewUI = typeof module !== 'undefined' && module.exports ? require('./work_review_graph') : window.WorkReviewGraph;
   const labels = {
     new: 'New', reviewing: 'Reviewing', covered: 'Already covered', immaterial: 'Immaterial',
     watching: 'Watching', no_change: 'No model change', awaiting_approval: 'Awaiting approval',
@@ -42,6 +43,10 @@ const CompanyNews = (() => {
     };
   }
   function failureText(execution) {
+    if(execution?.presentation_label) {
+      const blockers=(execution.unresolved_blockers||[]).map(b=>reviewUI.blockerText(b));
+      return 'Work review: '+execution.presentation_label+'.'+(blockers.length?' Unresolved blockers: '+blockers.join(' '):'');
+    }
     const messages = new Map([
       ['infrastructure_interruption','The review was interrupted by an execution-environment problem.'],
       ['missing_artifacts','Required review files are missing or unavailable.'],
@@ -237,6 +242,10 @@ const CompanyNews = (() => {
         el('p','Decision: '+text.decision,'news-story-decision'),
         el('small','First seen: '+fmt(story.first_seen_at)+' · Latest material update: '+fmt(story.material_at)+' · Record '+story.revision));
       if (failureText(story.review_execution)) screen.append(el('p',failureText(story.review_execution)));
+      if (story.review_execution?.presentation_label) {
+        screen.append(el('p',reviewUI.runtimeText(story.review_execution)));
+        if(story.review_execution.execution_time_note)screen.append(el('p',story.review_execution.execution_time_note));
+      }
       const log = el('details',undefined,'news-execution-log');
       log.append(el('summary','Execution log'));
       if (story.execution_log) log.append(el('pre',story.execution_log));
@@ -246,7 +255,7 @@ const CompanyNews = (() => {
       for(const f of story.review_execution?.failures||[])
         log.append(el('p',f.kind.replaceAll('_',' ')+': '+f.invocation+' - '+f.reason+
           ' · Last confirmed progress '+fmt(new Date(f.last_progress_at*1000).toISOString())+
-          ' · Elapsed at interruption '+Math.round(f.elapsed_seconds)+'s'));
+          ' · Elapsed at interruption '+reviewUI.duration(f.elapsed_seconds)));
       const lineage = [
         story.base_version_id && 'Compared against analysis ID '+story.base_version_id,
         story.saved_version_id && 'Saved analysis ID '+story.saved_version_id,
@@ -342,7 +351,7 @@ const CompanyNews = (() => {
         info.setAttribute('aria-label','Details and files for '+actor.label);
         card.append(info,el('strong',actor.label),el('span',labels[actor.state] || actor.state,'wr-status'));
         const elapsed = actor.started_at && actor.ended_at ? Math.max(0,Math.floor((new Date(actor.ended_at)-new Date(actor.started_at))/1000)) : null;
-        const timing = elapsed === null ? '' : (elapsed<60 ? elapsed+'s' : Math.floor(elapsed/60)+'m '+elapsed%60+'s')+' · ';
+        const timing = elapsed === null ? '' : reviewUI.duration(elapsed)+' · ';
         card.append(el('small',timing+actor.artifacts.length+' files'));
         row.append(card);
         nodes.set(actor.id,card);

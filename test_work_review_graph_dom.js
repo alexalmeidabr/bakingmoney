@@ -3,6 +3,44 @@ const {create}=require('./static/work_review_graph');
 const crypto=require('node:crypto').webcrypto;
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
 
+test('duration formatting is padded across minute, hour and multi-day boundaries',()=>{
+ const {duration}=require('./static/work_review_graph');
+ for(const [seconds,expected] of [[0,'00h 00m 00s'],[1,'00h 00m 01s'],[59,'00h 00m 59s'],
+  [60,'00h 01m 00s'],[3599,'00h 59m 59s'],[3600,'01h 00m 00s'],[5155,'01h 25m 55s'],
+  [86400,'24h 00m 00s'],[90061,'25h 01m 01s'],[360000,'100h 00m 00s']])assert.equal(duration(seconds),expected);
+ for(const missing of [null,undefined,NaN,Infinity,-1])assert.equal(duration(missing),'Unavailable');
+});
+
+test('actual META fixture renders running remediation, factual blockers and separate clocks',async()=>{
+ const {execFileSync}=require('node:child_process');
+ const record=JSON.parse(execFileSync(process.env.PYTHON || 'python3',['tests/fixtures/project_meta_review.py'],{encoding:'utf8'}));
+ const b=browser(async()=>new Response('{}'));
+ b.renderer.render(record,{mode:'company',runs:[record]});
+ assert.match(b.host.querySelector('.wr-outcome').textContent,/Running – resolving blockers/);
+ assert.match(b.host.querySelector('.wr-outcome').textContent,/Execution runtime: \d+h \d+m \d+s \(estimated\)/);
+ assert.match(b.host.querySelector('.wr-outcome').textContent,/Total elapsed time:/);
+ const blockers=b.host.querySelector('.wr-blockers');
+ assert.match(blockers.textContent,/dividend date contradicts its primary source/);
+ assert.match(blockers.textContent,/UK interim WhatsApp access directions/);
+ assert.match(blockers.textContent,/Affected stages:.*lead/);
+ assert.doesNotMatch(blockers.textContent,/executor went offline/);
+ assert.match(b.host.querySelector('.wr-summary').textContent,/2 running/);
+ const selector=b.host.querySelectorAll('select').find(s=>s.getAttribute('aria-label')==='Review run');
+ assert.match(selector.textContent,/Running – resolving blockers/);
+ assert.equal(b.host.querySelectorAll('.wr-node').filter(n=>n.querySelector('.wr-status').textContent==='Running').length,2);
+ const {install}=require('./static/review_progress');
+ const summary={textContent:''},panel={textContent:''},details={open:false,addEventListener(){}};
+ b.win.WorkReviewGraph={...require('./static/work_review_graph'),create:()=>b.renderer};
+ b.doc.hidden=false;b.doc.visibilityState='visible';
+ b.doc.getElementById=id=>({'work-review-summary':summary,'work-review-progress':panel,'work-review-details':details,
+  analysis:{classList:{contains:()=>true}},'analysis-detail-view':{classList:{contains:()=>false}}}[id]);
+ b.win.fetch=async url=>new Response(JSON.stringify(url.includes('?')?{runs:[record]}:{run:record}));
+ b.win.sessionStorage={getItem:()=>null,setItem(){}};
+ const controller=install(b.win);await controller.showCompany('META',983);
+ assert.equal(summary.textContent,'Work review: Running – resolving blockers');
+ controller.hideCompany();b.renderer.clear();
+});
+
 // Small DOM boundary double: callbacks, focus, asynchronous dialog close and
 // text/tree changes remain real behavior of the renderer under test.
 function browser(fetcher,onMode=()=>{}) {
@@ -57,12 +95,12 @@ test('prepared replacement shows awaiting start without counting its journal age
  prepared.workflow.nodes=[{id:'admin',kind:'coordinator',label:'Replacement prepared',status:'completed',artifacts:[]},
   {id:'a',kind:'agent',label:'Evidence assembler',status:'pending',attempt:0,artifacts:[]}];
  b.renderer.render(prepared,{mode:'company',runs:[prepared]});
- assert.match(b.host.querySelector('.wr-outcome').textContent,/Prepared — awaiting start/);
+ assert.match(b.host.querySelector('.wr-outcome').textContent,/Prepared – awaiting start/);
  assert.match(b.host.querySelector('.wr-outcome').textContent,/Execution runtime: Not started/);
- assert.doesNotMatch(b.host.querySelector('.wr-outcome').textContent,/11m/);
+ assert.match(b.host.querySelector('.wr-outcome').textContent,/Total elapsed time: 00h 11m 00s/);
  assert.match(b.host.querySelector('.wr-summary').textContent,/0 running/);
  const selector=b.host.querySelectorAll('select').find(s=>s.getAttribute('aria-label')==='Review run');
- assert.match(selector.textContent,/Prepared — awaiting start/);b.renderer.clear();
+ assert.match(selector.textContent,/Prepared – awaiting start/);b.renderer.clear();
 });
 
 test('execution runtime uses recorded start while legacy duration remains available',()=>{
@@ -70,10 +108,10 @@ test('execution runtime uses recorded start while legacy duration remains availa
  const started={...run(),execution_status:'running',execution_started_at:1200,
   execution_elapsed_seconds:30,elapsed_seconds:230};
  b.renderer.render(started,{mode:'company'});
- assert.match(b.host.querySelector('.wr-outcome').textContent,/Execution runtime: 30s/);
- assert.doesNotMatch(b.host.querySelector('.wr-outcome').textContent,/3m 50s/);
+ assert.match(b.host.querySelector('.wr-outcome').textContent,/Execution runtime: 00h 00m 30s/);
+ assert.match(b.host.querySelector('.wr-outcome').textContent,/Total elapsed time: 00h 03m 50s/);
  b.renderer.render({...started,execution_elapsed_seconds:null},{mode:'company'});
- assert.match(b.host.querySelector('.wr-outcome').textContent,/Not recorded/);b.renderer.clear();
+ assert.match(b.host.querySelector('.wr-outcome').textContent,/Unavailable/);b.renderer.clear();
 });
 
 test('pending replacement reconciliation remains reachable after reload on new or abandoned review',()=>{
@@ -97,7 +135,7 @@ test('inspector separates observed execution intervals from unknown readings',()
  current.workflow.nodes[0].execution_measurements={dispatch_requested:{occurred_at:1003,observed_at:1005,source:'host_receipt',artifacts:[]}};
  b.renderer.render(current,{mode:'company',versionId:1});b.button('Details and files for Author').click();
  const dialog=b.doc.body.querySelector('dialog');assert.match(dialog.textContent,/Execution measurements/);
- assert.match(dialog.textContent,/Ready to dispatch: 3s/);assert.match(dialog.textContent,/Observed host span: Not recorded/);
+ assert.match(dialog.textContent,/Ready to dispatch: 00h 00m 03s/);assert.match(dialog.textContent,/Observed host span: Not recorded/);
  assert.match(dialog.textContent,/Clock inconsistent/);assert.match(dialog.textContent,/host_receipt/);
  assert.match(dialog.textContent,/File availability and handoffs do not prove agent reading/);b.renderer.clear();
 });
@@ -384,9 +422,9 @@ test('cancelled unstarted phase inspector shows unmeasured duration while a meas
  b.renderer.render(current,{mode:'active',versionId:1});
  b.button('Details and files for Queued dry run').click();
  const openDialog=()=>b.doc.body.querySelectorAll('dialog').find(n=>n.open);
- assert.match(openDialog().querySelector('p').textContent,/Not recorded/);
+ assert.match(openDialog().querySelector('p').textContent,/Unavailable/);
  assert.doesNotMatch(openDialog().querySelector('p').textContent,/0s$/);
  b.button('Details and files for Immediate check').click();
- assert.match(openDialog().querySelector('p').textContent,/0s$/);
+ assert.match(openDialog().querySelector('p').textContent,/00h 00m 00s$/);
  b.renderer.clear();
 });

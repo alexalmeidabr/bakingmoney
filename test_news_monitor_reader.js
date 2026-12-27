@@ -23,6 +23,27 @@ function readerHarness(fetcher,layout=false){
 }
 function response(title='News',agents=[]){return new Response(JSON.stringify({story:{title,status:'no_change',development:'developing',summary:'Summary',revision:1,sources:[],agents},history:[]}));}
 
+for(const monitor of [true,false])test(`${monitor?'Monitor':'Company'} displays current running remediation separately from factual blockers`,async()=>{
+ const fixture=require('./tests/fixtures/meta_review_revision75_presentation.json');
+ const blockers=Object.values(fixture.run.blockers).filter(b=>b.category==='evidence_amendment');
+ const story={id:'event',title:'META review',status:'blocked',development:'developing',revision:1,sources:[],agents:[],
+  review_execution:{presentation_label:'Running – resolving blockers',execution_elapsed_seconds:5155,total_elapsed_seconds:90061,
+   execution_time_quality:'estimated',unresolved_blockers:blockers,failures:[{kind:'infrastructure_interruption',invocation:'old-host',reason:'Old outage',last_progress_at:1,elapsed_seconds:45}]}};
+ const h=readerHarness(url=>new Response(JSON.stringify(url.includes('/stories/')?{story,history:[]}:{stories:[story]})));
+ const host=monitor?h.host:h.company;
+ if(monitor) await h.reader.openMonitorStory(host,'META','event',()=>{},()=>{});
+ else {h.reader.setCompany('META');h.reader.open();await settle();
+  assert.match(visibleText(host),/Work review: Running – resolving blockers/);
+  host.querySelectorAll('button').find(n=>n.textContent==='META review').click();await settle();}
+ assert.match(visibleText(host),/Work review: Running – resolving blockers/);
+ assert.match(visibleText(host),/dividend date contradicts its primary source/);
+ assert.match(visibleText(host),/01h 25m 55s \(estimated\)/);
+ assert.match(visibleText(host),/25h 01m 01s/);
+ assert.doesNotMatch(visibleText(host),/old-host|Old outage|review was interrupted/);
+ assert.match(host.querySelector('.news-execution-log').textContent,/Old outage/);
+ h.reader.close();
+});
+
 function visibleText(node) {
  if(node.tagName==='details'&&!node.open)return node.querySelector('summary')?.textContent||'';
  return node.ownText+node.children.map(visibleText).join(' ');

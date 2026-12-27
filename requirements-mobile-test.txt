@@ -1,0 +1,2 @@
+# Test-only certificate generation; mobile runtime needs no additional package.
+cryptography>=46.0.0

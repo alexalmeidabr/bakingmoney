@@ -6,9 +6,10 @@ import sqlite3
 import time
 import uuid
 from database_monitoring import connect as monitored_connect
+from database_monitoring import READ_ONLY_REQUEST
 from contextlib import contextmanager, nullcontext
 from evaluation_archive import LOCK as ARCHIVE_LOCK
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from review_workflow import workflow, record_activity, preserve_attempts, stage_node_id, record_measurement
 STAGES = {'evidence_assembler': [], 'omission_auditor': [], 'evidence_verifier': ['evidence_assembler', 'omission_auditor'], 'evidence_preflight': ['evidence_verifier'], **{k: ['evidence_preflight'] for k in ('variable_evidence', 'variable_challenger', 'variable_impact')}, 'lead': ['variable_evidence', 'variable_challenger', 'variable_impact'], 'variables_preflight': ['lead'], **{'scenario_' + k: ['variables_preflight'] for k in 'abcde'}, 'scenario_validation': ['scenario_' + k for k in 'abcde'], 'save': ['scenario_validation'], 'readback': ['save']}
 TERMINAL = {'completed', 'cancelled'}
@@ -34,6 +35,8 @@ class ReviewRunStore:
         self.clock = clock
         self.archive = archive
         self.unsaved_validator = unsaved_validator
+        if READ_ONLY_REQUEST.get():
+            return  # The LAN reader never initializes or migrates schemas.
         with self.connect() as c:
             c.execute('CREATE TABLE IF NOT EXISTS work_review_stop_approvals(run_id TEXT,lease_id TEXT,data TEXT NOT NULL,PRIMARY KEY(run_id,lease_id))')
             c.executescript('\n   CREATE TABLE IF NOT EXISTS work_review_runs(id TEXT PRIMARY KEY,symbol TEXT NOT NULL,\n     terminal INTEGER NOT NULL,updated REAL NOT NULL,data TEXT NOT NULL);\n   CREATE UNIQUE INDEX IF NOT EXISTS work_review_one_active_symbol\n     ON work_review_runs(symbol) WHERE terminal=0;\n   CREATE TABLE IF NOT EXISTS work_review_events(run_id TEXT,event_id TEXT,digest TEXT,\n     revision INTEGER,data TEXT,PRIMARY KEY(run_id,event_id));\n   ')
@@ -211,6 +214,8 @@ class ReviewRunStore:
         return result
 
     def get(self, run_id):
+        if READ_ONLY_REQUEST.get() and not Path(self.db_path).is_file():
+            raise KeyError('Review run not found')
         with self.connect() as c:
             row = c.execute('SELECT data FROM work_review_runs WHERE id=?', (run_id,)).fetchone()
             if not row:
@@ -220,6 +225,8 @@ class ReviewRunStore:
         return r
 
     def list(self, symbol=None, version_id=None, status=None, limit=30, include_workflow=False, summary=False):
+        if READ_ONLY_REQUEST.get() and not Path(self.db_path).is_file():
+            return []
         if version_id is not None and (type(version_id) is not int or version_id <= 0):
             raise ValueError('Invalid version ID')
         if status not in {None, 'active'} or type(limit) is not int or not 1 <= limit <= 100:
@@ -238,6 +245,8 @@ class ReviewRunStore:
             conditions.append('terminal=0')
         params.append(limit)
         with self.connect() as c:
+            if READ_ONLY_REQUEST.get() and not c.execute("SELECT 1 FROM sqlite_master WHERE name='work_review_runs' AND type='table'").fetchone():
+                return []
             rows = c.execute('SELECT data FROM work_review_runs ' + ('WHERE ' + ' AND '.join(conditions) + ' ' if conditions else '') + 'ORDER BY updated DESC LIMIT ?', params).fetchall()
         results = [self._version_snapshot(json.loads(x[0]), version_id, include_workflow)
                    if version_id is not None else self._snapshot(json.loads(x[0]), include_workflow) for x in rows]

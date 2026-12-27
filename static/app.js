@@ -1641,6 +1641,7 @@ function setEarningsCalendarFiscalQuarterFilterOpen(isOpen) {
 }
 
 function loadCachedPositions() {
+  if (typeof window !== 'undefined' && window.BakingMoneyMobileReadOnly) return [];
   try {
     const raw = localStorage.getItem(POSITIONS_CACHE_KEY);
     if (!raw) return [];
@@ -1652,6 +1653,7 @@ function loadCachedPositions() {
 }
 
 function saveCachedPositions(positions) {
+  if (typeof window !== 'undefined' && window.BakingMoneyMobileReadOnly) return;
   try {
     const activeOnly = Array.isArray(positions)
       ? positions.filter((item) => Math.abs(Number(item?.position) || 0) > 0)
@@ -5848,6 +5850,9 @@ function renderFrontierScoreOptions(selectedScore) {
 
 function renderFrontierOptionalitySection() {
   const frontier = getCurrentFrontierOptionality();
+  if (typeof window !== 'undefined' && window.BakingMoneyMobileReadOnly) {
+    return `<p><strong>Frontier Score</strong>: ${formatFrontierScoreOption(frontier.score)} / 5</p>`;
+  }
   return `<div class="business-model-editor frontier-score-field"><label for="analysis-frontier-score-select"><strong>Frontier Score</strong></label><select id="analysis-frontier-score-select" class="earnings-calendar-select">${renderFrontierScoreOptions(frontier.score)}</select></div>`;
 }
 

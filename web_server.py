@@ -311,6 +311,19 @@ def request_resources(handler, method, path):
 def concurrent_request(function):
     @wraps(function)
     def run(handler, *args, **kwargs):
+        if getattr(handler, 'headers', {}).get('X-BakingMoney-Mobile-Read'):
+            from mobile_access import canonical_read_target
+            try:
+                if function.__name__ != 'do_GET' or handler.client_address[0] not in ('127.0.0.1', '::1'):
+                    raise ValueError('Mobile reads require loopback GET')
+                canonical_read_target(handler.path)
+            except ValueError:
+                return handler._send_json({'error': 'Mobile read-only route denied'}, status=403)
+            with db_monitoring.read_only_scope():
+                return observed(handler, *args, **kwargs)
+        return observed(handler, *args, **kwargs)
+
+    def observed(handler, *args, **kwargs):
         path = urlparse(handler.path).path
         # The MCP envelope delegates to the existing loopback API. Admission
         # and business leases belong to that inner request, including backups.
@@ -16969,6 +16982,8 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
         self.send_response(status)
         if sm.current_id(): self.send_header('X-Request-ID', sm.current_id())
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        if db_monitoring.READ_ONLY_REQUEST.get():
+            self.send_header('X-BakingMoney-Mobile-Read', 'enforced-v1')
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)

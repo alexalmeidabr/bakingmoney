@@ -1,0 +1,243 @@
+# Private Wi-Fi mobile access (Windows host, Android browser)
+
+Mobile access is optional and disabled by default. `start.py`, desktop HTTP at
+`http://127.0.0.1:8080`, MCP/tunnel startup and IB connections keep their existing
+behavior. Do not bind `web_server.py` to `0.0.0.0` or open ports 8080/8081.
+
+## Architecture and decision
+
+The desktop handler also serves privileged APIs and MCP. Widening its listener
+would expose that whole surface. A general reverse proxy would still need a
+carefully maintained read-route policy and an authentication service. Instead,
+`mobile_access.py` is a separate, opt-in HTTPS reader using the standard library.
+It binds one chosen RFC1918 IPv4 address, normally port 8443, and forwards only
+the enumerated saved-data GET routes in `READ_ROUTES` to fixed loopback port 8080.
+It never starts/imports the application, brokers, background jobs or MCP.
+
+The gateway requires password sign-in over TLS 1.2+, uses random server-side
+8-hour sessions and Secure/HttpOnly/SameSite=Strict host-only cookies, and denies
+cross-origin requests and unexpected Host headers. Login has a shared limit of
+10 attempts/minute, including successful attempts; 16 concurrent connections
+and 32 sessions bound its resource use. Wi-Fi membership does not grant access.
+The single password authorizes all saved portfolio/company data, not separate
+accounts. Use this on a trusted personal Windows PC; a compromised Windows user
+or unlocked authenticated phone is outside this boundary.
+
+Both the gateway and loopback backend enforce the same explicit read policy.
+The backend opens mobile SQLite connections with `mode=ro` and `query_only=ON`
+in a request-local context. Work status reads skip schema initialization. The
+gateway requires the backend's `enforced-v1` acknowledgement and fails closed on
+an older server. Workers and ordinary desktop requests keep writable connections.
+No mobile request may refresh quotes, contact TWS, change a valuation, dispatch
+an agent, approve/save a result or mutate a journal. Only login/logout POSTs are
+handled, by the gateway itself. No forwarding of credentials, headers, request
+bodies, redirects or proxy environment settings is performed.
+
+Available: Analysis/company details, historical saved versions and scenarios,
+cached portfolio data, News Monitor, company News and Work Review progress/graph.
+Unavailable: MCP, admin/configuration, trading, action plans, simulations,
+AI operations, broker refresh, backups, recovery APIs and archive downloads.
+Graph cards still show progress and recorded metadata; original-file downloads
+are intentionally desktop-only. New API routes remain denied until reviewed.
+
+## 1. Install only when evaluation work is idle
+
+Merge/update the checkout and restart the desktop app only after all active
+evaluations have finished or have been safely stopped through their existing
+workflow. This PR does not deploy or restart anything. The gateway needs the
+updated backend read-only guard, so starting it against an older running server
+returns "Desktop data unavailable" instead of bypassing protection.
+
+Keep the ordinary `py start.py` procedure. In examples below, run commands from
+the repository and use the same venv Python you normally use for BakingMoney.
+There is no auto-start task and no change to `start.py`.
+
+## 2. Identify the private interface
+
+In PowerShell (no elevation needed):
+
+```powershell
+.\tools\mobile_access.ps1 -Action Inspect
+```
+
+This prints only existing Private interfaces with RFC1918 IPv4 addresses and
+their exact subnet. Example: `192.168.10.40`, `192.168.10.0/24`, `Wi-Fi`.
+Choose the home Wi-Fi interface, not a VPN, guest or corporate/public network.
+The script does not change Windows network profiles. Reserve the PC's IP in
+your router's DHCP settings if desired; this does not require port forwarding.
+Use the actual values in place of the examples below.
+
+## 3. Create and protect a local certificate
+
+Install [mkcert from its official project](https://github.com/FiloSottile/mkcert)
+and put `mkcert.exe` on PATH. It creates a private local certificate authority;
+no public domain, public CA, tunnel or internet-facing listener is required.
+Create protected directories outside the repository and OneDrive:
+
+```powershell
+$env:CAROOT = Join-Path $env:LOCALAPPDATA 'BakingMoney\MobileCA'
+$staging = Join-Path $env:LOCALAPPDATA 'BakingMoney\MobileStaging'
+.\venv\Scripts\python.exe -c "from mobile_access import protect_private_directory; from pathlib import Path; import os; protect_private_directory(Path(os.environ['CAROOT'])); protect_private_directory(Path(os.environ['LOCALAPPDATA'])/'BakingMoney'/'MobileStaging')"
+mkcert -cert-file (Join-Path $staging 'server.pem') -key-file (Join-Path $staging 'server-key.pem') 192.168.10.40
+.\venv\Scripts\python.exe mobile_access.py configure --bind 192.168.10.40 --subnet 192.168.10.0/24 --cert (Join-Path $staging 'server.pem') --key (Join-Path $staging 'server-key.pem')
+```
+
+Choose a unique, password-manager-generated mobile password of at least 16
+characters when prompted twice. It is not accepted as a command argument or
+environment variable and is not echoed. Configuration starts **disabled**.
+The certificate must contain the selected IP as a SAN, must match its key, and
+must be unexpired. No HTTP fallback is provided.
+
+After successful configuration:
+
+```powershell
+Remove-Item -LiteralPath (Join-Path $staging 'server-key.pem')
+Copy-Item -LiteralPath (Join-Path $env:CAROOT 'rootCA.pem') -Destination (Join-Path $staging 'BakingMoney-Mobile-CA.crt')
+Get-FileHash -LiteralPath (Join-Path $staging 'BakingMoney-Mobile-CA.crt') -Algorithm SHA256
+```
+
+The Windows directories allow only the current user and SYSTEM. The gateway
+private key is protected by current-user Windows DPAPI. OpenSSL requires a file
+while loading it: a temporary decrypted copy is written inside that protected
+directory and deleted in `finally` immediately after loading. After a hard PC
+crash, remove any `tls-*` residual file in that directory before continuing.
+The password is stored as a salted PBKDF2-SHA256 verifier (600,000 iterations),
+not plaintext. Sessions exist only in gateway memory. Another Windows user or a
+different PC cannot decrypt the DPAPI key; reconfigure rather than restoring it.
+
+Transfer **only** `BakingMoney-Mobile-CA.crt` to the phone, preferably by USB.
+Keep `rootCA-key.pem`, `server-key.pem` and `key.dpapi` off the phone and out of
+email, Git and shared folders. The CA private key can impersonate sites trusted
+by that phone; keep it in the protected MobileCA directory. The mkcert command
+above does not install this CA into the PC's system trust store.
+
+## 4. Add the narrow Windows firewall rule
+
+Run an elevated PowerShell **as the same Windows account** used for setup.
+First inspect the proposed action, then create the rule:
+
+```powershell
+.\tools\mobile_access.ps1 -Action Firewall -PythonPath .\venv\Scripts\python.exe -WhatIf
+.\tools\mobile_access.ps1 -Action Firewall -PythonPath .\venv\Scripts\python.exe
+```
+
+The helper checks the IP/subnet against the actual interface, requires its
+profile to be Private, and requires Windows Firewall enabled with default
+inbound Block. It refuses overlapping Python/port allow rules rather than
+silently leaving a broad exception effective. Review any reported rules in
+Windows Firewall; this helper does not delete unrelated rules. Its conflict
+check is deliberately conservative, including rules on unrelated interfaces.
+
+The single named rule permits TCP 8443 only for the selected Python executable,
+local IP, interface and exact remote subnet, on the Private profile, with edge
+traversal blocked. It prints the installed rule's filters for inspection.
+It never adds Public/Domain exceptions, changes firewall profiles, opens
+8080/8081, sets up router port forwarding, configures UPnP or changes the MCP
+tunnel. If Windows later offers a generic "Allow Python" dialog, cancel it;
+the explicit rule is sufficient. Rerun `-WhatIf` after network/firewall changes.
+
+## 5. Trust the CA on Android and connect
+
+On the Pixel, open Settings and search for **Install a certificate**, then choose
+**CA certificate** under Security & privacy / More security settings / Encryption
+& credentials (menu names vary by Android release). Choose the transferred
+`BakingMoney-Mobile-CA.crt` and confirm installation with the phone's screen lock.
+This is a CA certificate, not a Wi-Fi client certificate. If the file picker
+disables a Downloads entry, move it to Documents and select it there. See
+[Google's certificate settings help](https://support.google.com/pixelphone/answer/2844832)
+and [mkcert's mobile trust notes](https://github.com/FiloSottile/mkcert#mobile-devices).
+
+Back on the PC, in a normal console as the setup user:
+
+```powershell
+.\venv\Scripts\python.exe mobile_access.py enable
+.\venv\Scripts\python.exe mobile_access.py serve
+```
+
+Keep that separate console open. On the phone, on the same home Wi-Fi, visit
+`https://192.168.10.40:8443/`, sign in, and optionally bookmark it. Check the URL
+and that Chrome accepts the certificate. Do not bypass certificate warnings.
+Do not install an application that requests the server or CA private key.
+Mobile data/guest isolation/AP isolation may prevent access; use the intended
+home Wi-Fi rather than weakening the firewall.
+
+The blue banner identifies read-only access. Portfolio values are the last
+desktop-saved snapshot, not phone-triggered broker quotes. Company detail retains
+version/scenario inspection; News Monitor and Work Review continue polling
+recorded progress. Use native touch scrolling/pinch zoom in the workflow, tap
+the large information buttons and expand the graph when useful. Desktop
+navigation and CSS are unchanged. Portfolio rows are not cached to the phone's
+localStorage; responses use no-store. Sign out after use. This does not erase
+screenshots or other copies deliberately saved on the phone.
+
+## Disable, revoke and renew
+
+```powershell
+# Immediately deny all subsequent mobile requests and revoke sessions.
+# The separate gateway exits its request loop within roughly one second.
+.\venv\Scripts\python.exe mobile_access.py disable
+# Optional: remove only the named mobile rule in elevated PowerShell.
+.\tools\mobile_access.ps1 -Action RemoveFirewall
+# Lost phone/password exposure: choose a new password; also disables access.
+.\venv\Scripts\python.exe mobile_access.py revoke
+```
+
+Revocation works while the gateway runs because it rereads the configuration
+on every request. It affects all phones; there is no per-device list in v1.
+An already-authorized in-flight response may finish. Enable again and run
+`serve` after recreating the firewall rule if removed. Closing the gateway
+console also stops network access and destroys its sessions, without stopping
+the app or agents. `Sign out` destroys that browser session on the server.
+
+For IP/subnet changes or certificate expiry: disable, close the gateway, remove
+the named firewall rule, remove only the three known files `mobile.json`,
+`key.dpapi`, `server.pem` from `%LOCALAPPDATA%\BakingMoney\MobileAccess`, then
+repeat certificate/configuration/firewall steps. Do not delete the whole app
+directory. A new CA requires reinstalling the new CA certificate on the phone;
+remove the old user CA through Android's trusted credentials settings. For
+permanent removal, disable, remove the rule and remove the phone's user CA.
+
+## Storage, backups and logs
+
+Nothing secret goes in `.env`, the database, repository, URLs or browser storage.
+Private material lives under `%LOCALAPPDATA%\BakingMoney\MobileAccess` and
+`MobileCA` with user/SYSTEM ACLs. Staging keys must be deleted after import.
+These directories are outside BakingMoney's ordinary portfolio/archive backup
+format; `.gitignore` also excludes common mobile secret filenames. Exclude these
+directories from any separately configured general-purpose backup or sync job.
+Gateway request/error logging is suppressed and backend failures return generic
+messages without upstream bodies, headers or configuration. Ordinary desktop
+telemetry remains unchanged; sign-in never reaches that server.
+
+## Validation and local troubleshooting
+
+Run with temporary databases and fresh synthetic credentials/certificates only:
+
+```powershell
+.\venv\Scripts\python.exe -m pip install -r requirements-mobile-test.txt
+.\venv\Scripts\python.exe -m unittest -v test_mobile_access test_mobile_backend
+.\tools\test_mobile_firewall.ps1
+$env:BAKINGMONEY_TEST_PYTHON = (Resolve-Path .\venv\Scripts\python.exe).Path
+node tools/mobile_viewport_smoke.cjs
+```
+
+The viewport test needs Node 22+ and Chrome (override
+`BAKINGMONEY_TEST_CHROME` for a different Chromium executable). It starts an
+isolated headless profile and loopback-only fake data, trusts only the fresh
+test certificate's SPKI, tests 390/844/1440 widths, navigation/company/graph/News
+and cleans up its own processes. It does not use a normal browser profile.
+Firewall tests mock NetSecurity commands; they do not install real rules.
+
+After eventual deployment, verify real-phone trust and Wi-Fi reachability,
+installed rule filters, sign-in/sign-out and disable/revoke on the actual home
+network. Physical Android trust installation and a real elevated firewall rule
+cannot be certified by the synthetic tests. A running evaluation is never a
+reason to restart for this check: wait until it is idle.
+
+Certificate warnings mean wrong IP/SAN, expiry or missing phone CA; fix the
+certificate. Connection refusal means gateway stopped, IP changed or firewall/
+Wi-Fi isolation. A 503 means the desktop app is unavailable, busy, on an older
+backend or the response exceeds the reader's 32 MiB limit; retry later at the
+desktop. A new desktop route will not become accessible without an explicit
+allowlist review. Existing mobile sign-in fails after a gateway restart,
+disable, revoke, 8-hour expiry or changed configuration, so sign in again.

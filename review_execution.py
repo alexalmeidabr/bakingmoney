@@ -123,6 +123,12 @@ def runtime_accounting(run, now, end, origin, events):
             from review_runs import STAGES
             affected = (set(STAGES) if stage in (None, 'all') else
                         {stage} if action == 'retry' else descendants(stage, STAGES))
+            if approval and 'scenario_validation' in affected:
+                # The previous validated candidate no longer awaits approval.
+                # Retain the pause until actual execution resumes; subsequent
+                # interstage work must not inherit the superseded approval wait.
+                approval = False
+                inactive_latch = True
             active = {k for k in active if not k.startswith('stage:') or k[6:] not in affected}
             held = {k for k in held if not k.startswith('stage:') or k[6:] not in affected}
             # Use preserve_attempts' original retirement markers. Its closure

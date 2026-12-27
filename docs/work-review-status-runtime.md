@@ -58,6 +58,10 @@ projection without loading archive contracts. Accounting is not based on the
 public last-100-event tail. Retries/amendments retain previous execution time.
 Retirement uses the original markers produced by the workflow's full dependency
 and file-handoff closure, including activities with no explicit stage association.
+Invalidating a validated candidate supersedes its approval wait. The clock stays
+paused until recorded execution resumes, then includes ordinary interstage work
+until a new validated candidate enters approval wait. Invalidating save packaging
+alone or completing a short administrative task does not clear a valid approval wait.
 Terminal boundaries ignore subsequent archive events; graph durations freeze too.
 No status read writes the journal or invents historical measurement events.
 
@@ -97,6 +101,12 @@ on Windows; the default executable is `python3`.
 workflow event history. Linked News detail returns the identical projection in
 `review_execution.coordinator`. Neither is a transition, analytical acceptance,
 dispatch, host liveness check or completion receipt for an agent.
+
+A committed, independently verified `recover_output` for a coordinator activity
+resumes its recorded task state without requiring a second activity event. The
+summary remains subject to ordinary stale-progress warnings. Failed verification
+cannot publish recovery or an active summary, and no analytical stage is accepted
+by this projection.
 
 The **Workflow coordinator** summary has a recorded status, its reason and the
 latest recorded coordination activity, including its event revision and time.

@@ -42,6 +42,10 @@ def coordinator_summary(run, events, now):
             break
         relevant.append(event)
         action, at = event['action'], event['at']
+        if action == 'recover_output' and event.get('activity_target') in tasks:
+            # A committed recovery has verified the original bundle and resumed
+            # this exact activity. It need not append another activity update.
+            task_states[event['activity_target']] = 'running'
         if action == 'activity' and event.get('activity_id') in tasks:
             key = event['activity_id']
             if event.get('activity_status') is not None:

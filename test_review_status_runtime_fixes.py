@@ -192,5 +192,148 @@ class RecoveryPresentationTests(unittest.TestCase):
             self.assertEqual(linked_execution(c, 'TEST', 'run')['coordinator']['status'], 'interrupted')
 
 
+class CoordinatorActivityRecoveryTests(unittest.TestCase):
+    setUp = recovery_fixtures.RecoveryTests.setUp
+    upload = recovery_fixtures.RecoveryTests.upload
+    event = recovery_fixtures.RecoveryTests.event
+
+    def blocked_coordinator(self, status):
+        from review_recovery import binding
+        self.now = self.state['started_at'] + 10
+        self.store.clock = lambda: self.now
+        stage, aid = 'evidence_preflight', 'coordinator-handoff'
+        self.event(action='activity', activity=dict(id=aid, stage=stage, kind='coordinator',
+            label='Prepare complete evidence handoff', agent_id='fixture-coordinator',
+            input_hash=self.state['input_hash'], status='running'))
+        outputs = [dict(path='coord-output.json', kind='output'), dict(path='coord-handoff.json', kind='handoff')]
+        run = self.event(action='output_contract', stage=stage, activity_id=aid, lease_id=aid,
+                         dependencies=[self.dep], outputs=outputs)
+        files = [self.upload(out['path'], ('Original ' + out['path']).encode()) for out in outputs]
+        manifest = dict(version='review_output_bundle_v1', binding=binding(run, stage, aid),
+                        contract=run['activities'][aid]['output_contract'], files=files)
+        import json
+        pin = self.upload('coord-bundle.json', json.dumps(manifest).encode())
+        self.event(action='output_bundle', stage=stage, activity_id=aid, lease_id=aid, manifest=pin)
+        self.now += 10
+        run = self.event(action='activity', failure_kind='infrastructure_interruption',
+            activity=dict(id=aid, status=status, message='Synthetic coordinator host interruption'))
+        return stage, aid, run['activities'][aid]['output_contract'], pin
+
+    def recover_coordinator(self, status):
+        stage, aid, contract, pin = self.blocked_coordinator(status)
+        originals = {p['path']: self.archive.read('TEST', 'run', p['path'])[0]
+                     for p in self.store.get('run')['activities'][aid]['output_bundle']['files']}
+        self.now += 10
+        run = self.event(action='recover_output', stage=stage, activity_id=aid, lease_id=aid,
+                         worker_stopped=True, reason='Exact archived originals independently verified')
+        summary = run['workflow']['coordinator']
+        self.assertEqual(summary['status'], 'active')
+        self.assertEqual(summary['active_task_count'], 1)
+        self.assertEqual(summary['latest_activity']['action'], 'recover_output')
+        self.assertEqual(run['activities'][aid]['status'], 'running')
+        self.assertEqual(run['activities'][aid]['output_contract'], contract)
+        self.assertEqual(run['activities'][aid]['output_bundle']['manifest'], pin)
+        self.assertEqual(run['stages'][stage]['status'], 'pending')
+        for path, raw in originals.items():
+            self.assertEqual(self.archive.read('TEST', 'run', path)[0], raw)
+        with self.store.connect() as c, patch('time.time', return_value=self.now):
+            before = c.execute('SELECT data FROM work_review_runs WHERE id=?', ('run',)).fetchone()[0]
+            self.assertEqual(linked_execution(c, 'TEST', 'run')['coordinator'], summary)
+            self.assertEqual(c.execute('SELECT data FROM work_review_runs WHERE id=?', ('run',)).fetchone()[0], before)
+        self.now += 400
+        self.assertEqual(self.store.get('run')['workflow']['coordinator']['status'], 'active_progress_warning')
+
+    def test_verified_blocked_coordinator_recovery_is_active_in_work_and_news(self):
+        self.recover_coordinator('blocked')
+
+    def test_verified_failed_coordinator_recovery_is_active_in_work_and_news(self):
+        self.recover_coordinator('failed')
+
+    def test_corrupt_coordinator_original_cannot_publish_recovery_or_active_status(self):
+        stage, aid, _, _ = self.blocked_coordinator('blocked')
+        revision = self.store.get('run')['revision']
+        self.archive.path('TEST', 'run', 'coord-output.json').write_bytes(b'changed')
+        with self.assertRaises(ValueError):
+            self.event(action='recover_output', stage=stage, activity_id=aid, lease_id=aid,
+                       worker_stopped=True, reason='Must fail original verification')
+        run = self.store.get('run')
+        self.assertEqual(run['revision'], revision)
+        self.assertEqual(run['activities'][aid]['status'], 'blocked')
+        self.assertEqual(run['workflow']['coordinator']['active_task_count'], 0)
+        self.assertEqual(run['stages'][stage]['status'], 'pending')
+
+
+class ApprovalWaitRuntimeTests(unittest.TestCase):
+    setUp = runtime_fixtures.StatusRuntimeTests.setUp
+    event = runtime_fixtures.StatusRuntimeTests.event
+    start = runtime_fixtures.StatusRuntimeTests.start
+    complete = runtime_fixtures.StatusRuntimeTests.complete
+    activity = runtime_fixtures.StatusRuntimeTests.activity
+
+    def approval_wait(self):
+        from review_runs import STAGES
+        self.now = 1100
+        for stage in STAGES:
+            if stage == 'save':
+                break
+            self.start(stage)
+            self.now = 1200
+            self.complete(stage)
+        self.assertEqual(self.run['presentation_status'], 'awaiting_approval')
+
+    def rebuild(self, stage, **fields):
+        self.approval_wait()
+        self.now = 2000
+        self.event('invalidate', stage=stage, reason='Synthetic changed candidate', **fields)
+        self.now = 2050
+        waiting = self.store.get('test')
+        self.assertEqual(waiting['execution_elapsed_seconds'], 100)
+        self.assertFalse(waiting['execution_clock_running'])
+        target = 'evidence_assembler' if stage == 'all' else stage
+        self.now = 2100
+        self.start(target)
+        self.now = 2150
+        self.complete(target)
+        self.now = 2200
+        run = self.store.get('test')
+        self.assertEqual(run['stages']['scenario_validation']['status'], 'pending')
+        self.assertEqual(run['presentation_status'], 'running')
+        self.assertTrue(run['execution_clock_running'])
+        self.assertEqual(run['execution_elapsed_seconds'], 200)
+        self.assertEqual(run['execution_excluded_seconds'], 900)
+        with self.store.connect() as c, patch('time.time', return_value=self.now):
+            news = linked_execution(c, 'TEST', 'test')
+            self.assertEqual(news['execution_elapsed_seconds'], 200)
+            self.assertTrue(news['execution_clock_running'])
+
+    def test_invalidated_scenario_resumes_interstage_time_after_recorded_restart(self):
+        self.rebuild('scenario_a')
+
+    def test_global_invalidation_resumes_interstage_time_after_recorded_restart(self):
+        self.rebuild('all', input_hashes={'method': 'e'*64})
+
+    def test_save_only_invalidation_retains_valid_approval_wait(self):
+        self.approval_wait()
+        self.now = 2000
+        self.event('invalidate', stage='save', reason='Synthetic save packaging change only')
+        self.now = 2050
+        run = self.store.get('test')
+        self.assertEqual(run['presentation_status'], 'awaiting_approval')
+        self.assertFalse(run['execution_clock_running'])
+        self.assertEqual(run['execution_elapsed_seconds'], 100)
+
+    def test_administrative_work_during_valid_approval_wait_stays_bounded(self):
+        self.approval_wait()
+        self.now = 1800
+        self.activity('approval-audit', 'running')
+        self.now = 1850
+        self.activity('approval-audit', 'completed')
+        self.now = 2000
+        run = self.store.get('test')
+        self.assertEqual(run['presentation_status'], 'awaiting_approval')
+        self.assertFalse(run['execution_clock_running'])
+        self.assertEqual(run['execution_elapsed_seconds'], 150)
+
+
 if __name__ == '__main__':
     unittest.main()

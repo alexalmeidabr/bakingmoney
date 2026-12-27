@@ -388,6 +388,8 @@ def validate_news_lineage(symbol, body):
                 raise ValueError('News version does not belong to this company')
     if body.get('review_run_id'):
         run = ReviewRunStore(operational_db_path()).get(body['review_run_id'])
+        if run.get('abandonment'):
+            raise ValueError('Abandoned review publications are historical; link a fresh authorized review instead')
         if (run['symbol'] != symbol or run['base_version_id'] != body.get('base_version_id')
                 or ('saved_version_id' in body and
                     run['stages']['save'].get('saved_version_id') != body['saved_version_id'])):
@@ -478,6 +480,12 @@ def evaluation_version_context(symbol):
 
 
 def verify_archive_version(manifest, version_id, submission_hash, require_latest=True):
+    try:
+        run = ReviewRunStore(operational_db_path()).get(manifest['run_id'])
+    except KeyError:
+        run = {}
+    if run.get('abandonment'):
+        raise ValueError('An abandoned review cannot accept an archive')
     conn = get_db_connection()
     try:
         row = conn.execute("""SELECT v.id,v.agent_submission_hash,v.agent_submission_preview_json
@@ -519,6 +527,8 @@ def validate_review_output_upload(symbol, run_id, body, identity):
         if identity is not None: raise ValueError('Output invocation journal not found')
         return  # Untracked legacy evaluations retain their original upload protocol.
     if run['symbol']!=symbol: raise ValueError('Output invocation belongs to a different company')
+    if run.get('abandonment'):
+        raise ValueError('Abandoned review archive is historical and read-only; late outputs cannot publish')
     # Exact immutable replay does not write new bytes or change ownership.
     existing=evaluation_archive().get(symbol,run_id)['files'].get(body.get('path'))
     if existing and existing['sha256']==body.get('sha256') and existing['bytes']==body.get('total_bytes'):
@@ -17088,7 +17098,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
                              'History is local diagnostics and is excluded from portfolio backups. No data exists before monitoring was installed.']
             return self._send_json(sm.bound_response(data))
         if dispatch_operational_request(self, 'GET', path, query,
-                lambda: ReviewRunStore(operational_db_path(), archive=evaluation_archive(), unsaved_validator=validate_review_unsaved), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts):
+                lambda: ReviewRunStore(operational_db_path(), archive=evaluation_archive(), unsaved_validator=validate_review_unsaved), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts, validate_review_unsaved):
             return
         if dispatch_evaluation_request(self, 'GET', path, query, evaluation_archive(),
                 validate_review_base, verify_archive_version, evaluation_version_context,
@@ -17218,7 +17228,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
         if path == '/api/ib-connections/refresh':
             return self.handle_ib_connections_refresh()
         if dispatch_operational_request(self, 'POST', path, parse_qs(urlparse(self.path).query),
-                lambda: ReviewRunStore(operational_db_path(), archive=evaluation_archive(), unsaved_validator=validate_review_unsaved), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts):
+                lambda: ReviewRunStore(operational_db_path(), archive=evaluation_archive(), unsaved_validator=validate_review_unsaved), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts, validate_review_unsaved):
             return
         if dispatch_evaluation_request(self, 'POST', path, parse_qs(urlparse(self.path).query),
                 evaluation_archive(), validate_review_base, verify_archive_version, evaluation_version_context,

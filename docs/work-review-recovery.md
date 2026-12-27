@@ -1,5 +1,16 @@
 # Durable original outputs and Work environment recovery
 
+## Explicit abandonment and replacement
+
+When the user explicitly chooses a fresh review, follow
+[review-replacement.md](review-replacement.md). This is distinct from recovering
+an original invocation: preserve the old journal/outputs and record termination
+as unverified, fence late Work publications, then prepare a distinct empty linked
+journal in one transaction. Never silently cancel, delete, reset/refund or carry
+forward acceptance. The replacement dispatches no worker and grants no save
+approval. Missing host-stop proof still blocks same-invocation recovery.
+
+
 This procedure protects completed work from loss of the external Work workspace.
 It does not fix or establish the infrastructure cause of `exec-server transport
 disconnected; recovery timed out after 45s`, nor extend its timeout. It reuses the
@@ -466,3 +477,20 @@ ordinary retry/invalidation and journals without that adoption retain the rules
 above. Adoption changes no canonical methodology or economic contract. Its
 optional recovery helper requires a real trusted host adapter; planning/status
 alone cannot resume a stopped ChatGPT conversation or satisfy analytical gates.
+
+
+### Combined continuation and administrative abandonment
+
+Ordinary cancellation/retry/invalidation/amendment cannot retire an uncertain
+committed recovery dispatch. Explicit user-authorized administrative abandonment
+is separately fenced: it preserves that dispatch, all original outputs, attempts
+and historical pins, and worker termination remains unverified. Abandoned
+journals reject all new events, including acknowledgements, and recovery GET
+retains integrity inventories with `historical_only` next actions. No host-stop
+proof, budget refund or analytical acceptance is inferred.
+
+Actual committed Work versions/external sets hold both amendment and replacement
+until save/readback reconciliation, even when the journal save receipt is missing.
+The shared check and Work submission use archive-lock then operations-writer order.
+Discover all current features (seven in combined deployment); continuation requires
+explicit adoption, while dated historical feature/source contracts stay unchanged.

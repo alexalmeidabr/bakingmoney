@@ -1,5 +1,17 @@
 # BakingMoney Project Source adoption
 
+Explicit abandonment adoption: deploy matching app/MCP/UI with optional
+`review_replacement_version: review_replacement_v1`, add `review-replacement.md`
+and replace this supporting document and `work-review-recovery.md`. Ten canonical
+hashes remain unchanged. Discover the complete current feature set; a combined
+continuation/replacement deployment has seven features. Archive/read the exact
+continuation policy and record explicit per-run adoption before using it. Only a separate explicit user
+abandonment/replacement decision can use the new action. Deployment does not
+cancel or replace any live review. Preserve unrelated challenge intake and all
+historical source pins. Every later Work submission for a company with abandoned
+history names its current `work_review_run_id`; normal analytical/save gates remain.
+
+
 Legacy validation-only recovery (26 December 2026): after deploying matching code
 and helper, replace the supporting `work-review-recovery.md`,
 `work-review-preparation.md` and `project-sources.md` attachments. The ten canonical

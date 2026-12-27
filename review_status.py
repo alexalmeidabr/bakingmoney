@@ -5,7 +5,7 @@ VERSION = 'review_status_v1'
 RUN_FIELDS = ('id', 'symbol', 'base_version_id', 'input_hashes', 'save_required', 'revision',
               'review_kind', 'parent_run_id', 'status', 'review_outcome', 'created_at',
               'updated_at', 'finished_at', 'elapsed_seconds', 'warning_seconds',
-              'blocked_seconds', 'restore_reconciliation_required')
+              'blocked_seconds', 'restore_reconciliation_required', 'abandonment', 'replaces_run_id')
 NODE_FIELDS = ('status', 'health', 'attempt', 'execution_attempts', 'lease_id', 'agent_id',
                'input_hash', 'required_input_hash', 'stage', 'kind', 'phase', 'label',
                'message', 'failure_kind', 'reason', 'reserved_at', 'started_at',

@@ -50,6 +50,20 @@ function run(id='run') {return {id,symbol:'MU',base_version_id:1,status:'running
  {id:'b',kind:'system',label:'Save',status:'pending',artifacts:[]}
 ],edges:[]}};}
 
+test('pending replacement reconciliation remains reachable after reload on new or abandoned review',()=>{
+ for(const status of ['running','cancelled']) {
+  const b=browser(async()=>new Response('{}'));let opened,closed=0;
+  b.win.ReviewReplacement={pendingRequests:(win,symbol)=>{assert.equal(symbol,'MU');return [{run_id:'old'}];},
+   open:(win,old)=>{opened=old;return {close:()=>closed++};},promptFor:()=>''};
+  const current=run(status==='running'?'new':'old');current.status=status;
+  b.renderer.render(current,{mode:'company'});
+  const check=b.button('Check pending replacement');assert(check);check.click();
+  assert.equal(opened.id,'old');assert.equal(opened.symbol,'MU');
+  if(status==='cancelled')assert.equal(b.button('Abandon and start new review'),undefined);
+  b.renderer.clear();assert.equal(closed,1);
+ }
+});
+
 test('inspector separates observed execution intervals from unknown readings',()=>{
  const b=browser(async()=>new Response('{}'));const current=run();
  current.workflow.nodes[0].execution_timings={ready_to_dispatch:{status:'recorded',seconds:3},

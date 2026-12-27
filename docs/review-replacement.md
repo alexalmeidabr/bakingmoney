@@ -56,6 +56,20 @@ checks latest Base and complete current hashes before mutation. The operations
 transaction closes the old active slot, inserts the new journal and stores the
 exact event. Failure rolls back both; competing replacements cannot both win.
 Existing/closed/saved runs and reused replacement IDs cannot be replaced.
+The replacement ID must be an explicit nonempty valid string; null/empty values
+are rejected before either journal changes. The server never generates an ID
+that differs from the frozen replacement request.
+
+The API also checks the actual committed valuation and external-set records,
+not just the journal's save stage. A successful save whose response/journal
+receipt was lost must be reconciled on the existing review. Its exact save
+replay, readback and archive acceptance remain available; abandonment returns
+HTTP409 without fencing it. New bound Work saves atomically retain the review
+ID in the existing saved preview JSON. No database schema or historical-row
+migration is required. Older unbound Work results from this Base committed
+since the review started (or with uncertain attribution/time) conservatively
+hold replacement for reconciliation. Preexisting external sets and known
+results bound to other reviews do not become this review's save.
 
 The response contains `abandoned` and `replacement`. The old record remains
 `status:cancelled`, `review_outcome:abandoned`, with a durable `abandonment`
@@ -77,8 +91,12 @@ It never automatically resends or invents a new replacement after uncertainty.
   Exact prior event replay remains read-only reconciliation.
 - Their managed archives remain readable/downloadable, while new uploads
   (including batches and immutable upload replays) and acceptance are rejected.
-- New News publications cannot claim the abandoned journal's lineage. Existing
-  factual stories/revisions and unrelated stories are retained unchanged.
+- New News publications cannot claim the abandoned journal's lineage or drop
+  that lineage to bypass the fence. The check examines the story's immutable
+  history inside its writer transaction, including intermediate snapshots that
+  omitted the optional ID. A previously affected story needs an explicit current
+  review/Base binding for new publication. Old exact event replay remains a
+  read-only reconciliation; unrelated stories retain their existing behavior.
 - After a company has an abandoned review, every Work-agent submission and
   economic-context request must name `work_review_run_id` for its current
   journal and matching Base. An unbound or old/cancelled ID is rejected before

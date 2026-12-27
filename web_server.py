@@ -422,6 +422,53 @@ def validate_review_base(symbol, base_version_id):
         conn.close()
 
 
+def validate_review_replacement_unsaved(run):
+    """Check actual committed Work results before fencing their recovery path.
+
+    Caller holds the archive lock and operations writer transaction, in the same
+    order as Work submission. No historical pins or save receipts are inferred.
+    """
+    from review_runs import RunConflict
+    def obj(value):
+        try:
+            value = json.loads(value or '{}')
+        except (ValueError,TypeError):
+            return {}
+        return value if isinstance(value,dict) else {}
+    def recorded_at(value):
+        try:
+            stamp = datetime.fromisoformat(value.replace('Z','+00:00'))
+            return stamp.timestamp() if stamp.tzinfo is not None else None
+        except (ValueError,TypeError,AttributeError):
+            return None
+    with closing(get_db_connection()) as conn:
+        versions = conn.execute("""SELECT v.id,v.created_at,v.agent_submission_preview_json,v.raw_ai_response
+            FROM analysis_versions v JOIN analysis_roots r ON r.id=v.analysis_root_id
+            WHERE r.symbol=? AND v.agent_submission_hash IS NOT NULL""", (run['symbol'],)).fetchall()
+        overlays = conn.execute("""SELECT e.id,e.created_at,e.analysis_version_id,e.agent_submission_preview_json
+            FROM analysis_external_scenarios e JOIN analysis_versions v ON v.id=e.analysis_version_id
+            JOIN analysis_roots r ON r.id=v.analysis_root_id
+            WHERE r.symbol=? AND e.agent_submission_hash IS NOT NULL""", (run['symbol'],)).fetchall()
+        for kind,rows in [('version',versions),('external set',overlays)]:
+            for row in rows:
+                preview = obj(row['agent_submission_preview_json'])
+                raw = obj(row['raw_ai_response']) if kind=='version' else {}
+                binding = preview.get('work_review_run_id',raw.get('work_review_run_id'))
+                if isinstance(binding,str) and binding:
+                    if binding != run['id']:
+                        continue
+                    raise RunConflict(f'Committed Work {kind} {row["id"]} exists for this review; reconcile its save/readback before abandonment')
+                base = preview.get('base_version_id',raw.get('base_version_id')) if kind=='version' else row['analysis_version_id']
+                when = recorded_at(row['created_at'])
+                if base is not None and base != run['base_version_id']:
+                    continue
+                if when is not None and when < run['created_at']:
+                    continue
+                # Older unbound results cannot safely be attributed to another
+                # author. Keep the existing run and its exact save replay usable.
+                raise RunConflict(f'Unattributed committed Work {kind} {row["id"]} may belong to this review; reconcile it before abandonment')
+
+
 def validate_review_readback(run, saved_version_id):
     save = run['stages']['save']
     if save.get('status') != 'completed' or save.get('saved_version_id') != saved_version_id:
@@ -10702,6 +10749,8 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
         raise ValueError("core_evidence_pack is required when submitting revised key variables")
     if evidence is not None and evidence_receipt is None:
         evidence = validate_core_evidence_pack(evidence, symbol)
+    if payload.get('work_review_run_id') is not None:
+        preview['work_review_run_id'] = payload['work_review_run_id']
     provenance_receipt = None
     economic_receipt = None
     if supplied_variables is not None and score_methodology == FIVE_YEAR_OUTCOME_V2:
@@ -17089,7 +17138,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
                              'History is local diagnostics and is excluded from portfolio backups. No data exists before monitoring was installed.']
             return self._send_json(sm.bound_response(data))
         if dispatch_operational_request(self, 'GET', path, query,
-                lambda: ReviewRunStore(operational_db_path(), archive=evaluation_archive()), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts):
+                lambda: ReviewRunStore(operational_db_path(), archive=evaluation_archive()), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts, validate_review_replacement_unsaved):
             return
         if dispatch_evaluation_request(self, 'GET', path, query, evaluation_archive(),
                 validate_review_base, verify_archive_version, evaluation_version_context,
@@ -17219,7 +17268,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
         if path == '/api/ib-connections/refresh':
             return self.handle_ib_connections_refresh()
         if dispatch_operational_request(self, 'POST', path, parse_qs(urlparse(self.path).query),
-                lambda: ReviewRunStore(operational_db_path(), archive=evaluation_archive()), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts):
+                lambda: ReviewRunStore(operational_db_path(), archive=evaluation_archive()), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts, validate_review_replacement_unsaved):
             return
         if dispatch_evaluation_request(self, 'POST', path, parse_qs(urlparse(self.path).query),
                 evaluation_archive(), validate_review_base, verify_archive_version, evaluation_version_context,

@@ -64,3 +64,42 @@ No Alerts, Linear, rating, allocation, broker or financial-model implementation
 is changed. The previous intermittent concurrency failure did not occur in the
 corrected full Python run. No deployment or real abandonment/restart is tested
 or performed by this development task.
+
+## Follow-up correction — 27 December 2026
+
+The user-requested code review identified three additional gaps, corrected on
+this same PR with a separate seven-test HTTP regression suite:
+
+1. A real Work save could commit before its separate journal save receipt. The
+   new API predicate reads actual committed versions and external sets under
+   the existing archive/operations ordering and refuses abandonment. Work IDs
+   persist atomically in the existing saved preview JSON; legacy unbound results
+   are conservatively checked by original Base and recorded commit time. No
+   historical data/pins are rewritten. Exact save replay and original archive
+   version verification remain usable after the refusal.
+2. An optional News review ID could be omitted to bypass the publication fence.
+   The writer transaction now checks immutable story history and requires a
+   current explicit binding after an abandoned link, while preserving old exact
+   replay and unrelated stories. Regression includes a preexisting lineage gap.
+3. Null/empty replacement IDs reached the creation helper's UUID fallback. IDs
+   are now validated before mutation, preserving the requested/replayed identity.
+
+All original failure cases reproduced against published head `300bff9` before
+production fixes. The initial six regression methods failed there (including
+multiple invalid-ID subcases); all seven final regression methods pass, including
+positive compatibility with an older unbound external set. The earlier 11-test
+pre-fix command also discovered five imported HTTP fixture tests; the final module
+uses a namespace import so it does not duplicate those fixtures in discovery.
+
+Post-fix combined recovery/News/submission/economic/MCP checks: **132 Python tests
+passed**; unchanged replacement/graph UI: **42 JavaScript tests passed**.
+Final full-suite and independent follow-up review results are recorded below.
+
+Final follow-up validation: **1,354 Python tests: 1,350 passed, two skipped and
+only the same two baseline Alerts failures; 136.305 seconds**. No other failures
+occurred. JavaScript production files are unchanged by this correction; all 42
+focused replacement/graph tests pass. Independent follow-up review approved the
+production corrections and ran all 18 replacement/safeguard/HTTP tests
+successfully. Compilation, whitespace and all ten unchanged canonical hashes
+were verified again. No live review, source attachment, valuation, archive,
+worker, trade or setting was modified by these tests or by publication.

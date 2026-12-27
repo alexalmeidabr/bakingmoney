@@ -9,17 +9,26 @@ from evaluation_archive import LOCK
 VERSION = 'review_replacement_v1'
 
 
-def check_news_publication(c, body):
+def check_news_publication(c, symbol, story_id, body):
     # News and review journals share the operations database. Recheck under the
     # News writer transaction, so replacement cannot pass a stale lineage check.
     run_id = body.get('review_run_id')
-    if run_id and c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_review_runs'").fetchone():
+    if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_review_runs'").fetchone():
         row = c.execute('SELECT data FROM work_review_runs WHERE id=?', (run_id,)).fetchone()
         if row and json.loads(row[0]).get('abandonment'):
             raise ValueError('Abandoned review publications are historical; late News cannot publish')
+        # A full replacement snapshot must not erase the old story's fence by
+        # omitting its optional lineage field. Inspect immutable history too:
+        # older clients may already have omitted it in an intermediate revision.
+        abandoned_history = c.execute("""SELECT 1 FROM news_story_revisions n
+            JOIN work_review_runs r ON r.id=json_extract(n.data,'$.review_run_id')
+            WHERE n.symbol=? AND n.story_id=? AND json_extract(r.data,'$.abandonment') IS NOT NULL
+            LIMIT 1""", (symbol,story_id)).fetchone()
+        if abandoned_history:
+            check_submission(c,symbol,dict(work_review_run_id=run_id,base_version_id=body.get('base_version_id')))
 
 
-def replace(store, run_id, body, validate_new=None):
+def replace(store, run_id, body, validate_new=None, validate_old=None):
     from review_runs import RunConflict, TERMINAL
     allowed = {'event_id', 'expected_revision', 'reason', 'acknowledge_unverified_workers', 'replacement'}
     if not isinstance(body, dict) or set(body) != allowed:
@@ -49,11 +58,15 @@ def replace(store, run_id, body, validate_new=None):
         spec = body['replacement']
         if (not isinstance(spec,dict) or set(spec) != {'run_id','symbol','base_version_id','input_hashes','review_kind','save_required'}
                 or spec.get('symbol') != old['symbol'] or spec.get('save_required') is not False
+                or not isinstance(spec.get('run_id'),str)
+                or re.fullmatch(r'[A-Za-z0-9_-]{1,100}',spec['run_id']) is None
                 or spec.get('run_id') == run_id):
             raise ValueError('A distinct same-company read-only replacement specification is required')
         new = store._prepare_run(**spec, parent_run_id=run_id)
         if c.execute('SELECT 1 FROM work_review_runs WHERE id=?', (new['id'],)).fetchone():
             raise RunConflict('Replacement ID already exists; choose a fresh ID')
+        if validate_old:
+            validate_old(old)
         if validate_new:
             validate_new(new)
         now = store.clock()

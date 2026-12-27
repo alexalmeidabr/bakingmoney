@@ -117,6 +117,8 @@ class ReviewRunStore:
             states = [s['health'] for s in r['stages'].values()]
             open_blockers = any(b['status'] in {'open','amendment_started'} for b in r.get('blockers', {}).values())
             r['status'] = 'failed' if 'failed' in states else 'blocked' if 'blocked' in states or open_blockers else 'running'
+        from review_execution import execution_state
+        r.update(execution_state(r, now, end, STAGES, self._closed_activity_updates(r)))
         if include_workflow:
             r['workflow'] = workflow(r, STAGES)
             for node in r['workflow']['nodes']:
@@ -139,6 +141,37 @@ class ReviewRunStore:
         else:
             r.pop('workflow', None)
         return r
+
+    def _closed_activity_updates(self, run):
+        """Project activity evidence through closure by immutable event order.
+
+        Wall-clock comparisons cannot distinguish a pre-close start during clock
+        rollback from a genuinely late archival activity. Do not rewrite either.
+        """
+        if run['status'] not in TERMINAL or not run.get('activities'):
+            return None
+        final = 'readback' if run['save_required'] else 'scenario_validation'
+        with self.connect() as c:
+            closed = c.execute("""SELECT revision FROM work_review_events
+                WHERE run_id=? AND revision<=? AND (
+                    json_extract(data,'$.action') IN ('cancel','abandon_and_replace') OR
+                    (json_extract(data,'$.action')='complete' AND json_extract(data,'$.stage')=?) OR
+                    (json_extract(data,'$.action')='challenge_decision' AND
+                     json_extract(data,'$.decision') IN ('no_change','supplement_only')))
+                ORDER BY revision DESC LIMIT 1""", (run['id'], run['revision'], final)).fetchone()
+            if closed is None:
+                return None  # Historical closure evidence missing; retain unknowns.
+            rows = c.execute("""SELECT json_extract(data,'$.activity.id'),
+                    json_extract(data,'$.activity.status'), json_extract(data,'$.at')
+                FROM work_review_events WHERE run_id=? AND revision<=?
+                    AND json_extract(data,'$.action')='activity'
+                ORDER BY revision""", (run['id'], closed[0])).fetchall()
+        updates = {}
+        for name, status, at in rows:
+            history = updates.setdefault(name, [])
+            prior_status = history[-1]['status'] if history else None
+            history.append(dict(status=status if status is not None else prior_status, at=at))
+        return updates
 
     def _remember_saved_view(self, run, now):
         save = run['stages'].get('save', {})
@@ -164,12 +197,15 @@ class ReviewRunStore:
                         'revision', 'created_at', 'updated_at', 'warning_seconds', 'blocked_seconds')}
             retained.update(stages={'save': save}, input_hashes={}, status='historical')
             result = self._snapshot(retained, False, save.get('finished_at'))
+            # A retained save receipt cannot establish the missing execution origin.
+            result.update(execution_started_at=None, execution_elapsed_seconds=None)
             if include_workflow:
                 node = dict(result['stages']['save'], id=stage_node_id('save', save), label='Save',
                             stage='save', kind='system', origin='stage', inputs=[],
                             elapsed_seconds=max(0, save.get('finished_at', 0) - save.get('started_at', 0)))
                 result['workflow'] = dict(nodes=[node], edges=[], historical_gaps=True)
         result['status'] = 'historical'
+        result['execution_status'] = 'historical'
         result['version_view'] = dict(saved_version_id=version_id, historical=True,
                                       snapshot_available=bool(frozen))
         return result
@@ -207,7 +243,8 @@ class ReviewRunStore:
                    if version_id is not None else self._snapshot(json.loads(x[0]), include_workflow) for x in rows]
         if summary:
             return [{**{key: r.get(key) for key in ('id','symbol','base_version_id','review_kind','parent_run_id',
-                        'status','review_outcome','created_at','updated_at','finished_at','elapsed_seconds','abandonment','replaces_run_id')},
+                        'status','review_outcome','created_at','updated_at','finished_at','elapsed_seconds',
+                        'execution_status','execution_started_at','execution_elapsed_seconds','abandonment','replaces_run_id')},
                      'saved_version_id': r['stages'].get('save', {}).get('saved_version_id')} for r in results]
         return results
 

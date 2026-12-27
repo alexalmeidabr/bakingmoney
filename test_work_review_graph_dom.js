@@ -50,6 +50,32 @@ function run(id='run') {return {id,symbol:'MU',base_version_id:1,status:'running
  {id:'b',kind:'system',label:'Save',status:'pending',artifacts:[]}
 ],edges:[]}};}
 
+test('prepared replacement shows awaiting start without counting its journal age as runtime',()=>{
+ const b=browser(async()=>new Response('{}'));
+ const prepared={...run('new'),execution_status:'prepared',execution_started_at:null,
+  execution_elapsed_seconds:0,elapsed_seconds:660,replaces_run_id:'old'};
+ prepared.workflow.nodes=[{id:'admin',kind:'coordinator',label:'Replacement prepared',status:'completed',artifacts:[]},
+  {id:'a',kind:'agent',label:'Evidence assembler',status:'pending',attempt:0,artifacts:[]}];
+ b.renderer.render(prepared,{mode:'company',runs:[prepared]});
+ assert.match(b.host.querySelector('.wr-outcome').textContent,/Prepared — awaiting start/);
+ assert.match(b.host.querySelector('.wr-outcome').textContent,/Execution runtime: Not started/);
+ assert.doesNotMatch(b.host.querySelector('.wr-outcome').textContent,/11m/);
+ assert.match(b.host.querySelector('.wr-summary').textContent,/0 running/);
+ const selector=b.host.querySelectorAll('select').find(s=>s.getAttribute('aria-label')==='Review run');
+ assert.match(selector.textContent,/Prepared — awaiting start/);b.renderer.clear();
+});
+
+test('execution runtime uses recorded start while legacy duration remains available',()=>{
+ const b=browser(async()=>new Response('{}'));
+ const started={...run(),execution_status:'running',execution_started_at:1200,
+  execution_elapsed_seconds:30,elapsed_seconds:230};
+ b.renderer.render(started,{mode:'company'});
+ assert.match(b.host.querySelector('.wr-outcome').textContent,/Execution runtime: 30s/);
+ assert.doesNotMatch(b.host.querySelector('.wr-outcome').textContent,/3m 50s/);
+ b.renderer.render({...started,execution_elapsed_seconds:null},{mode:'company'});
+ assert.match(b.host.querySelector('.wr-outcome').textContent,/Not recorded/);b.renderer.clear();
+});
+
 test('pending replacement reconciliation remains reachable after reload on new or abandoned review',()=>{
  for(const status of ['running','cancelled']) {
   const b=browser(async()=>new Response('{}'));let opened,closed=0;

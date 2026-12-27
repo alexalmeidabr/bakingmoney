@@ -2,10 +2,11 @@
 (function (scope) {
  'use strict';
  const ongoing = run => ['running','blocked','failed'].includes(run.status);
+ const reviewStatus = run => run.execution_status==='prepared' ? 'Prepared — awaiting start' : run.status;
  const outcomes={no_change:'No change',supplement_only:'Evidence supplement only',awaiting_approval:'Awaiting approval',
   re_evaluation_required:'Re-evaluation in progress',dry_run_complete:'Dry run complete'};
  const outcomeLabel=run=>run.abandonment?'Abandoned — worker termination unverified':['cancelled','failed','blocked'].includes(run.status)?run.status:
-  outcomes[run.review_outcome]||run.status;
+  run.execution_status==='prepared'?reviewStatus(run):outcomes[run.review_outcome]||run.status;
  function selectRun(runs, mode, version) {
   if (mode === 'company') return runs.find(ongoing) || runs[0] || null;
   return (mode === 'active' ? runs.find(ongoing) : runs.find(r =>
@@ -342,8 +343,10 @@
    toolbar.append(button(expanded?'Exit expanded view':'Expand graph',()=>{expanded=!expanded;render(currentRun,context);}));
    host.append(toolbar);
    if (!run) {host.append(el('p',context.mode==='viewed'?'No recorded review produced this version. Select Company reviews to inspect other work.':context.mode==='company'?'No reviews recorded yet. New work will appear while this section is open.':'No active review is recorded for this company.','status'));return;}
+   const runtime = run.execution_status==='prepared' ? 'Not started' :
+    duration(Object.hasOwn(run,'execution_elapsed_seconds')?run.execution_elapsed_seconds:run.elapsed_seconds);
    host.append(el('p',(run.review_kind==='challenge'?'Challenge review':'Review')+' · '+
-    outcomeLabel(run)+' · Runtime '+duration(run.elapsed_seconds),'wr-outcome'));
+    outcomeLabel(run)+' · Execution runtime: '+runtime,'wr-outcome'));
    const reason=run.challenge_decision?.reason||run.events?.at(-1)?.reason;
    if(reason) host.append(el('p',reason,'wr-legend'));
    host.append(el('p',run.id+' · Starting version ID '+run.base_version_id+
@@ -419,7 +422,7 @@
   doc.addEventListener('keydown',e=>{if(e.key==='Escape'&&expanded&&!dialog?.open){expanded=false;render(currentRun,context);}});
   return {render,clear};
  }
- const api={selectRun,visibleGraph,levels,readArtifact,enablePan,create};
+ const api={selectRun,visibleGraph,levels,readArtifact,enablePan,reviewStatus,create};
  if(typeof module!=='undefined')module.exports=api;
  if(scope)scope.WorkReviewGraph=api;
 })(typeof window!=='undefined'?window:null);

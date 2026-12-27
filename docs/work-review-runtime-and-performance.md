@@ -2,6 +2,49 @@
 
 ## Runtime semantics
 
+An open journal is an administrative lifecycle record; it does not prove that
+analytical execution has started. Full GET, list (including summary) and compact
+event/status responses additionally expose `execution_status`,
+`execution_started_at` and `execution_elapsed_seconds`. When no execution is
+recorded, the UI shows **Prepared — awaiting start** and **Execution runtime:
+Not started**, even if a completed administrative preparation/intake activity is
+visible. Existing lifecycle `status` and creation-based `elapsed_seconds` keep
+their meanings for compatibility; neither is used as the new execution clock.
+
+Execution starts at the earliest recorded stage start/committed activation,
+agent activity start, stage-bound activity start, or activity explicitly recorded
+as running (including coordinator research). An activity retains that start after
+completion. A waiting reservation and a standalone completed administrative
+intake/preparation observation do not start it.
+An existing formally approved never-activation disposition excludes its exact
+historical lease from this clock while retaining the original timestamp and
+execution accounting. This projection grants no stop approval or counter refund.
+This is journal elapsed execution time, including subsequent coordination and
+waiting, not host CPU/model time or proof that a dispatch reached its host.
+Recorded host milestones and unknown host/queue/read durations remain separate.
+Missing or inconsistent historical start timestamps produce **Not recorded**;
+creation time is never substituted. Original starts retained in attempt history
+survive retry/invalidation, and a distinct replacement starts with its own
+pending execution clock.
+
+Activity start evidence comes from its first explicit running event in journal
+order. The activity recorder also assigns `started_at` on direct completion or
+cancellation; those synthetic timestamps do not prove execution. A never-running
+pending/cancelled activity leaves the review prepared, while completed-only
+analytical records retain unknown start/runtime values. No original field changes.
+
+For closed journals, immutable event revisions determine which activity updates
+preceded closure. Later archive/checker updates cannot start or alter closed
+execution, even when wall-clock timestamps move backwards. A recorded original
+start after the terminal timestamp remains visible with an unknown duration;
+it is never discarded as late work or converted to zero. Missing imported
+activity-origin events remain readable with unknown execution timing.
+
+These are read-only projections of existing records. No schema migration,
+historical timestamp rewrite, source-pin change, worker dispatch or acceptance
+transfer is performed. Separate challenge intake remains in its original journal
+and archive; observing a prepared replacement does not incorporate or start it.
+
 Completed journals stop elapsed time at their final stage: `scenario_validation`
 for read-only runs and `readback` for saves. Cancellation records its own journal
 end time. Later archive/trace writes do not extend that interval. Old completed

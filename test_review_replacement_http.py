@@ -28,6 +28,11 @@ class ReplacementHTTPTests(unittest.TestCase):
         self.prepare();route='/api/review-runs/old/replace'
         code,res=self.request(route,self.body);self.assertEqual(code,201,res)
         self.assertEqual(res['abandoned']['abandonment']['worker_termination'],'unverified')
+        for path in ['/api/review-runs/new','/api/review-runs/new?summary=1']:
+            code,detail=self.request(path);self.assertEqual(code,200)
+            self.assertEqual(detail['run'].get('execution_status'),'prepared')
+            self.assertEqual(detail['run'].get('execution_elapsed_seconds'),0)
+            self.assertIsNone(detail['run'].get('execution_started_at'))
         self.assertEqual(self.request(route,self.body)[0],201)
         self.assertEqual(self.request('/api/review-runs/old/events',dict(action='activity',event_id='late',expected_revision=1,activity={}))[0],409)
         self.assertEqual(self.request('/api/evaluations/NVDA/old/files',self.pin)[0],400)

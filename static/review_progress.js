@@ -167,12 +167,13 @@
     const details = win.document.getElementById('work-review-details');
     const summary = win.document.getElementById('work-review-summary');
     if (details) details.hidden = !run && !graph;
-    if (summary) summary.textContent = run ? `Work review: ${run.status}` : 'Work review status';
+    const reviewStatus = run && (run.execution_status==='prepared'?'Prepared — awaiting start':run.status);
+    if (summary) summary.textContent = run ? `Work review: ${reviewStatus}` : 'Work review status';
     if (graph) graph.render(run, {mode,versionId,runs,selectedRunId});
     else panel.textContent = '';
     if (run && !graph) {
      const stages = Object.entries(run.stages || {}).filter(([,s]) => s.status !== 'pending');
-     panel.textContent = `Work review ${run.status} — ${stages.map(([name,s]) => `${name.replaceAll('_',' ')}: ${s.health}${s.message ? ' (' + s.message + ')' : ''}`).join('; ')}. External workers are coordinated in Work.`;
+     panel.textContent = `Work review ${reviewStatus} — ${stages.map(([name,s]) => `${name.replaceAll('_',' ')}: ${s.health}${s.message ? ' (' + s.message + ')' : ''}`).join('; ')}. External workers are coordinated in Work.`;
     }
     polling = Boolean(graph && mode==='company' || run && ongoing(run));
     if (run?.status !== 'running') delay = mode==='company'&&graph?15000:30000;

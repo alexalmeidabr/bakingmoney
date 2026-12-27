@@ -323,7 +323,10 @@ def linked_execution(connection, symbol, run_id):
     from review_execution import closed_activity_updates
     run.update(execution_state(run, now, end, STAGES, closed_activity_updates(connection, run)))
     run.update(presentation(run, end if end is not None else now, STAGES))
-    run.update(runtime_accounting(run, now, end, run, lifecycle_events(connection, run)))
+    events = lifecycle_events(connection, run)
+    run.update(runtime_accounting(run, now, end, run, events))
+    from review_coordinator import coordinator_summary
+    result['coordinator'] = coordinator_summary(run, events, end if end is not None else now)
     from review_status import RUN_FIELDS
     result.update({k: run[k] for k in RUN_FIELDS if k in run and k not in {
         'id', 'input_hashes', 'base_version_id', 'parent_run_id', 'symbol'}})

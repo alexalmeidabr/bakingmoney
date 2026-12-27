@@ -8,7 +8,7 @@ def lifecycle_events(connection, run):
     Reading SQL projections avoids loading large immutable archive contracts into
     status responses. No telemetry or analytical event is added by a status read.
     """
-    fields = dict(action='action', at='at', stage='stage', failure_kind='failure_kind',
+    fields = dict(action='action', at='at', stage='stage', failure_kind='failure_kind', event_id='event_id',
         activity_id='activity.id', activity_status='activity.status', activity_stage='activity.stage',
         blocker_id='blocker.id', category='blocker.category', decision='decision',
         resolved_id='blocker_id', activity_target='activity_id')

@@ -127,6 +127,8 @@ class ReviewRunStore:
         r.update(runtime_accounting(r, now, end, r, events))
         if include_workflow:
             r['workflow'] = workflow(r, STAGES)
+            from review_coordinator import coordinator_summary
+            r['workflow']['coordinator'] = coordinator_summary(r, events, end if end is not None else now)
             for node in r['workflow']['nodes']:
                 node_end = node.get('finished_at')
                 if node.get('historical'):

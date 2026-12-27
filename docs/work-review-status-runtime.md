@@ -82,3 +82,62 @@ time is labelled estimated; it is not asserted to be an exact host runtime.
 The Node renderer regression calls `tests/fixtures/project_meta_review.py`, which
 uses a temporary database. Set `PYTHON` to the test virtualenv's Python executable
 on Windows; the default executable is `python3`.
+
+## Operational coordinator and task graph
+
+`workflow.coordinator` is an additive, read-only projection of the immutable
+workflow event history. Linked News detail returns the identical projection in
+`review_execution.coordinator`. Neither is a transition, analytical acceptance,
+dispatch, host liveness check or completion receipt for an agent.
+
+The **Workflow coordinator** summary has a recorded status, its reason and the
+latest recorded coordination activity, including its event revision and time.
+Only explicitly running, current coordinator activities produce **Active -
+recorded task**; stale signals produce **Active - progress warning**, not an
+inferred interruption. An explicit unresolved infrastructure failure produces
+**Interrupted** when no coordinator task is running. Completed administrative
+tasks or a reserved analytical author leave coordination **Waiting**. The
+summary does not infer a live coordinator from ongoing analytical work. Missing,
+incomplete or inconsistent historical event evidence is **Status not recorded**.
+Recorded workflow closure establishes completed/cancelled/abandoned coordination;
+a completed task cannot establish closure. Later archive trace events cannot
+reopen that summary. The full lifecycle projection is used, not the public
+last-100-event tail. No historical measurement or journal entry is synthesized.
+
+Operational activities retain their original IDs, statuses, durations, files,
+history and arrows. They are labeled **Coordinator task** in a shared visual lane.
+Collapsing the lane reduces its cards to labeled connection anchors with their
+own status and information buttons; expanding reveals duration/file counts.
+The original task endpoints remain in the graph even when compact, preserving
+exact handoffs and alternating task-to-agent-to-task dependencies without cycles
+or invented transfers. Inspectors still expose original task descriptions,
+progress, duration, attempts, files and archive checks. Panning, expanded view and
+previous-attempt controls retain their existing behavior.
+
+The tracked `lead` stage is labeled **Analytical Lead review** and
+`scenario_validation` is **Analytical validation**. They remain analytical stages
+with the original kind/status fields and gates. Hiding coordinator/system steps
+now leaves these analytical review stages visible. They are never counted as
+running operational coordinator tasks.
+
+News graphs use the same summary component and lane styles. The optional `kind`
+field (`agent`, `coordinator`, `system`) supports explicit roles on future News
+actor records. Existing records remain unchanged: an explicit coordinator role
+in their stage or leading `Coordinator —` label is displayed as a coordinator
+task, never as the overall coordinator. Undeclared/ambiguous roles are not guessed
+from general task wording. News task artifacts and their original revision pins
+remain accessible. A historical News revision does not borrow the current linked
+coordinator status: it displays unavailable status instead of inventing a past
+snapshot. Historical Work Review views use their own captured revision and pins.
+
+`tests/fixtures/meta_review_revision87_coordinator.json` is a reduced display
+fixture, not a recovery artifact. The read-only MCP response was revision 92.
+Only the verifier's subsequent dependencies-ready measurement (88), activation
+(89), dispatch measurement (90), host-start observation (91) and progress (92)
+were rolled back. The fixture restores its exact reservation update from 86,
+retains output-contract event 87, and excludes later measurements/activation.
+It therefore contains the completed original administrative task, completed
+evidence authors, an ongoing blocked review and the reserved Evidence Verifier.
+Full analytical contracts/source payloads are intentionally omitted. Tests check
+the actual production projection, unchanged stored data and analytical gates,
+and the rendered summary/lane. No running review was modified or interrupted.

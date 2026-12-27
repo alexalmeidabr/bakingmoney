@@ -116,13 +116,15 @@ def validate_story(body):
 
     agents = {}
     for agent in items(body.get('agents', []), 60):
-        fields(agent, 'id label stage state summary inputs artifacts started_at ended_at')
+        fields(agent, 'id label stage state summary inputs artifacts started_at ended_at kind')
         aid = identifier(agent.get('id'))
         if aid in agents:
             raise ValueError('Duplicate agent ID')
         row = dict(id=aid, label=string(agent.get('label'),200), stage=string(agent.get('stage'),80),
                    state=choice(agent.get('state'), AGENT_STATES),
                    summary=string(agent.get('summary',''),2500,False), inputs=[], artifacts=[])
+        if 'kind' in agent:
+            row['kind'] = choice(agent['kind'], {'agent', 'coordinator', 'system'})
         for key in ('started_at', 'ended_at'):
             if agent.get(key) is not None:
                 row[key] = timestamp(agent[key])

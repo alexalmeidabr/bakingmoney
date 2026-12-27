@@ -87,16 +87,23 @@ def descendants(stage, stages):
 def check_gate(run, stage, stages):
     from review_runs import RunConflict
     for blocker in run.get('blockers', {}).values():
+        from review_correction import current
+        correction = current(run)
+        if (correction and blocker['id'] == correction['blocker_id']
+                and correction['status'] == 'verifying' and stage == 'evidence_verifier'):
+            continue
         barrier = 'lead' if blocker['status'] == 'amendment_started' else blocker['stage']
         if blocker['status'] in {'open', 'amendment_started'} and stage in descendants(barrier, stages):
             raise RunConflict('Resolve material blocker before proceeding: ' + blocker['id'])
 
 
 def required_dependencies(run):
+    from review_correction import dependencies
+    correction_refs = dependencies(run)
     amendments = run.get('continuation', {}).get('amendments', [])
-    if not amendments: return []
+    if not amendments: return correction_refs
     a = amendments[-1]
-    refs = [a['manifest'], a['prior_pack'], a['proposed_pack']]
+    refs = [*correction_refs, a['manifest'], a['prior_pack'], a['proposed_pack']]
     refs.extend(pin for change in a['changes'] for pin in change['sources'])
     return list({pin['path']: pin for pin in refs}.values())
 
@@ -186,6 +193,10 @@ def _amendment(store, run, event, now, stages):
                      manifest=pin, prior_pack=receipt(record['prior_pack']), proposed_pack=receipt(record['proposed_pack']),
                      blocker_ids=copy.deepcopy(blocker_ids), execution_baselines=baselines, changes=copy.deepcopy(changes))
     policy['amendments'].append(amendment)
+    from review_correction import current
+    correction = current(run)
+    if correction and (correction['blocker_id'] in blocker_ids or correction['status'] == 'accepted'):
+        correction['status'] = 'superseded'
     for blocker in blockers:
         blocker.update(status='amendment_started', amendment_id=event['event_id'], updated_at=now)
     # It holds its original stage (usually lead) until explicit disposition after
@@ -238,6 +249,10 @@ def transition(store, run, event, now, stages):
     if action == 'resolve_blocker':
         blocker = run.get('blockers', {}).get(event.get('blocker_id'))
         if not blocker or blocker['status'] not in {'open','amendment_started'}: raise ValueError('Open blocker required')
+        from review_correction import current
+        correction = current(run)
+        if correction and blocker['id'] == correction['blocker_id'] and correction['status'] != 'superseded':
+            raise RunConflict('Only independent correction assessment can resolve this finding')
         if blocker['category'] == 'evidence_amendment':
             if blocker['status'] != 'amendment_started' or run['stages']['evidence_preflight']['status'] != 'completed':
                 raise RunConflict('Complete fresh independent evidence review/preflight before resolving amendment')
@@ -334,6 +349,8 @@ def _dispatch(store, run, event, now, stages):
 
 def check_host_certainty(run, affected=None):
     from review_runs import RunConflict
+    from review_correction import check_dispatch_certainty
+    check_dispatch_certainty(run)
     for dispatch in run.get('recovery_dispatches', {}).values():
         if dispatch['state'] == 'committed' and (affected is None or dispatch['binding']['stage'] in affected):
             raise RunConflict('Reconcile committed host dispatch before retiring its binding')

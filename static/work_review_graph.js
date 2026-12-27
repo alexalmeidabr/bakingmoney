@@ -256,6 +256,14 @@
    if(node.reservation) box.append(el('p','Reservation '+node.reservation.phase.replaceAll('_',' ')));
    if(Number.isInteger(node.execution_attempts)) box.append(el('p','Analytical executions committed: '+node.execution_attempts+'/2'));
    box.append(el('h4','Task'),el('p',node.task||'Task details were not recorded.'));
+   if(node.correction) {
+    const c=node.correction;
+    box.append(el('h4','Evidence correction'),el('p','Finding '+c.finding_id+' at '+c.path),
+     el('p','Original: '+c.prior),el('p','Correction: '+(c.new??(c.mode==='remove_immaterial'?'Proposed removal; research gap retained.':'Awaiting coordinator proposal.'))),
+     el('p','Rationale: '+(c.rationale||c.reason)),
+     el('p','Independent verification: '+(c.verification_outcome||'Pending')));
+    if(c.gap)box.append(el('p','Research gap: '+c.gap.detail+' Modeling impact: '+c.gap.modeling_impact));
+   }
    box.append(el('h4','Latest progress'),el('p',node.message||'No progress message recorded.'));
    if(node.failure) box.append(el('p',node.failure.kind.replaceAll('_',' ')+': '+node.failure.reason),
     el('p','Last confirmed progress: '+stamp(node.failure.last_progress_at)+' · Elapsed at interruption: '+duration(node.failure.elapsed_seconds)));

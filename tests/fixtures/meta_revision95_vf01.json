@@ -1,0 +1,46 @@
+{
+  "description": "Read-only excerpt of preserved META verifier output associated with revision 95; all mutations in tests use isolated TEST journals.",
+  "run_id": "META_20261227_dutch_replacement_983",
+  "revision": 95,
+  "observed_read_revision": 96,
+  "report": {
+    "path": "resume_verifier_output.json",
+    "sha256": "00df2d336b83c4fe1a9f636fd31c6c1005e492ceae60f4149b7f0d0fcfa8668f",
+    "bytes": 61372
+  },
+  "claim_status_counts": {
+    "supported": 50,
+    "uncertain": 1
+  },
+  "path": "/reporting_context/material_facts/2",
+  "prior": "The eight-quarter series from2024Q4 through2026Q3 shows increasing consolidated revenue, while2026 reported YoY growth slowed33%→28%→26% and constant-currency growth29%→27%→26%. Reported growth deceleration is not revenue contraction or a disclosed organic-growth series.",
+  "finding": {
+    "id": "VF01_REVENUE_BASIS",
+    "detail": "Exact claim/reporting_context/material_facts/2 does not state the comparison basis for increasing consolidated revenue. Two seasonal sequential declines exist; an unqualified increasing eight-quarter series can mislead.",
+    "source_ids": [
+      "SEC_20250129_RELEASE",
+      "SEC_20250430_RELEASE",
+      "SEC_20260128_RELEASE",
+      "SEC_20260429_RELEASE",
+      "META_Q3_2026_RELEASE"
+    ],
+    "source_dates": [
+      "2026-10-21",
+      "2025-01-29",
+      "2026-01-28",
+      "2026-04-29",
+      "2025-04-30"
+    ],
+    "period": "2024Q4–2026Q3",
+    "units": "USD million / YoY percent",
+    "locator": "Original quarterly income statements/reported revenue growth; own complete quarterly table",
+    "proposed_correction_or_gap": "Replace opening sentence with: The eight-quarter series from2024Q4 through2026Q3 shows positive reported year-over-year consolidated revenue growth in each quarter, while2026 reported YoY growth slowed33%→28%→26% and constant-currency growth29%→27%→26%. Reported growth deceleration is not year-over-year revenue contraction or a disclosed organic-growth series.",
+    "modeling_consequence": "Lead must resolve and rebind exact final wording, then obtain independent verification before evidence freeze. Do not select a sequential growth or recovery premise from this wording.",
+    "severity": "requires_correction"
+  },
+  "check": {
+    "path": "/reporting_context/material_facts/2",
+    "status": "uncertain",
+    "detail": "All eight original releases show positive reported year-over-year revenue growth;2026 reported33/28/26 and currency-neutral29/27/26 are correct. Exact increasing-series wording is ambiguous: quarterly revenue fell48385 to42314 and59893 to56311 (USDm) across the two Q4-to-Q1 transitions. Specify positive year-over-year growth in each quarter; do not imply sequential monotonic growth. VF01 requires lead correction and independent exact-wording verification."
+  }
+}

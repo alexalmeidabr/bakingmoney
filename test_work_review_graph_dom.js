@@ -91,6 +91,24 @@ function run(id='run') {return {id,symbol:'MU',base_version_id:1,status:'running
  {id:'b',kind:'system',label:'Save',status:'pending',artifacts:[]}
 ],edges:[]}};}
 
+test('evidence correction shows running label, exact finding, proposal, gap and independent outcome',()=>{
+ const b=browser(async()=>new Response('{}'));
+ const record=run();record.presentation_label='Running \u2013 correcting evidence';
+ record.workflow.nodes=[{id:'correction:one',kind:'coordinator',origin:'correction',label:'Evidence correction',
+  status:'pending',attempt:1,artifacts:[],correction:{finding_id:'VF01',path:'/reporting_context/material_facts/2',
+   prior:'Revenue increased.',new:'Revenue grew year over year despite seasonal sequential declines.',
+   rationale:'Distinguish comparison bases.',verification_outcome:'accepted',
+   gap:{detail:'Unsupported immaterial detail removed.',modeling_impact:'Remaining evidence independently sufficient.'}}}];
+ b.renderer.render(record,{mode:'company',runs:[record]});
+ assert.match(b.host.querySelector('.wr-outcome').textContent,/Running .* correcting evidence/);
+ b.button('Details and files for Evidence correction').click();
+ const text=b.doc.body.textContent;
+ assert.match(text,/VF01 at \/reporting_context\/material_facts\/2/);
+ assert.match(text,/Original: Revenue increased/);assert.match(text,/seasonal sequential declines/);
+ assert.match(text,/Independent verification: accepted/);assert.match(text,/Research gap:/);
+ b.renderer.clear();
+});
+
 test('prepared replacement shows awaiting start without counting its journal age as runtime',()=>{
  const b=browser(async()=>new Response('{}'));
  const prepared={...run('new'),execution_status:'prepared',execution_started_at:null,

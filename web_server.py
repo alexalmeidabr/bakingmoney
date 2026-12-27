@@ -10474,7 +10474,12 @@ def submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=False
             c.execute('BEGIN IMMEDIATE')
             if isinstance(payload,dict):
                 try:
-                    check_submission(c,symbol,payload)
+                    tracked_run = check_submission(c,symbol,payload)
+                    if tracked_run and tracked_run.get('evidence_correction', {}).get('cycles'):
+                        from review_correction import check_submission as check_correction_submission
+                        check_correction_submission(tracked_run,
+                            {**payload, 'dry_run': True} if economic_context_only else payload,
+                            evaluation_archive())
                 except ValueError as exc:
                     raise AnalysisConflictError(str(exc)) from exc
         elif isinstance(payload,dict) and payload.get('work_review_run_id'):

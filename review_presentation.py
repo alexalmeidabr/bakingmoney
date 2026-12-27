@@ -6,6 +6,7 @@ LABELS = {
     'prepared': 'Prepared – awaiting start',
     'running': 'Running',
     'running_resolving_blockers': 'Running – resolving blockers',
+    'running_correcting_evidence': 'Running – correcting evidence',
     'running_progress_warning': 'Running – progress warning',
     'blocked': 'Blocked',
     'awaiting_approval': 'Awaiting approval',
@@ -110,5 +111,18 @@ def presentation(run, now, stage_names, events=None):
         state = 'prepared'
     else:
         state = 'running' if status in {'running', 'blocked'} else status
+    from review_correction import current
+    c = current(run)
+    if c and state not in {'cancelled', 'abandoned', 'historical', 'completed', 'awaiting_approval'}:
+        own_state = 'stage:evidence_verifier:' + c['original_binding']['lease_id']
+        unrelated = [b for b in unresolved if b['id'] != c['blocker_id']
+                     and not (b['id'] == own_state and c['status'] == 'queued')]
+        uncertain = any(d['state'] in {'committed', 'rejected'} for d in c['dispatches'].values())
+        if c['status'] in {'queued', 'verifying'} and not unrelated and not uncertain and not run.get('restore_reconciliation_required'):
+            state = 'running_progress_warning' if warning else 'running_correcting_evidence'
+        elif c['status'] == 'held' or uncertain:
+            state = 'blocked'
+        if run.get('evidence_correction', {}).get('escalation'):
+            state = 'blocked'
     return dict(presentation_status=state, presentation_label=LABELS.get(state, state),
                 unresolved_blockers=unresolved, active_work_count=len(active), progress_warning_nodes=warning)

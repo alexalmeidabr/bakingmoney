@@ -1,0 +1,74 @@
+"""Read actual committed Work results; caller supplies the protected DB read.
+
+Shared by bounded evidence amendments and administrative replacement.
+"""
+import copy
+import json
+from datetime import datetime
+
+
+def require_unsaved(conn, run):
+    """Require reconciliation before any mutation of a committed review.
+
+    Caller holds archive lock then operations writer transaction, matching the
+    Work submission lock order. Missing attribution/time is held conservatively.
+    """
+    from review_runs import RunConflict
+    def obj(value):
+        try:
+            value = json.loads(value or '{}')
+        except (ValueError,TypeError):
+            return {}
+        return value if isinstance(value,dict) else {}
+    def recorded_at(value):
+        try:
+            stamp = datetime.fromisoformat(value.replace('Z','+00:00'))
+            return stamp.timestamp() if stamp.tzinfo is not None else None
+        except (ValueError,TypeError,AttributeError):
+            return None
+    versions = conn.execute("""SELECT v.id,v.created_at,v.agent_submission_preview_json,v.raw_ai_response
+        FROM analysis_versions v JOIN analysis_roots r ON r.id=v.analysis_root_id
+        WHERE r.symbol=? AND v.agent_submission_hash IS NOT NULL""", (run['symbol'],)).fetchall()
+    overlays = conn.execute("""SELECT e.id,e.created_at,e.analysis_version_id,e.agent_submission_preview_json
+        FROM analysis_external_scenarios e JOIN analysis_versions v ON v.id=e.analysis_version_id
+        JOIN analysis_roots r ON r.id=v.analysis_root_id
+        WHERE r.symbol=? AND e.agent_submission_hash IS NOT NULL""", (run['symbol'],)).fetchall()
+    for kind,rows in [('version',versions),('external set',overlays)]:
+        for row in rows:
+            preview = obj(row['agent_submission_preview_json'])
+            raw = obj(row['raw_ai_response']) if kind=='version' else {}
+            binding = preview.get('work_review_run_id',raw.get('work_review_run_id'))
+            if isinstance(binding,str) and binding:
+                if binding != run['id']:
+                    continue
+                raise RunConflict(f'Committed Work {kind} {row["id"]} exists for this review; reconcile its save/readback before changing review inputs or abandoning it')
+            base = preview.get('base_version_id',raw.get('base_version_id')) if kind=='version' else row['analysis_version_id']
+            when = recorded_at(row['created_at'])
+            if base is not None and base != run['base_version_id']:
+                continue
+            if when is not None and when < run['created_at']:
+                continue
+            # Older unbound results cannot safely be attributed to another
+            # author. Keep the existing run and its exact save replay usable.
+            raise RunConflict(f'Unattributed committed Work {kind} {row["id"]} may belong to this review; reconcile it before changing review inputs or abandoning it')
+
+
+def check_submission(c, symbol, payload):
+    """Called while holding the operations transaction until submission finishes."""
+    from review_runs import RunConflict
+    # Journal insertion order is stable. updated_at also changes for legitimate
+    # historical system observations and must never select a superseded review.
+    rows = c.execute('SELECT data FROM work_review_runs WHERE symbol=? ORDER BY rowid DESC', (symbol,)).fetchall()
+    runs = {r['id']:r for r in (json.loads(row[0]) for row in rows)}
+    supplied = payload.get('work_review_run_id')
+    fenced = any(r.get('abandonment') for r in runs.values())
+    if supplied is None and not fenced:
+        return  # Existing unbound Work submissions remain compatible elsewhere.
+    run = runs.get(supplied) if isinstance(supplied,str) else None
+    active = [r for r in runs.values() if r['status'] not in {'cancelled','completed'}]
+    current = active[0] if active else next(iter(runs.values()),None)
+    if (not run or current is None or run['id'] != current['id'] or run.get('abandonment')
+            or run['status'] == 'cancelled' or run.get('restore_reconciliation_required')
+            or run['base_version_id'] != payload.get('base_version_id')):
+        raise RunConflict('Work submission requires the current unfinished review ID and matching Base; abandoned work cannot publish')
+    return copy.deepcopy(run)

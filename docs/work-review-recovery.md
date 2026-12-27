@@ -456,3 +456,13 @@ the Project and require `review_recovery_v1` for new adoption. The ten canonical
 analytical methodology files are unchanged. Existing reviews retain original pins;
 adopt contracts explicitly at a new invocation boundary after compatibility and
 dependency checks, never by relabeling historical individual files as bundles.
+
+## Optional explicit blocker continuation
+
+[review-continuation.md](review-continuation.md) defines a separately adopted,
+archived operational supplement for typed blockers and bounded material evidence
+amendments. Its recorded allowances preserve consumed executions and originals;
+ordinary retry/invalidation and journals without that adoption retain the rules
+above. Adoption changes no canonical methodology or economic contract. Its
+optional recovery helper requires a real trusted host adapter; planning/status
+alone cannot resume a stopped ChatGPT conversation or satisfy analytical gates.

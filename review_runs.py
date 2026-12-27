@@ -29,10 +29,11 @@ def relative_artifact(value):
 
 class ReviewRunStore:
 
-    def __init__(self, db_path, clock=time.time, archive=None):
+    def __init__(self, db_path, clock=time.time, archive=None, unsaved_validator=None):
         self.db_path = str(db_path)
         self.clock = clock
         self.archive = archive
+        self.unsaved_validator = unsaved_validator
         with self.connect() as c:
             c.execute('CREATE TABLE IF NOT EXISTS work_review_stop_approvals(run_id TEXT,lease_id TEXT,data TEXT NOT NULL,PRIMARY KEY(run_id,lease_id))')
             c.executescript('\n   CREATE TABLE IF NOT EXISTS work_review_runs(id TEXT PRIMARY KEY,symbol TEXT NOT NULL,\n     terminal INTEGER NOT NULL,updated REAL NOT NULL,data TEXT NOT NULL);\n   CREATE UNIQUE INDEX IF NOT EXISTS work_review_one_active_symbol\n     ON work_review_runs(symbol) WHERE terminal=0;\n   CREATE TABLE IF NOT EXISTS work_review_events(run_id TEXT,event_id TEXT,digest TEXT,\n     revision INTEGER,data TEXT,PRIMARY KEY(run_id,event_id));\n   ')
@@ -108,7 +109,8 @@ class ReviewRunStore:
             r['status'] = 'blocked'
         elif r['status'] not in TERMINAL:
             states = [s['health'] for s in r['stages'].values()]
-            r['status'] = 'failed' if 'failed' in states else 'blocked' if 'blocked' in states else 'running'
+            open_blockers = any(b['status'] in {'open','amendment_started'} for b in r.get('blockers', {}).values())
+            r['status'] = 'failed' if 'failed' in states else 'blocked' if 'blocked' in states or open_blockers else 'running'
         if include_workflow:
             r['workflow'] = workflow(r, STAGES)
             for node in r['workflow']['nodes']:
@@ -230,7 +232,7 @@ class ReviewRunStore:
             now = self.clock()
             if type(event.get('expected_revision')) is not int or event['expected_revision'] != r['revision']:
                 raise RunConflict('Revision changed; refresh before updating')
-            if r['status'] in TERMINAL and event.get('action') not in {'activity', 'measurement'}:
+            if r['status'] in TERMINAL and event.get('action') not in {'activity', 'measurement', 'recovery_dispatch_receipt'}:
                 raise RunConflict('Review is closed')
             self._transition(r, event, now)
             r['revision'] += 1
@@ -251,8 +253,23 @@ class ReviewRunStore:
                 raise ValueError('Restore reconciliation needs verified artifacts, stopped workers and a reason')
             r['restore_reconciliation_required'] = False
             return
-        if r.get('restore_reconciliation_required') and action != 'cancel':
+        if r.get('restore_reconciliation_required') and action not in {'cancel', 'recovery_dispatch_receipt'}:
             raise RunConflict('Reconcile restored run and artifacts before continuing')
+        from review_continuation import ACTIONS as CONTINUATION_ACTIONS, transition as continue_review, check_gate, check_budget
+        if action in CONTINUATION_ACTIONS:
+            continue_review(self, r, e, now, STAGES)
+            return
+        if action in {'start', 'reserve', 'activate', 'complete'}:
+            check_gate(r, stage, STAGES)
+        if action in {'invalidate','retry','cancel'} and r.get('continuation'):
+            from review_continuation import check_host_certainty, descendants
+            check_host_certainty(r, None if stage == 'all' or action == 'cancel' else descendants(stage, STAGES))
+        if action in {'recover_output','recover_legacy_output'} and r.get('continuation'):
+            from review_continuation import check_recovery_gate, check_host_certainty
+            check_recovery_gate(r, stage, STAGES)
+            check_host_certainty(r, {stage})
+        if action == 'invalidate' and stage == 'all' and r.get('continuation'):
+            raise RunConflict('Explicit continuation cannot silently change global pins')
         if action == 'recover_legacy_output':
             from legacy_review_recovery import transition
             transition(self,r,e,now)
@@ -264,6 +281,9 @@ class ReviewRunStore:
         from review_recovery import ACTIONS, record_output
         if action in ACTIONS:
             record_output(self.archive, r, e, now)
+            if action == 'recover_output' and r.get('continuation') and not e.get('activity_id'):
+                from review_continuation import mark_recovery_started
+                mark_recovery_started(r, stage)
             return
         if action == 'activity':
             body=e.get('activity',{})
@@ -339,6 +359,9 @@ class ReviewRunStore:
             raise ValueError('Unknown stage')
         s = r['stages'][stage]
         if action == 'start':
+            from review_reservations import AUTHOR_STAGES
+            if r.get('continuation') and stage in AUTHOR_STAGES:
+                raise RunConflict('Adopted continuation requires reserve/contract/activate for authors')
             if s['status'] != 'pending':
                 raise RunConflict('Stage is not pending')
             if any((r['stages'][d]['status'] != 'completed' for d in STAGES[stage])):
@@ -348,8 +371,7 @@ class ReviewRunStore:
             if s.get('required_input_hash') and s['required_input_hash'] != e['input_hash']:
                 raise RunConflict('Start must use the newly pinned stage input')
             from review_reservations import used
-            if used(s) >= 2:
-                raise RunConflict('Two-attempt budget exhausted')
+            check_budget(r, stage)
             if 'execution_attempts' in s:s['execution_attempts']=used(s)+1
             s.update(status='running', attempt=s['attempt'] + 1, lease_id=str(uuid.uuid4()), agent_id=e['agent_id'], input_hash=e['input_hash'], started_at=now, progress_at=now, heartbeat_at=now, message=message)
         elif action in ('heartbeat', 'progress', 'complete', 'fail', 'block'):
@@ -410,8 +432,7 @@ class ReviewRunStore:
             if (health == 'blocked' or requires_stop(s)) and e.get('worker_stopped') is not True:
                 raise RunConflict('Confirm old worker stopped before retry')
             from review_reservations import used
-            if used(s) >= 2:
-                raise RunConflict('Two-attempt budget exhausted')
+            check_budget(r, stage)
             if not e.get('reason'):
                 raise ValueError('Retry reason required')
             preserve_attempts(r, [stage], now)

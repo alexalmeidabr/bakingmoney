@@ -150,6 +150,9 @@ def validate_archive_event(archive, run, event):
             raise ValueError('Register fresh output destinations before dispatch; do not relabel existing files')
         from review_preparation import _json
         from agentic_review_provenance import canonical_hash
+        from review_continuation import required_dependencies
+        if any(pin not in c['dependencies'] for pin in required_dependencies(run)):
+            raise ValueError('Include the full current amendment manifest in every new author contract')
         declared={p['path']:p['sha256'] for p in c['dependencies']}
         if any(declared.get(name)!=digest for name,digest in run['input_hashes'].items() if name in METHOD_FILES):
             raise ValueError('Archive all complete pinned canonical methodology files before dispatch')
@@ -261,6 +264,8 @@ def recovery_plan(archive, run):
         for key in ('missing_files','invalid_files'): p[key].sort()
         p['preserved_files'].sort(key=lambda x:x['path'])
         result['activities' if aid else 'stages'][aid or stage]=p
+    from review_continuation import summary
+    result['continuation'] = summary(run)
     return result
 
 

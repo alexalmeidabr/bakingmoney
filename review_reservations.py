@@ -101,7 +101,8 @@ def transition(store, run, event, now, stages):
         if state['status']!='pending': raise RunConflict('Author stage is not pending')
         if any(run['stages'][dep]['status']!='completed' for dep in stages[stage]):
             raise RunConflict('Complete predecessor stages before reserving an author')
-        if used(state)>=2: raise RunConflict('Two-analytical-execution budget exhausted')
+        from review_continuation import check_budget
+        check_budget(run, stage)
         if not valid_hash(event.get('input_hash')) or not isinstance(event.get('agent_id'),str) or not event['agent_id'].strip():
             raise ValueError('Real reserved agent_id and complete input hash required')
         if state.get('required_input_hash') and state['required_input_hash']!=event['input_hash']:
@@ -119,7 +120,8 @@ def transition(store, run, event, now, stages):
     if action=='activate':
         if state['status']!='reserved' or not state.get('reservation') or activation_evidence(run,stage,state):
             raise RunConflict('Reservation activation is committed or uncertain; reconcile instead of repeating dispatch')
-        if used(state)>=2: raise RunConflict('Two-analytical-execution budget exhausted')
+        from review_continuation import check_budget
+        check_budget(run, stage)
         dispatch_id=event.get('activation_id')
         if not isinstance(dispatch_id,str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,100}',dispatch_id):
             raise ValueError('Stable activation_id required before any host dispatch')

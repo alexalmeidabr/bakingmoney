@@ -52,7 +52,7 @@
  const coordinatorTask = node => node.kind==='coordinator' && !analyticalCoordination(node);
  const nodeKind = node => coordinatorTask(node)?'Coordinator task':analyticalCoordination(node)?
   (node.stage==='lead'?'Analytical Lead review':'Analytical validation'):node.kind==='agent'?'Agent':'System step';
- function coordinatorPanel(doc, recorded, {expanded=true,onToggle,onDetails,historical=false}={}) {
+ function coordinatorPanel(doc, recorded, {expanded=true,onToggle,onDetails,historical=false,taskVisibility,onHistoryToggle}={}) {
   const el=(tag,text,cls)=>{const n=doc.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
   const summary=recorded||{label:'Status not recorded',reason:'Coordinator activity was not recorded in this view.'};
   const section=el('section',undefined,'wr-coordinator-summary');section.setAttribute('aria-label','Workflow coordinator');
@@ -64,14 +64,25 @@
   section.append(el('p',last?'Latest recorded activity: '+last.label+' · '+stamp(last.at)+' · Revision '+last.revision:
    'Latest recorded activity: unavailable.','wr-coordinator-latest'));
   if(historical)section.append(el('p','Historical coordinator status at the captured review revision.','wr-legend'));
-  if(recorded)section.append(el('p',recorded.task_count+' coordinator '+(recorded.task_count===1?'task':'tasks')+' · '+recorded.historical_task_count+' previous tasks','wr-legend'));
-  if(onToggle){const toggle=el('button',expanded?'Collapse coordinator tasks':'Expand coordinator tasks');toggle.type='button';
+  if(recorded)section.append(el('p',recorded.task_count+' current coordinator '+(recorded.task_count===1?'task':'tasks')+' · '+recorded.historical_task_count+' previous tasks','wr-legend'));
+  if(taskVisibility){
+   const {currentCount,historicalCount,historyShown}=taskVisibility;
+   if(!currentCount)section.append(el('p',historicalCount?
+    'All recorded coordinator tasks belong to previous attempts.':'No coordinator task cards are recorded in this view.','wr-coordinator-empty'));
+   if(historicalCount)section.append(el('p',historyShown?
+    'Previous coordinator tasks are shown as historical records; they do not establish current coordinator activity.':
+    'Previous coordinator tasks are hidden by the history filter.','wr-coordinator-history'));
+   if(historicalCount&&onHistoryToggle){const history=el('button',historyShown?'Hide previous coordinator tasks':'Show previous coordinator tasks');
+    history.type='button';history.setAttribute('aria-pressed',String(historyShown));history.addEventListener('click',onHistoryToggle);section.append(history);}
+  }
+  const hasVisibleTasks=!taskVisibility||taskVisibility.currentCount>0||taskVisibility.historyShown&&taskVisibility.historicalCount>0;
+  if(onToggle&&hasVisibleTasks){const toggle=el('button',expanded?'Collapse coordinator tasks':'Expand coordinator tasks');toggle.type='button';
    toggle.setAttribute('aria-expanded',String(expanded));toggle.addEventListener('click',onToggle);section.append(toggle);}
-  section.append(el('p','Collapsed tasks keep labeled connection anchors and information icons. Expand for duration and file counts.','wr-legend'));
+  if(hasVisibleTasks)section.append(el('p','Collapsed tasks keep labeled connection anchors and information icons. Expand for duration and file counts.','wr-legend'));
   return section;
  }
- function visibleGraph(graph, showSystem = true, showHistory = false) {
-  const all = new Map((graph.nodes || []).filter(n => showHistory || !n.historical).map(n => [n.id,n]));
+ function visibleGraph(graph, showSystem = true, showHistory = false, showCoordinatorHistory = false) {
+  const all = new Map((graph.nodes || []).filter(n => showHistory || !n.historical || showCoordinatorHistory&&coordinatorTask(n)).map(n => [n.id,n]));
   const nodes = [...all.values()].filter(n => showSystem || n.kind === 'agent' || analyticalCoordination(n));
   const shown = new Set(nodes.map(n => n.id)), edges = [], keys = new Map();
   const add = edge => {
@@ -183,7 +194,7 @@
   }
  function create(win, host, onModeChange) {
   const doc = win.document, NS='http://www.w3.org/2000/svg';
-  let showSystem = true, showHistory = false, expanded = false, tasksExpanded = true, currentRun = null, context = {};
+  let showSystem = true, showHistory = false, showCoordinatorHistory = false, expanded = false, tasksExpanded = true, currentRun = null, context = {};
   let observer = null, dialog = null, stopPan = null, replacementDialog = null;
   let dragging = false, pendingRender = null, renderTimer = null;
   const requests = new WeakMap();
@@ -376,7 +387,11 @@
    // Older servers/historical receipts may lack this projection. Never fall
    // back to review status, analytical agents or the last completed task.
    const recorded=run.workflow?.coordinator;
-   host.append(coordinatorPanel(doc,recorded,{expanded:tasksExpanded,historical:run.version_view?.historical,onDetails:summary=>{
+   const tasks=(run.workflow?.nodes||[]).filter(coordinatorTask);
+   const taskVisibility={currentCount:tasks.filter(n=>!n.historical).length,
+    historicalCount:tasks.filter(n=>n.historical).length,historyShown:showHistory||showCoordinatorHistory};
+   host.append(coordinatorPanel(doc,recorded,{expanded:tasksExpanded,historical:run.version_view?.historical,taskVisibility,
+    onHistoryToggle:showHistory?undefined:()=>{showCoordinatorHistory=!showCoordinatorHistory;render(currentRun,context);},onDetails:summary=>{
     const box=openDialog('Workflow coordinator');
     box.append(el('p',summary.label),el('p',summary.reason),el('p',summary.scope||'No live coordinator status is available.'));
     if(recorded)box.append(el('p','Recorded through revision '+recorded.as_of_revision+'.'));
@@ -468,7 +483,7 @@
     ? 'Historical producing attempt. Select Active review for current progress.'
     : 'Historical producing attempt: retained save receipt only. The earlier graph was not captured. Select Active review for current progress.','wr-version-context wr-legend'));
    if(showSystem)coordinatorSummary(run);
-   const graph=visibleGraph(run.workflow||{nodes:[],edges:[]},showSystem,showHistory);
+   const graph=visibleGraph(run.workflow||{nodes:[],edges:[]},showSystem,showHistory,showCoordinatorHistory);
    const nodes=graph.nodes, count=s=>nodes.filter(n=>!n.historical&&n.status===s).length;
    host.append(el('p',count('running')+' running · '+count('completed')+' completed · '+count('pending')+' pending'+
     (showSystem?'':' · Coordinator/system steps hidden'),'wr-summary'));

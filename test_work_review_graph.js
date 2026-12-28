@@ -54,6 +54,24 @@ test('parallel authors share a rank and old attempts are opt-in',()=>{
  assert.deepEqual(levels(visibleGraph(graph,true,false)).map(row=>row.map(n=>n.id)),[['gate'],['a','b']]);
  assert.equal(visibleGraph(graph,true,true).nodes.length,4);
 });
+test('coordinator-only history preserves recorded nodes and edges without exposing other old attempts',()=>{
+ const graph={nodes:[
+  {id:'author',kind:'agent'},
+  {id:'task',kind:'coordinator',origin:'activity',historical:true,status:'superseded'},
+  {id:'lead',kind:'coordinator',origin:'stage',stage:'lead'},
+  {id:'old-lead',kind:'coordinator',origin:'stage',historical:true},
+  {id:'old-author',kind:'agent',historical:true}
+ ],edges:[{source:'author',target:'task',kind:'handoff',artifacts:[{path:'original.md'}]},
+  {source:'task',target:'lead',kind:'dependency',artifacts:[]}]};
+ const before=structuredClone(graph);
+ const visible=visibleGraph(graph,true,false,true);
+ assert.deepEqual(visible.nodes.map(n=>n.id),['author','task','lead']);
+ assert.deepEqual(visible.edges,graph.edges);
+ assert.deepEqual(levels(visible).map(row=>row.map(n=>n.id)),[['author'],['task'],['lead']]);
+ assert.deepEqual(visibleGraph(graph,false,false,true).nodes.map(n=>n.id),['author','lead']);
+ assert.equal(visibleGraph(graph,true,true).nodes.length,5);
+ assert.deepEqual(graph,before);
+});
 test('one visible handoff arrow retains every file from repeated source references',()=>{
  const first={path:'one.md',sha256:'a'.repeat(64),bytes:10};
  const second={path:'two.md',sha256:'b'.repeat(64),bytes:20};

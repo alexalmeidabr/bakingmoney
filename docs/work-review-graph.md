@@ -18,6 +18,14 @@ Drag the graph background or a card with the primary mouse button (or pen) to pa
 
 Automatic updates for the same view wait until a held drag ends, then apply only the latest update while retaining the final pan position. Changing the review, display mode or version, or navigating away, cancels the drag and discards deferred updates immediately.
 
+The coordinator summary explains when all recorded coordinator tasks belong to
+previous attempts. **Show previous coordinator tasks** reveals just those recorded
+task cards, including their information icons and original files, without showing
+other historical analytical attempts. **Show previous attempts** still reveals all
+historical work. Previous coordinator tasks remain labeled **Previous** and never
+change the coordinator's recorded status or count as current running work. When
+there are no visible task cards, the empty collapse/expand control is omitted.
+
 ## Recording real invocations
 
 The inspector also displays explicit execution measurements from

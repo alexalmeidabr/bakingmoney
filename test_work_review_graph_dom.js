@@ -391,6 +391,66 @@ test('legacy historical graph never infers coordinator liveness or completion fr
  assert.match(b.host.querySelector('.wr-coordinator-summary').textContent,/Historical coordinator status/);b.renderer.clear();
 });
 
+for(const desktop of [true,false])test(`${desktop?'Desktop':'Mobile'} reveals retired coordinator tasks beside the summary without changing recorded status`,async()=>{
+ const pin={path:'task.md',sha256:'c'.repeat(64),bytes:20};
+ const b=browser(async()=>new Response(JSON.stringify({evaluation:{symbol:'MU',run_id:'run',base_version_id:1,files:{'task.md':pin}}})),()=>{},true,{matches:desktop,addEventListener(){},removeEventListener(){}});
+ const record=run();record.revision=115;
+ record.workflow.coordinator={status:'waiting',label:'Waiting',reason:'No coordinator task is currently recorded as running.',
+  task_count:0,historical_task_count:3,as_of_revision:115,latest_activity:{label:'Omission auditor: activation committed',at:10,revision:115}};
+ record.workflow.nodes.push(
+  {id:'old-task',kind:'coordinator',origin:'activity',label:'Full review coordination',status:'superseded',recorded_status:'running',historical:true,artifacts:[pin]},
+  {id:'old-readiness',kind:'coordinator',origin:'activity',label:'Full review scope and readiness',status:'completed',historical:true,artifacts:[]},
+  {id:'old-checkpoint',kind:'coordinator',origin:'activity',label:'Review checkpoint',status:'superseded',historical:true,artifacts:[]},
+  {id:'old-author',kind:'agent',origin:'stage',label:'Previous evidence author',status:'completed',historical:true,artifacts:[]});
+ const before=structuredClone(record),context={mode:'company'};
+ b.renderer.render(record,context);
+ assert.equal(b.host.querySelector('.wr-coordinator-task'),null);
+ assert.match(b.host.querySelector('.wr-coordinator-summary').textContent,/0 current coordinator tasks/);
+ assert.match(b.host.querySelector('.wr-coordinator-empty').textContent,/All recorded coordinator tasks belong to previous attempts/);
+ assert.match(b.host.querySelector('.wr-coordinator-history').textContent,/hidden by the history filter/);
+ assert.equal(b.button('Collapse coordinator tasks'),undefined,'No collapse control for absent cards');
+ assert.equal(b.button('Show previous coordinator tasks').getAttribute('aria-pressed'),'false');
+ b.button('Show previous coordinator tasks').click();
+ assert.equal(b.host.querySelectorAll('.wr-coordinator-task').length,3);
+ assert(b.host.querySelectorAll('.wr-coordinator-task').every(n=>n.className.includes('wr-historical')&&n.textContent.includes('Previous')));
+ assert.equal(b.host.querySelector('.wr-coordinator-status').textContent,'Waiting');
+ assert.equal(b.host.querySelector('.wr-summary').textContent,'0 running · 1 completed · 1 pending');
+ assert(!b.host.textContent.includes('Previous evidence author'));
+ b.button('Collapse coordinator tasks').click();
+ assert.equal(b.host.querySelectorAll('.wr-coordinator-task').length,3);
+ b.button('Details and files for Full review coordination').click();await settle();
+ assert.match(b.doc.body.querySelector('dialog').textContent,/Superseded/);
+ assert(b.doc.body.querySelector('dialog').querySelectorAll('a').some(n=>n.textContent==='Download original'));
+ b.doc.body.querySelector('dialog').querySelectorAll('button').find(n=>n.textContent==='Close').click();await settle();
+ b.renderer.render({...record,revision:116},context);
+ assert.equal(b.host.querySelectorAll('.wr-coordinator-task').length,3,'Polling preserves the visibility choice');
+ b.button('Hide previous coordinator tasks').click();
+ assert.equal(b.host.querySelector('.wr-coordinator-task'),null);
+ b.button('Show previous attempts').click();
+ assert.equal(b.host.querySelectorAll('.wr-coordinator-task').length,3);
+ assert(b.host.textContent.includes('Previous evidence author'));
+ assert.equal(b.button('Hide previous coordinator tasks'),undefined,'Global history is controlled by its own toggle');
+ b.button('Hide previous attempts').click();
+ assert.equal(b.host.querySelector('.wr-coordinator-task'),null);
+ b.button('Show previous coordinator tasks').click();
+ b.button('Show previous attempts').click();b.button('Hide previous attempts').click();
+ assert.equal(b.host.querySelectorAll('.wr-coordinator-task').length,3,'Global history preserves the coordinator-only preference');
+ assert(!b.host.textContent.includes('Previous evidence author'));
+ b.button('Hide coordinator & system steps').click();
+ assert.equal(b.host.querySelector('.wr-coordinator-task'),null);
+ b.button('Show coordinator & system steps').click();
+ assert.equal(b.host.querySelectorAll('.wr-coordinator-task').length,3);
+ assert.deepEqual(record,before);b.renderer.clear();
+});
+
+test('a view without coordinator task records explains the gap without offering empty controls',()=>{
+ const b=browser(async()=>new Response('{}'));b.renderer.render(run(),{mode:'company'});
+ assert.match(b.host.querySelector('.wr-coordinator-empty').textContent,/No coordinator task cards are recorded/);
+ assert.equal(b.button('Collapse coordinator tasks'),undefined);
+ assert.equal(b.button('Show previous coordinator tasks'),undefined);
+ assert.equal(b.host.querySelector('.wr-coordinator-status').textContent,'Status not recorded');b.renderer.clear();
+});
+
 test('collapsed task lane preserves exact handoffs, artifacts, analytical Lead and previous attempts',async()=>{
  const pin={path:'task.md',sha256:'c'.repeat(64),bytes:20};
  const b=browser(async()=>new Response(JSON.stringify({evaluation:{symbol:'MU',run_id:'run',base_version_id:1,files:{'task.md':pin}}})),()=>{},true);

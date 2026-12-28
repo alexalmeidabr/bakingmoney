@@ -148,6 +148,9 @@ It displays current execution counts, pinned bytes and receipt-backed timings.
 Missing measurements stay unknown. Keep recording real invocation milestones.
 
 For a confirmed executor outage, follow `infrastructure-recovery.md`.
+Keep the original interruption receipt in the same managed archive.
+Manual resolution verifies both again at local approval and when the
+journal records the resolution, even if no stage has completed.
 A scheduled check cannot dispatch authors or authorize publication. While
 the infrastructure hold is active, new assignments and Work submissions
 remain blocked. After manual reconciliation, the original approval and
@@ -159,9 +162,12 @@ assignments to resume.
 Before cancelling a supervised review, reconcile each waiting reservation,
 including any marked blocked or failed. Follow the verified never-activation
 procedure in `work-review-recovery.md` and use `cancel_reservation` only after
-local approval of the original host evidence. An activated worker requires
-the separate stop procedure below. The recovery inventory shows waiting
-reservations as awaiting activation or requiring proof of non-activation. No
+local approval of the original host evidence. This approval immediately
+blocks activation of that lease, even before the journal records the release.
+When the plan shows `cancel_reservation`, submit the approved release event.
+An activated worker requires the separate stop procedure below. Both
+procedures recheck the archive generation, Base and methodology pins when
+recording the stop and again before retiring the assignment. No
 author output is due before activation. A recorded host start counts as a fresh
 progress signal in both the assignment list and the workflow graph.
 
@@ -332,7 +338,12 @@ save, verifies that the Base is still current and reopens the original archive
 and any adopted continuation policy. If the Base changes after dispatch, record
 the original host acknowledgement so delivery can still be reconciled.
 
-If a verified bundle shows `classify_failure`, establish why the stage stopped.
+Cancelled activities remain historical even with a complete bundle.
+For a blocked activity, record its supported failure classification on that
+activity. An unclassified failed activity requires inspection of the original
+record. Never resume validation based on archive integrity alone.
+
+If a verified stage bundle shows `classify_failure`, establish why the stage stopped.
 Use the explicitly adopted continuation policy and `classify_blocker` to
 record the supported classification. A complete archive alone does not
 establish an infrastructure interruption or authorize a restart.

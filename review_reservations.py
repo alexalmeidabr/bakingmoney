@@ -40,9 +40,17 @@ def activation_evidence(run, stage, state):
     return False
 
 
+def approved_stops(connection, run_id):
+    return {row[0] for row in connection.execute(
+        'SELECT lease_id FROM work_review_stop_approvals WHERE run_id=?', (run_id,))}
+
+
 def stop_proof(archive, run, stage, state, event):
     if not archive or event.get('worker_stopped') is not True or not str(event.get('reason','')).strip():
         raise ValueError('Confirmed host stop, a reason and archived never-activation proof required')
+    if run.get('supervisor_version'):
+        from review_recovery import check_archive_identity
+        check_archive_identity(run, archive.get(run['symbol'], run['id']))
     proof=event.get('proof')
     record=_json(check_file(archive,run,proof))
     identity=binding(run,stage)

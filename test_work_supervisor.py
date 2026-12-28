@@ -1056,6 +1056,92 @@ class WorkSupervisorTests(unittest.TestCase):
         r = self.apply('retry', worker_stopped=True, reason='confirmed')
         self.assertEqual(r['supervision']['author_executions'], 1)
 
+    def waiting_release(self):
+        from review_recovery import binding
+        identity = binding(self.store.update('run', self.prepare()), self.stage)
+        host = dict(receipt_source='host_controller', binding=identity, host_agent_id=identity['agent_id'],
+                    host_event_id='never-started', state='stopped', activation_state='never_activated')
+        record = dict(version='review_reservation_stop_v1', binding=identity, host_stopped=True,
+                      activation_state='never_activated',
+                      host_receipt=self.put('never-started.json', json.dumps(host).encode()))
+        return self.event('cancel_reservation', lease_id=identity['lease_id'], worker_stopped=True,
+                          reason='Host confirmed no activation',
+                          proof=self.put('release.json', json.dumps(record).encode()))
+
+    def test_delayed_activation_cannot_override_approved_release(self):
+        from review_reservations import approve_stop
+        from review_recovery import recovery_plan
+        release = self.waiting_release()
+        delayed = self.event('activate', lease_id=release['lease_id'], activation_id='delayed')
+        approve_stop(self.store, 'run', self.stage, release, 'fixture')
+        self.restart()
+        with self.assertRaisesRegex(RunConflict, 'release'):
+            self.store.update('run', delayed)
+        run = self.get()
+        self.assertEqual(run['supervision']['assignments'][0]['next'], 'cancel_reservation')
+        self.assertEqual(recovery_plan(self.archive, run)['stages'][self.stage]['next_action'], 'cancel_reservation')
+        self.assertEqual(run['revision'], release['expected_revision'])
+        result = self.store.update('run', release)
+        self.assertEqual(result['supervision']['author_executions'], 0)
+        self.assertEqual(result['stages'][self.stage]['status'], 'pending')
+
+    def test_release_requires_current_archive_at_approval_and_cancellation(self):
+        from review_reservations import approve_stop
+        release = self.waiting_release()
+        path = self.archive.path('TEST', 'run', 'manifest.json')
+        original = path.read_bytes()
+        path.write_bytes(json.dumps(dict(json.loads(original), base_version_id=9)).encode())
+        with self.assertRaises(ValueError):
+            approve_stop(self.store, 'run', self.stage, release, 'fixture')
+        path.write_bytes(original)
+        approve_stop(self.store, 'run', self.stage, release, 'fixture')
+        path.write_bytes(json.dumps(dict(json.loads(original), historical=True)).encode())
+        with self.assertRaises(ValueError):
+            self.store.update('run', release)
+        self.assertEqual(self.get()['revision'], release['expected_revision'])
+        path.write_bytes(original)
+        self.assertEqual(self.store.update('run', release)['stages'][self.stage]['status'], 'pending')
+
+    def test_terminal_observation_requires_original_archive_generation(self):
+        proof = self.stopped_activation()
+        pin = self.put('stop.json', json.dumps(proof).encode())
+        observe = self.event('observe_terminal', operator='fixture', proof=pin, reason='Inspected')
+        path = self.archive.path('TEST', 'run', 'manifest.json')
+        original = path.read_bytes()
+        changed = json.loads(original)
+        changed['methodology_hashes'][next(iter(self.pins))] = '0' * 64
+        path.write_bytes(json.dumps(changed).encode())
+        with self.assertRaises(RunConflict):
+            self.store.operator_decision('run', observe)
+        path.write_bytes(original)
+        self.store.operator_decision('run', observe)
+        self.restart()
+        path.write_bytes(json.dumps(dict(changed, base_version_id=9)).encode())
+        with self.assertRaises(RunConflict):
+            self.apply('retry', worker_stopped=True, reason='Retire')
+        path.write_bytes(original)
+        self.assertEqual(self.apply('retry', worker_stopped=True, reason='Retire')['supervision']['author_executions'], 1)
+
+    def test_activity_recovery_holds_unclassified_and_cancelled_bundles(self):
+        from review_recovery import recovery_plan
+        body = dict(id='audit', kind='agent', stage=self.stage, agent_id='auditor',
+                    label='Audit', input_hash=canonical_hash({'a':1}), status='running')
+        self.apply('activity', activity=body)
+        refs = [dict(path=n, sha256=h, bytes=self.archive.get('TEST','run')['files'][n]['bytes'])
+                for n,h in self.pins.items()]
+        lease = dict(activity_id='audit', lease_id='audit')
+        self.apply('output_contract', **lease, dependencies=refs+[self.inp], outputs=self.prepare()['outputs'])
+        self.apply('checkpoint_assignment', **lease,
+                   files=[self.put('answer.json', b'{"result":1}'), self.put('handoff.json', b'{}')])
+        for status, expected in [('blocked','classify_failure'), ('cancelled','historical_only')]:
+            run = self.apply('activity', activity=dict(body, status=status, message='Stopped'))
+            with self.subTest(status=status):
+                with self.assertRaises(ValueError):
+                    self.apply('recover_output', **lease, worker_stopped=True, reason='Resume')
+                plan = recovery_plan(self.archive, run)['activities']['audit']
+                self.assertEqual(plan['output_state'], 'bundle_verified')
+                self.assertEqual(plan['next_action'], expected)
+
     def test_cancel_requires_release_of_waiting_reservation(self):
         from review_recovery import binding
         from review_reservations import approve_stop
@@ -1162,6 +1248,42 @@ class WorkSupervisorTests(unittest.TestCase):
         run = reserve()
         self.assertEqual(run['stages'][self.stage]['input_hash'], canonical_hash({'a': 2}))
         self.assertEqual(run['supervision']['author_executions'], 1)
+
+    def test_infrastructure_resolution_rechecks_archive_and_interruption_before_first_completion(self):
+        from review_infrastructure import approve_resolution
+        receipt = self.put('outage.json', json.dumps(dict(source='work_tool_error',
+            code='environment_offline', environment_id='fixture', tool_call_id='call')).encode())
+        path = self.archive.path('TEST', 'run', 'manifest.json')
+        original = path.read_bytes()
+        observation = dict(kind='executor_unavailable', receipt=receipt)
+        path.write_bytes(json.dumps(dict(json.loads(original), base_version_id=9)).encode())
+        with self.assertRaises(ValueError):
+            self.apply('infrastructure_pause', reason='Synthetic outage', observation=observation)
+        path.write_bytes(original)
+        paused = self.apply('infrastructure_pause', reason='Synthetic outage', observation=observation)
+        event = self.event('infrastructure_resolve', task_id=paused['infrastructure_recovery']['id'],
+            reason='Host reconciled', operator='fixture', manual_reconciliation=True,
+            writes_reconciled=True, assignments_reconciled=True,
+            evidence=[self.put('restored.json', b'{"ready":true}')])
+        original = path.read_bytes()  # Include the new resolution evidence.
+        path.write_bytes(json.dumps(dict(json.loads(original), base_version_id=9)).encode())
+        with self.assertRaises(ValueError):
+            approve_resolution(self.store, 'run', event)
+        path.write_bytes(original)
+        approve_resolution(self.store, 'run', event)
+        self.restart()
+        path.write_bytes(json.dumps(dict(json.loads(original), historical=True)).encode())
+        with self.assertRaises(ValueError):
+            self.store.update('run', event)
+        path.write_bytes(original)
+        outage = self.archive.path('TEST', 'run', 'outage.json')
+        raw = outage.read_bytes()
+        outage.write_bytes(b'{}')
+        with self.assertRaises(ValueError):
+            self.store.update('run', event)
+        self.assertEqual(self.get()['supervision']['ready'], [])
+        outage.write_bytes(raw)
+        self.assertIn(self.stage, self.store.update('run', event)['supervision']['ready'])
 
     def test_infrastructure_hold_and_manual_resolution_preserve_publication_queue(self):
         from review_infrastructure import approve_resolution, due_checks

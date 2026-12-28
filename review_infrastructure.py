@@ -8,7 +8,7 @@ import copy
 import json
 
 from agentic_review_provenance import canonical_hash
-from review_recovery import check_file, pins
+from review_recovery import check_archive_identity, check_file, pins
 
 VERSION = 'review_infrastructure_recovery_v1'
 INTERVALS = (300, 600, 1200, 2400, 3600)
@@ -71,6 +71,11 @@ def notify(task, code, message, now):
 def verify_completed(store, run, task):
     from review_runs import RunConflict
     from review_recovery import read_bundle
+    if run.get('supervisor_version'):
+        # No completed bundle may exist yet. Verify the original interruption
+        # at both local approval and the subsequent journal transition.
+        check_archive_identity(run, store.archive.get(run['symbol'], run['id']))
+        check_file(store.archive, run, task['observation']['receipt'])
     nodes = [('stages', name, old) for name, old in task['checkpoint']['completed'].items()]
     nodes += [('activities', name, old) for name, old in task['checkpoint']['activities'].items()
               if old.get('status') == 'completed' and not old.get('historical')]
@@ -101,6 +106,8 @@ def transition(store, run, event, now):
         pin = pins([observation['receipt']])[0]
         if store.archive is None:
             raise ValueError('Managed archive access required for executor observations')
+        if run.get('supervisor_version'):
+            check_archive_identity(run, store.archive.get(run['symbol'], run['id']))
         record = json.loads(check_file(store.archive, run, pin))
         if (not isinstance(record, dict) or record.get('source') != 'work_tool_error'
                 or record.get('code') not in {'environment_offline', 'exec_server_disconnected'}

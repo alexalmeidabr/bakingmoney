@@ -406,7 +406,9 @@ def verify_terminal(store, run, stage, proof):
     activation = state.get('reservation', {}).get('activation')
     if not store.archive:
         raise RunConflict('Restore the managed archive and original host evidence')
+    from review_recovery import check_archive_identity
     try:
+        check_archive_identity(run, store.archive.get(run['symbol'], run['id']))
         record = _json(check_file(store.archive, run, proof))
     except (KeyError, OSError, ValueError) as exc:
         raise RunConflict('Restore the original stopped host evidence for ' + stage) from exc

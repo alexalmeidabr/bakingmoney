@@ -144,6 +144,14 @@ class ReviewRunStore:
         from review_execution import lifecycle_events, runtime_accounting
         with self.connect() as connection:
             events = lifecycle_events(connection, r)
+            if r.get('supervisor_version'):
+                waiting = [s for s in r['stages'].values() if s.get('reservation', {}).get('phase') == 'reserved']
+                if waiting:
+                    from review_reservations import approved_stops
+                    approved = approved_stops(connection, r['id'])
+                    for state in waiting:
+                        if state['lease_id'] in approved:
+                            state['reservation']['release_approved'] = True
         r.update(presentation(r, end if end is not None else now, STAGES, events))
         r.update(runtime_accounting(r, now, end, r, events))
         # Plan from the durable hold before projecting display-only boundary status.
@@ -310,6 +318,13 @@ class ReviewRunStore:
                 raise RunConflict('Review is closed')
             if r.get('supervisor_version'):
                 from work_supervisor import before
+                if event.get('action') == 'activate':
+                    # Local stop approval uses this database without advancing the
+                    # journal revision. Recheck it under the same writer lock.
+                    from review_reservations import approved_stops
+                    lease = event.get('lease_id')
+                    if isinstance(lease, str) and lease in approved_stops(c, run_id):
+                        raise RunConflict('Waiting worker stopped. Complete the approved release before reassignment')
                 before(self, r, event)
             if local:
                 if not r.get('supervisor_version') or r.get('restore_reconciliation_required'):

@@ -354,8 +354,12 @@ def recovery_plan(archive, run):
                     p.update(output_state='bundle_verified',next_action='retain_completed' if s['status']=='completed' else 'resume_validation')
                 except (KeyError,OSError,ValueError) as exc:
                     p.update(output_state='unverifiable',next_action='reconcile_artifacts',error=str(exc))
-            if not aid and p['next_action'] == 'resume_validation':
-                p['next_action'] = validation_guidance(run, stage, p['next_action'])
+            if p['next_action'] == 'resume_validation':
+                if not aid:
+                    p['next_action'] = validation_guidance(run, stage, p['next_action'])
+                elif (run.get('supervisor_version') and s['status'] in {'blocked', 'failed'}
+                      and not s.get('failure', {}).get('kind')):
+                    p['next_action'] = 'classify_failure' if s['status'] == 'blocked' else 'inspect_recovery'
             if p['invalid_files']: p.update(output_state='unverifiable',next_action='reconcile_artifacts')
             if s.get('failure',{}).get('kind')=='analytical_validation': p['next_action']='resolve_analytical_failure'
         if run.get('supervisor_version') and s.get('reservation', {}).get('phase') == 'reserved':
@@ -365,10 +369,14 @@ def recovery_plan(archive, run):
             if p['preserved_files'] or p['invalid_files']:
                 p['next_action'] = 'reconcile_artifacts'
             elif s.get('failure', {}).get('kind') != 'analytical_validation':
-                p['next_action'] = 'check_activation' if s['status'] == 'reserved' else 'verify_never_activated'
+                if s['reservation'].get('release_approved'):
+                    p['next_action'] = 'cancel_reservation'
+                else:
+                    p['next_action'] = 'check_activation' if s['status'] == 'reserved' else 'verify_never_activated'
         if archive_error is not None and (c or s.get('legacy_output_recovery')):
             p.update(output_state='unverifiable', next_action='reconcile_artifacts', error=archive_error)
-        if run.get('abandonment') or (run.get('supervisor_version') and run.get('status') == 'cancelled'):
+        if run.get('abandonment') or (run.get('supervisor_version') and (
+                run.get('status') == 'cancelled' or s['status'] == 'cancelled')):
             # Keep integrity findings and budgets visible without suggesting a restart.
             p['next_action'] = 'historical_only'
         for key in ('missing_files','invalid_files'): p[key].sort()

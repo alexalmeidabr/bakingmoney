@@ -136,6 +136,8 @@ def assignment(run, stage, state, now):
     times = execution_timings(markers)
     if state.get('failure', {}).get('kind') == 'analytical_validation':
         action = 'resolve_finding'
+    elif state.get('reservation', {}).get('release_approved'):
+        action = 'cancel_reservation'
     elif stage == 'save':
         action = 'reconcile_commit'
     elif state['status'] in {'blocked','failed'}:

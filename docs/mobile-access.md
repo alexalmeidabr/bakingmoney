@@ -14,12 +14,12 @@ It binds one chosen RFC1918 IPv4 address, normally port 8443, and forwards only
 the enumerated saved-data GET routes in `READ_ROUTES` to fixed loopback port 8080.
 It never starts/imports the application, brokers, background jobs or MCP.
 
-The gateway requires password sign-in over TLS 1.2+, uses random server-side
+The gateway requires PIN/password sign-in over TLS 1.2+, uses random server-side
 8-hour sessions and Secure/HttpOnly/SameSite=Strict host-only cookies, and denies
 cross-origin requests and unexpected Host headers. Login has a shared limit of
 10 attempts/minute, including successful attempts; 16 concurrent connections
 and 32 sessions bound its resource use. Wi-Fi membership does not grant access.
-The single password authorizes all saved portfolio/company data, not separate
+The single credential authorizes all saved portfolio/company data, not separate
 accounts. Use this on a trusted personal Windows PC; a compromised Windows user
 or unlocked authenticated phone is outside this boundary.
 
@@ -82,9 +82,21 @@ mkcert -cert-file (Join-Path $staging 'server.pem') -key-file (Join-Path $stagin
 .\venv\Scripts\python.exe mobile_access.py configure --bind 192.168.10.40 --subnet 192.168.10.0/24 --cert (Join-Path $staging 'server.pem') --key (Join-Path $staging 'server-key.pem')
 ```
 
-Choose a unique, password-manager-generated mobile password of at least 16
-characters when prompted twice. It is not accepted as a command argument or
-environment variable and is not echoed. Configuration starts **disabled**.
+Choose either a **4-digit PIN** (ASCII digits, including leading zeroes) or a
+unique password of **16 to 256 characters**, and enter it identically twice.
+Save it in your password manager. Neither option is accepted as a command
+argument or environment variable, and entry is not echoed. Configuration starts
+**disabled**. Other short passwords and PIN lengths are rejected with a clear
+local validation message.
+
+A PIN has a much smaller guessing space. After **five consecutive failed PIN
+sign-ins**, further sign-ins are locked until you run `mobile_access.py revoke`
+on the PC and choose a credential again. A successful sign-in before the limit
+resets the count. The protected attempt record is written before verification;
+gateway restart, time passing, or disable/enable does not clear it. Concurrent
+attempts share the same limit. Missing or corrupt attempt records fail closed.
+Already authenticated sessions retain their normal expiry; use `revoke` to
+invalidate them too. Long passwords retain the existing shared 10/minute limit.
 The certificate must contain the selected IP as a SAN, must match its key, and
 must be unexpired. No HTTP fallback is provided.
 
@@ -101,7 +113,7 @@ private key is protected by current-user Windows DPAPI. OpenSSL requires a file
 while loading it: a temporary decrypted copy is written inside that protected
 directory and deleted in `finally` immediately after loading. After a hard PC
 crash, remove any `tls-*` residual file in that directory before continuing.
-The password is stored as a salted PBKDF2-SHA256 verifier (600,000 iterations),
+The PIN/password is stored as a salted PBKDF2-SHA256 verifier (600,000 iterations),
 not plaintext. Sessions exist only in gateway memory. Another Windows user or a
 different PC cannot decrypt the DPAPI key; reconfigure rather than restoring it.
 
@@ -185,7 +197,8 @@ screenshots or other copies deliberately saved on the phone.
 .\venv\Scripts\python.exe mobile_access.py disable
 # Optional: remove only the named mobile rule in elevated PowerShell.
 .\tools\mobile_access.ps1 -Action RemoveFirewall
-# Lost phone/password exposure: choose a new password; also disables access.
+# Lost phone/credential exposure, or PIN lockout: choose a credential again.
+# Also disables access, revokes sessions and resets the new PIN's attempt budget.
 .\venv\Scripts\python.exe mobile_access.py revoke
 ```
 
@@ -195,6 +208,11 @@ An already-authorized in-flight response may finish. Enable again and run
 `serve` after recreating the firewall rule if removed. Closing the gateway
 console also stops network access and destroys its sessions, without stopping
 the app or agents. `Sign out` destroys that browser session on the server.
+
+Existing long-password configurations remain valid without migration. To switch
+one to a PIN, use `revoke`, enter the PIN twice, then `enable` and `serve`. PIN
+attempt records (`pin-attempts-*.json`) remain in the protected MobileAccess
+directory; old records cannot unlock or alter a newly chosen credential.
 
 For IP/subnet changes or certificate expiry: disable, close the gateway, remove
 the named firewall rule, remove only the three known files `mobile.json`,
@@ -226,6 +244,7 @@ Run with temporary databases and fresh synthetic credentials/certificates only:
 .\tools\test_mobile_firewall.ps1 -PythonPath .\venv\Scripts\python.exe
 $env:BAKINGMONEY_TEST_PYTHON = (Resolve-Path .\venv\Scripts\python.exe).Path
 node tools/mobile_viewport_smoke.cjs
+node tools/mobile_viewport_smoke.cjs --pin
 ```
 
 The viewport test needs Node 22+ and Chrome (override
@@ -248,3 +267,4 @@ backend or the response exceeds the reader's 32 MiB limit; retry later at the
 desktop. A new desktop route will not become accessible without an explicit
 allowlist review. Existing mobile sign-in fails after a gateway restart,
 disable, revoke, 8-hour expiry or changed configuration, so sign in again.
+

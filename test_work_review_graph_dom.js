@@ -3,6 +3,23 @@ const {create}=require('./static/work_review_graph');
 const crypto=require('node:crypto').webcrypto;
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
 
+test('infrastructure panel discloses missing adapter, recorded checks, downtime and pause control',async()=>{
+ const b=browser(async()=>new Response('{}'));let decision;
+ const {infrastructurePanel}=require('./static/work_review_graph');
+ const panel=infrastructurePanel(b.doc,{state:'scheduled',reason:'Host adapter unavailable',
+  interrupted_at:1000,next_check_at:1300,last_interruption:'Executor offline',attempts:2,
+  infrastructure_downtime_seconds:720,checks:[{at:1100,outcome:'both_unavailable',reason:'MCP and Work unavailable'}],
+  notifications:[{at:1000,message:'Manual host action needed'}]},async value=>{decision=value;});
+ b.host.append(panel);
+ assert.match(panel.textContent,/Next check:/);assert.match(panel.textContent,/Checks: 2 \/ 5/);
+ assert.match(panel.textContent,/00h 12m 00s/);assert.match(panel.textContent,/Automatic continuation unavailable/);
+ assert.match(panel.textContent,/both unavailable/);assert.match(panel.textContent,/Manual host action needed/);
+ const pause=panel.querySelectorAll('button').find(n=>n.textContent==='Pause recovery checks');
+ pause.click();await settle();assert.equal(decision,'pause');
+ const historical=infrastructurePanel(b.doc,{state:'suspended',reason:'Abandoned',attempts:2,checks:[],notifications:[]});
+ assert.equal(historical.querySelectorAll('button').length,0);
+});
+
 test('duration formatting is padded across minute, hour and multi-day boundaries',()=>{
  const {duration}=require('./static/work_review_graph');
  for(const [seconds,expected] of [[0,'00h 00m 00s'],[1,'00h 00m 01s'],[59,'00h 00m 59s'],

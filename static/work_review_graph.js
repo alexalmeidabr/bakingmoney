@@ -20,6 +20,28 @@
  };
  const blockerText = blocker => (blocker.stage||'Review')+' · '+blocker.category.replaceAll('_',' ')+': '+blocker.reason+
   (blocker.affected_stages?.length?' Affected stages: '+blocker.affected_stages.join(', ')+'.':'');
+ function infrastructurePanel(doc, recovery, onControl) {
+  if(!recovery)return null;
+  const el=(tag,text,cls)=>{const n=doc.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
+  const panel=el('section',undefined,'wr-infrastructure');panel.setAttribute('aria-label','Infrastructure recovery');
+  const stamp=at=>typeof at==='number'&&Number.isFinite(at)?new Date(at*1000).toLocaleString():'None scheduled';
+  panel.append(el('h4','Infrastructure recovery'),el('strong',recovery.state.replaceAll('_',' ')),
+   el('p',recovery.reason),el('p','Last interruption: '+stamp(recovery.interrupted_at)+' · '+recovery.last_interruption),
+   el('p','Next check: '+stamp(recovery.next_check_at)+' · Checks: '+recovery.attempts+' / 5'),
+   el('p','Recorded infrastructure downtime: '+duration(recovery.infrastructure_downtime_seconds)),
+   el('p','Automatic continuation unavailable: a supported original-conversation Work host adapter is required.'));
+  const history=el('details');history.append(el('summary','Readiness checks and notifications'));
+  for(const check of recovery.checks||[])history.append(el('p',stamp(check.at)+' · '+check.outcome.replaceAll('_',' ')+': '+check.reason));
+  for(const note of recovery.notifications||[])history.append(el('p',stamp(note.at)+' · '+note.message,'wr-recovery-notice'));
+  panel.append(history);
+  if(onControl && ['scheduled','paused'].includes(recovery.state)) {
+   const decision=recovery.state==='paused'?'resume_checks':'pause';
+   const button=el('button',decision==='pause'?'Pause recovery checks':'Resume recovery checks');button.type='button';
+   button.addEventListener('click',async()=>{button.disabled=true;try{await onControl(decision);}catch(error){panel.append(el('p',error.message));button.disabled=false;}});
+   panel.append(button);
+  }
+  return panel;
+ }
  function selectRun(runs, mode, version) {
   if (mode === 'company') return runs.find(ongoing) || runs[0] || null;
   return (mode === 'active' ? runs.find(ongoing) : runs.find(r =>
@@ -436,6 +458,16 @@
    host.append(el('p',(run.review_kind==='challenge'?'Challenge review':'Review')+' · '+
     outcomeLabel(run)+' · '+runtimeText(run),'wr-outcome'));
    if(run.execution_time_note)host.append(el('p',run.execution_time_note,'wr-legend'));
+     const infra=infrastructurePanel(doc,run.infrastructure_recovery,context.mode==='viewed'?null:async decision=>{
+      const event={action:'infrastructure_control',task_id:run.infrastructure_recovery.id,
+       expected_revision:run.revision,event_id:'infra-control-'+win.crypto.randomUUID(),decision,
+       reason:'User '+(decision==='pause'?'paused':'resumed')+' infrastructure readiness checks in Work Review'};
+      const response=await win.fetch('/api/review-runs/'+encodeURIComponent(run.id)+'/events',
+       {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(event)});
+      const data=await response.json();if(!response.ok)throw new Error(data.error||'Recovery control outcome unavailable; refresh before retrying');
+      render(data.run,context);
+     });
+     if(infra)host.append(infra);
    if(run.progress_warning_nodes?.length)host.append(el('p','Recorded workers have stale progress or heartbeat signals. This does not confirm an interruption.','wr-progress-warning'));
    if(run.unresolved_blockers?.length) {
     const blockers=el('section',undefined,'wr-blockers');blockers.append(el('h4','Unresolved blockers'));
@@ -530,7 +562,7 @@
   doc.addEventListener('keydown',e=>{if(e.key==='Escape'&&expanded&&!dialog?.open){expanded=false;render(currentRun,context);}});
   return {render,clear};
  }
- const api={selectRun,visibleGraph,levels,edgePath,horizontalGraph,observeGraph,readArtifact,enablePan,reviewStatus,duration,runtimeText,blockerText,nodeKind,coordinatorTask,coordinatorPanel,create};
+ const api={selectRun,visibleGraph,levels,edgePath,horizontalGraph,observeGraph,readArtifact,enablePan,reviewStatus,duration,runtimeText,blockerText,infrastructurePanel,nodeKind,coordinatorTask,coordinatorPanel,create};
  if(typeof module!=='undefined')module.exports=api;
  if(scope)scope.WorkReviewGraph=api;
 })(typeof window!=='undefined'?window:null);

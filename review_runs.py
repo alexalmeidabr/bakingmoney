@@ -128,6 +128,8 @@ class ReviewRunStore:
             events = lifecycle_events(connection, r)
         r.update(presentation(r, end if end is not None else now, STAGES, events))
         r.update(runtime_accounting(r, now, end, r, events))
+        from review_infrastructure import projection
+        r.update(projection(r, end if end is not None else now))
         if include_workflow:
             r['workflow'] = workflow(r, STAGES)
             from review_coordinator import coordinator_summary
@@ -243,7 +245,7 @@ class ReviewRunStore:
                         'execution_status','execution_started_at','execution_elapsed_seconds','abandonment','replaces_run_id',
                         'presentation_status','presentation_label','unresolved_blockers','active_work_count',
                         'progress_warning_nodes','total_elapsed_seconds','execution_time_quality','execution_time_note',
-                        'execution_excluded_seconds','execution_clock_running')},
+                        'execution_excluded_seconds','execution_clock_running','infrastructure_recovery')},
                      'saved_version_id': r['stages'].get('save', {}).get('saved_version_id')} for r in results]
         return results
 
@@ -299,6 +301,11 @@ class ReviewRunStore:
             return
         if r.get('restore_reconciliation_required') and action not in {'cancel', 'recovery_dispatch_receipt', 'correction_dispatch_receipt'}:
             raise RunConflict('Reconcile restored run and artifacts before continuing')
+        from review_infrastructure import ACTIONS as INFRA_ACTIONS, transition as infrastructure_transition, guard
+        if action in INFRA_ACTIONS:
+            infrastructure_transition(self, r, e, now)
+            return
+        guard(r, e)
         from review_correction import ACTIONS as CORRECTION_ACTIONS, transition as correct_evidence, check_gate as correction_gate
         if action in CORRECTION_ACTIONS:
             correct_evidence(self, r, e, now, STAGES)

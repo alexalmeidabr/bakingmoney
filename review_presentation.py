@@ -9,6 +9,7 @@ LABELS = {
     'running_correcting_evidence': 'Running – correcting evidence',
     'running_progress_warning': 'Running – progress warning',
     'blocked': 'Blocked',
+    'paused_infrastructure': 'Paused - infrastructure recovery',
     'awaiting_approval': 'Awaiting approval',
     'completed': 'Completed', 'failed': 'Failed', 'cancelled': 'Cancelled',
     'abandoned': 'Abandoned', 'historical': 'Historical',
@@ -124,5 +125,9 @@ def presentation(run, now, stage_names, events=None):
             state = 'blocked'
         if run.get('evidence_correction', {}).get('escalation'):
             state = 'blocked'
+    from review_infrastructure import ACTIVE, boundary
+    task = run.get('infrastructure_recovery')
+    if task and task['state'] in ACTIVE and not boundary(run):
+        state = 'paused_infrastructure'
     return dict(presentation_status=state, presentation_label=LABELS.get(state, state),
                 unresolved_blockers=unresolved, active_work_count=len(active), progress_warning_nodes=warning)

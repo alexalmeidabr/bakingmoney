@@ -66,6 +66,7 @@ def runtime_accounting(run, now, end, origin, events):
             execution_excluded_seconds=None, execution_clock_running=False)
     active, held = set(), set()
     inactive_latch = False
+    infrastructure_hold = False
     approval = False
     excluded = 0
     cursor = started
@@ -79,10 +80,14 @@ def runtime_accounting(run, now, end, origin, events):
                 execution_excluded_seconds=None, execution_clock_running=False)
         previous = at
         if at >= started:
-            if (held or inactive_latch or approval) and not active:
+            if infrastructure_hold or (held or inactive_latch or approval) and not active:
                 excluded += at - cursor
             cursor = at
         key = 'activity:' + event['activity_id'] if event['activity_id'] else 'stage:' + str(stage)
+        if action == 'infrastructure_pause':
+            infrastructure_hold = True
+        elif action == 'infrastructure_resolve':
+            infrastructure_hold = False
         correction_records = [*run.get('evidence_correction', {}).get('cycles', []),
                               run.get('evidence_correction', {}).get('escalation', {})]
         if any(c.get('trigger_event_id') == event['event_id'] for c in correction_records):
@@ -146,7 +151,7 @@ def runtime_accounting(run, now, end, origin, events):
                 active.clear(); held.clear()  # retire_all also includes unbound activities.
         elif action in {'cancel_reservation', 'reconcile_reservation'}:
             active.discard(key)
-    paused = bool((held or inactive_latch or approval) and not active)
+    paused = bool(infrastructure_hold or (held or inactive_latch or approval) and not active)
     if paused:
         excluded += cutoff - cursor
     if failed_at is not None and run.get('presentation_status') == 'failed' and end is None:

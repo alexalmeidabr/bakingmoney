@@ -1,5 +1,10 @@
 # Durable original outputs and Work environment recovery
 
+For durable infrastructure scheduling outside the temporary Work executor, see
+[infrastructure-recovery.md](infrastructure-recovery.md). It documents the current
+missing original-conversation host adapter explicitly. Persisted schedules and
+MCP health do not prove unattended host recovery or authorize continuation.
+
 ## Explicit abandonment and replacement
 
 When the user explicitly chooses a fresh review, follow

@@ -76,6 +76,32 @@ def dispatch(web, handler, method):
             with service.actions if hasattr(service, 'actions') else nullcontext():
                 store.configure(body['settings'])
             handler._send_json({'control': store.control()}); return True
+        if command in {'review-order','resolve-order'}:
+            from paper_order_recovery import receipt
+            from paper_execution import digest
+            required = {'account','expected_revision','order_ref'}
+            if command == 'resolve-order': required |= {'review_id','confirm_not_executed','acknowledge_no_broker_receipt','reason'}
+            if set(body) != required: raise ValueError('Unexpected order-review arguments.')
+            if (isinstance(body['expected_revision'],bool) or not isinstance(body['expected_revision'],int)
+                    or body['expected_revision'] < 0 or not re.fullmatch(r'bm-paper-[A-Za-z0-9_-]+',str(body['order_ref']))):
+                raise ValueError('A current order reference and revision are required.')
+            if not permitted['configured'] or body['account'] != permitted['account']:
+                handler._send_json({'error':'Exact configured paper account confirmation is required.'},403); return True
+            if command == 'resolve-order':
+                if not permitted['allowed']:
+                    handler._send_json({'error':'Explicit paper permission is required for manual resolution.'},403); return True
+                if (not re.fullmatch(r'[a-f0-9]{32}',str(body['review_id']))
+                        or body['confirm_not_executed'] is not True or body['acknowledge_no_broker_receipt'] is not True
+                        or not isinstance(body['reason'],str) or not 10 <= len(body['reason'].strip()) <= 1000):
+                    raise ValueError('Confirm both review acknowledgements and provide a 10–1000 character explanation.')
+                existing = receipt(store,body['review_id'])
+                if existing:
+                    if existing[0] != digest(body): raise TradingBlocked('This review has a different recorded confirmation.')
+                    handler._send_json({'resolution':existing[1],'control':store.control()}); return True
+                service.request(command,account=body['account'],expected_revision=body['expected_revision'],confirmation=body)
+            else:
+                service.request(command,account=body['account'],expected_revision=body['expected_revision'],order_ref=body['order_ref'])
+            handler._send_json({'control':store.control()},202); return True
         if command not in {'preview', 'arm', 'run', 'reconcile', 'recover', 'pause', 'stop'}:
             handler._send_json({'error': 'Unknown paper execution command.'}, 404); return True
         arguments = {'account', 'expected_revision', 'recovery_id'} if command == 'recover' else {'account', 'expected_revision'} if command in {'arm', 'run'} else set()

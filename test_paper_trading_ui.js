@@ -22,6 +22,69 @@ function harness(fetcher, options = {}) {
 }
 const texts = e => [e.textContent || '', ...e.children.flatMap(texts)].join(' ');
 
+test('unresolved order review is explicit and unavailable to run until a new preview',async()=>{
+  const ref='bm-paper-old',now=Date.parse('2026-12-28T19:00:00Z');
+  const order={id:'old',cycle_id:'old-cycle',ref,symbol:'NU',side:'BUY',quantity:600,limit_price:13.24,filled:0,state:'UNCERTAIN',order_id:5021};
+  const data=status({open_orders:[order],orders:[order],activity:{pending_orders:1,working:true}});
+  const h=harness((url,opts)=>response(data),{now:()=>now});await h.app.refresh();
+  assert.equal(h.el('paper-review-order').hidden,false);assert.equal(h.el('paper-review-order').disabled,false,texts(h.el('paper-message')));
+  assert.equal(h.el('paper-run').disabled,true);
+  h.el('paper-review-order').events.click();assert.equal(h.el('paper-order-dialog').open,true);
+  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+  await h.app.mutate('review-order');
+  let post=h.calls.find(([,o])=>o.method==='POST');assert.match(post[0],/review-order$/);
+  assert.deepEqual(JSON.parse(post[1].body),{account:'DU123',expected_revision:1,order_ref:ref});
+  data.control.order_recovery={id:'a'.repeat(32),account:'DU123',ref,revision:1,eligible:true,
+    expires_at:'2026-12-28T19:02:00Z',evidence:{order,observed_at:'2026-12-28T19:00:00Z',holdings:[],blockers:[]}};
+  await h.app.refresh();assert.equal(h.el('paper-resolve-order').disabled,true);
+  h.el('paper-order-attest').checked=true;h.el('paper-order-ack').checked=true;
+  h.el('paper-order-reason').value='Checked TWS Orders, Trades and Portfolio; no NU execution.';
+  h.el('paper-order-reason').events.input();assert.equal(h.el('paper-resolve-order').disabled,false);
+  await h.app.mutate('resolve-order');
+  post=h.calls.filter(([,o])=>o.method==='POST').at(-1);
+  assert.match(post[0],/resolve-order$/);assert.equal(JSON.parse(post[1].body).acknowledge_no_broker_receipt,true);
+  data.control.revision=2;await h.app.refresh();assert.equal(h.el('paper-resolve-order').disabled,true);
+  assert.equal(h.el('paper-order-attest').checked,false);
+  order.state='REVIEWED_NOT_EXECUTED';order.reason='Manually reviewed; no broker receipt.';
+  data.open_orders=[];data.activity={pending_orders:0,working:false};data.control.order_recovery=null;
+  data.control.order_resolution_requires_preview=true;await h.app.refresh();
+  assert.equal(h.el('paper-review-order').hidden,true);assert.equal(h.el('paper-run').disabled,true);
+  assert.match(texts(h.el('paper-history')),/Manually reviewed/);
+});
+
+test('ineligible or expired evidence cannot be confirmed even with checked boxes',async()=>{
+  const order={ref:'bm-paper-old',cycle_id:'old-cycle',state:'UNCERTAIN',symbol:'NU'};
+  const data=status({orders:[order],open_orders:[order]});
+  data.control.order_recovery={id:'a'.repeat(32),ref:order.ref,account:'DU123',revision:1,eligible:false,
+    expires_at:'2026-12-28T19:02:00Z',evidence:{order,observed_at:'2026-12-28T19:00:00Z',holdings:[],blockers:['TWS still reports a working order']}};
+  const h=harness(()=>response(data),{now:()=>Date.parse('2026-12-28T19:03:00Z')});await h.app.refresh();
+  h.el('paper-review-order').events.click();h.el('paper-order-attest').checked=true;h.el('paper-order-ack').checked=true;
+  h.el('paper-order-reason').value='Checked TWS manually.';h.el('paper-order-reason').events.input();
+  await h.app.mutate('resolve-order');assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+  assert.match(texts(h.el('paper-order-evidence')),/still reports a working order/);
+});
+
+test('cached local status is disclosed without acting as broker confirmation or implicit consent',async()=>{
+  const order={ref:'bm-paper-old',cycle_id:'old-cycle',state:'UNCERTAIN',symbol:'NU'};
+  const data=status({orders:[order],open_orders:[order]});
+  data.control.order_recovery={id:'a'.repeat(32),ref:order.ref,account:'DU123',revision:1,eligible:true,
+    expires_at:'2026-12-28T19:02:00Z',evidence:{order,observed_at:'2026-12-28T19:00:00Z',holdings:[],blockers:[],
+      cached_diagnostics:[{identity_source:'local_cache',status:'Cancelled',broker_details:{warning:'<script>old warning</script>'}}]}};
+  const h=harness(()=>response(data),{now:()=>Date.parse('2026-12-28T19:00:00Z')});await h.app.refresh();
+  h.el('paper-review-order').events.click();
+  assert.match(texts(h.el('paper-order-evidence')),/not accept it as broker confirmation/);
+  assert.match(texts(h.el('paper-order-evidence')),/Preserved local cached status/);
+  assert.match(texts(h.el('paper-order-evidence')),/<script>old warning<\/script>/);
+  assert.equal(h.el('paper-resolve-order').disabled,true);
+  assert.equal(h.el('paper-order-attest').checked,false);
+  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+  data.control.order_recovery.eligible=false;
+  data.control.order_recovery.evidence.blockers=['Broker order history contains this order.'];
+  await h.app.refresh();
+  assert.match(texts(h.el('paper-order-evidence')),/Broker order history contains this order/);
+  assert.doesNotMatch(texts(h.el('paper-order-evidence')),/returned no matching fresh order receipt/);
+});
+
 test('submission outcomes and delayed broker messages remain visible without preview checks',async()=>{
   const order={id:'nu-order',cycle_id:'latest',row_index:0,symbol:'AAA',side:'BUY',quantity:600,filled:0,
     limit_price:13.24,state:'UNTRANSMITTED',reason:'TWS reports this order as untransmitted.',

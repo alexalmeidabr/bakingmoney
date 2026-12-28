@@ -20,7 +20,7 @@ from request_concurrency import MaintenanceBusy
 from paper_preparation import Preparation, PreparationCancelled
 from paper_sessions import broker_trade_date
 
-TERMINAL = {'FILLED', 'CANCELLED', 'REJECTED'}
+TERMINAL = {'FILLED', 'CANCELLED', 'REJECTED', 'REVIEWED_NOT_EXECUTED'}
 EXECUTING = {'running', 'manual'}
 DEFAULTS = dict(schedule_mode='daily', minutes_after_open=30, interval_minutes=30,
                 trading_session='auto',
@@ -228,7 +228,7 @@ class PaperStore:
                 CREATE TABLE IF NOT EXISTS paper_control (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS paper_cycles (id TEXT PRIMARY KEY,slot TEXT UNIQUE,state TEXT,created_at TEXT,plan TEXT,next_index INTEGER DEFAULT 0,blocked TEXT DEFAULT '[]',revision INTEGER,bootstrap INTEGER);
                 CREATE TABLE IF NOT EXISTS paper_orders (id TEXT PRIMARY KEY,cycle_id TEXT,row_index INTEGER,ref TEXT UNIQUE,account TEXT,client_id INTEGER,conid INTEGER,symbol TEXT,side TEXT,quantity REAL,limit_price REAL,estimated_fee REAL,state TEXT,filled REAL DEFAULT 0,perm_id INTEGER,order_id INTEGER,created_at TEXT,updated_at TEXT,reason TEXT,UNIQUE(cycle_id,row_index));
-                CREATE UNIQUE INDEX IF NOT EXISTS paper_one_active_contract ON paper_orders(account,conid) WHERE state NOT IN ('FILLED','CANCELLED','REJECTED');
+                CREATE UNIQUE INDEX IF NOT EXISTS paper_one_active_contract ON paper_orders(account,conid) WHERE state NOT IN ('FILLED','CANCELLED','REJECTED','REVIEWED_NOT_EXECUTED');
                 CREATE TABLE IF NOT EXISTS paper_fills (exec_id TEXT PRIMARY KEY,ref TEXT,account TEXT,client_id INTEGER,conid INTEGER,quantity REAL,cum_qty REAL,price REAL,commission REAL,time TEXT);
                 CREATE TABLE IF NOT EXISTS paper_events (id INTEGER PRIMARY KEY,time TEXT,kind TEXT,message TEXT);
                 CREATE TABLE IF NOT EXISTS paper_order_evidence (id INTEGER PRIMARY KEY,ref TEXT NOT NULL,time TEXT NOT NULL,kind TEXT NOT NULL,data TEXT NOT NULL);
@@ -236,6 +236,8 @@ class PaperStore:
             ''')
             c.execute('BEGIN IMMEDIATE')
             columns = {r['name'] for r in c.execute('PRAGMA table_info(paper_orders)')}
+            from paper_order_recovery import install
+            install(c)
             if 'trading_session' not in columns:
                 c.execute("ALTER TABLE paper_orders ADD COLUMN trading_session TEXT NOT NULL DEFAULT 'regular'")
             if 'trade_date' not in columns:
@@ -294,7 +296,7 @@ class PaperStore:
         inflight = any(r['status'] in {'queued', 'running'} for r in current.get('operation_receipts', {}).values())
         if not force and not inflight and current['state'] == 'paused' and current['reason'] == reason and current.get('command') is None: return
         def revoke(v):
-            v.update(state='paused', reason=reason, command=None, baseline_recovery=None)
+            v.update(state='paused', reason=reason, command=None, baseline_recovery=None, order_recovery=None)
             for receipt in v.setdefault('operation_receipts', {}).values():
                 if receipt['status'] in {'queued', 'running'}:
                     receipt.update(status='failed' if failure else 'interrupted', message=str(reason), finished_at=stamp())
@@ -320,7 +322,7 @@ class PaperStore:
             self.change(lambda v:v['settings'].update(trading_session='auto'), bump=True)
     def orders(self, active=False):
         with self.db() as c:
-            return self._order_rows(c, c.execute("SELECT * FROM paper_orders" + (" WHERE state NOT IN ('FILLED','CANCELLED','REJECTED')" if active else '') + ' ORDER BY created_at,id'))
+            return self._order_rows(c, c.execute("SELECT * FROM paper_orders" + (" WHERE state NOT IN ('FILLED','CANCELLED','REJECTED','REVIEWED_NOT_EXECUTED')" if active else '') + ' ORDER BY created_at,id'))
 
     @staticmethod
     def _order_rows(c, rows):
@@ -335,6 +337,8 @@ class PaperStore:
         for item in evidence:
             by_ref[item['ref']].setdefault('submission', []).append(dict(
                 id=item['id'], time=item['time'], kind=item['kind'], data=json.loads(item['data'])))
+        for item in c.execute(f'SELECT ref,receipt FROM paper_order_resolutions WHERE ref IN ({marks})', tuple(by_ref)):
+            by_ref[item['ref']]['resolution'] = json.loads(item['receipt'])
         return rows
 
     def order_evidence(self, ref, kind, data):
@@ -361,7 +365,7 @@ class PaperStore:
     def status(self, offset=0, limit=50):
         with self.db() as c:
             control = self.control()
-            pending = c.execute("SELECT count(*) FROM paper_orders WHERE state NOT IN ('FILLED','CANCELLED','REJECTED')").fetchone()[0]
+            pending = c.execute("SELECT count(*) FROM paper_orders WHERE state NOT IN ('FILLED','CANCELLED','REJECTED','REVIEWED_NOT_EXECUTED')").fetchone()[0]
             active_cycles = c.execute("SELECT count(*) FROM paper_cycles WHERE state='active'").fetchone()[0]
             cycles = []
             for r in c.execute('SELECT * FROM paper_cycles ORDER BY created_at DESC,rowid DESC LIMIT ? OFFSET ?', (limit, offset)):
@@ -372,7 +376,7 @@ class PaperStore:
                 current['stale'] = current['state'] == 'preview' and current['revision'] != control['revision']
                 current['orders'] = self._order_rows(c, c.execute('SELECT * FROM paper_orders WHERE cycle_id=? ORDER BY row_index', (current['id'],)))
             return dict(control=control, cycles=cycles, current_plan=current,
-                        open_orders=self._order_rows(c, c.execute("SELECT * FROM paper_orders WHERE state NOT IN ('FILLED','CANCELLED','REJECTED') ORDER BY created_at,id")),
+                        open_orders=self._order_rows(c, c.execute("SELECT * FROM paper_orders WHERE state NOT IN ('FILLED','CANCELLED','REJECTED','REVIEWED_NOT_EXECUTED') ORDER BY created_at,id")),
                         activity=dict(pending_orders=pending, active_cycles=active_cycles,
                                       working=bool(pending or active_cycles or control.get('busy') or control.get('command') or
                                                    (control.get('preparation') or {}).get('status') == 'running')),
@@ -617,7 +621,13 @@ class PaperEngine:
                         raise
 
     def _reconcile_snapshot(self, data, strict, recovery_id, expected_revision, revision, defer_transient=False):
+        if self.store.control().get('order_resolution_conflict'):
+            message = 'Broker evidence appeared for a manually reviewed order; execution is held for investigation.'
+            self.store.pause(message, failure=True)
+            raise TradingBlocked(message)
         saved = {o['ref']: o for o in self.store.orders()}
+        from paper_order_recovery import check_resolved_evidence
+        check_resolved_evidence(self,saved.values(),data)
         previous = self.store.control().get('last_snapshot') or {}
         expected = previous.get('positions')
         expected = {str(k): number(v['quantity']) for k, v in expected.items()} if expected is not None else None
@@ -646,6 +656,9 @@ class PaperEngine:
         for remote in data['orders']:
             if remote.get('account') != self.broker.account: raise TradingBlocked('Foreign account in paper order snapshot.')
             local = saved.get(remote.get('ref'))
+            # Only an exact historical cache diagnostic explicitly preserved in
+            # the resolution can pass the conflict preflight above.
+            if local and local['state']=='REVIEWED_NOT_EXECUTED': continue
             if not local:
                 if remote.get('status') not in {'Filled', 'Cancelled', 'ApiCancelled', 'Inactive'}:
                     problem = 'An external or untracked paper order is open; reconcile it before enabling.'
@@ -785,10 +798,22 @@ class PaperEngine:
         if positions_verified and not problem:
             self.store.change(lambda v: v.update(last_snapshot=public, account=self.broker.account))
         if problem:
+            if not strict:
+                from paper_order_recovery import retain_pending_review
+                # The review acknowledges no execution/checkpoint and grants no
+                # permission. Keep monitoring without discarding the user's
+                # bounded proposal for the same unchanged absent intent/cache.
+                if retain_pending_review(self,data): return data
             self.store.pause(problem, failure=True)
             if strict: raise TradingBlocked(problem)
         return data
-    def command(self, name, account=None, expected_revision=None, recovery_id=None):
+    def command(self, name, account=None, expected_revision=None, recovery_id=None, order_ref=None, confirmation=None):
+        if name in {'review-order','resolve-order'}:
+            from paper_order_recovery import prepare, resolve
+            return (prepare(self, account, expected_revision, order_ref) if name == 'review-order'
+                    else resolve(self, confirmation))
+        if name in {'arm','run'} and self.store.control().get('order_resolution_requires_preview'):
+            raise TradingBlocked('Run a new preview after manually reviewing an unresolved order.')
         if name == 'pause':
             with self.action_lock: self.store.pause('Paused locally; open orders continue to be monitored.', force=True)
             return
@@ -943,7 +968,7 @@ class PaperEngine:
                     raise
                 self.store.record_preview(identity, status='complete')
                 with self.action_lock:
-                    self.store.change(lambda v: v.update(reason='Preview ready; execution remains paused.')
+                    self.store.change(lambda v: v.update(reason='Preview ready; execution remains paused.',order_resolution_requires_preview=False)
                         if v['state'] == 'paused' and v['revision'] == control['revision'] else None)
             return identity
     def _warm_quotes(self, cycle, data, index):
@@ -1177,7 +1202,7 @@ class PaperService:
         if not self.owns_process: return
         self.thread = threading.Thread(target=self._run, name='BakingMoney-Paper-Execution', daemon=True)
         self.thread.start()
-    def request(self, name, account=None, expected_revision=None, recovery_id=None):
+    def request(self, name, account=None, expected_revision=None, recovery_id=None, order_ref=None, confirmation=None):
         if not self.thread or not self.thread.is_alive() or not self.owns_process:
             raise TradingBlocked('The paper monitor is not available in this app process.')
         with self.actions:
@@ -1189,16 +1214,22 @@ class PaperService:
             if name in {'arm', 'run', 'preview'} and active and active['state'] == 'active':
                 raise TradingBlocked('A paper cycle is already active; wait or pause it first.')
             def enqueue(value):
-                if name in {'arm', 'run', 'recover'} and (isinstance(expected_revision, bool) or not isinstance(expected_revision, int)
+                if name in {'arm', 'run', 'recover','review-order','resolve-order'} and (isinstance(expected_revision, bool) or not isinstance(expected_revision, int)
                         or value['revision'] != expected_revision):
                     raise TradingBlocked('This confirmation is stale. Refresh status and confirm the current paper action.')
                 if value.get('busy') or value.get('command'): raise TradingBlocked('A paper operation is already in progress.')
+                if name in {'arm','run'} and value.get('order_resolution_requires_preview'):
+                    raise TradingBlocked('Run a new preview after manually reviewing an unresolved order.')
+                if name in {'review-order','resolve-order'} and value['state'] != 'paused':
+                    raise TradingBlocked('Pause execution before reviewing an unresolved order.')
                 if name == 'recover' and (not recovery_id or value['state'] != 'paused'
                         or (value.get('baseline_recovery') or {}).get('id') != recovery_id):
                     raise TradingBlocked('This baseline review is stale. Sync broker and review again.')
                 value['command'] = dict(name=name, account=account, revision=value['revision'], request_id=uuid.uuid4().hex)
                 self.store._record_operation(value, value['command'], 'queued')
                 if name == 'recover': value['command']['recovery_id'] = recovery_id
+                if name == 'review-order': value['command']['order_ref'] = order_ref
+                if name == 'resolve-order': value['command']['confirmation'] = confirmation
             self.store.change(enqueue)
             self.monitor_parent = (sm.current_id(), time.perf_counter())
     @contextmanager
@@ -1268,6 +1299,8 @@ class PaperService:
                                         try:
                                             arguments = dict(account=command.get('account'), expected_revision=command['revision'])
                                             if command['name'] == 'recover': arguments['recovery_id'] = command.get('recovery_id')
+                                            if command['name'] == 'review-order': arguments['order_ref'] = command['order_ref']
+                                            if command['name'] == 'resolve-order': arguments['confirmation'] = command['confirmation']
                                             result = engine.command(command['name'], **arguments)
                                             self.store.record_operation(command, 'completed',
                                                 'Broker sync complete.' if command['name'] == 'reconcile' else 'Preview ready.',

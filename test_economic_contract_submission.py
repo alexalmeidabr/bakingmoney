@@ -9,7 +9,7 @@ import unittest
 import test_agent_scenario_submission as fixtures
 import web_server as web
 from agentic_review_provenance import canonical_hash, blind_reviewer_input
-from economic_assets_test_support import upgrade, refresh
+from economic_assets_test_support import upgrade, refresh, unfunded_transfer_cycle
 from economic_contract_compatibility import ACTION, FEATURE, REVALIDATE, policy_bytes, marker
 from key_variable_review_preflight import review_key_variable_packet
 from review_runs import ReviewRunStore, STAGES
@@ -126,6 +126,16 @@ class CompatibleSubmissionTests(unittest.TestCase):
     def test_adoption_and_old_pre_adoption_stages_are_not_submission_approval(self):
         with self.assertRaisesRegex(web.AnalysisConflictError,'ordinary independent gate|current invocation'):
             web.submit_agent_scenarios(self.f.conn,'TEST',self.p,economic_context_only=True)
+        self.assertEqual(self.f.conn.execute('SELECT count(*) FROM analysis_versions').fetchone()[0],1)
+
+    def test_unfunded_transfer_cycle_is_rejected_by_final_dry_run_and_save(self):
+        unfunded_transfer_cycle(self.p,self.f.conn)
+        self.ready_models();self.start_validation()
+        with self.assertRaisesRegex(ValueError, 'ownership available before'):
+            web.submit_agent_scenarios(self.f.conn,'TEST',self.p)
+        # A caller cannot turn the rejected preview into a save either.
+        with self.assertRaises(web.AnalysisConflictError):
+            web.submit_agent_scenarios(self.f.conn,'TEST',dict(self.p,dry_run=False))
         self.assertEqual(self.f.conn.execute('SELECT count(*) FROM analysis_versions').fetchone()[0],1)
 
     def test_read_only_completed_dry_run_cannot_save(self):

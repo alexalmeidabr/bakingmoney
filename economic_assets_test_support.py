@@ -48,6 +48,36 @@ def upgrade(payload, conn):
     return refresh(payload, conn)
 
 
+def unfunded_transfer_cycle(payload, conn):
+    """The review's exact synthetic zero-ownership cash-creation regression."""
+    source = payload['evidence_provenance']['source_manifest'][0]['source_id']
+    for model in payload['economic_review']['scenario_models']:
+        model['opening']['asset_units'] = dict(investment=0, replacement=0)
+        for scenario in model['scenarios']:
+            for i, row in enumerate(scenario['years']):
+                row['asset_units_close'] = dict(investment=0, replacement=0)
+                row['cash_close'] += 200
+                for flow in row['asset_flows']:
+                    flow['ending_units'] = 0
+                    if i == 0:
+                        flow.update(units_disposed=1, gross_proceeds=100,
+                                    units_transferred_in=2, units_transferred_out=1)
+                if i == 0:
+                    row['asset_cash_net'] = 200
+                    row['asset_transfers'] = [dict(id=a+'to'+b, from_asset_id=a,
+                        to_asset_id=b, units_out=1, units_in=2, transfer_value=100,
+                        source_ids=[source], explanation='Synthetic zero-opening round trip')
+                        for a,b in [('investment','replacement'),('replacement','investment')]]
+            scenario['valuation']['cash_value'] = 240
+            for asset in scenario['valuation']['nonoperating_assets']:
+                for key in ('remaining_units', 'gross_value_low', 'gross_value_high',
+                            'tax_low', 'tax_high', 'realization_cost_low', 'realization_cost_high',
+                            'related_claims_low', 'related_claims_high', 'operating_overlap_low',
+                            'operating_overlap_high', 'net_value_low', 'net_value_high'):
+                    asset[key] = 0
+    return refresh(payload, conn)
+
+
 def refresh(payload, conn):
     """Rebind synthetic originals and exact arithmetic after an explicit test edit."""
     review = payload['economic_review']

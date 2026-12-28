@@ -61,6 +61,32 @@ repository discovery ran. Test numeric fixtures are synthetic and never company
 forecasts. Validator success does not certify facts, real independent authors,
 fair value, forecast quality or investment merit.
 
+## Review correction: unfunded circular transfers
+
+The review reproduced a full successful dry run with zero opening ownership and
+no cash acquisitions, using reciprocal exchanges to manufacture 200 million of
+sale receipts. The correction validates each declared exchange in list order
+against ownership already available, then validates sales against the remaining
+units. Later receipts cannot fund earlier exchanges. Only relative rounding is
+allowed when consuming units; an absolute tolerance cannot seed an unowned asset.
+
+Eight added tests cover reciprocal cycles in either order (both retained units
+and sale cash), an unrelated owned holding, funded multi-step chains and sales,
+cash-purchase-funded chains, reuse before a later receipt, tiny-unit bootstrap
+attempts and valid decimal splits. The complete synthetic original-output,
+independent-stage and archive path now rejects the reproduced final dry run;
+its rejected preview cannot authorize a save and the temporary database retains
+only its original version. The focused run reproduced failures before the fix
+and all eight tests passed after it.
+
+After the correction, **281 tests passed** (70.180s): all **37 new-contract tests**
+(including those eight regressions) and the **244 existing regressions** listed
+above. Python compilation and `git diff --check` also passed.
+
+The supporting v2 policy now explicitly defines transfer execution order. Its
+discovered SHA256 changes accordingly; callers must archive and read the matching
+deployed bytes. No canonical methodology file or existing run pin was changed.
+
 ## Parallel recovery PR148
 
 An isolated combination used PR148 head

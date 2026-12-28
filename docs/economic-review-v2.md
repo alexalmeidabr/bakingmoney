@@ -158,6 +158,15 @@ cannot create freely spendable sale proceeds or leave the contributed units
 available for another sale. Counterparty rights and exchange values remain an
 independent economic judgment.
 
+The list order is the declared execution order. Cash purchases establish units
+first; each noncash exchange then consumes units actually available from opening
+ownership, purchases or earlier exchanges before crediting its received units.
+Disposals consume the units left after those exchanges. A later receipt cannot
+fund an earlier transfer; unfunded reciprocal cycles are rejected even when the
+aggregate annual equations balance. Supply a realizable order for a funded
+multi-step chain. Relative floating-point roundoff is tolerated, but no absolute
+unit allowance may create ownership from zero.
+
 The server validates:
 
 ```

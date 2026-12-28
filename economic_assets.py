@@ -3,6 +3,8 @@
 No prices, ownership, taxes or overlap judgments are inferred here. Every amount
 is supplied by the author and remains subject to source/independent review.
 """
+import math
+
 from economic_review import obj, require, text, number, same, sources
 
 VERSION = 'economic_review_v2'
@@ -55,6 +57,14 @@ def opening(model, context, path):
     return dict(units)
 
 
+def _consume_units(available, amount, path, detail):
+    # Relative roundoff only: an absolute allowance could bootstrap a transfer
+    # from zero ownership when an exchange uses differently sized asset units.
+    require(amount <= available or math.isclose(amount, available, rel_tol=1e-8, abs_tol=0),
+            path, detail)
+    return max(0, available - amount)
+
+
 def annual(row, prior, context, path):
     flows, transfers = row.get('asset_flows'), row.get('asset_transfers')
     require(isinstance(flows, list) and len(flows) == len(prior), path, 'one complete annual flow per inventoried asset required')
@@ -76,7 +86,7 @@ def annual(row, prior, context, path):
         text(transfer['explanation'], path + '.asset_transfers.explanation')
         outward[source] += transfer['units_out']
         inward[target] += transfer['units_in']
-    closing, cash, seen = {}, 0, set()
+    cash, seen = 0, set()
     for flow in flows:
         fields(flow, ('asset_id', *FLOW_NUMBERS, 'source_ids', 'accounting_scope', 'explanation'), path + '.asset_flows')
         key = flow['asset_id']
@@ -87,7 +97,6 @@ def annual(row, prior, context, path):
         same(flow['units_transferred_in'], inward[key], path + '.units_transferred_in', 1e-8)
         same(flow['units_transferred_out'], outward[key], path + '.units_transferred_out', 1e-8)
         available = prior[key] + flow['units_acquired'] + inward[key]
-        require(flow['units_disposed'] + outward[key] <= available + 1e-8, path, 'cannot dispose or transfer more than owned')
         require((flow['units_acquired'] > 0) == (flow['acquisition_cash'] > 0), path, 'cash acquisitions need paired ownership and cash; use matched transfers for noncash contributions')
         require(not flow['gross_proceeds'] or flow['units_disposed'] > 0, path, 'sale proceeds require actual disposed units')
         require(not flow['cash_distribution'] or available > 0, path, 'distributions require ownership')
@@ -95,10 +104,21 @@ def annual(row, prior, context, path):
                 'asset receipts/uses cannot also be capitalized as operating profit or owner cash')
         sources(flow['source_ids'], context['allowed'], path + '.asset_flows.source_ids')
         text(flow['explanation'], path + '.asset_flows.explanation')
-        closing[key] = available - flow['units_disposed'] - outward[key]
-        same(flow['ending_units'], closing[key], path + '.asset_flows.ending_units', 1e-8)
         cash += (flow['gross_proceeds'] + flow['cash_distribution'] - flow['acquisition_cash']
                  - flow['disposal_tax'] - flow['disposal_costs'] - flow['distribution_tax'] - flow['ongoing_funding'])
+    # Purchases establish ownership first. Execute the declared noncash exchanges
+    # in order; a later receipt cannot retroactively fund an earlier transfer.
+    closing = {f['asset_id']: prior[f['asset_id']] + f['units_acquired'] for f in flows}
+    for transfer in transfers:
+        source, target = transfer['from_asset_id'], transfer['to_asset_id']
+        closing[source] = _consume_units(closing[source], transfer['units_out'], path + '.asset_transfers',
+            'noncash transfer requires ownership available before the exchange')
+        closing[target] += transfer['units_in']
+    for flow in flows:
+        key = flow['asset_id']
+        closing[key] = _consume_units(closing[key], flow['units_disposed'], path + '.asset_flows',
+            'cannot dispose more than owned after noncash transfers')
+        same(flow['ending_units'], closing[key], path + '.asset_flows.ending_units', 1e-8)
     reported = obj(row.get('asset_units_close'), path + '.asset_units_close')
     require(set(reported) == set(closing), path, 'closing ownership must cover the whole inventory')
     for key, value in closing.items():

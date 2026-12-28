@@ -68,6 +68,9 @@ if ($LASTEXITCODE -ne 0 -or -not $runtime.image -or -not [System.IO.Path]::IsPat
 if ($null -eq $runtime.PSObject.Properties['packaged'] -or $runtime.packaged -isnot [bool]) {
     throw 'Unable to verify Python package identity. Update both mobile setup scripts; no rules were changed.'
 }
+if ($null -eq $runtime.PSObject.Properties['appcontainer'] -or $runtime.appcontainer -isnot [bool]) {
+    throw 'Unable to verify Python AppContainer identity. Update both mobile setup scripts; no rules were changed.'
+}
 $program = (Resolve-Path -LiteralPath ([string]$runtime.image)).Path
 if ([System.IO.Path]::GetFileName($program) -ne 'python.exe') { throw 'Runtime image must name python.exe.' }
 if ($state.bind -notmatch '^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)' -or
@@ -97,11 +100,11 @@ foreach ($rule in Get-NetFirewallRule -PolicyStore ActiveStore -Enabled True -Di
     if (-not $ruleProgram) { $ruleProgram = 'Any' }
     if ($ruleProgram -ne 'Any' -and $ruleProgram -ne $program) { continue }
     if (Test-SpecificPackageSid ([string]$app.Package)) {
-        if ($runtime.packaged) {
-            throw 'Package-scoped rules require a package-aware audit for packaged Python. Use an unpackaged Python runtime for mobile setup; no rules were changed.'
+        if ($runtime.packaged -or $runtime.appcontainer) {
+            throw 'Package-scoped rules require an identity-aware audit for packaged or AppContainer Python. Use an unpackaged, non-AppContainer runtime for mobile setup; no rules were changed.'
         }
         # Program=Any is still restricted by Package. A confirmed unpackaged
-        # interpreter cannot match this specific Store/AppContainer identity.
+        # AND non-AppContainer interpreter cannot match this package SID.
         continue
     }
     $port = $rule | Get-NetFirewallPortFilter

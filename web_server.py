@@ -466,13 +466,15 @@ def _verify_saved_work_inputs(conn, run, version_id, preview, proposal):
     """Compare persisted analysis rows with the approved request, without repricing it."""
     from review_preparation import _json
     from review_proposal import fingerprint
-    from review_recovery import check_file
+    from review_recovery import check_archive_identity, check_file
     from review_runs import RunConflict
 
     def matches(raw, expected):
         return isinstance(raw, str) and fingerprint(_json(raw.encode('utf-8'))) == fingerprint(expected)
 
-    request = _json(check_file(evaluation_archive(), run, proposal['request']))
+    archive = evaluation_archive()
+    check_archive_identity(run, archive.get(run['symbol'], run['id']))
+    request = _json(check_file(archive, run, proposal['request']))
     if _agent_submission_hash(request) != preview['submission_hash']:
         raise RunConflict('Archived request differs from the approved submission')
     business = preview.get('business_description')
@@ -11016,6 +11018,14 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
             ).fetchone()
             if locked_root["manual_price"] != root["manual_price"] or locked_base["current_price"] != base["current_price"]:
                 raise AnalysisConflictError("The analysis price changed; rerun the dry run before saving")
+            if tracked_run and tracked_run.get('supervisor_version'):
+                # The operations lock protects the review, not edits to the analysis DB.
+                # Recompute with this writer's snapshot before the first mutation.
+                from review_proposal import fingerprint
+                locked_preview = _submit_agent_scenarios(
+                    conn, symbol, dict(payload, dry_run=True), tracked_run=tracked_run)
+                if fingerprint(locked_preview) != fingerprint(dict(preview, dry_run=True)):
+                    raise AnalysisConflictError("The approved preview changed before publication")
             if (is_valid_market_price(root["manual_price"]) and "current_price" in payload
                     and current_price != root["manual_price"]):
                 now = utc_now_iso()

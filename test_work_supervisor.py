@@ -342,6 +342,90 @@ class WorkSupervisorTests(unittest.TestCase):
                            artifacts=[self.inp])
         self.assertEqual(saved['supervision']['ready'], ['readback'])
 
+    def test_publication_rechecks_inherited_values_under_the_write_lock(self):
+        from unittest.mock import patch
+        from review_proposal import check_publication
+        self.approve_and_start(self.setup_proposal())
+        final = dict(self.payload, dry_run=False)
+
+        def concurrent_edit(*args):
+            check_publication(*args)
+            # A different request completes while the server verifies originals.
+            other = self.web.get_db_connection()
+            try:
+                other.execute("UPDATE analysis_versions SET business_summary_text='Changed by editor' WHERE id=1")
+                other.commit()
+            finally:
+                other.close()
+
+        with patch('review_proposal.check_publication', side_effect=concurrent_edit):
+            with self.assertRaises(self.web.AnalysisConflictError):
+                self.web.submit_agent_scenarios(self.conn, 'TEST', final)
+        self.assertFalse(self.conn.in_transaction)
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0], 1)
+
+    def test_wrong_archive_generation_blocks_commit_replay_and_reconciliation(self):
+        start = self.approve_and_start(self.setup_proposal())
+        final = dict(self.payload, dry_run=False)
+        result = self.web.submit_agent_scenarios(self.conn, 'TEST', final)
+        event = self.event('reconcile_save', lease_id=start['stages']['save']['lease_id'],
+                           saved_version_id=result['version_id'], submission_hash=result['submission_hash'],
+                           artifacts=[self.put('commit.json', json.dumps(result).encode())])
+        manifest = self.archive.path('TEST', 'run', 'manifest.json')
+        original = manifest.read_bytes()
+        manifest.write_bytes(json.dumps(dict(json.loads(original), historical=True)).encode())
+        with self.subTest(path='replay'), self.assertRaises(self.web.AnalysisConflictError):
+            self.web.submit_agent_scenarios(self.conn, 'TEST', final)
+        with self.subTest(path='reconcile'), self.assertRaises(RunConflict):
+            self.store.update('run', event)
+        manifest.write_bytes(original)
+        self.assertEqual(self.get()['revision'], event['expected_revision'])
+        self.assertTrue(self.web.submit_agent_scenarios(self.conn, 'TEST', final)['already_saved'])
+        self.assertEqual(self.store.update('run', event)['stages']['save']['status'], 'completed')
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0], 2)
+
+    def test_hash_only_lead_does_not_authorize_scenario_assignments(self):
+        put = self.put
+        def incomplete(name, raw):
+            if name == 'lead.json':
+                raw = json.dumps(dict(final_set_hash=json.loads(raw)['final_set_hash'])).encode()
+            return put(name, raw)
+        self.put = incomplete
+        with self.assertRaisesRegex(RunConflict, 'lead adjudication'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['scenario_a']['attempt'], 0)
+
+    def test_standalone_preflight_and_adopted_lead_lineage_still_allow_scenarios(self):
+        from review_proposal import verify_scenario_inputs
+        self.setup_proposal()
+        run = self.get()
+        run['economic_contract'] = dict(event_id='explicit-adoption')
+        def read(name):
+            return json.loads(self.archive.read('TEST', 'run', name)[0])
+        response = read('evidence_preflight.json')['response']
+        common = read('common.json')
+        lineage = dict(final_set_hash=read('lead.json')['final_set_hash'],
+                       key_variables=common['key_variables'], removed_variables=common['removed_variables'])
+        for stage, data in [('lead', lineage), ('evidence_preflight', response)]:
+            run['stages'][stage]['artifacts'] = [self.put(stage + '-only.json', json.dumps(data).encode())]
+        verify_scenario_inputs(run, self.archive, common)
+        del run['economic_contract']
+        with self.assertRaisesRegex(RunConflict, 'lead adjudication'):
+            verify_scenario_inputs(run, self.archive, common)
+
+    def test_unrelated_evidence_agents_cannot_authorize_scenario_assignments(self):
+        put = self.put
+        def unrelated(name, raw):
+            if name == 'evidence_preflight.json':
+                response = json.loads(raw)['response']
+                response['evidence_provenance_receipt']['agent_run_ids']['claim_verifier'] = 'previous-worker'
+                raw = json.dumps(response).encode()
+            return put(name, raw)
+        self.put = unrelated
+        with self.assertRaisesRegex(RunConflict, 'evidence_preflight'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['scenario_a']['attempt'], 0)
+
     def test_inherited_business_description_cannot_change_after_approval(self):
         self.approve_and_start(self.setup_proposal())
         self.assertNotIn('business_summary', self.payload)
@@ -537,12 +621,13 @@ class WorkSupervisorTests(unittest.TestCase):
         def stale(name, raw):
             if name == 'evidence_preflight.json':
                 data = json.loads(raw)
-                data['response']['evidence_provenance_receipt'] = {'different': True}
+                data['response']['evidence_provenance_receipt']['claim_count'] += 1
                 raw = json.dumps(data).encode()
             return put(name, raw)
         self.put = stale
         with self.assertRaisesRegex(RunConflict, 'evidence_preflight'):
             self.setup_proposal()
+        self.assertEqual(self.get()['stages']['scenario_a']['attempt'], 0)
 
     def test_unrelated_variables_preflight_cannot_validate_proposal(self):
         put = self.put

@@ -144,6 +144,24 @@ def verify_lead(run, archive, payload):
         raise RunConflict('Archive the complete lead adjudication before validation')
 
 
+def _current_evidence_receipt(run, pack, request, receipt):
+    from evidence_provenance import validate_evidence_provenance
+    stages = run['stages']
+    agents = dict(assembler=stages['evidence_assembler'].get('agent_id'),
+                  omission_auditor=stages['omission_auditor'].get('agent_id'),
+                  claim_verifier=stages['evidence_verifier'].get('agent_id'))
+    if (not isinstance(receipt, dict) or receipt.get('status') != 'structurally_validated'
+            or receipt.get('pack_hash') != canonical_hash(pack) or receipt.get('agent_run_ids') != agents):
+        return False
+    if request is None:
+        return True  # Standalone responses are compared in full at proposal validation.
+    try:
+        expected = validate_evidence_provenance(pack, request.get('evidence_provenance'))
+    except (KeyError, TypeError, ValueError):
+        return False
+    return fingerprint(receipt) == fingerprint(expected)
+
+
 def _evidence_records(run, archive, pack):
     for doc in _stage_documents(run, archive, 'evidence_preflight'):
         response = doc.get('response', doc)
@@ -154,7 +172,7 @@ def _evidence_records(run, archive, pack):
         if (isinstance(response, dict) and response.get('ok') is True
                 and response.get('symbol') == run['symbol']
                 and canonical_hash(response.get('core_evidence_pack')) == canonical_hash(pack)
-                and isinstance(response.get('evidence_provenance_receipt'), dict)):
+                and _current_evidence_receipt(run, pack, request, response.get('evidence_provenance_receipt'))):
             yield request, response
 
 
@@ -174,7 +192,7 @@ def _variable_packets(run, archive):
 
 def verify_scenario_inputs(run, archive, common):
     """Check the shared freeze before reservation and again before spending an execution."""
-    from agentic_review_provenance import _matching_hash
+    from agentic_review_provenance import _matching_hash, validate_lead_adjudication
     if (not isinstance(common, dict) or not isinstance(common.get('core_evidence_pack'), dict)
             or not common['core_evidence_pack'] or not isinstance(common.get('base_case'), dict)
             or not common['base_case'] or not isinstance(common.get('key_variables'), list)
@@ -197,11 +215,26 @@ def verify_scenario_inputs(run, archive, common):
         raise RunConflict('Scenario Base or variables differ from variables_preflight')
     found = False
     for lead in _lead_records(run, archive):
-        if 'final_set_hash' not in lead:
+        decision = {'decisions', 'unresolved_issue_count', 'base_reconciliation', 'source_review_notes'} & lead.keys()
+        if 'final_set_hash' not in lead and not decision:
             continue
-        if (not _matching_hash(lead['final_set_hash'], frozen) or lead.get('unresolved_issue_count', 0)
+        if (not _matching_hash(lead.get('final_set_hash'), frozen)
                 or any(k in lead and canonical_hash(lead[k]) != canonical_hash(v) for k, v in frozen.items())):
             raise RunConflict('Scenario inputs conflict with the archived lead adjudication')
+        # Adopted economic v2 runs may retain the separate, complete lineage record.
+        if not decision and frozen.keys() <= lead.keys():
+            if run.get('economic_contract'):
+                found = True
+            continue
+        try:
+            # Check coverage against the original blind packet. A truncated
+            # final set must not define its own list of predecessor IDs.
+            pin = run['stages']['variable_evidence']['package']['input']
+            blind = _json(check_file(archive, run, pin))
+            expected = {item['source_variable_id'] for item in blind['variables']}
+            validate_lead_adjudication(lead, lead['final_set_hash'], expected)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise RunConflict('Require complete archived lead adjudication before scenario work') from exc
         found = True
     if not found:
         raise RunConflict('Archive the lead adjudication before assigning scenario authors')

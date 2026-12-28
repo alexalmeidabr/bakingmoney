@@ -99,7 +99,12 @@ exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
   `removed_variables` and `base_case`. Before reserving each scenario author
   and again at activation, the supervisor checks these inputs against the
   archived evidence preflight, variable packet and lead decision. A mismatch
-  stops the assignment before it uses an execution. Additional adopted contracts still apply.
+  stops the assignment before it uses an execution. The evidence receipt
+  must identify the current pack and all three evidence agents. When the
+  request is archived with the response, the server recalculates the receipt
+  from the proof. Lead decisions must address the predecessor IDs in the
+  original blind review input. A final-set hash alone cannot start scenarios.
+  Additional adopted contracts still apply.
   Preserve normal lead, preflight and independent challenge records. Archive
   the complete `review_provenance.lead` object as JSON at the lead stage,
   either directly or inside the provenance record. When using an output
@@ -238,7 +243,9 @@ inherits them from the Base. If an unsaved preview predates this field, retain
 it and validate a fresh proposal through the normal approval process.
 Start the save stage explicitly and submit the approved request changing only
 `dry_run` to false. The server rechecks the preview and originals under the
-submission lock. Reconcile any uncertain commit before retrying. Complete save
+submission lock. It recalculates the preview inside the valuation write
+transaction so a concurrent edit cannot change the inputs after validation.
+Reconcile any uncertain commit before retrying. Complete save
 and readback with explicit `saved_version_id` and `submission_hash` fields.
 Both events must identify the same approved submission and committed version.
 After save confirmation, the review shows “Saved - awaiting readback” until
@@ -248,8 +255,9 @@ Save confirmation, readback and repeat submissions check the stored preview,
 forecast ranges, probabilities, assumptions and expected price against the
 approval. They also compare the saved Core Evidence Pack, provenance,
 key variables and removals, all five scenario responses and outlier flags
-with the approved request. Keep the archived request available for these
-checks. A market-price refresh may still change CAGR. Reconcile a mismatch
+with the approved request. Keep the original managed archive available.
+The server verifies its run, Base, generation and methodology pins before
+trusting the request. A market-price refresh may still change CAGR. Reconcile a mismatch
 against the original commit before proceeding. Never issue another valuation
 to repair a receipt.
 

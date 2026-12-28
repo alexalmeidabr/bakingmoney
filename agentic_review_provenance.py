@@ -94,6 +94,17 @@ def _ids(records, label, expected):
              and set(ids) == expected, f"{label} must cover every saved predecessor ID once")
 
 
+def validate_lead_adjudication(lead, final_set_hash, expected):
+    _require(isinstance(lead, dict) and lead.get("unresolved_issue_count") == 0
+             and lead.get("final_set_hash") == final_set_hash
+             and _text(lead.get("base_reconciliation"))
+             and _text(lead.get("source_review_notes")),
+             "Lead must resolve issues and attest to the frozen set, Base and source checks")
+    _ids(lead.get("decisions"), "Lead decisions", expected)
+    _require(all(_text(item.get("reasoning")) for item in lead["decisions"]),
+             "Lead decisions need per-ID reasoning")
+
+
 def validate_full_review_provenance(payload, symbol, base_version_id, saved_rows):
     """Validate a complete v2 full-review trail and return its compact receipt."""
     proof = payload.get("review_provenance")
@@ -148,14 +159,7 @@ def validate_full_review_provenance(payload, symbol, base_version_id, saved_rows
                          and isinstance(record.get("evidence_against"), list),
                          f"{role} reviewer needs confidence and evidence for/against")
     lead = proof.get("lead")
-    _require(isinstance(lead, dict) and lead.get("unresolved_issue_count") == 0
-             and lead.get("final_set_hash") == final_set_hash
-             and _text(lead.get("base_reconciliation"))
-             and _text(lead.get("source_review_notes")),
-             "Lead must resolve issues and attest to the frozen set, Base and source checks")
-    _ids(lead.get("decisions"), "Lead decisions", expected)
-    _require(all(_text(item.get("reasoning")) for item in lead["decisions"]),
-             "Lead decisions need per-ID reasoning")
+    validate_lead_adjudication(lead, final_set_hash, expected)
     scenario_agents = proof.get("scenario_agents")
     scenario_runs = payload["scenario_runs"]
     _require(isinstance(scenario_agents, list)

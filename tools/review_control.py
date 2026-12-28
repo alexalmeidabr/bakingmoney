@@ -7,7 +7,9 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from evaluation_archive import token, upload_name
 from review_preparation import DISPATCH_ROLES, _json, _read, dispatch_report, handoff_report, write_once
-from review_recovery import MAX_FILES, binding, check_ownership, pins, same_binding, validate_destinations, validate_upload
+from review_recovery import (MAX_FILES, binding, check_archive_identity, check_ownership, pins,
+                             same_binding, validate_destinations, validate_upload)
+from economic_review import METHOD_FILES
 from tools.evaluation_transfer import preserve_files
 from tools.review_recovery import get_file
 from tools.review_run import HTTPStore
@@ -25,8 +27,7 @@ def transfer(root, spec, client):
         raise ValueError('Refresh supervised run and reconcile any previous transfer before continuing')
     prefix = '/api/evaluations/' + token(run['symbol']) + '/' + token(run['id'])
     existing = client.request(prefix)['evaluation']
-    if existing['base_version_id'] != run['base_version_id'] or existing.get('historical'):
-        raise ValueError('Managed archive Base or generation differs')
+    check_archive_identity(run, existing)
     event = {k: spec[k] for k in ('action', 'stage', 'expected_revision', 'event_id')}
     name = upload_name(spec['report'])
     identity = None
@@ -42,8 +43,7 @@ def transfer(root, spec, client):
         if not support:
             raise ValueError('Use the required supporting contract filename')
         check_supporting_document(run, stage, _read(root, support))
-        if (report['methodology_hashes'] != existing.get('methodology_hashes')
-                or any(run['input_hashes'].get(k) != h for k,h in report['methodology_hashes'].items())):
+        if report['methodology_hashes'] != {k: run['input_hashes'][k] for k in METHOD_FILES}:
             raise ValueError('Plan, journal and archive methodology pins must match')
         if not isinstance(spec.get('kinds'), dict) or set(spec['kinds']) != {o['path'] for o in plan['outputs']}:
             raise ValueError('Declare one kind per planned output')

@@ -287,6 +287,12 @@ trusting the request. A market-price refresh may still change CAGR. Reconcile a 
 against the original commit before proceeding. Never issue another valuation
 to repair a receipt.
 
+Accept the archive only after the supervised save and independent readback
+are complete. Acceptance freezes the folder. Use the run ID from the approved
+submission. The server checks the saved analysis and archive pins again
+before acceptance. All ten methodology hashes must match. Additional archive
+dependencies must match the journal, which may contain further contextual pins.
+
 ### Publication and recovery checks
 
 Cancellation and replacement retain the supervised publication restriction

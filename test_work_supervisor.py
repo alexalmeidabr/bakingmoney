@@ -2099,6 +2099,75 @@ class WorkSupervisorTests(unittest.TestCase):
             self.web.submit_agent_scenarios(self.conn,'TEST',dict(self.payload,dry_run=False))
         self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0],1)
 
+    def archive_components(self, run_id):
+        from evaluation_archive import COMPONENTS, digest
+        refs = {}
+        for role in COMPONENTS:
+            path = 'accepted-' + role + '.json'
+            raw = json.dumps(dict(component=role)).encode()
+            self.archive.upload('TEST', run_id, path, digest(raw), len(raw), 0,
+                                base64.b64encode(raw).decode(), role)
+            refs[role] = dict(run_id=run_id, path=path, sha256=digest(raw))
+        return refs
+
+    def save_for_archive(self):
+        run = self.approve_and_start(self.setup_proposal())
+        result = self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
+        receipt = dict(saved_version_id=result['version_id'], submission_hash=result['submission_hash'],
+                       artifacts=[self.put('commit.json', json.dumps(result).encode())])
+        self.apply('complete', lease_id=run['stages']['save']['lease_id'], **receipt)
+        return receipt
+
+    def finish_readback(self, receipt):
+        self.stage = 'readback'
+        run = self.apply('start', agent_id='reader', input_hash='3'*64)
+        readback = self.put('readback.json', json.dumps(receipt).encode())
+        self.apply('complete', lease_id=run['stages']['readback']['lease_id'],
+                   **dict(receipt, artifacts=[readback]))
+
+    def accept_components(self, run_id, receipt, refs):
+        return self.archive.accept('TEST', run_id, receipt['saved_version_id'], receipt['submission_hash'],
+                                   refs, self.web.verify_archive_version)
+
+    def test_supervised_archive_stays_writable_until_readback(self):
+        receipt = self.save_for_archive()
+        refs = self.archive_components('run')
+        with self.assertRaisesRegex(ValueError, 'readback'):
+            self.accept_components('run', receipt, refs)
+        self.assertEqual(self.archive.get('TEST', 'run')['status'], 'in_progress')
+        self.finish_readback(receipt)
+        for _ in range(2):
+            manifest = self.accept_components('run', receipt, refs)
+            self.assertEqual(manifest['status'], 'accepted')
+            self.web.record_archive_acceptance(manifest)
+        self.assertEqual(self.get()['activities']['archive-acceptance']['status'], 'completed')
+
+    def test_another_archive_cannot_claim_supervised_version(self):
+        self.archive.create('TEST', 'other', 1, '2026-12-26T00:00:00Z', self.pins)
+        refs = self.archive_components('other')
+        receipt = self.save_for_archive()
+        self.finish_readback(receipt)
+        with self.assertRaisesRegex(ValueError, 'supervised review'):
+            self.accept_components('other', receipt, refs)
+        self.assertEqual(self.archive.get('TEST', 'other')['status'], 'in_progress')
+        with self.conn:
+            self.conn.execute("UPDATE analysis_versions SET agent_submission_preview_json="
+                              "json_remove(agent_submission_preview_json, '$.work_review_run_id') WHERE id=?",
+                              (receipt['saved_version_id'],))
+        with self.assertRaisesRegex(ValueError, 'supervised review'):
+            self.accept_components('other', receipt, refs)
+
+    def test_archive_acceptance_rechecks_actual_saved_result(self):
+        receipt = self.save_for_archive()
+        self.finish_readback(receipt)
+        refs = self.archive_components('run')
+        with self.conn:
+            self.conn.execute('UPDATE analysis_version_scenarios SET price_mid=price_mid+1 WHERE analysis_version_id=?',
+                              (receipt['saved_version_id'],))
+        with self.assertRaisesRegex(ValueError, 'saved scenarios'):
+            self.accept_components('run', receipt, refs)
+        self.assertEqual(self.archive.get('TEST', 'run')['status'], 'in_progress')
+
     def test_repeated_interrupted_readback_reconciles_same_commit(self):
         pid = self.setup_proposal()
         self.store.operator_decision('run',self.event('decide_proposal',operator='fixture',
@@ -2326,6 +2395,12 @@ class WorkSupervisorTests(unittest.TestCase):
                 return self.archive.read('TEST','run',pin['path'])[0]
             with patch('tools.review_control.get_file',side_effect=check_read), patch(
                     'tools.review_control.preserve_files') as upload:
+                archived = client.request.return_value['evaluation']['methodology_hashes']
+                archived['cutoff'] = '0' * 64
+                with self.assertRaisesRegex(ValueError, 'additional dependency'):
+                    transfer(fixture.root,spec,client)
+                upload.assert_not_called()
+                del archived['cutoff']
                 with self.assertRaises(HandoffChecked):
                     transfer(fixture.root,spec,client)
                 uploaded=upload.call_args.args[2]
@@ -2355,9 +2430,9 @@ class ControlHTTPTests(unittest.TestCase):
         self.addCleanup(files.doCleanups)
         stage = 'evidence_assembler'
         run_id = files.plan['run_id']
-        methods = capabilities()['methodology_hashes']
+        methods = dict(capabilities()['methodology_hashes'], research_cutoff='1' * 64)
         client.create(symbol='NVDA', base_version_id=1, run_id=run_id, supervised=True,
-                      input_hashes=methods, save_required=False)
+                      input_hashes=dict(methods, story_revision='2' * 64), save_required=False)
         client.request('/api/evaluations/NVDA/'+run_id, dict(base_version_id=1,
                        research_cutoff='2026-12-26T00:00:00Z', methodology_hashes=methods))
         contract = 'work-review-preflight.md'
@@ -2387,6 +2462,7 @@ class ControlHTTPTests(unittest.TestCase):
                 self.assertEqual(client.request('/api/evaluations/NVDA/'+run_id)['evaluation']['files'], {})
         result = transfer(files.root, spec, client)
         b = result['contract']['binding']
+        self.assertEqual(b['methodology_hashes'], dict(methods, story_revision='2' * 64))
         # A waiting peer owns its output names even before its first upload.
         other = dict(spec, stage='omission_auditor', dispatch=dict(files.plan, role='omission_auditor'),
                      agent_id='peer', event_id='request-peer', expected_revision=1, report='peer.json')

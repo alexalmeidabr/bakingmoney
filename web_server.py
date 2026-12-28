@@ -664,15 +664,47 @@ def evaluation_version_context(symbol):
         conn.close()
 
 
+def _verify_supervised_archive(store, conn, manifest, run, row, preview):
+    """Check the reviewed version before its one accepted archive becomes immutable."""
+    owner = preview.get('work_review_run_id')
+    if not run.get('supervisor_version'):
+        # A second folder may have no journal. Check the approved hash as well
+        # as the preview in case the saved run ID was lost or changed.
+        with store.connect() as operations:
+            claimed = operations.execute("""
+                SELECT 1 FROM work_review_runs WHERE symbol=?
+                AND json_extract(data, '$.supervisor_version') IS NOT NULL
+                AND (id=? OR json_extract(data, '$.stages.scenario_validation.proposal.submission_hash')=?
+                     OR json_extract(data, '$.stages.save.saved_version_id')=?) LIMIT 1""",
+                (manifest['symbol'], owner if isinstance(owner, str) else None,
+                 row['agent_submission_hash'], row['id'])).fetchone()
+        if claimed:
+            raise ValueError('The saved version belongs to a different supervised review')
+        return
+
+    from review_recovery import check_archive_identity
+    check_archive_identity(run, manifest)
+    if owner != run['id']:
+        raise ValueError('The saved version must identify this supervised review')
+    if (run['status'] != 'completed' or run.get('restore_reconciliation_required')
+            or any(state.get('status') != 'completed' or state.get('saved_version_id') != row['id']
+                   or state.get('submission_hash') != row['agent_submission_hash']
+                   for state in (run['stages']['save'], run['stages']['readback']))):
+        raise ValueError('Complete the supervised save and readback before accepting its archive')
+    _verified_supervised_result(conn, run, row)
+
+
 def verify_archive_version(manifest, version_id, submission_hash, require_latest=True):
+    store = ReviewRunStore(operational_db_path())
     try:
-        run = ReviewRunStore(operational_db_path()).get(manifest['run_id'])
+        run = store.get(manifest['run_id'])
     except KeyError:
         run = {}
     if run.get('abandonment'):
         raise ValueError('An abandoned review cannot accept an archive')
     conn = get_db_connection()
     try:
+        conn.execute('BEGIN')
         row = conn.execute("""SELECT v.id,v.agent_submission_hash,v.agent_submission_preview_json
             FROM analysis_versions v JOIN analysis_roots r ON r.id=v.analysis_root_id
             WHERE r.symbol=? AND v.id=?""", (manifest['symbol'], version_id)).fetchone()
@@ -686,6 +718,7 @@ def verify_archive_version(manifest, version_id, submission_hash, require_latest
         if (not submission_hash or row['agent_submission_hash'] != submission_hash
                 or preview.get('base_version_id') != manifest['base_version_id']):
             raise ValueError('Archive must match saved submission hash and starting version')
+        _verify_supervised_archive(store, conn, manifest, run, row, preview)
         if require_latest and version_id != evaluation_latest_version(manifest['symbol']):
             raise ValueError('Reconcile the latest saved version before accepting archive')
     finally:

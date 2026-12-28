@@ -22,6 +22,28 @@ function harness(fetcher, options = {}) {
 }
 const texts = e => [e.textContent || '', ...e.children.flatMap(texts)].join(' ');
 
+test('submission outcomes and delayed broker messages remain visible without preview checks',async()=>{
+  const order={id:'nu-order',cycle_id:'latest',row_index:0,symbol:'AAA',side:'BUY',quantity:600,filled:0,
+    limit_price:13.24,state:'UNTRANSMITTED',reason:'TWS reports this order as untransmitted.',
+    submission:[{kind:'dispatch',time:'2026-12-28T16:27:40Z',data:{order_id:5021,transmit:true,what_if:false,exchange:'SMART',tif:'DAY'}},
+      {kind:'warning',time:'2026-12-28T16:27:41Z',data:{status:'PendingSubmit',warning:'Review TWS precaution'}},
+      {kind:'error',time:'2026-12-28T16:27:42Z',data:{code:201,message:'<script>raw rejection</script>'}}]};
+  const data=status({current_plan:currentPlan({state:'abandoned',orders:[order],preview_results:[],checks:{}}),
+    orders:[order],open_orders:[order],activity:{pending_orders:1,working:false}});
+  const h=harness(()=>response(data));await h.app.refresh();
+  let rendered=texts(h.el('paper-plan-table'));
+  assert.match(rendered,/Awaiting transmission/);
+  assert.match(rendered,/order 5021, transmit=true, whatIf=false/);
+  assert.match(rendered,/Review TWS precaution/);
+  assert.match(rendered,/Broker message 201: <script>raw rejection<\/script>/);
+  assert.equal(h.el('paper-run').disabled,true);
+  order.state='REJECTION_PENDING';await h.app.refresh();
+  assert.match(texts(h.el('paper-plan-table')),/Rejected — confirmation pending/);
+  order.state='UNCERTAIN';await h.app.refresh();
+  assert.match(texts(h.el('paper-plan-table')),/Outcome unknown/);
+  assert.equal(h.calls.filter(([,opts])=>opts.method==='POST').length,0);
+});
+
 const workflowData=()=>{
   const data=status({current_plan:currentPlan({revision:1})});
   data.control.operation_receipts={

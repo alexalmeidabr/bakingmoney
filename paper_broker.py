@@ -148,6 +148,11 @@ class PaperBroker:
         self._last_snapshot = None
         self._closed = False
         self._sent_refs = set()
+        self._submission_ids = {}
+        self._submission_sink = None
+        self._submission_record_error = None
+        self._submission_callbacks = set()
+        self._submission_rejections = set()
         self._quote_evidence = {}
         self._quote_failures = {}
         self._quote_age_limit = 10
@@ -179,6 +184,12 @@ class PaperBroker:
             asyncio.set_event_loop(asyncio.new_event_loop())
         from ib_insync import IB
         self.ib = IB()
+        self.ib.errorEvent += self._submission_error
+        self.ib.orderStatusEvent += self._submission_status
+        self.ib.openOrderEvent += self._submission_open_order
+        self._native_open_order = getattr(self.ib.wrapper, 'openOrder', None)
+        if self._native_open_order:
+            self.ib.wrapper.openOrder = self._raw_submission_open_order
         from paper_ib_compat import install_execution_clock
         self.ib.TimezoneTWS = os.getenv('IB_PAPER_TWS_TIMEZONE', '').strip()
         self._execution_time_evidence = install_execution_clock(self.ib)
@@ -210,6 +221,8 @@ class PaperBroker:
 
     def _identity(self):
         self._thread()
+        if self._submission_record_error:
+            raise ValueError('Submission diagnostics could not be persisted; reconciliation is required')
         self._binding()
         if not self.ib.isConnected() or set(self.ib.managedAccounts()) != {self.account}:
             raise ValueError('Broker managed account does not match exact configured paper account')
@@ -218,6 +231,62 @@ class PaperBroker:
         self._identity()
         if not self.allowed or os.getenv('IB_PAPER_TRADING_ALLOWED', '').strip().lower() != 'true':
             raise ValueError('Paper trading is disabled; restart with explicit environment permission')
+
+    def set_submission_recorder(self, sink, orders):
+        self._submission_sink = sink
+        for item in orders:
+            if (item['account'] == self.account and item['client_id'] == self.client_id
+                    and item.get('order_id') is not None):
+                self._submission_ids[item['order_id']] = item
+
+    def _record_submission(self, ref, kind, data):
+        if self._submission_sink:
+            try: self._submission_sink(ref, kind, data)
+            except Exception as exc:
+                # eventkit reports callback errors instead of propagating them.
+                # Retain this latch so the next owner-thread guard stops dispatch.
+                self._submission_record_error = diagnostic_value(exc)
+                raise
+
+    def _submission_error(self, order_id, code, message, contract=None, *args):
+        intent = self._submission_ids.get(order_id)
+        if not intent or (contract is not None and contract.conId != intent['conid']): return
+        self._record_submission(intent['ref'], 'error', dict(order_id=order_id,
+            code=diagnostic_value(code), message=diagnostic_value(message)))
+        if code == 201: self._submission_rejections.add(intent['ref'])
+
+    def _submission_trade(self, trade, kind):
+        intent = self._submission_ids.get(trade.order.orderId)
+        if not intent: return
+        item = self._order(trade)
+        if (item and all(str(item.get(k)) == str(intent[k]) for k in
+                         ('ref', 'account', 'client_id', 'conid', 'symbol', 'side'))
+                and item['quantity'] == intent['quantity'] and item['limit_price'] == intent['limit_price']):
+            self._submission_callbacks.add(intent['ref'])
+            self._record_submission(intent['ref'], kind, item['broker_details'])
+
+    def _submission_status(self, trade): self._submission_trade(trade, 'status')
+    def _submission_open_order(self, trade): self._submission_trade(trade, 'open_order')
+
+    def _raw_submission_open_order(self, order_id, contract, order, state):
+        self._native_open_order(order_id, contract, order, state)
+        intent = self._submission_ids.get(order_id)
+        if (intent and order.account == intent['account'] and order.clientId == intent['client_id']
+                and contract.conId == intent['conid'] and order.orderRef == intent['ref']):
+            self._record_submission(intent['ref'], 'warning', dict(order_id=order_id,
+                status=diagnostic_value(state.status), warning=diagnostic_value(state.warningText)))
+
+    @staticmethod
+    def _submission_details(trade):
+        o, s = trade.order, trade.orderStatus
+        return dict(order_id=o.orderId, perm_id=o.permId or s.permId,
+            status=s.status, transmit=bool(o.transmit), what_if=bool(o.whatIf),
+            why_held=diagnostic_value(getattr(s, 'whyHeld', None)),
+            warning=diagnostic_value(getattr(getattr(trade, 'orderState', None), 'warningText', None)),
+            advanced_error=diagnostic_value(getattr(trade, 'advancedError', None)),
+            log=[dict(time=diagnostic_value(entry.time), status=diagnostic_value(entry.status),
+                      code=diagnostic_value(entry.errorCode), message=diagnostic_value(entry.message))
+                 for entry in getattr(trade, 'log', [])[-50:]])
 
     @staticmethod
     def _contract(c):
@@ -251,6 +320,9 @@ class PaperBroker:
                     outside_rth=bool(o.outsideRth),
                     perm_id=o.permId or s.permId, order_id=None if completed and o.orderId == 0 else o.orderId,
                     identity_source='completed' if completed else 'api',
+                    broker_details=self._submission_details(trade),
+                    rejection_reported=o.orderRef in getattr(self, '_submission_rejections', set()),
+                    callback_observed=o.orderRef in getattr(self, '_submission_callbacks', set()),
                     limit_price=number(o.lmtPrice, field="order limit price") if o.orderType == 'LMT' else None)
 
     @sm.timed('tws.account', 'paper-execution')
@@ -281,12 +353,15 @@ class PaperBroker:
         # the completed response as their authoritative source so its omitted
         # IDs cannot return disguised as an API client-0/order-0 observation.
         terminal = {'Filled', 'Cancelled', 'ApiCancelled', 'Inactive'}
-        evidence = [(t, False) for t in self.ib.trades() if t.orderStatus.status not in terminal]
-        evidence += [(t, False) for t in self.ib.reqAllOpenOrders()]
-        evidence += [(t, True) for t in self.ib.reqCompletedOrders(False)]
-        for trade, completed in evidence:
+        evidence = [(t, False, 'local_cache') for t in self.ib.trades()
+                    if t.orderStatus.status not in terminal or
+                    (t.order.orderId in self._submission_ids and t.order.orderRef == self._submission_ids[t.order.orderId]['ref'])]
+        evidence += [(t, False, 'api') for t in self.ib.reqAllOpenOrders()]
+        evidence += [(t, True, 'completed') for t in self.ib.reqCompletedOrders(False)]
+        for trade, completed, source in evidence:
             item = self._order(trade, completed=completed)
             if item:
+                item['identity_source'] = source
                 key = ((item['account'], 'perm', item['perm_id'], item['ref']) if item['perm_id'] else
                        (item['account'], 'api', item['client_id'], item['order_id'], item['ref']))
                 previous = orders.get(key)
@@ -860,7 +935,8 @@ class PaperBroker:
                 raise ValueError('Outside broker-reported paper trading session')
         from ib_insync import LimitOrder
         order = LimitOrder(intent['side'],int(qty),price,account=self.account,orderRef=ref,
-                           clientId=self.client_id,tif='DAY',outsideRth=session == 'extended')
+                           clientId=self.client_id,tif='DAY',outsideRth=session == 'extended',
+                           transmit=True,whatIf=False)
         c.exchange = 'SMART'
         return c,order
 
@@ -956,15 +1032,33 @@ class PaperBroker:
             if ((intent['side'] == 'BUY' and order.lmtPrice < evidence['ask']) or
                     (intent['side'] == 'SELL' and order.lmtPrice > evidence['bid'])):
                 raise ValueError('Limit is no longer marketable against verified quote')
+            if not order.transmit or order.whatIf:
+                raise ValueError('Execution requires transmit=True and whatIf=False')
+            order.orderId = self.ib.client.getReqId()
+            self._submission_ids[order.orderId] = intent
+            self._record_submission(ref, 'dispatch', dict(account=order.account,
+                client_id=self.client_id, order_id=order.orderId, ref=order.orderRef,
+                conid=c.conId, symbol=c.symbol, side=order.action, quantity=order.totalQuantity,
+                limit_price=order.lmtPrice, order_type=order.orderType, tif=order.tif,
+                exchange=c.exchange, transmit=order.transmit, what_if=order.whatIf,
+                outside_rth=order.outsideRth))
         except Exception as exc:
             # This invocation has not entered placeOrder and this reference has
             # never been sent. The journal may release its unsent reservation.
             raise OrderNotSubmitted(str(exc)) from exc
         # Record before entering the network boundary: an exception may still mean acceptance.
         self._sent_refs.add(intent['ref'])
-        trade = self.ib.placeOrder(c,order)
-        self.ib.sleep(0)
-        return self._order(trade)
+        try:
+            trade = self.ib.placeOrder(c,order)
+            self.ib.sleep(0)
+            result = self._order(trade)
+            result['identity_source'] = 'local_cache'
+            self._record_submission(ref, 'return', result['broker_details'])
+            self._identity()
+            return result
+        except Exception as exc:
+            self._record_submission(ref, 'exception', dict(message=diagnostic_value(exc)))
+            raise
 
     def cancel(self, record):
         self._permission()

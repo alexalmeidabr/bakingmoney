@@ -251,7 +251,7 @@
       node('p',`Broker checked ${new Date(e.observed_at).toLocaleString()}. Review expires ${new Date(p.expires_at).toLocaleString()}.`,parent);
       node('p',p.eligible?'Eligible for your explicit review. Broker absence is not a cancellation receipt.':'Cannot resolve this order manually:',parent);
       if(e.cached_diagnostics?.length){
-        node('p','TWS returned no matching fresh order receipt. An unchanged local cached status remains; your finding will preserve this diagnostic, not accept it as broker confirmation.',parent);
+        node('p','A local cached status remains. Your manual finding would preserve this diagnostic, not accept it as broker confirmation. Fresh broker checks must contain no matching receipt and all safeguards must pass.',parent);
         const cache=node('details',undefined,parent);node('summary','Preserved local cached status',cache);
         node('pre',JSON.stringify(e.cached_diagnostics,null,2),cache);
       }

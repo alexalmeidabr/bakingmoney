@@ -78,6 +78,11 @@ test('cached local status is disclosed without acting as broker confirmation or 
   assert.equal(h.el('paper-resolve-order').disabled,true);
   assert.equal(h.el('paper-order-attest').checked,false);
   assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+  data.control.order_recovery.eligible=false;
+  data.control.order_recovery.evidence.blockers=['Broker order history contains this order.'];
+  await h.app.refresh();
+  assert.match(texts(h.el('paper-order-evidence')),/Broker order history contains this order/);
+  assert.doesNotMatch(texts(h.el('paper-order-evidence')),/returned no matching fresh order receipt/);
 });
 
 test('submission outcomes and delayed broker messages remain visible without preview checks',async()=>{

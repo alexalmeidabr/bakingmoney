@@ -87,6 +87,9 @@ class ReviewRunStore:
         if type(supervised) is not bool:
             raise ValueError('supervised must be boolean')
         if supervised:
+            from evaluation_archive import token
+            token(r['symbol'])
+            token(r['id'])
             from work_supervisor import VERSION, supporting_hashes
             from work_review_preflight import capabilities
             if any(input_hashes.get(k) != h for k,h in capabilities()['methodology_hashes'].items()):
@@ -403,9 +406,14 @@ class ReviewRunStore:
             old=r.get('activities',{}).get(body.get('id'),{}) if isinstance(body,dict) else {}
             if old.get('output_contract') and old['status'] in {'blocked','failed'} and body.get('status') in {'running','completed'}:
                 raise RunConflict('Use verified output recovery or a new explicit analytical invocation; do not reset blocked work')
+            # A first report may already be blocked. Classify it against the
+            # prior timing data, then attach the finding to the persisted node.
+            failure = None
             if isinstance(body,dict) and body.get('status') in {'blocked','failed'}:
                 from review_recovery import record_failure
-                record_failure(old,dict(e,message=body.get('message','')),now,r)
+                prior = dict(old)
+                record_failure(prior,dict(e,message=body.get('message','')),now,r)
+                failure = prior.get('failure')
             if old.get('output_contract') and body.get('status')=='completed':
                 from review_recovery import read_bundle
                 if not self.archive or not old.get('output_bundle'):
@@ -414,6 +422,8 @@ class ReviewRunStore:
                 if any(pin not in body.get('artifacts',[]) for pin in bundle['files']):
                     raise ValueError('Activity completion must retain every original bundle artifact')
             record_activity(r, e, now, STAGES)
+            if failure:
+                r['activities'][body['id']]['failure'] = failure
             if not old:
                 from economic_contract_compatibility import mark_invocation
                 mark_invocation(r, r['activities'][body['id']])
@@ -439,6 +449,9 @@ class ReviewRunStore:
                 if not isinstance(a,dict) or not valid_hash(a.get('sha256')) or type(a.get('bytes')) is not int or a['bytes']<0:
                     raise ValueError('Artifact digest/size required')
                 relative_artifact(a.get('path'))
+            if r.get('supervisor_version'):
+                from work_supervisor import check_challenge_decision
+                check_challenge_decision(self, r, reviewers, artifacts, decision)
             record = dict(decision=decision,reason=reason,reviewers=ids,artifacts=artifacts,at=now)
             r.setdefault('challenge_decisions',[]).append(record)
             r['challenge_decision'] = record

@@ -13,6 +13,8 @@ wake a disconnected chat. A trusted host or the user must resume Work.
 2. Use `create_work_review_run` with the usual full request, ten deployed
    document hashes and any contextual dependencies. Add `supervised: true`
    **only for a new run**. Use `save_required: false` for pilots and challenges.
+   Use an archive-compatible symbol and run ID. Both must start with a
+   letter or digit and avoid reserved Windows device names.
    Leave the option out for the existing workflow. Existing pins, journals and
    valuations are unchanged. This first version covers full new-version
    proposals. Scenario-only overlays use the existing workflow.
@@ -37,7 +39,13 @@ wake a disconnected chat. A trusted host or the user must resume Work.
    a later attempt. This includes switching between research and verification.
    A reservation released before activation does not count as an execution.
 
-A supervised challenge records its disposition once. Replay the original event
+A supervised challenge records its disposition once. Before accepting it,
+the server verifies the current Base and the archive's run and methodology
+pins, checks for a committed save and reads the three reviewers' archived
+outputs and the disposition artifacts again.
+An active infrastructure hold prevents a decision. Resolve outstanding
+analytical findings before closing with `no_change` or `supplement_only`.
+Replay the original event
 ID and unchanged payload if the response was lost. After `re_evaluate`, keep
 the review open through the validated dry run. A second disposition cannot
 close an unfinished re-evaluation.
@@ -253,14 +261,18 @@ replacement can update its News Monitor story using the current review ID
 and matching Base. Abandoned IDs remain ineligible.
 
 Record the independent economic challenge as a completed agent activity in the
-`economic_challenge` phase with its actual reviewer ID and input hash. Register
+`economic_challenge` phase with its exact reviewer ID and input hash. An author
+activated for any scenario attempt in this review cannot serve as its independent
+economic challenger. A released reservation that never activated is exempt. Register
 an activity output contract with the pinned `economic-review.md` dependency,
 one JSON `output` and the required handoff.
 Use the activity ID for both `activity_id` and `lease_id` when checkpointing
 the bundle. Complete the activity with every original. Extra attachments
 cannot replace the declared response. Unfinished independent reviews and
 unresolved analytical findings, including coordinator and system findings,
-hold approval and publication. Preserve failed attempts in history through
+hold approval and publication. This includes findings reported in an activity's
+first update. A later completion status cannot clear an analytical finding.
+Preserve failed attempts in history through
 the existing authorized invalidation and recovery procedures.
 
 Only one independent economic challenge can be current. A second review

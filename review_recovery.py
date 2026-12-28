@@ -145,6 +145,20 @@ def read_bundle(archive, run, stage, manifest, activity_id=None):
     return b
 
 
+def check_archive_identity(run, manifest):
+    from economic_review import METHOD_FILES
+    if (manifest['symbol'] != run['symbol'] or manifest['run_id'] != run['id']
+            or manifest['base_version_id'] != run['base_version_id']
+            or run.get('supervisor_version') and manifest.get('historical')):
+        raise ValueError('Managed archive run/baseline identity differs')
+    archived, pinned = manifest['methodology_hashes'], run['input_hashes']
+    if any(name not in archived or name not in pinned or archived[name] != pinned[name] for name in METHOD_FILES):
+        raise ValueError('Managed archive canonical methodology pins differ or are missing')
+    # Contextual pins remain in the wire binding, outside the canonical ten.
+    if any(pinned.get(name) != value for name, value in archived.items() if name not in METHOD_FILES):
+        raise ValueError('Managed archive additional dependency pins differ')
+
+
 def validate_archive_event(archive, run, event):
     stage=event['stage']; aid=event.get('activity_id'); s=target(run,stage,aid)
     if event['action']=='output_contract':
@@ -157,16 +171,11 @@ def validate_archive_event(archive, run, event):
                 check_author_contract(archive, run, stage, c)
                 check_peer_dependencies(archive, run, stage, c['dependencies'], m['files'])
             elif aid and s.get('kind') == 'agent' and s.get('phase') == 'economic_challenge':
+                from work_supervisor import check_economic_reviewer
+                check_economic_reviewer(run, s)
                 check_author_contract(archive, run, 'economic_challenger', c)
-        if (m['symbol']!=run['symbol'] or m['run_id']!=run['id'] or m['base_version_id']!=run['base_version_id']):
-            raise ValueError('Managed archive run/baseline identity differs')
-        archive_pins=m['methodology_hashes']; invocation_pins=run['input_hashes']
-        if any(name not in archive_pins or name not in invocation_pins or archive_pins[name]!=invocation_pins[name] for name in METHOD_FILES):
-            raise ValueError('Managed archive canonical methodology pins differ or are missing')
-        # Canonical scope is exactly ten documents; contextual pins remain in the
-        # unchanged wire binding and must never be dropped or silently replaced.
-        if any(invocation_pins.get(name)!=value for name,value in archive_pins.items() if name not in METHOD_FILES):
-            raise ValueError('Managed archive additional dependency pins differ')
+        check_archive_identity(run, m)
+        invocation_pins = run['input_hashes']
         if 'input_hashes' in event and event['input_hashes']!=invocation_pins:
             raise ValueError('Complete invocation dependency pins differ')
         if not s.get('output_contract') and any(p['path'].casefold() in {

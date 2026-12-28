@@ -26,7 +26,7 @@ VARIABLES = tuple(STAGES['lead'])
 SEARCH = tuple(STAGES['evidence_verifier'])
 
 
-def global_hold(run):
+def global_hold(run, *, deciding_challenge=False):
     if run.get('abandonment') or run['status'] in {'completed','cancelled','historical'}:
         return 'Review closed'
     if run.get('restore_reconciliation_required'):
@@ -38,7 +38,7 @@ def global_hold(run):
         check_host_certainty(run)
     except RunConflict as exc:
         return str(exc)
-    if run.get('review_kind') == 'challenge' and not run.get('challenge_decision'):
+    if not deciding_challenge and run.get('review_kind') == 'challenge' and not run.get('challenge_decision'):
         return 'Record the independent challenge disposition first'
     return None
 
@@ -57,12 +57,45 @@ def check_activities(run):
             raise RunConflict('Complete or resolve outstanding review activities first')
 
 
+def check_challenge_decision(store, run, reviewers, artifacts, decision):
+    """Check durable reviewer evidence at the irreversible disposition boundary."""
+    hold = global_hold(run, deciding_challenge=True)
+    if hold:
+        raise RunConflict(hold)
+    require_current(store, run)
+    if decision != 're_evaluate':
+        check_activities(run)
+    if any(a['agent_id'] != a['agent_id'].strip() for a in reviewers):
+        raise RunConflict('Require exact independent challenge reviewer IDs')
+    from review_recovery import check_archive_identity
+    try:
+        check_archive_identity(run, store.archive.get(run['symbol'], run['id']))
+        for reviewer in reviewers:
+            for pin in reviewer['artifacts']:
+                check_file(store.archive, run, pin)
+        for pin in artifacts:
+            check_file(store.archive, run, pin)
+    except (KeyError, OSError, ValueError) as exc:
+        raise RunConflict('Restore the original challenge archive, reviews and disposition artifacts') from exc
+
+
+def check_economic_reviewer(run, reviewer):
+    agent = reviewer['agent_id']
+    authors = [run['stages'][stage] for stage in SCENARIOS]
+    authors.extend(h['state'] for h in run.get('stage_history', []) if h['stage'] in SCENARIOS)
+    if agent != agent.strip() or any(
+            state.get('reservation', {}).get('activation') and state['agent_id'].strip() == agent
+            for state in authors):
+        raise RunConflict('Require an independent economic challenger with an exact distinct ID')
+
+
 def current_economic_challenge(run):
     """Count independent reviews before matching the submitted reviewer or input."""
     challenges = [a for a in run.get('activities', {}).values() if not a.get('historical')
                   and a.get('phase') == 'economic_challenge' and a.get('kind') == 'agent']
     if len(challenges) != 1:
         raise RunConflict('Require exactly one current independent economic challenge')
+    check_economic_reviewer(run, challenges[0])
     return challenges[0]
 
 

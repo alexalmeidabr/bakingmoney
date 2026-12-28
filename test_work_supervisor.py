@@ -70,14 +70,81 @@ class WorkSupervisorTests(unittest.TestCase):
         self.apply('activate', lease_id=s['lease_id'], activation_id='only-once')
         return s
 
-    def test_challenge_escalation_cannot_be_overwritten_to_close_blocked_work(self):
+    def challenge_reviewers(self):
         self.store = ReviewRunStore(self.root / 'challenge.db', lambda: self.clock,
                                     self.archive, lambda r: None, lambda symbol, base: None)
         self.store.create(**self.args, review_kind='challenge')
         ids = ['one', 'two', 'three']
         for agent in ids:
+            report = self.put(agent+'.json', json.dumps(dict(reviewer=agent)).encode())
             self.apply('activity', activity=dict(id=agent, label='Impact', kind='agent', agent_id=agent,
-                       input_hash='3'*64, status='completed', artifacts=[self.inp]))
+                       input_hash='3'*64, status='completed', artifacts=[report]))
+        return ids
+
+    def test_supervised_admission_requires_portable_archive_identity(self):
+        for run_id, symbol in [('_run', 'DEMO'), ('CON', 'DEMO2'), ('other', '.TEST')]:
+            with self.subTest(run=run_id, symbol=symbol), self.assertRaises(ValueError):
+                self.store.create(**dict(self.args, run_id=run_id, symbol=symbol))
+
+    def test_challenge_cannot_accept_an_archive_from_another_base_or_policy(self):
+        ids = self.challenge_reviewers()
+        event = self.event('challenge_decision', decision='no_change', reviewers=ids,
+                           reason='No change', artifacts=[self.inp])
+        original = self.archive
+        for n, (base, pins, historical) in enumerate([(2, self.pins, False), (1, {}, False), (1, self.pins, True)]):
+            other = EvaluationArchive(self.root / f'other-{n}')
+            other.create('TEST', 'run', base, '2026-12-26T00:00:00Z', pins, historical=historical)
+            self.archive = self.store.archive = other
+            for name in ['full.json', *(agent+'.json' for agent in ids)]:
+                self.put(name, original.read('TEST', 'run', name)[0])
+            with self.subTest(archive=n), self.assertRaisesRegex(RunConflict, 'archive'):
+                self.store.update('run', event)
+            self.assertEqual(self.get()['revision'], event['expected_revision'])
+        self.archive = self.store.archive = original
+        self.assertEqual(self.store.update('run', event)['status'], 'completed')
+
+    def test_challenge_cannot_close_under_infrastructure_hold(self):
+        ids = self.challenge_reviewers()
+        receipt = self.put('interruption.json', json.dumps(dict(source='work_tool_error',
+            code='environment_offline', environment_id='fixture', tool_call_id='call')).encode())
+        paused = self.apply('infrastructure_pause', reason='Synthetic outage',
+            observation=dict(kind='executor_unavailable', receipt=receipt))
+        with self.assertRaisesRegex(RunConflict, 'Infrastructure'):
+            self.apply('challenge_decision', decision='no_change', reviewers=ids,
+                       reason='No change', artifacts=[self.inp])
+        self.assertEqual(self.get()['revision'], paused['revision'])
+
+    def test_challenge_rechecks_reviewer_originals_and_current_base(self):
+        from unittest.mock import Mock
+        ids = self.challenge_reviewers()
+        event = self.event('challenge_decision', decision='supplement_only', reviewers=ids,
+                           reason='No valuation effect', artifacts=[self.inp])
+        path = self.archive.path('TEST', 'run', 'one.json')
+        raw = path.read_bytes()
+        path.write_bytes(b'{}')
+        with self.assertRaisesRegex(RunConflict, 'challenge'):
+            self.store.update('run', event)
+        path.write_bytes(raw)
+        with self.assertRaisesRegex(RunConflict, 'challenge'):
+            self.store.update('run', dict(event, artifacts=[dict(self.inp, sha256='0'*64)]))
+        self.store.base_validator = Mock(side_effect=RunConflict('Base changed'))
+        with self.assertRaisesRegex(RunConflict, 'Base changed'):
+            self.store.update('run', event)
+        self.store.base_validator = Mock()
+        self.assertEqual(self.store.update('run', event)['status'], 'completed')
+
+    def test_challenge_cannot_ignore_an_unresolved_review(self):
+        ids = self.challenge_reviewers()
+        self.apply('activity', activity=dict(id='follow-up', kind='agent', agent_id='four',
+                   label='Independent follow-up', input_hash='3'*64, status='running'))
+        self.apply('activity', activity=dict(id='follow-up', status='blocked', message='Open finding'),
+                   failure_kind='analytical_validation')
+        with self.assertRaisesRegex(RunConflict, 'analytical finding'):
+            self.apply('challenge_decision', decision='no_change', reviewers=ids,
+                       reason='No change', artifacts=[self.inp])
+
+    def test_challenge_escalation_cannot_be_overwritten_to_close_blocked_work(self):
+        ids = self.challenge_reviewers()
         decision = self.event('challenge_decision', decision='re_evaluate', reviewers=ids,
                               reason='Material change', artifacts=[self.inp])
         self.store.update('run', decision)
@@ -916,10 +983,18 @@ class WorkSupervisorTests(unittest.TestCase):
                     operation()
             finally:
                 path.write_bytes(raw)
+        from unittest.mock import patch
+        manifest = self.archive.get('TEST', 'run')
+        with patch.object(self.archive, 'get', return_value=dict(manifest, base_version_id=42)):
+            with self.assertRaisesRegex(ValueError, 'archive'):
+                self.approve_and_start(pid)
         damage('lead.json', lambda: self.approve_and_start(pid), RunConflict)
         self.approve_and_start(pid)
         def publish():
             return self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
+        with patch.object(self.archive, 'get', return_value=dict(manifest, methodology_hashes={})):
+            with self.assertRaisesRegex(self.web.AnalysisConflictError, 'archive'):
+                publish()
         for name in ('lead.json', 'variables_preflight.json', 'evidence_preflight.json'):
             with self.subTest(name=name):
                 damage(name, publish, self.web.AnalysisConflictError)
@@ -1285,6 +1360,38 @@ class WorkSupervisorTests(unittest.TestCase):
             self.setup_proposal(peer_dependency=True)
         self.assertEqual(self.get()['stages']['scenario_b']['attempt'],0)
 
+    def test_analytical_blocker_in_first_activity_event_survives_status_update(self):
+        self.approve_and_start(self.setup_proposal())
+        body = dict(id='first-report', label='System check', kind='system', stage='lead',
+                    status='blocked', message='Unresolved economic inconsistency')
+        self.apply('activity', activity=body, failure_kind='analytical_validation')
+        self.apply('activity', activity=dict(id=body['id'], status='completed'))
+        with self.assertRaisesRegex(self.web.AnalysisConflictError, 'analytical finding'):
+            self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
+        self.restart()
+        self.assertEqual(self.get()['activities'][body['id']]['failure']['kind'], 'analytical_validation')
+
+    def test_economic_challenger_excludes_previous_activated_authors_only(self):
+        from work_supervisor import check_economic_reviewer
+        run = self.get()
+        old = dict(agent_id='previous', reservation=dict(phase='reserved'))
+        run['stage_history'] = [dict(stage='scenario_c', state=old)]
+        check_economic_reviewer(run, dict(agent_id='previous'))
+        old['reservation'].update(phase='activation_committed', activation=dict(id='sent'))
+        with self.assertRaisesRegex(RunConflict, 'independent economic'):
+            check_economic_reviewer(run, dict(agent_id='previous'))
+        check_economic_reviewer(run, dict(agent_id='independent'))
+
+    def test_scenario_author_cannot_be_own_economic_challenger_with_padded_id(self):
+        validate = self.validate_proposal
+        def padded(*args):
+            author = self.get()['stages']['scenario_a']['agent_id']
+            self.payload['economic_review']['challenge']['reviewer_id'] = ' ' + author
+            return validate(*args)
+        self.validate_proposal = padded
+        with self.assertRaisesRegex(RunConflict, 'independent economic'):
+            self.setup_proposal()
+
     def test_system_finding_cannot_be_cleared_by_status_alone(self):
         pid = self.setup_proposal()
         body = dict(id='system-check', label='System check', kind='system',
@@ -1593,6 +1700,12 @@ class ControlHTTPTests(unittest.TestCase):
                 self.assertEqual(client.request('/api/evaluations/NVDA/'+run_id)['evaluation']['files'], {})
         result = transfer(files.root, spec, client)
         b = result['contract']['binding']
+        # A waiting peer owns its output names even before its first upload.
+        other = dict(spec, stage='omission_auditor', dispatch=dict(files.plan, role='omission_auditor'),
+                     agent_id='peer', event_id='request-peer', expected_revision=1, report='peer.json')
+        with self.assertRaises(ValueError):
+            transfer(files.root, other, client)
+        self.assertNotIn('peer.json', client.request('/api/evaluations/NVDA/'+run_id)['evaluation']['files'])
         with self.assertRaises(ValueError):
             transfer(files.root, spec, client)
         client.update(run_id, dict(action='activate', stage=stage, lease_id=b['lease_id'],

@@ -78,11 +78,18 @@ class ArchiveTests(unittest.TestCase):
         with self.assertRaises(ArchiveConflict):
             self.store.create('NVDA', 'run1', 99, '2026-12-13T10:00:00Z')
 
-    def test_path_escape_and_symlink_are_rejected(self):
+    def test_path_escape_is_rejected(self):
         for name in ('../outside.md', 'C:outside.md', 'CON.md', 'x/y.md', 'x\\y.md', '.hidden', 'manifest.json'):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 self.upload(path=name)
-        self.store.path('NVDA', 'run1', 'link.md').symlink_to(Path(self.tmp.name) / 'outside')
+
+    def test_symlink_is_rejected(self):
+        try:
+            self.store.path('NVDA', 'run1', 'link.md').symlink_to(Path(self.tmp.name) / 'outside')
+        except OSError as exc:
+            if getattr(exc, 'winerror', None) == 1314:
+                self.skipTest('Windows requires the symbolic link creation privilege')
+            raise
         with self.assertRaises(ValueError):
             self.upload(path='link.md')
         with self.assertRaises(ValueError):

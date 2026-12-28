@@ -27,7 +27,10 @@ def clear_for_proposal(run, archive):
     if any(b['status'] in {'open', 'amendment_started', 'recovery_started'} for b in run.get('blockers', {}).values()):
         raise RunConflict('Resolve material findings first')
     check_activities(run)
-    files = archive.get(run['symbol'], run['id'])['files']
+    from review_recovery import check_archive_identity
+    manifest = archive.get(run['symbol'], run['id'])
+    check_archive_identity(run, manifest)
+    files = manifest['files']
     identities = {}
     for stage in STAGES:
         state = run['stages'][stage]

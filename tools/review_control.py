@@ -7,7 +7,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from evaluation_archive import token
 from review_preparation import DISPATCH_ROLES, _json, _read, dispatch_report, handoff_report, write_once
-from review_recovery import binding, pins, same_binding, validate_destinations, validate_upload
+from review_recovery import binding, check_ownership, pins, same_binding, validate_destinations, validate_upload
 from tools.evaluation_transfer import preserve_files
 from tools.review_recovery import get_file
 from tools.review_run import HTTPStore
@@ -53,6 +53,9 @@ def transfer(root, spec, client):
         inputs = pins(report['files'] + spec['additional'])
         validate_destinations(inputs + [dict(path=name)], outputs)
         check_author_outputs(stage, outputs)
+        # A new reservation has no binding yet. Include every protected
+        # destination, even when its owner has not uploaded any bytes.
+        check_ownership(run, None, outputs)
         archived = {path.casefold() for path in existing['files']}
         if any(o['path'].casefold() in archived for o in outputs):
             raise ValueError('Use fresh output names for this assignment')

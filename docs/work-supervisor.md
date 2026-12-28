@@ -155,10 +155,22 @@ another execution. The queue is advisory and does not attest to host state.
 It displays current execution counts, pinned bytes and receipt-backed timings.
 Missing measurements stay unknown. Keep recording real invocation milestones.
 
+For a material evidence amendment, follow the explicitly adopted
+`review-continuation.md` policy. Use the original integer Base ID in the
+manifest. Before retiring a generation, the server rechecks its archived
+originals and the adopted policy. The new research inventory must retain
+the first prior pack's `as_of` date. Keep any findings open until the fresh
+independent evidence work and preflight succeed. At resolution, the server
+reads the current evidence bundles and checks the preflight response against
+the verifier's candidate and verdict. Restore damaged originals before retrying.
+
 For a confirmed executor outage, follow `infrastructure-recovery.md`.
 Keep the original interruption receipt in the same managed archive.
 Manual resolution verifies both again at local approval and when the
-journal records the resolution, even if no stage has completed.
+journal records the resolution, even if no stage has completed. Authors
+may still deliver originals during the pause. Both checks include bundles
+and completed work received after the interruption, alongside the original
+checkpoint.
 A scheduled check cannot dispatch authors or authorize publication. While
 the infrastructure hold is active, new assignments and Work submissions
 remain blocked. After manual reconciliation, the original approval and

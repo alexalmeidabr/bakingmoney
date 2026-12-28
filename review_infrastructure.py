@@ -79,6 +79,15 @@ def verify_completed(store, run, task):
     nodes = [('stages', name, old) for name, old in task['checkpoint']['completed'].items()]
     nodes += [('activities', name, old) for name, old in task['checkpoint']['activities'].items()
               if old.get('status') == 'completed' and not old.get('historical')]
+    if run.get('supervisor_version'):
+        # Existing authors can finish during the pause. Preserve every original
+        # checkpoint comparison and also read back late deliveries on both checks.
+        recorded = {(group, name) for group, name, _ in nodes}
+        for group in ('stages', 'activities'):
+            for name, state in run.get(group, {}).items():
+                if ((group, name) not in recorded and not state.get('historical')
+                        and (state['status'] == 'completed' or state.get('output_bundle'))):
+                    nodes.append((group, name, state))
     for group, name, old in nodes:
         if run.get(group, {}).get(name) != old:
             raise RunConflict('Completed checkpoint changed; independent manual reconciliation required')

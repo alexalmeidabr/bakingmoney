@@ -154,6 +154,7 @@ def _amendment(store, run, event, now, stages):
     if (not isinstance(record, dict) or not keys <= set(record)
             or set(record) - keys - {'blocker_ids', 'supersedes_correction'}
             or record['version'] != 'review_evidence_amendment_v1'
+            or (run.get('supervisor_version') and type(record['base_version_id']) is not int)
             or any(record[k] != run[k] for k in ('base_version_id', 'input_hashes')) or record['run_id'] != run['id']):
         raise ValueError('Complete amendment manifest bound to original run and pins required')
     if ('blocker_ids' in event and 'blocker_ids' not in record) or (
@@ -198,6 +199,12 @@ def _amendment(store, run, event, now, stages):
         _text(change['reason']); _evidence(store.archive, run, change['sources'])
     if sum(_used(run['stages'][s]) for s in AUTHOR_STAGES) >= MAX_EXECUTIONS:
         raise RunConflict('Run author execution budget exhausted')
+    if run.get('supervisor_version'):
+        # Retiring this generation grants a new per-stage allowance. Verify the
+        # existing receipts while their original bindings are still current.
+        from review_proposal import verify_archive_originals
+        check_file(store.archive, run, policy['document'])
+        verify_archive_originals(run, store.archive)
     baselines = {s: _used(state) for s,state in run['stages'].items()}
     preserve_attempts(run, stages, now)
     for name,state in list(run['stages'].items()):
@@ -287,6 +294,9 @@ def transition(store, run, event, now, stages):
                 covered.add(amendment['correction_supersession']['blocker_id'])
             if not amendment or ('blocker_ids' in amendment and blocker['id'] not in covered):
                 raise RunConflict('The finding must be explicitly bound to its recorded amendment')
+            if run.get('supervisor_version'):
+                from review_proposal import verify_amendment_preflight
+                verify_amendment_preflight(run, store.archive)
         resolution = dict(reason=_text(event.get('reason')),
                           evidence=_evidence(store.archive, run, event.get('evidence')))
         if amendment_required:

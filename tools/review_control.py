@@ -40,7 +40,8 @@ def transfer(root, spec, client):
             raise ValueError('Require eligible stage, exact dispatch plan and waiting author')
         report = dispatch_report(root, plan)
         if stage in SEARCH:
-            check_research_input(run, _json(_read(root, plan['input'])))
+            check_research_input(run, _json(_read(root, plan['input'])),
+                                 lambda pin: get_file(prefix, pin, client.request))
         # Reject invalid instructions before uploading an immutable archive entry.
         support = next((p for p in plan['contracts'] if p['path'] == DISPATCH_ROLES[stage]), None)
         if not support:

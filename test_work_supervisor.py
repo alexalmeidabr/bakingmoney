@@ -1486,7 +1486,174 @@ class WorkSupervisorTests(unittest.TestCase):
         self.assertEqual(correction.current(r)['status'], 'accepted')
         self.apply('complete', lease_id=fresh['lease_id'], artifacts=files)
 
-    def setup_proposal(self, save=True, *, substitute_challenge=False, peer_dependency=False, correction=False):
+    def author(self, stage, agent, data, prefix=''):
+        name = prefix + stage
+        self.stage = stage
+        self.inp = self.put(name+'-input.json', json.dumps(data).encode())
+        outputs = [dict(path=name+'-'+k+'.json', kind=k) for k in ('output','handoff')]
+        result = self.store.update('run', dict(self.prepare(), agent_id=agent['run_id'], outputs=outputs))
+        lease = result['stages'][stage]['lease_id']
+        self.apply('activate', lease_id=lease, activation_id=name)
+        files = [self.put(outputs[0]['path'],json.dumps(agent.get('output',agent)).encode()),
+                 self.put(outputs[1]['path'],b'{}')]
+        self.apply('checkpoint_assignment', files=files, lease_id=lease)
+        self.apply('complete', artifacts=files, lease_id=lease)
+
+    def amendment_request(self):
+        import review_continuation as continuation
+        candidate = self.setup_proposal(evidence_only=True)
+        self.apply('adopt_recovery_policy', policy_version=continuation.VERSION,
+                   document=self.put('continuation.md', continuation.policy_document()), reason='Adopt')
+        self.stage = 'evidence_preflight'
+        lease = self.apply('start', input_hash='2'*64, agent_id='lead')['stages'][self.stage]['lease_id']
+        prior = candidate['core_evidence_pack']
+        prior_pin = self.put('prior.json', json.dumps(prior).encode())
+        self.apply('classify_blocker', lease_id=lease, blocker=dict(id='late',
+            category='evidence_amendment', owner='lead', reason='Material finding',
+            remediation='Revise the dated fact', completion_criteria='Verify again', evidence=[prior_pin]))
+        proposed = deepcopy(prior)
+        fact = 'Growth occurred year over year, not sequentially.'
+        proposed['reporting_context']['material_facts'][0] = fact
+        change = dict(path='/reporting_context/material_facts/0',
+                      prior=prior['reporting_context']['material_facts'][0], new=fact,
+                      reason='Correct comparison', sources=[self.put('source.txt', fact.encode())])
+        manifest = dict(version='review_evidence_amendment_v1', run_id='run', base_version_id=1,
+                        input_hashes=self.get()['input_hashes'], prior_pack=prior_pin,
+                        proposed_pack=self.put('proposed.json', json.dumps(proposed).encode()), changes=[change])
+        event = self.event('evidence_amendment', reason='Material update', worker_stopped=True,
+                           blocker_id='late', manifest=self.put('amendment.json', json.dumps(manifest).encode()))
+        return event, manifest, candidate
+
+    def test_amendment_needs_exact_integer_base(self):
+        event, manifest, _ = self.amendment_request()
+        for i, invalid in enumerate((True, 1.0)):
+            pin = self.put(f'bad-base-{i}.json', json.dumps(dict(manifest, base_version_id=invalid)).encode())
+            with self.assertRaisesRegex(ValueError, 'manifest'):
+                self.store.update('run', dict(event, manifest=pin))
+        self.assertEqual(self.get()['revision'], event['expected_revision'])
+        self.assertEqual(len(self.store.update('run', event)['continuation']['amendments']), 1)
+
+    def test_amendment_preserves_original_generation_on_damaged_verifier(self):
+        event, _, _ = self.amendment_request()
+        for name in ('evidence_verifier-output.json', 'continuation.md', 'omission_auditor-handoff.json'):
+            path = self.archive.path('TEST', 'run', name)
+            original = path.read_bytes()
+            try:
+                path.write_bytes(b'corrupt')
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    self.store.update('run', event)
+                self.assertEqual(self.get()['revision'], event['expected_revision'])
+                self.assertEqual(self.get()['continuation']['amendments'], [])
+            finally:
+                path.write_bytes(original)
+        self.assertEqual(len(self.store.update('run', event)['continuation']['amendments']), 1)
+
+    def test_fresh_research_cannot_change_amendment_cutoff(self):
+        event, _, candidate = self.amendment_request()
+        self.store.update('run', event)
+        self.restart()
+        from tools.review_control import transfer
+        from test_review_handoffs import DispatchTests
+        from unittest.mock import Mock, patch
+        self.stage = 'evidence_assembler'
+        changed = dict(candidate['research_input'], as_of='2099-01-01')
+        local = DispatchTests()
+        local.setUp()
+        self.addCleanup(local.doCleanups)
+        contract = 'work-review-preflight.md'
+        local.plan.update(run_id='run', role=self.stage, input=local.file('changed.json', changed),
+                          contracts=[local.raw_file(contract, (local.repo/'docs'/contract).read_bytes())])
+        client = Mock()
+        client.get.return_value = self.get()
+        client.request.return_value = {'evaluation': self.archive.get('TEST', 'run')}
+        spec = dict(run_id='run', stage=self.stage, action='prepare_assignment', agent_id='worker',
+                    expected_revision=self.get()['revision'], event_id='fresh', dispatch=local.plan,
+                    additional=[], report='dispatch.json', kinds={'scenario_a.json':'output',
+                    'scenario_a_financials.json':'handoff'})
+        prior = self.archive.read('TEST', 'run', 'prior.json')[0]
+        with patch('tools.review_control.get_file', return_value=prior), patch(
+                'tools.review_control.preserve_files') as upload:
+            with self.assertRaisesRegex(RunConflict, 'cutoff'):
+                transfer(local.root, spec, client)
+            upload.assert_not_called()
+            self.assertFalse((local.root/'dispatch.json').exists())
+        self.inp = self.put('changed.json', json.dumps(changed).encode())
+        with self.assertRaisesRegex(RunConflict, 'cutoff'):
+            self.store.update('run', self.prepare())
+        self.inp = self.put('fresh.json', json.dumps(candidate['research_input']).encode())
+        run = self.store.update('run', self.prepare())
+        self.assertEqual(run['supervision']['author_executions'], 3)
+
+    def test_amendment_resolution_requires_intact_fresh_evidence_preflight(self):
+        from evidence_provenance import validate_evidence_provenance
+        event, manifest, candidate = self.amendment_request()
+        self.store.update('run', event)
+        proof = deepcopy(self.payload['evidence_provenance'])
+        first, second, verifier = proof['agents']
+        pack = json.loads(self.archive.read('TEST', 'run', 'proposed.json')[0])
+        proof['pack_hash'] = proof['lead']['pack_hash'] = canonical_hash(pack)
+        change = manifest['changes'][0]
+        next(x for x in proof['claims'] if x['path'] == change['path'])['text'] = change['new']
+        fresh = dict(candidate, core_evidence_pack=pack, claims=proof['claims'])
+        verifier['input_hash'] = canonical_hash(fresh)
+        self.author('evidence_assembler', first, fresh['research_input'], 'fresh-')
+        self.author('omission_auditor', second, fresh['research_input'], 'fresh-')
+        self.author('evidence_verifier', verifier, fresh, 'fresh-')
+        self.stage = 'evidence_preflight'
+        lease = self.apply('start', input_hash='4'*64, agent_id='lead')['stages'][self.stage]['lease_id']
+        response = dict(ok=True, symbol='TEST', core_evidence_pack=pack,
+                        evidence_provenance_receipt=validate_evidence_provenance(pack, proof))
+        raw = json.dumps(response).encode()
+        self.apply('complete', lease_id=lease, artifacts=[self.put('fresh-response.json', raw)])
+        from review_proposal import verify_amendment_preflight
+        for i, bad in enumerate((dict(response, ok=False), dict(response, core_evidence_pack=candidate['core_evidence_pack']))):
+            snapshot = self.get()
+            snapshot['stages']['evidence_preflight']['artifacts'] = [
+                self.put(f'wrong-preflight-{i}.json', json.dumps(bad).encode())]
+            with self.subTest(case=i), self.assertRaisesRegex(RunConflict, 'fresh evidence preflight'):
+                verify_amendment_preflight(snapshot, self.archive)
+        resolution = self.event('resolve_blocker', blocker_id='late', reason='Reverified',
+                                evidence=[manifest['proposed_pack']])
+        path = self.archive.path('TEST', 'run', 'fresh-response.json')
+        path.write_bytes(b'{}')
+        with self.assertRaises(ValueError):
+            self.store.update('run', resolution)
+        self.assertEqual(self.get()['blockers']['late']['status'], 'amendment_started')
+        path.write_bytes(raw)
+        result = self.store.update('run', resolution)
+        self.assertEqual(result['blockers']['late']['status'], 'resolved')
+        self.assertEqual(result['supervision']['author_executions'], 6)
+
+    def test_infrastructure_resolution_checks_originals_completed_during_pause(self):
+        from review_infrastructure import approve_resolution
+        lease = self.active()['lease_id']
+        receipt = self.put('outage.json', json.dumps(dict(source='work_tool_error',
+            code='environment_offline', environment_id='test', tool_call_id='call')).encode())
+        paused = self.apply('infrastructure_pause', reason='Lost host',
+                            observation=dict(kind='executor_unavailable', receipt=receipt))
+        files = [self.put('answer.json', b'{"result":1}'), self.put('handoff.json', b'{}')]
+        self.apply('checkpoint_assignment', files=files, lease_id=lease)
+        self.apply('complete', lease_id=lease, artifacts=files)
+        event = self.event('infrastructure_resolve', task_id=paused['infrastructure_recovery']['id'],
+                           reason='Manual reconciliation', operator='fixture', manual_reconciliation=True,
+                           writes_reconciled=True, assignments_reconciled=True, evidence=[self.inp])
+        path = self.archive.path('TEST', 'run', 'answer.json')
+        raw = path.read_bytes()
+        path.write_bytes(b'{}')
+        with self.assertRaises(ValueError):
+            approve_resolution(self.store, 'run', event)
+        path.write_bytes(raw)
+        approve_resolution(self.store, 'run', event)
+        self.restart()
+        path.write_bytes(b'{}')
+        with self.assertRaises(ValueError):
+            self.store.update('run', event)
+        self.assertEqual(self.get()['supervision']['ready'], [])
+        path.write_bytes(raw)
+        self.assertIn('omission_auditor', self.store.update('run', event)['supervision']['ready'])
+
+    def setup_proposal(self, save=True, *, substitute_challenge=False, peer_dependency=False, correction=False,
+                       evidence_only=False):
         from test_agent_scenario_submission import AgentScenarioSubmissionTests
         import web_server as web
         from unittest.mock import patch
@@ -1517,30 +1684,20 @@ class WorkSupervisorTests(unittest.TestCase):
         first, second, verifier = proof['agents']
         candidate = evidence_verifier_input(research, pack, proof['claims'], first['output'],
                                              second['output'], proof['source_manifest'])
-        def author(stage, agent, data):
-            self.stage = stage
-            self.inp = self.put(stage+'-input.json', json.dumps(data).encode())
-            outputs = [dict(path=stage+'-'+k+'.json', kind=k) for k in ('output','handoff')]
-            result = self.store.update('run', dict(self.prepare(), agent_id=agent['run_id'], outputs=outputs))
-            lease = result['stages'][stage]['lease_id']
-            self.apply('activate', lease_id=lease, activation_id=stage)
-            files = [self.put(outputs[0]['path'],json.dumps(agent.get('output',agent)).encode()),
-                     self.put(outputs[1]['path'],b'{}')]
-            self.apply('checkpoint_assignment', files=files, lease_id=lease)
-            self.apply('complete', artifacts=files, lease_id=lease)
-
         def finish(stage, document):
             self.stage = stage
             pin = self.put(stage + '.json', json.dumps(document).encode())
             r = self.apply('start', input_hash='2'*64, agent_id='test')
             self.apply('complete', lease_id=r['stages'][stage]['lease_id'], artifacts=[pin])
 
-        author('evidence_assembler', first, research)
-        author('omission_auditor', second, research)
+        self.author('evidence_assembler', first, research)
+        self.author('omission_auditor', second, research)
         if correction:
             self.correct_evidence(candidate, verifier)
         else:
-            author('evidence_verifier', verifier, candidate)
+            self.author('evidence_verifier', verifier, candidate)
+        if evidence_only:
+            return candidate
         from evidence_provenance import validate_evidence_provenance
         finish('evidence_preflight', dict(
             payload=dict(core_evidence_pack=pack, evidence_provenance=proof),
@@ -1550,7 +1707,7 @@ class WorkSupervisorTests(unittest.TestCase):
         blind = blind_reviewer_input('TEST', 1, pack, payload['key_variable_review_packet']['base_case'], rows)
         for stage, reviewer in zip(('variable_evidence', 'variable_challenger','variable_impact'),
                                    payload['review_provenance']['reviewers']):
-            author(stage, reviewer, blind)
+            self.author(stage, reviewer, blind)
         finish('lead', payload['review_provenance']['lead'])
         finish('variables_preflight', payload['key_variable_review_packet'])
         common = dict(core_evidence_pack=payload['core_evidence_pack'],

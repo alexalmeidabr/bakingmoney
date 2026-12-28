@@ -16,7 +16,7 @@ def fingerprint(value):
 
 
 def verify_archive_originals(run, archive):
-    """Recheck the journal's required files before freezing a supervised archive."""
+    """Recheck all journal originals before retiring a generation or freezing its archive."""
     verified = set()
     states = list(run['stages'].values())
     states.extend(a for a in run.get('activities', {}).values() if a.get('output_bundle'))
@@ -253,6 +253,21 @@ def _evidence_records(run, archive, pack):
                 and _current_evidence_receipt(run, pack, request, response.get('evidence_provenance_receipt'),
                                              inventory, original)):
             yield request, response
+
+
+def verify_amendment_preflight(run, archive):
+    """Only a current successful preflight can support closing a material finding."""
+    try:
+        for stage in ('evidence_assembler', 'omission_auditor', 'evidence_verifier', 'evidence_preflight'):
+            state = run['stages'][stage]
+            if state.get('output_contract'):
+                read_bundle(archive, run, stage, state['output_bundle']['manifest'])
+        pin = run['stages']['evidence_verifier']['package']['input']
+        candidate = _json(check_file(archive, run, pin))
+        if not any(_evidence_records(run, archive, candidate['core_evidence_pack'])):
+            raise RunConflict('No successful evidence preflight for the current verifier')
+    except (KeyError, OSError, ValueError) as exc:
+        raise RunConflict('Restore and verify the fresh evidence preflight and original bundles') from exc
 
 
 def verify_variable_evidence(run, archive, blind):

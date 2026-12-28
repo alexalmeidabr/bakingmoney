@@ -241,7 +241,7 @@ def require_current(store, run, *, blind_input=None):
         store.base_validator(run['symbol'], run['base_version_id'], blind_input=blind_input)
 
 
-def check_research_input(run, obj):
+def check_research_input(run, obj, read_pin):
     # The verifier must receive this exact inventory, with no added or removed keys.
     from evidence_provenance import _iso_date, _records
     if (not isinstance(obj, dict) or set(obj) != {'symbol', 'as_of', 'source_manifest'}
@@ -249,6 +249,12 @@ def check_research_input(run, obj):
         raise RunConflict('Require the complete research inventory for the pinned company')
     _iso_date(obj['as_of'], 'Initial research cutoff')
     _records(obj['source_manifest'], 'source_id', 'Initial research inventory')
+    amendments = run.get('continuation', {}).get('amendments', [])
+    if amendments:
+        # The proposal can be revised by independent research. Its cutoff cannot.
+        original = _json(read_pin(amendments[0]['prior_pack']))
+        if obj['as_of'] != original.get('as_of'):
+            raise RunConflict('Fresh research must preserve the original amendment cutoff')
 
 
 def check_author_input(store, run, stage, obj):
@@ -258,13 +264,17 @@ def check_author_input(store, run, stage, obj):
         pin = run['stages']['variable_evidence']['package']['input']
         blind = _json(check_file(store.archive, run, pin))
     require_current(store, run, blind_input=blind)
+
+    def read_pin(pin):
+        return check_file(store.archive, run, pin)
+
     if stage in SEARCH:
-        check_research_input(run, obj)
+        check_research_input(run, obj, read_pin)
     elif stage == 'evidence_verifier':
         from evidence_provenance import validate_evidence_candidate
         from review_proposal import verify_research_inputs
         validate_evidence_candidate(obj)
-        check_research_input(run, obj['research_input'])
+        check_research_input(run, obj['research_input'], read_pin)
         verify_research_inputs(run, store.archive, obj)
     elif stage in VARIABLES:
         from review_proposal import verify_variable_evidence

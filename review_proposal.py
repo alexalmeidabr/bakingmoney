@@ -276,18 +276,55 @@ def verify_variable_evidence(run, archive, blind):
         raise RunConflict('Blind review requires the verified pack from evidence_preflight')
 
 
-def _variable_packets(run, archive):
+def _blind_packet(run, archive):
+    pin = run['stages']['variable_evidence']['package']['input']
+    return _json(check_file(archive, run, pin))
+
+
+def _variable_packets(run, archive, expected):
+    from key_variable_review_preflight import review_key_variable_packet
     for doc in _stage_documents(run, archive, 'variables_preflight'):
-        if 'key_variables' in doc and not run.get('economic_contract'):
-            yield doc
-        response = doc.get('response')
-        packet = doc.get('request') if run.get('economic_contract') else doc.get('request', doc.get('payload'))
-        if (isinstance(packet, dict) and isinstance(response, dict)
-                and response.get('status') == 'ready_for_analyst_review'
-                and response.get('ok', True) is True and response.get('symbol', run['symbol']) == run['symbol']
-                and fingerprint(response.get('base_version_id', run['base_version_id'])) ==
-                    fingerprint(run['base_version_id'])):
-            yield packet
+        if 'key_variables' in doc and 'response' not in doc and not run.get('economic_contract'):
+            packet, response = doc, None
+        else:
+            response = doc.get('response')
+            packet = doc.get('request') if run.get('economic_contract') else doc.get('request', doc.get('payload'))
+            if (not isinstance(packet, dict) or not isinstance(response, dict)
+                    or response.get('status') != 'ready_for_analyst_review'
+                    or response.get('ok', True) is not True or response.get('symbol', run['symbol']) != run['symbol']
+                    or fingerprint(response.get('base_version_id', run['base_version_id'])) !=
+                        fingerprint(run['base_version_id'])):
+                continue
+        try:
+            result = review_key_variable_packet(packet, saved_variable_ids=expected)
+        except (ValueError, TypeError, OverflowError):
+            continue
+        if result['status'] != 'ready_for_analyst_review':
+            continue
+        # Compact receipts may omit fields, but any recorded results must
+        # agree with the deterministic preflight of this exact packet.
+        if response and any(k in response and canonical_hash(response[k]) != canonical_hash(result[k])
+                            for k in ('methodology_version', 'issues', 'support_preview')):
+            continue
+        yield packet
+
+
+def _verify_variable_originals(run, archive, expected):
+    from agentic_review_provenance import validate_variable_reviewers
+    reviewers = []
+    input_hash = run['stages']['variable_evidence']['input_hash']
+    for stage, role in (('variable_evidence', 'evidence'), ('variable_challenger', 'challenger'),
+                        ('variable_impact', 'financial_impact')):
+        state = run['stages'][stage]
+        original = original_document(run, archive, state, 'output')
+        if (not isinstance(original, dict) or original.get('role') != role
+                or original.get('run_id') != state['agent_id'] or state['input_hash'] != input_hash):
+            raise RunConflict('Variable reviewer original differs from current assignment')
+        reviewers.append(original)
+    try:
+        validate_variable_reviewers(reviewers, input_hash, expected)
+    except (TypeError, ValueError) as exc:
+        raise RunConflict(f'Invalid variable reviewer original: {exc}') from exc
 
 
 def verify_scenario_inputs(run, archive, common):
@@ -309,7 +346,9 @@ def verify_scenario_inputs(run, archive, common):
     if not any(_evidence_records(run, archive, common['core_evidence_pack'])):
         raise RunConflict('Scenario evidence differs from evidence_preflight')
     frozen = {k: common[k] for k in ('key_variables', 'removed_variables')}
-    for packet in _variable_packets(run, archive):
+    blind = _blind_packet(run, archive)
+    expected = {item['source_variable_id'] for item in blind['variables']}
+    for packet in _variable_packets(run, archive, expected):
         if (str(packet.get('symbol', '')).strip().upper() == run['symbol']
                 and fingerprint(packet.get('base_version_id')) == fingerprint(run['base_version_id'])
                 and canonical_hash(packet.get('base_case')) == canonical_hash(common['base_case'])
@@ -321,8 +360,7 @@ def verify_scenario_inputs(run, archive, common):
             break
     else:
         raise RunConflict('Scenario Base or variables differ from variables_preflight')
-    pin = run['stages']['variable_evidence']['package']['input']
-    blind = _json(check_file(archive, run, pin))
+    _verify_variable_originals(run, archive, expected)
     if any(canonical_hash(blind.get(k)) != canonical_hash(common[k])
            for k in ('base_case', 'core_evidence_pack')):
         raise RunConflict('Scenario Base or evidence changed after blind variable review')
@@ -345,7 +383,6 @@ def verify_scenario_inputs(run, archive, common):
         try:
             # Check coverage against the original blind packet. A truncated
             # final set must not define its own list of predecessor IDs.
-            expected = {item['source_variable_id'] for item in blind['variables']}
             validate_lead_adjudication(lead, lead['final_set_hash'], expected)
         except (KeyError, TypeError, ValueError) as exc:
             raise RunConflict('Require complete archived lead adjudication before scenario work') from exc
@@ -369,8 +406,10 @@ def verify_preflights(run, archive, payload, preview):
     else:
         raise RunConflict('Archive the matching successful evidence_preflight response')
 
+    blind = _blind_packet(run, archive)
+    expected = {item['source_variable_id'] for item in blind['variables']}
     if not any(fingerprint(packet) == fingerprint(payload['key_variable_review_packet'])
-               for packet in _variable_packets(run, archive)):
+               for packet in _variable_packets(run, archive, expected)):
         raise RunConflict('Archive the matching variables_preflight packet and preserve its result')
 
 

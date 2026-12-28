@@ -113,7 +113,12 @@ exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
   and again at activation, the supervisor checks these inputs against the
   archived evidence preflight, blind review Base, variable packet and lead
   decision. It compares the blind predecessor list with the saved rows again
-  in case they changed under the same version ID. The unresolved issue count
+  in case they changed under the same version ID. It checks each original
+  variable review against its assignment and requires a complete score-blind
+  review for every predecessor. It reruns the variable preflight with those
+  IDs and compares any recorded methodology, issues and support preview with
+  the result. Short and long names for the same claim or direction must agree
+  when both are present. The unresolved issue count
   must be an integer. A mismatch stops the assignment before it uses an
   execution. Before variable and scenario work, the server reads the original
   verifier report and checks that every claim is supported. A standalone

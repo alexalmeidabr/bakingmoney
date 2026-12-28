@@ -811,15 +811,16 @@ class WorkSupervisorTests(unittest.TestCase):
                 self.assertEqual(self.get()['revision'], event['expected_revision'])
                 self.assertEqual(self.get()['stages']['scenario_a']['attempt'], 0)
             if event['action'] == 'activate' and event['stage'] == 'scenario_a':
-                pin = self.archive.path('TEST', 'run', 'lead.json')
-                original = pin.read_bytes()
-                try:
-                    pin.write_bytes(b'{}')
-                    with self.assertRaises(ValueError):
-                        update(key, event)
-                    self.assertEqual(self.get()['revision'], event['expected_revision'])
-                finally:
-                    pin.write_bytes(original)
+                for name in ('lead.json', 'variable_challenger-output.json', 'variables_preflight.json'):
+                    pin = self.archive.path('TEST', 'run', name)
+                    original = pin.read_bytes()
+                    try:
+                        pin.write_bytes(b'{}')
+                        with self.subTest(name=name), self.assertRaises(ValueError):
+                            update(key, event)
+                        self.assertEqual(self.get()['revision'], event['expected_revision'])
+                    finally:
+                        pin.write_bytes(original)
             return update(key, event)
         self.store.update = checked
         self.setup_proposal()
@@ -952,6 +953,79 @@ class WorkSupervisorTests(unittest.TestCase):
             return put(name, raw)
         self.put = stale
         with self.assertRaisesRegex(RunConflict, 'evidence_preflight'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['scenario_a']['attempt'], 0)
+
+    def test_reviewed_variable_aliases_allow_only_consistent_duplicates(self):
+        from agentic_review_provenance import matches_reviewed_variable
+        short = dict(variable='Claim', type='Bullish', confidence=6, importance=7, driver_category='Core Driver')
+        long = dict(variable_text='Claim', variable_type='Bullish', confidence=6, importance=7,
+                    driver_category='Core Driver')
+        both = {**short, **long}
+        self.assertTrue(matches_reviewed_variable(short, long))
+        self.assertTrue(matches_reviewed_variable(long, short))
+        self.assertTrue(matches_reviewed_variable(both, both))
+        for changed in (dict(both, type='Bearish'), dict(both, variable_text='Different')):
+            self.assertFalse(matches_reviewed_variable(changed, both))
+            self.assertFalse(matches_reviewed_variable(both, changed))
+
+    def test_conflicting_variable_aliases_cannot_change_the_preflight_claim(self):
+        put = self.put
+        def changed(name, raw):
+            if name == 'variables_preflight.json':
+                packet = self.payload['key_variable_review_packet']
+                item = packet['key_variables'][0]
+                item['variable'] = item['variable_text']
+                item['variable_text'] = 'A different five-year claim reviewed against the Base'
+                raw = json.dumps(packet).encode()
+            return put(name, raw)
+        self.put = changed
+        with self.assertRaisesRegex(RunConflict, 'variables_preflight'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['scenario_a']['attempt'], 0)
+
+    def test_blocking_review_packet_stops_scenario_reservation(self):
+        put = self.put
+        def changed(name, raw):
+            if name == 'variables_preflight.json':
+                packet = json.loads(raw)
+                del packet['key_variables'][0]['review']['value_bridge']
+                raw = json.dumps(packet).encode()
+            return put(name, raw)
+        self.put = changed
+        with self.assertRaisesRegex(RunConflict, 'variables_preflight'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['scenario_a']['attempt'], 0)
+
+    def test_stale_variable_support_receipt_cannot_validate_proposal(self):
+        from key_variable_review_preflight import review_key_variable_packet
+        put = self.put
+        def changed(name, raw):
+            if name == 'variables_preflight.json':
+                packet = json.loads(raw)
+                prior = deepcopy(packet)
+                first = prior['key_variables'][0]
+                first['confidence'] = 1.2 if first['confidence'] != 1.2 else 8.4
+                result = review_key_variable_packet(prior)
+                self.assertEqual(result['status'], 'ready_for_analyst_review')
+                self.assertNotEqual(result['support_preview'], review_key_variable_packet(packet)['support_preview'])
+                raw = json.dumps(dict(request=packet, response=result)).encode()
+            return put(name, raw)
+        self.put = changed
+        with self.assertRaisesRegex(RunConflict, 'variables_preflight'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['scenario_a']['attempt'], 0)
+
+    def test_incomplete_original_variable_review_stops_scenario_reservation(self):
+        put = self.put
+        def changed(name, raw):
+            if name == 'variable_impact-output.json':
+                reviewer = json.loads(raw)
+                reviewer['records'].pop()
+                raw = json.dumps(reviewer).encode()
+            return put(name, raw)
+        self.put = changed
+        with self.assertRaisesRegex(RunConflict, '[Rr]eviewer'):
             self.setup_proposal()
         self.assertEqual(self.get()['stages']['scenario_a']['attempt'], 0)
 

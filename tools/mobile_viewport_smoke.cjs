@@ -14,11 +14,12 @@ async function eventually(fn, label) {
   throw new Error('Timed out: '+label);
 }
 async function main() {
+  const pinMode = process.argv.includes('--pin');
   const python = process.env.BAKINGMONEY_TEST_PYTHON || 'python';
   const chrome = process.env.BAKINGMONEY_TEST_CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
   const tempRoot = fs.realpathSync(os.tmpdir());
   const profile = fs.mkdtempSync(path.join(tempRoot, 'bakingmoney-mobile-browser-'));
-  const fixture = spawn(python, ['tools/mobile_test_fixture.py'], {windowsHide:true, stdio:['pipe','pipe','pipe']});
+  const fixture = spawn(python, ['tools/mobile_test_fixture.py', ...(pinMode ? ['--pin'] : [])], {windowsHide:true, stdio:['pipe','pipe','pipe']});
   let browser, ws, diagnostics;
   try {
     const lines = readline.createInterface({input:fixture.stdout});
@@ -65,7 +66,15 @@ async function main() {
     await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
     await send('Page.navigate',{url:'https://127.0.0.1:'+port+'/'});
     await eventually(()=>evaluate("Boolean(document.querySelector('input[name=password]'))"),'login');
-    await evaluate("document.querySelector('input[name=password]').value='synthetic-password-never-deployed'; document.querySelector('form').requestSubmit()");
+    if (pinMode) {
+      const field = await evaluate(`(()=>{const input=document.querySelector('input[name=password]');
+        input.value='abcd';const rejectsLetters=!input.checkValidity();
+        input.value='0427';return {rejectsLetters, acceptsPin:input.checkValidity(),
+          inputMode:input.inputMode,min:input.minLength,max:input.maxLength}})()`);
+      assert.deepEqual(field,{rejectsLetters:true,acceptsPin:true,inputMode:'numeric',min:4,max:4});
+    }
+    const credential = pinMode ? '0427' : 'synthetic-password-never-deployed';
+    await evaluate("document.querySelector('input[name=password]').value="+JSON.stringify(credential)+"; document.querySelector('form').requestSubmit()");
     await eventually(()=>evaluate("Boolean(document.querySelector('.mobile-access-banner'))"),'mobile dashboard');
     await eventually(()=>evaluate("document.querySelector('#analysis-status')?.textContent.includes('Loaded') || document.querySelector('#analysis-table tbody')?.children.length>0"),'analysis');
     for (const width of [390, 844, 1440]) {
@@ -108,7 +117,7 @@ async function main() {
     await eventually(()=>evaluate("document.querySelector('#news-monitor-content')?.innerText.includes('Dotted identifier mobile review fixture')"),'dotted News story details');
     assert.equal(await evaluate("localStorage.getItem(POSITIONS_CACHE_KEY)"),null);
     assert.deepEqual(exceptions,[]);
-    console.log(JSON.stringify({passed:true,viewports:[390,844,1440],graph,exceptions}));
+    console.log(JSON.stringify({passed:true,credential:pinMode?'pin':'password',viewports:[390,844,1440],graph,exceptions}));
   } catch(error) {
     if(diagnostics)console.error(JSON.stringify(await diagnostics()));
     throw error;
@@ -127,3 +136,4 @@ async function main() {
   }
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});
+

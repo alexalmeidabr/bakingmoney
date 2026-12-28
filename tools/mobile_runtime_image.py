@@ -25,5 +25,23 @@ def runtime_image():
     return buffer.value
 
 
+def runtime_is_packaged():
+    """Prove package identity instead of guessing it from the image path."""
+    if os.name != 'nt':
+        raise OSError('Windows interpreter required')
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    query = kernel.GetCurrentPackageFamilyName
+    query.argtypes = [ctypes.POINTER(wintypes.UINT), wintypes.LPWSTR]
+    query.restype = wintypes.LONG
+    length = wintypes.UINT()
+    result = query(ctypes.byref(length), None)
+    if result == 15700:  # APPMODEL_ERROR_NO_PACKAGE
+        return False
+    if result == 122 and length.value > 0:  # ERROR_INSUFFICIENT_BUFFER
+        return True
+    raise OSError('Unable to determine Windows interpreter package identity')
+
+
 if __name__ == '__main__':
-    print(json.dumps({'launcher': sys.executable, 'image': runtime_image()}))
+    print(json.dumps({'launcher': sys.executable, 'image': runtime_image(),
+                      'packaged': runtime_is_packaged()}))

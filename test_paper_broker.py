@@ -25,6 +25,8 @@ class FakeIB:
         self.accountValueEvent = Event()
         self.pendingTickersEvent = Event()
         self.errorEvent = Event()
+        self.orderStatusEvent = Event()
+        self.openOrderEvent = Event()
         self.ticker2ReqId = {'mktData': {}}
         self.calls = []
         self.open = []
@@ -81,7 +83,7 @@ class FakeIB:
             self.pendingTickersEvent.emit([self.ticker])
     def whatIfOrder(self, c, o): self.preview = o; return N(commission='1.25', commissionCurrency='USD')
     def placeOrder(self, c, o):
-        self.calls.append(('place',)); o.clientId=21; o.orderId=7
+        self.calls.append(('place',)); o.clientId=21; o.orderId=o.orderId or 7
         t = Trade(c, o, OrderStatus(status='PendingSubmit')); self.open.append(t); return t
     def cancelOrder(self, o): self.calls.append(('cancel', o)); return True
 
@@ -116,7 +118,7 @@ class BrokerTests(BrokerFixture):
         with self.assertRaisesRegex(ValueError, '354.*not subscribed'):
             b.quote({'symbol': 'ABC', 'execution_contract': {'conid': 123}}, {'account': 'DU123', 'positions': {}})
         self.assertEqual(len(polls), 1)
-        self.assertEqual(len(self.ib.errorEvent), 1)  # Persistent passive telemetry only.
+        self.assertEqual(len(self.ib.errorEvent), 2)  # Telemetry and persistent submission evidence.
         self.assertIn(('cancelMktData', 123), self.ib.calls)
 
     def test_quote_waits_for_halt_status_after_bid_ask_arrives(self):
@@ -142,7 +144,7 @@ class BrokerTests(BrokerFixture):
         self.ib.sleep = unrelated
         result = b.quote({'symbol': 'ABC', 'execution_contract': {'conid': 123}}, {'account': 'DU123', 'positions': {}})
         self.assertTrue(result['live'])
-        self.assertEqual(len(self.ib.errorEvent), 1)  # Per-quote rejection handler was removed.
+        self.assertEqual(len(self.ib.errorEvent), 2)  # Per-quote rejection handler was removed.
 
     def test_snapshot_with_native_ib_position_and_account_callbacks(self):
         # Keep the real IB/Client/Wrapper boundary; replace socket operations only.

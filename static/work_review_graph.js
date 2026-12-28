@@ -20,6 +20,28 @@
  };
  const blockerText = blocker => (blocker.stage||'Review')+' · '+blocker.category.replaceAll('_',' ')+': '+blocker.reason+
   (blocker.affected_stages?.length?' Affected stages: '+blocker.affected_stages.join(', ')+'.':'');
+ function infrastructurePanel(doc, recovery, onControl) {
+  if(!recovery)return null;
+  const el=(tag,text,cls)=>{const n=doc.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
+  const panel=el('section',undefined,'wr-infrastructure');panel.setAttribute('aria-label','Infrastructure recovery');
+  const stamp=at=>typeof at==='number'&&Number.isFinite(at)?new Date(at*1000).toLocaleString():'None scheduled';
+  panel.append(el('h4','Infrastructure recovery'),el('strong',recovery.state.replaceAll('_',' ')),
+   el('p',recovery.reason),el('p','Last interruption: '+stamp(recovery.interrupted_at)+' · '+recovery.last_interruption),
+   el('p','Next check: '+stamp(recovery.next_check_at)+' · Checks: '+recovery.attempts+' / 5'),
+   el('p','Recorded infrastructure downtime: '+duration(recovery.infrastructure_downtime_seconds)),
+   el('p','Automatic continuation unavailable: a supported original-conversation Work host adapter is required.'));
+  const history=el('details');history.append(el('summary','Readiness checks and notifications'));
+  for(const check of recovery.checks||[])history.append(el('p',stamp(check.at)+' · '+check.outcome.replaceAll('_',' ')+': '+check.reason));
+  for(const note of recovery.notifications||[])history.append(el('p',stamp(note.at)+' · '+note.message,'wr-recovery-notice'));
+  panel.append(history);
+  if(onControl && ['scheduled','paused'].includes(recovery.state)) {
+   const decision=recovery.state==='paused'?'resume_checks':'pause';
+   const button=el('button',decision==='pause'?'Pause recovery checks':'Resume recovery checks');button.type='button';
+   button.addEventListener('click',async()=>{button.disabled=true;try{await onControl(decision);}catch(error){panel.append(el('p',error.message));button.disabled=false;}});
+   panel.append(button);
+  }
+  return panel;
+ }
  function selectRun(runs, mode, version) {
   if (mode === 'company') return runs.find(ongoing) || runs[0] || null;
   return (mode === 'active' ? runs.find(ongoing) : runs.find(r =>
@@ -30,7 +52,7 @@
  const coordinatorTask = node => node.kind==='coordinator' && !analyticalCoordination(node);
  const nodeKind = node => coordinatorTask(node)?'Coordinator task':analyticalCoordination(node)?
   (node.stage==='lead'?'Analytical Lead review':'Analytical validation'):node.kind==='agent'?'Agent':'System step';
- function coordinatorPanel(doc, recorded, {expanded=true,onToggle,onDetails,historical=false}={}) {
+ function coordinatorPanel(doc, recorded, {expanded=true,onToggle,onDetails,historical=false,taskVisibility,onHistoryToggle}={}) {
   const el=(tag,text,cls)=>{const n=doc.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
   const summary=recorded||{label:'Status not recorded',reason:'Coordinator activity was not recorded in this view.'};
   const section=el('section',undefined,'wr-coordinator-summary');section.setAttribute('aria-label','Workflow coordinator');
@@ -42,14 +64,25 @@
   section.append(el('p',last?'Latest recorded activity: '+last.label+' · '+stamp(last.at)+' · Revision '+last.revision:
    'Latest recorded activity: unavailable.','wr-coordinator-latest'));
   if(historical)section.append(el('p','Historical coordinator status at the captured review revision.','wr-legend'));
-  if(recorded)section.append(el('p',recorded.task_count+' coordinator '+(recorded.task_count===1?'task':'tasks')+' · '+recorded.historical_task_count+' previous tasks','wr-legend'));
-  if(onToggle){const toggle=el('button',expanded?'Collapse coordinator tasks':'Expand coordinator tasks');toggle.type='button';
+  if(recorded)section.append(el('p',recorded.task_count+' current coordinator '+(recorded.task_count===1?'task':'tasks')+' · '+recorded.historical_task_count+' previous tasks','wr-legend'));
+  if(taskVisibility){
+   const {currentCount,historicalCount,historyShown}=taskVisibility;
+   if(!currentCount)section.append(el('p',historicalCount?
+    'All recorded coordinator tasks belong to previous attempts.':'No coordinator task cards are recorded in this view.','wr-coordinator-empty'));
+   if(historicalCount)section.append(el('p',historyShown?
+    'Previous coordinator tasks are shown as historical records; they do not establish current coordinator activity.':
+    'Previous coordinator tasks are hidden by the history filter.','wr-coordinator-history'));
+   if(historicalCount&&onHistoryToggle){const history=el('button',historyShown?'Hide previous coordinator tasks':'Show previous coordinator tasks');
+    history.type='button';history.setAttribute('aria-pressed',String(historyShown));history.addEventListener('click',onHistoryToggle);section.append(history);}
+  }
+  const hasVisibleTasks=!taskVisibility||taskVisibility.currentCount>0||taskVisibility.historyShown&&taskVisibility.historicalCount>0;
+  if(onToggle&&hasVisibleTasks){const toggle=el('button',expanded?'Collapse coordinator tasks':'Expand coordinator tasks');toggle.type='button';
    toggle.setAttribute('aria-expanded',String(expanded));toggle.addEventListener('click',onToggle);section.append(toggle);}
-  section.append(el('p','Collapsed tasks keep labeled connection anchors and information icons. Expand for duration and file counts.','wr-legend'));
+  if(hasVisibleTasks)section.append(el('p','Collapsed tasks keep labeled connection anchors and information icons. Expand for duration and file counts.','wr-legend'));
   return section;
  }
- function visibleGraph(graph, showSystem = true, showHistory = false) {
-  const all = new Map((graph.nodes || []).filter(n => showHistory || !n.historical).map(n => [n.id,n]));
+ function visibleGraph(graph, showSystem = true, showHistory = false, showCoordinatorHistory = false) {
+  const all = new Map((graph.nodes || []).filter(n => showHistory || !n.historical || showCoordinatorHistory&&coordinatorTask(n)).map(n => [n.id,n]));
   const nodes = [...all.values()].filter(n => showSystem || n.kind === 'agent' || analyticalCoordination(n));
   const shown = new Set(nodes.map(n => n.id)), edges = [], keys = new Map();
   const add = edge => {
@@ -161,7 +194,7 @@
   }
  function create(win, host, onModeChange) {
   const doc = win.document, NS='http://www.w3.org/2000/svg';
-  let showSystem = true, showHistory = false, expanded = false, tasksExpanded = true, currentRun = null, context = {};
+  let showSystem = true, showHistory = false, showCoordinatorHistory = false, expanded = false, tasksExpanded = true, currentRun = null, context = {};
   let observer = null, dialog = null, stopPan = null, replacementDialog = null;
   let dragging = false, pendingRender = null, renderTimer = null;
   const requests = new WeakMap();
@@ -354,7 +387,11 @@
    // Older servers/historical receipts may lack this projection. Never fall
    // back to review status, analytical agents or the last completed task.
    const recorded=run.workflow?.coordinator;
-   host.append(coordinatorPanel(doc,recorded,{expanded:tasksExpanded,historical:run.version_view?.historical,onDetails:summary=>{
+   const tasks=(run.workflow?.nodes||[]).filter(coordinatorTask);
+   const taskVisibility={currentCount:tasks.filter(n=>!n.historical).length,
+    historicalCount:tasks.filter(n=>n.historical).length,historyShown:showHistory||showCoordinatorHistory};
+   host.append(coordinatorPanel(doc,recorded,{expanded:tasksExpanded,historical:run.version_view?.historical,taskVisibility,
+    onHistoryToggle:showHistory?undefined:()=>{showCoordinatorHistory=!showCoordinatorHistory;render(currentRun,context);},onDetails:summary=>{
     const box=openDialog('Workflow coordinator');
     box.append(el('p',summary.label),el('p',summary.reason),el('p',summary.scope||'No live coordinator status is available.'));
     if(recorded)box.append(el('p','Recorded through revision '+recorded.as_of_revision+'.'));
@@ -421,6 +458,16 @@
    host.append(el('p',(run.review_kind==='challenge'?'Challenge review':'Review')+' · '+
     outcomeLabel(run)+' · '+runtimeText(run),'wr-outcome'));
    if(run.execution_time_note)host.append(el('p',run.execution_time_note,'wr-legend'));
+     const infra=infrastructurePanel(doc,run.infrastructure_recovery,context.mode==='viewed'?null:async decision=>{
+      const event={action:'infrastructure_control',task_id:run.infrastructure_recovery.id,
+       expected_revision:run.revision,event_id:'infra-control-'+win.crypto.randomUUID(),decision,
+       reason:'User '+(decision==='pause'?'paused':'resumed')+' infrastructure readiness checks in Work Review'};
+      const response=await win.fetch('/api/review-runs/'+encodeURIComponent(run.id)+'/events',
+       {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(event)});
+      const data=await response.json();if(!response.ok)throw new Error(data.error||'Recovery control outcome unavailable; refresh before retrying');
+      render(data.run,context);
+     });
+     if(infra)host.append(infra);
    if(run.progress_warning_nodes?.length)host.append(el('p','Recorded workers have stale progress or heartbeat signals. This does not confirm an interruption.','wr-progress-warning'));
    if(run.unresolved_blockers?.length) {
     const blockers=el('section',undefined,'wr-blockers');blockers.append(el('h4','Unresolved blockers'));
@@ -436,7 +483,7 @@
     ? 'Historical producing attempt. Select Active review for current progress.'
     : 'Historical producing attempt: retained save receipt only. The earlier graph was not captured. Select Active review for current progress.','wr-version-context wr-legend'));
    if(showSystem)coordinatorSummary(run);
-   const graph=visibleGraph(run.workflow||{nodes:[],edges:[]},showSystem,showHistory);
+   const graph=visibleGraph(run.workflow||{nodes:[],edges:[]},showSystem,showHistory,showCoordinatorHistory);
    const nodes=graph.nodes, count=s=>nodes.filter(n=>!n.historical&&n.status===s).length;
    host.append(el('p',count('running')+' running · '+count('completed')+' completed · '+count('pending')+' pending'+
     (showSystem?'':' · Coordinator/system steps hidden'),'wr-summary'));
@@ -515,7 +562,7 @@
   doc.addEventListener('keydown',e=>{if(e.key==='Escape'&&expanded&&!dialog?.open){expanded=false;render(currentRun,context);}});
   return {render,clear};
  }
- const api={selectRun,visibleGraph,levels,edgePath,horizontalGraph,observeGraph,readArtifact,enablePan,reviewStatus,duration,runtimeText,blockerText,nodeKind,coordinatorTask,coordinatorPanel,create};
+ const api={selectRun,visibleGraph,levels,edgePath,horizontalGraph,observeGraph,readArtifact,enablePan,reviewStatus,duration,runtimeText,blockerText,infrastructurePanel,nodeKind,coordinatorTask,coordinatorPanel,create};
  if(typeof module!=='undefined')module.exports=api;
  if(scope)scope.WorkReviewGraph=api;
 })(typeof window!=='undefined'?window:null);

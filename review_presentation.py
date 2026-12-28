@@ -9,8 +9,10 @@ LABELS = {
     'running_correcting_evidence': 'Running – correcting evidence',
     'running_progress_warning': 'Running – progress warning',
     'blocked': 'Blocked',
+    'paused_infrastructure': 'Paused - infrastructure recovery',
     'awaiting_approval': 'Awaiting approval',
     'approved': 'Approved for explicit save',
+    'awaiting_readback': 'Saved - awaiting readback',
     'completed': 'Completed', 'failed': 'Failed', 'cancelled': 'Cancelled',
     'abandoned': 'Abandoned', 'historical': 'Historical',
 }
@@ -108,6 +110,8 @@ def presentation(run, now, stage_names, events=None):
                  'running_resolving_blockers' if unresolved else 'running')
     elif unresolved or any(n.get('status') in {'blocked', 'failed'} for n in nodes):
         state = 'failed' if any(n.get('status') == 'failed' for n in nodes) else 'blocked'
+    elif run.get('supervisor_version') and run.get('stages', {}).get('save', {}).get('status') == 'completed':
+        state = 'awaiting_readback'
     elif run.get('stages', {}).get('scenario_validation', {}).get('status') == 'completed':
         decision = run['stages']['scenario_validation'].get('proposal', {}).get('decision', {})
         state = {'approve':'approved', 'reject':'blocked'}.get(decision.get('outcome'), 'awaiting_approval')
@@ -128,5 +132,9 @@ def presentation(run, now, stage_names, events=None):
             state = 'blocked'
         if run.get('evidence_correction', {}).get('escalation'):
             state = 'blocked'
+    from review_infrastructure import ACTIVE, boundary
+    task = run.get('infrastructure_recovery')
+    if task and task['state'] in ACTIVE and not boundary(run):
+        state = 'paused_infrastructure'
     return dict(presentation_status=state, presentation_label=LABELS.get(state, state),
                 unresolved_blockers=unresolved, active_work_count=len(active), progress_warning_nodes=warning)

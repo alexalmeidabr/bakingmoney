@@ -143,9 +143,12 @@ class ReviewRunStore:
             events = lifecycle_events(connection, r)
         r.update(presentation(r, end if end is not None else now, STAGES, events))
         r.update(runtime_accounting(r, now, end, r, events))
+        # Plan from the durable hold before projecting display-only boundary status.
         if r.get('supervisor_version') and set(STAGES) == set(r['stages']):
             from work_supervisor import plan
             r['supervision'] = plan(r, now)
+        from review_infrastructure import projection
+        r.update(projection(r, end if end is not None else now))
         if include_workflow:
             r['workflow'] = workflow(r, STAGES)
             from review_coordinator import coordinator_summary
@@ -261,7 +264,7 @@ class ReviewRunStore:
                         'execution_status','execution_started_at','execution_elapsed_seconds','abandonment','replaces_run_id',
                         'presentation_status','presentation_label','unresolved_blockers','active_work_count',
                         'progress_warning_nodes','total_elapsed_seconds','execution_time_quality','execution_time_note',
-                        'execution_excluded_seconds','execution_clock_running')},
+                        'execution_excluded_seconds','execution_clock_running','infrastructure_recovery')},
                      'saved_version_id': r['stages'].get('save', {}).get('saved_version_id')} for r in results]
         return results
 
@@ -334,6 +337,11 @@ class ReviewRunStore:
             return
         if r.get('restore_reconciliation_required') and action not in {'cancel', 'recovery_dispatch_receipt', 'correction_dispatch_receipt'}:
             raise RunConflict('Reconcile restored run and artifacts before continuing')
+        from review_infrastructure import ACTIONS as INFRA_ACTIONS, transition as infrastructure_transition, guard
+        if action in INFRA_ACTIONS:
+            infrastructure_transition(self, r, e, now)
+            return
+        guard(r, e)
         if action in {'reconcile_save', 'reconcile_readback'}:
             from review_proposal import reconcile_commit
             reconcile_commit(self, r, e, now)
@@ -579,6 +587,9 @@ class ReviewRunStore:
             preserve_attempts(r, [stage], now)
             r['stages'][stage] = {'status': 'pending', 'attempt': s['attempt'],
                 **({'execution_attempts':used(s)} if 'execution_attempts' in s else {})}
+            if r.get('supervisor_version') and s.get('reservation'):
+                # Retry the same frozen assignment. A changed input needs invalidation.
+                r['stages'][stage]['required_input_hash'] = s['input_hash']
         elif action == 'invalidate':
             if not e.get('reason'):
                 raise ValueError('Invalidation reason required')
@@ -604,7 +615,10 @@ class ReviewRunStore:
                 prior=r['stages'][k]
                 from review_reservations import used
                 r['stages'][k] = {'status': 'pending', 'attempt': prior['attempt'], 'execution_attempts':used(prior)}
-            if changed:r['stages'][stage]['required_input_hash'] = changed
+            if changed:
+                r['stages'][stage]['required_input_hash'] = changed
+            elif r.get('supervisor_version') and s.get('required_input_hash'):
+                r['stages'][stage]['required_input_hash'] = s['required_input_hash']
         else:
             raise ValueError('Unknown action')
         if action in {'start', 'progress', 'complete', 'fail', 'block'}:

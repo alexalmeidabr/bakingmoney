@@ -10,6 +10,10 @@ from review_presentation import finite, node_presentation, represents_failure
 
 OPERATIONS = {
     'reserve': 'reserved', 'activate': 'activation committed',
+    'prepare_assignment': 'assignment reserved with output contract',
+    'checkpoint_assignment': 'original bundle recorded',
+    'cancel_reservation': 'waiting reservation released',
+    'observe_terminal': 'host stop recorded',
     'output_contract': 'output contract registered', 'output_bundle': 'original bundle recorded',
     'retry': 'retry recorded', 'invalidate': 'invalidation recorded',
     'classify_blocker': 'blocker classified', 'resolve_blocker': 'blocker resolution recorded',

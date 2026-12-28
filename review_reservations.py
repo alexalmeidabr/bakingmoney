@@ -8,7 +8,7 @@ import json
 import re
 import uuid
 from review_workflow import preserve_attempts, stage_node_id
-from review_recovery import binding, check_file, validate_archive_event
+from review_recovery import binding, check_file, same_binding, validate_archive_event
 from review_preparation import _json
 
 ACTIONS={'reserve','activate','cancel_reservation','reconcile_reservation'}
@@ -46,13 +46,15 @@ def stop_proof(archive, run, stage, state, event):
     proof=event.get('proof')
     record=_json(check_file(archive,run,proof))
     identity=binding(run,stage)
+    def matches(value):
+        return same_binding(value, identity) if run.get('supervisor_version') else value == identity
     if (not isinstance(record,dict) or record.get('version')!='review_reservation_stop_v1'
-            or record.get('binding')!=identity or record.get('host_stopped') is not True
+            or not matches(record.get('binding')) or record.get('host_stopped') is not True
             or record.get('activation_state')!='never_activated'):
         raise ValueError('Stop proof must positively bind never-activation to this exact invocation')
     host=_json(check_file(archive,run,record.get('host_receipt')))
     if (not isinstance(host,dict) or host.get('receipt_source')!='host_controller'
-            or host.get('binding')!=identity or host.get('host_agent_id')!=state['agent_id']
+            or not matches(host.get('binding')) or host.get('host_agent_id')!=state['agent_id']
             or host.get('state')!='stopped' or host.get('activation_state')!='never_activated'
             or not isinstance(host.get('host_event_id'),str) or not host['host_event_id'].strip()):
         raise ValueError('Original bound host-control stop receipt is missing, uncertain or contradictory')

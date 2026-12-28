@@ -231,6 +231,25 @@ def capture(store, run, event):
     return proposal
 
 
+def verify_terminal(store, run, stage, proof):
+    """Check the operator's original host receipt again before retiring its activation."""
+    state = run['stages'][stage]
+    activation = state.get('reservation', {}).get('activation')
+    if not store.archive:
+        raise RunConflict('Restore the managed archive and original host evidence')
+    try:
+        record = _json(check_file(store.archive, run, proof))
+    except (KeyError, OSError, ValueError) as exc:
+        raise RunConflict('Restore the original stopped host evidence for ' + stage) from exc
+    if (not activation or state['status'] not in {'failed', 'blocked'} or not isinstance(record, dict)
+            or not same_binding(record.get('binding'), binding(run, stage))
+            or record.get('activation_id') != activation['id']
+            or record.get('host_agent_id') != state['agent_id']
+            or record.get('receipt_source') != 'host_controller' or record.get('state') != 'stopped'
+            or not isinstance(record.get('host_event_id'), str) or not record['host_event_id'].strip()):
+        raise RunConflict('Require exact original stopped host evidence for this blocked activation')
+
+
 def local_decision(store, run, event, now):
     """Only invoked by the local operator path, never via update()/HTTP/MCP."""
     from work_supervisor import require_current
@@ -240,16 +259,10 @@ def local_decision(store, run, event, now):
                         for key in ('operator', 'reason')):
         raise ValueError('Identified operator, stage and reason required')
     if event['action'] == 'observe_terminal':
+        if state.get('terminal_observation'):
+            raise RunConflict('Terminal observation already recorded for this activation')
         proof = receipt(event.get('proof'))
-        record = _json(check_file(store.archive, run, proof))
-        if (not state.get('reservation', {}).get('activation') or state.get('terminal_observation')
-                or state['status'] not in {'failed','blocked'} or not isinstance(record, dict)
-                or record.get('binding') != binding(run, stage)
-                or record.get('activation_id') != state['reservation']['activation']['id']
-                or record.get('host_agent_id') != state['agent_id']
-                or record.get('receipt_source') != 'host_controller'
-                or record.get('state') != 'stopped' or not record.get('host_event_id')):
-            raise RunConflict('Require exact original stopped host evidence for this blocked activation')
+        verify_terminal(store, run, stage, proof)
         state['terminal_observation'] = dict(proof=proof, operator=event['operator'], at=now)
         return
     if event['action'] != 'decide_proposal' or stage != 'scenario_validation':

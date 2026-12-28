@@ -91,11 +91,13 @@ def assignment(run, stage, state, now):
     bundle = state.get('output_bundle')
     markers = run.get('execution_measurements', {}).get(stage_node_id(stage, state), {})
     times = execution_timings(markers)
-    if stage == 'save':
+    if state.get('failure', {}).get('kind') == 'analytical_validation':
+        action = 'resolve_finding'
+    elif stage == 'save':
         action = 'reconcile_commit'
     elif state['status'] in {'blocked','failed'}:
-        if state.get('failure', {}).get('kind') == 'analytical_validation':
-            action = 'resolve_finding'
+        if state.get('reservation', {}).get('phase') == 'reserved':
+            action = 'verify_never_activated'
         elif stage == 'readback' and state.get('failure', {}).get('kind') in RECOVERABLE_FAILURES:
             action = 'reconcile_readback'
         else:
@@ -120,8 +122,9 @@ def plan(run, now):
     ready, held, tasks = [], {}, []
     states = run['stages']
     hold = global_hold(run)
+    closed = run.get('abandonment') or run['status'] in {'completed', 'cancelled', 'historical'}
     for name, state in states.items():
-        if state['status'] == 'completed' or not run['save_required'] and name in ('save','readback'):
+        if closed or state['status'] == 'completed' or not run['save_required'] and name in ('save','readback'):
             continue
         if state['status'] != 'pending':
             tasks.append(assignment(run, name, state, now))
@@ -202,9 +205,15 @@ def before(store, run, e):
         affected = descendants(stage, STAGES) if action in {'retry','invalidate'} and stage in STAGES else STAGES
         for key in affected:
             s = run['stages'][key]
-            if (s.get('reservation', {}).get('activation') and not s.get('output_bundle')
-                    and not s.get('terminal_observation')):
-                raise RunConflict('Reconcile uncertain author delivery before retiring an assignment')
+            reservation = s.get('reservation', {})
+            if action == 'cancel' and reservation.get('phase') == 'reserved':
+                raise RunConflict('Reconcile each waiting reservation before cancelling the review')
+            if reservation.get('activation') and not s.get('output_bundle'):
+                observation = s.get('terminal_observation')
+                if not observation:
+                    raise RunConflict('Reconcile uncertain author delivery before retiring an assignment')
+                from review_proposal import verify_terminal
+                verify_terminal(store, run, key, observation['proof'])
         if action == 'cancel':
             if not store.unsaved_validator:
                 raise RunConflict('Actual result reconciliation required')

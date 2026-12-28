@@ -25,6 +25,15 @@ function Test-PortOverlap($Ports, [int]$Port) {
     return $false
 }
 
+function Test-SpecificPackageSid([string]$Package) {
+    # Specific AppContainer package SIDs have seven hash subauthorities.
+    # Broad groups (e.g. All Application Packages), aliases and unknown values
+    # must not be used to dismiss a possibly applicable rule.
+    if ($Package -notmatch '^S-1-15-2-(\d+-){6}\d+$') { return $false }
+    try { return ([System.Security.Principal.SecurityIdentifier]::new($Package).Value -eq $Package) }
+    catch { return $false }
+}
+
 if ($Action -eq 'Inspect') {
     foreach ($profile in Get-NetConnectionProfile) {
         if ($profile.NetworkCategory -ne 'Private') { continue }
@@ -56,6 +65,12 @@ $runtime = & $launcher -I -S (Join-Path $PSScriptRoot 'mobile_runtime_image.py')
 if ($LASTEXITCODE -ne 0 -or -not $runtime.image -or -not [System.IO.Path]::IsPathRooted([string]$runtime.image)) {
     throw 'Unable to identify the actual Python process image. No firewall rules were changed.'
 }
+if ($null -eq $runtime.PSObject.Properties['packaged'] -or $runtime.packaged -isnot [bool]) {
+    throw 'Unable to verify Python package identity. Update both mobile setup scripts; no rules were changed.'
+}
+if ($null -eq $runtime.PSObject.Properties['appcontainer'] -or $runtime.appcontainer -isnot [bool]) {
+    throw 'Unable to verify Python AppContainer identity. Update both mobile setup scripts; no rules were changed.'
+}
 $program = (Resolve-Path -LiteralPath ([string]$runtime.image)).Path
 if ([System.IO.Path]::GetFileName($program) -ne 'python.exe') { throw 'Runtime image must name python.exe.' }
 if ($state.bind -notmatch '^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)' -or
@@ -78,9 +93,20 @@ if (-not $firewall.Enabled -or $firewall.DefaultInboundAction -ne 'Block') {
 $conflicts = @()
 foreach ($rule in Get-NetFirewallRule -PolicyStore ActiveStore -Enabled True -Direction Inbound -Action Allow) {
     if ($rule.Name -eq $ruleName) { continue }
-    $app = $rule | Get-NetFirewallApplicationFilter
+    $apps = @($rule | Get-NetFirewallApplicationFilter)
+    if ($apps.Count -ne 1) { throw 'Unable to inspect firewall application scope; no rules were changed.' }
+    $app = $apps[0]
     $ruleProgram = [Environment]::ExpandEnvironmentVariables([string]$app.Program)
+    if (-not $ruleProgram) { $ruleProgram = 'Any' }
     if ($ruleProgram -ne 'Any' -and $ruleProgram -ne $program) { continue }
+    if (Test-SpecificPackageSid ([string]$app.Package)) {
+        if ($runtime.packaged -or $runtime.appcontainer) {
+            throw 'Package-scoped rules require an identity-aware audit for packaged or AppContainer Python. Use an unpackaged, non-AppContainer runtime for mobile setup; no rules were changed.'
+        }
+        # Program=Any is still restricted by Package. A confirmed unpackaged
+        # AND non-AppContainer interpreter cannot match this package SID.
+        continue
+    }
     $port = $rule | Get-NetFirewallPortFilter
     if ($port.Protocol -notin @('TCP', '6', 'Any', '256')) { continue }
     if (Test-PortOverlap $port.LocalPort ([int]$state.port)) { $conflicts += $rule.Name }

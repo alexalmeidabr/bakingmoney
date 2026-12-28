@@ -282,9 +282,8 @@ def recovery_plan(archive, run):
                     p.update(output_state='unverifiable',next_action='reconcile_artifacts',error=str(exc))
             if p['invalid_files']: p.update(output_state='unverifiable',next_action='reconcile_artifacts')
             if s.get('failure',{}).get('kind')=='analytical_validation': p['next_action']='resolve_analytical_failure'
-        if run.get('abandonment'):
-            # Preserve integrity findings, originals and budgets, while making
-            # every invocation explicitly non-actionable after abandonment.
+        if run.get('abandonment') or (run.get('supervisor_version') and run.get('status') == 'cancelled'):
+            # Keep integrity findings and budgets visible without suggesting a restart.
             p['next_action'] = 'historical_only'
         for key in ('missing_files','invalid_files'): p[key].sort()
         p['preserved_files'].sort(key=lambda x:x['path'])
@@ -344,6 +343,8 @@ def linked_execution(connection, symbol, run_id):
     events = lifecycle_events(connection, run)
     run.update(presentation(run, end if end is not None else now, STAGES, events))
     run.update(runtime_accounting(run, now, end, run, events))
+    from review_infrastructure import projection
+    run.update(projection(run, end if end is not None else now))
     from review_coordinator import coordinator_summary
     result['coordinator'] = coordinator_summary(run, events, end if end is not None else now)
     from review_status import RUN_FIELDS

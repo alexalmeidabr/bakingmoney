@@ -154,6 +154,22 @@ than `sys.executable` or the venv launcher path. `-WhatIf` shows the resolved im
 The probe does not import the app, load site packages, open a socket or restart
 any service. If resolution fails, no rule is changed.
 
+The probe also checks the actual process's Windows package identity and queries
+`TokenIsAppContainer` on its primary process token using read-only `TOKEN_QUERY`
+access. No package identity alone does not prove that the process lacks an
+AppContainer identity. A rule whose `Program` is `Any` can still be restricted to
+one Store/AppContainer
+package by its `Package` SID. Such a specific package rule is excluded from the
+overlap check only when the probe proves Python is both unpackaged and not an
+AppContainer; those Windows app rules are left untouched. Unscoped or unknown
+package filters and broad
+Python/port rules remain subject to the existing conflict rejection. A missing
+or invalid identity result, or a token-query failure, stops setup. Packaged or
+AppContainer Python requires a separate identity-aware audit; use an unpackaged,
+non-AppContainer runtime for this setup helper. An unpackaged AppContainer is
+explicitly rejected rather than being granted the package-rule exemption.
+Do not delete the listed Windows app rules to work around an older helper.
+
 The single named rule permits TCP 8443 only for that actual Python process image,
 local IP, interface and exact remote subnet, on the Private profile, with edge
 traversal blocked. It prints the installed rule's filters for inspection.

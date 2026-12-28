@@ -103,6 +103,21 @@ another execution. The queue is advisory and does not attest to host state.
 It displays current execution counts, pinned bytes and receipt-backed timings.
 Missing measurements stay unknown. Keep recording real invocation milestones.
 
+For a confirmed executor outage, follow `infrastructure-recovery.md`.
+A scheduled check cannot dispatch authors or authorize publication. While
+the infrastructure hold is active, new assignments and Work submissions
+remain blocked. After manual reconciliation, the original approval and
+readback requirements still apply.
+The coordinator history records reservations and checkpoints separately from
+analytical completion. Cancelled reviews retain their history and have no
+assignments to resume.
+
+Before cancelling a supervised review, reconcile each waiting reservation,
+including any marked blocked or failed. Follow the verified never-activation
+procedure in `work-review-recovery.md` and use `cancel_reservation` only after
+local approval of the original host evidence. An activated worker requires
+the separate stop procedure below.
+
 After explicit policy adoption, a verifier bundle containing a supported
 correction request enters the existing bounded correction workflow. Its limits,
 amendment scope, independence, preflight and host reconciliation rules remain
@@ -118,7 +133,14 @@ The operator event needs an archived `proof` receipt for a JSON record with
 the exact binding, activation_id, host_agent_id, host_event_id,
 receipt_source `host_controller` and state `stopped`. Archive identity alone
 cannot establish authenticity. This records the stop without refunding an
-attempt or approving a retry. Other uncertainty holds still apply.
+attempt or approving a retry. Keep the original receipt readable. The server
+rechecks it before retiring an activation without a complete bundle. The
+host event ID must be a nonblank string, and the binding must preserve the
+exact field types. Other uncertainty holds still apply.
+
+An author retry keeps the original role input hash. To change it, explicitly
+invalidate the affected stage with a reason and `new_input_hash`, preserving
+the existing execution count and all amendment and correction requirements.
 
 ## Approval and publication
 
@@ -174,6 +196,9 @@ Start the save stage explicitly and submit the approved request changing only
 submission lock. Reconcile any uncertain commit before retrying. Complete save
 and readback with explicit `saved_version_id` and `submission_hash` fields.
 Both events must identify the same approved submission and committed version.
+After save confirmation, the review shows “Saved - awaiting readback” until
+readback starts. An analytical failure requires resolving the finding before
+any recovery of a committed result.
 Save confirmation, readback and repeat submissions check the stored preview,
 forecast ranges, probabilities, assumptions and expected price against the
 approval. A market-price refresh may still change CAGR. Reconcile a mismatch

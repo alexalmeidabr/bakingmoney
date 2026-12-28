@@ -153,6 +153,158 @@ class WorkSupervisorTests(unittest.TestCase):
         r = self.apply('retry', worker_stopped=True, reason='confirmed')
         self.assertEqual(r['supervision']['author_executions'], 1)
 
+    def test_cancel_requires_release_of_waiting_reservation(self):
+        from review_recovery import binding
+        from review_reservations import approve_stop
+        run = self.store.update('run', self.prepare())
+        identity = binding(run, self.stage)
+        with self.assertRaisesRegex(RunConflict, 'waiting reservation'):
+            self.apply('cancel', reason='Closing early')
+        self.apply('block', lease_id=identity['lease_id'], message='Waiting for host confirmation')
+        with self.assertRaisesRegex(RunConflict, 'waiting reservation'):
+            self.apply('cancel', reason='Closing blocked work')
+        host = dict(receipt_source='host_controller', binding=identity, host_agent_id='worker',
+                    host_event_id='never-started', state='stopped', activation_state='never_activated')
+        receipt = self.put('never-started.json', json.dumps(host).encode())
+        record = dict(version='review_reservation_stop_v1', binding=identity, host_stopped=True,
+                      activation_state='never_activated', host_receipt=receipt)
+        event = self.event('cancel_reservation', lease_id=identity['lease_id'], worker_stopped=True,
+                           reason='Host confirmed no activation',
+                           proof=self.put('release.json', json.dumps(record).encode()))
+        wrong = dict(identity, base_version_id=True)
+        wrong_host = self.put('wrong-host.json', json.dumps(dict(host, binding=wrong)).encode())
+        for name, changes in [('binding', dict(binding=wrong)), ('host', dict(host_receipt=wrong_host))]:
+            pin = self.put('wrong-' + name + '-record.json', json.dumps(dict(record, **changes)).encode())
+            with self.assertRaises(ValueError):
+                approve_stop(self.store, 'run', self.stage, dict(event, proof=pin), 'fixture')
+        approve_stop(self.store, 'run', self.stage, event, 'fixture')
+        self.store.update('run', event)
+        closed = self.apply('cancel', reason='Waiting reservation released')
+        self.assertEqual(closed['status'], 'cancelled')
+        self.assertEqual(closed['supervision']['author_executions'], 0)
+
+    def test_coordinator_and_recovery_follow_supervised_events(self):
+        from review_recovery import linked_execution, recovery_plan
+        run = self.store.update('run', self.prepare())
+        summary = run['workflow']['coordinator']
+        self.assertEqual(summary['status'], 'waiting')
+        self.assertEqual(summary['latest_activity']['action'], 'prepare_assignment')
+        lease = run['stages'][self.stage]['lease_id']
+        self.apply('activate', lease_id=lease, activation_id='a')
+        files = [self.put('answer.json', b'{"value":1}'), self.put('handoff.json', b'{}')]
+        run = self.apply('checkpoint_assignment', lease_id=lease, files=files)
+        latest = run['workflow']['coordinator']['latest_activity']
+        self.assertEqual(latest['action'], 'checkpoint_assignment')
+        self.assertEqual(latest['revision'], run['revision'])
+        with self.store.connect() as conn:
+            linked = linked_execution(conn, 'TEST', 'run')
+        self.assertEqual(linked['coordinator']['latest_activity'], latest)
+        closed = self.apply('cancel', reason='No further analysis authorized')
+        plan = recovery_plan(self.archive, closed)
+        self.assertEqual(plan['supervision']['assignments'], [])
+        self.assertEqual(plan['stages'][self.stage]['output_state'], 'bundle_verified')
+        self.assertEqual(plan['stages'][self.stage]['next_action'], 'historical_only')
+
+    def stopped_activation(self):
+        from review_recovery import binding
+        state = self.active()
+        self.apply('block', lease_id=state['lease_id'], message='Lost host response',
+                   failure_kind='infrastructure_interruption')
+        return dict(binding=binding(self.get(), self.stage), activation_id='only-once',
+                    host_event_id='terminal-1', host_agent_id='worker',
+                    receipt_source='host_controller', state='stopped')
+
+    def observe_stop(self, proof, name='stop.json'):
+        pin = self.put(name, json.dumps(proof).encode())
+        self.store.operator_decision('run', self.event('observe_terminal', proof=pin, operator='fixture',
+                                                      reason='Host record inspected'))
+
+    def test_terminal_observation_requires_typed_identity_and_host_event(self):
+        proof = self.stopped_activation()
+        for i, bad in enumerate((dict(binding=dict(proof['binding'], attempt=True)),
+                                 dict(host_event_id='  '), dict(host_event_id=7))):
+            with self.subTest(change=i), self.assertRaisesRegex(RunConflict, 'host evidence'):
+                self.observe_stop(dict(proof, **bad), f'bad-{i}.json')
+        self.observe_stop(proof)
+
+    def test_retiring_activation_rechecks_stop_original(self):
+        self.observe_stop(self.stopped_activation())
+        path = self.archive.path('TEST', 'run', 'stop.json')
+        raw = path.read_bytes()
+        path.write_bytes(b'damaged')
+        self.restart()
+        revision = self.get()['revision']
+        for action in ('cancel', 'invalidate', 'retry'):
+            with self.subTest(action=action), self.assertRaisesRegex(RunConflict, 'host evidence'):
+                self.apply(action, reason='Host stopped', worker_stopped=True)
+            self.assertEqual(self.get()['revision'], revision)
+        path.write_bytes(raw)
+        closed = self.apply('cancel', reason='Host stopped')
+        self.assertEqual(closed['supervision']['assignments'], [])
+        self.assertEqual(closed['supervision']['ready'], [])
+
+    def test_retry_preserves_frozen_role_input_until_explicit_change(self):
+        self.observe_stop(self.stopped_activation())
+        self.apply('retry', worker_stopped=True, reason='Retry the same assignment')
+        new_input = self.put('changed.json', b'{"a":2}')
+        def reserve():
+            return self.store.update('run', dict(self.prepare(), role_input=new_input,
+                 outputs=[dict(path='next.json', kind='output'), dict(path='next-handoff.json', kind='handoff')]))
+        with self.assertRaisesRegex(RunConflict, 'pinned stage input'):
+            reserve()
+        self.apply('invalidate', reason='Explicitly change role input', new_input_hash=canonical_hash({'a': 2}))
+        self.apply('invalidate', reason='Retain the changed pin')
+        with self.assertRaisesRegex(RunConflict, 'pinned stage input'):
+            self.store.update('run', self.prepare())
+        run = reserve()
+        self.assertEqual(run['stages'][self.stage]['input_hash'], canonical_hash({'a': 2}))
+        self.assertEqual(run['supervision']['author_executions'], 1)
+
+    def test_infrastructure_hold_and_manual_resolution_preserve_publication_queue(self):
+        from review_infrastructure import approve_resolution, due_checks
+        from review_saved_results import check_submission
+        receipt = self.put('interruption.json', json.dumps(dict(source='work_tool_error',
+            code='environment_offline', environment_id='fixture', tool_call_id='call')).encode())
+        paused = self.apply('infrastructure_pause', reason='Synthetic outage',
+            observation=dict(kind='executor_unavailable', receipt=receipt))
+        self.assertEqual(paused['presentation_status'], 'paused_infrastructure')
+        self.assertEqual(paused['supervision']['ready'], [])
+        with self.assertRaisesRegex(RunConflict, 'Infrastructure'):
+            self.store.update('run', self.prepare())
+        with self.store.connect() as conn, self.assertRaisesRegex(RunConflict, 'Infrastructure'):
+            check_submission(conn, 'TEST', dict(work_review_run_id='run', base_version_id=1, dry_run=True))
+        self.restart()
+        self.clock += 300
+        self.assertEqual(due_checks(self.store), [dict(run_id='run', outcome='adapter_unavailable')])
+        self.assertEqual(due_checks(self.store), [])
+        self.assertEqual(self.get()['supervision']['ready'], [])
+        approved = self.event('infrastructure_resolve', task_id=paused['infrastructure_recovery']['id'],
+            reason='Verified restored fixture', operator='fixture', manual_reconciliation=True,
+            writes_reconciled=True, assignments_reconciled=True,
+            evidence=[self.put('reconnection.json', b'{"fixture":true}')])
+        with self.assertRaises(RunConflict):
+            self.store.update('run', approved)
+        approve_resolution(self.store, 'run', approved)
+        resumed = self.store.update('run', approved)
+        self.assertIn(self.stage, resumed['supervision']['ready'])
+        pid = self.setup_proposal()
+        self.assertNotIn('save', self.get()['supervision']['ready'])
+        run = self.store.operator_decision('run', self.event('decide_proposal', operator='fixture',
+            proposal_id=pid, outcome='approve', reason='Reviewed after recovery'))
+        self.assertEqual(run['supervision']['ready'], ['save'])
+        self.assertEqual(run['supervision']['author_executions'], 11)
+        self.stage = 'save'
+        run = self.apply('start', input_hash='2'*64, agent_id='coordinator')
+        result = self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
+        receipt = dict(saved_version_id=result['version_id'], submission_hash=result['submission_hash'],
+                       artifacts=[self.put('commit.json', json.dumps(result).encode())])
+        saved = self.apply('reconcile_save', lease_id=run['stages']['save']['lease_id'], **receipt)
+        self.assertEqual(saved['supervision']['ready'], ['readback'])
+        self.stage = 'readback'
+        run = self.apply('start', input_hash='3'*64, agent_id='reader')
+        done = self.apply('complete', lease_id=run['stages']['readback']['lease_id'], **receipt)
+        self.assertEqual(done['status'], 'completed')
+
     def test_changed_base_blocks_activation(self):
         r = self.store.update('run', self.prepare())
         def stale(*_):
@@ -612,7 +764,13 @@ class WorkSupervisorTests(unittest.TestCase):
                     submission_hash=r['stages']['scenario_validation']['proposal']['submission_hash'])
         with self.assertRaises(ValueError):
             self.apply('complete', saved_version_id=999, **args)
-        self.apply('complete', saved_version_id=2, **args)
+        saved = self.apply('complete', saved_version_id=2, **args)
+        self.assertEqual(saved['presentation_status'], 'awaiting_readback')
+        self.assertEqual(saved['supervision']['ready'], ['readback'])
+        from review_recovery import linked_execution
+        with self.store.connect() as conn:
+            linked = linked_execution(conn, 'TEST', 'run')
+        self.assertEqual(linked['presentation_status'], 'awaiting_readback')
         self.stage = 'readback'
         r = self.apply('start', agent_id='coordinator', input_hash='3'*64)
         event = self.event('complete', saved_version_id=2, artifacts=[self.inp],
@@ -626,6 +784,12 @@ class WorkSupervisorTests(unittest.TestCase):
         r = client.update('run', dict(event, submission_hash=args['submission_hash']))
         self.assertEqual(r['stages']['readback']['submission_hash'], args['submission_hash'])
         self.assertEqual(r['status'], 'completed')
+
+    def test_analytical_save_failure_never_advises_commit_reconciliation(self):
+        run = self.approve_and_start(self.setup_proposal())
+        run = self.apply('fail', lease_id=run['stages']['save']['lease_id'],
+                         failure_kind='analytical_validation', message='Economic finding reopened')
+        self.assertEqual(run['supervision']['assignments'][0]['next'], 'resolve_finding')
 
     def test_rejection_does_not_allow_approval_replay(self):
         pid = self.setup_proposal()
@@ -1003,6 +1167,8 @@ class WorkSupervisorTests(unittest.TestCase):
         self.assertEqual(r['stages']['save']['attempt'],state['attempt'])
         self.assertEqual(r['stages']['save']['status'],'completed')
         self.assertIn('readback',r['supervision']['ready'])
+        self.assertEqual(r['presentation_status'], 'awaiting_readback')
+        self.assertNotIn('explicit save', r['presentation_label'])
         self.assertEqual(client.update('run',event)['revision'],r['revision'])
         self.stage='readback'
         r=self.apply('start',agent_id='reader',input_hash='3'*64)

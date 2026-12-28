@@ -99,8 +99,12 @@ exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
   events with every original, including the handoff report.
 - Retain the original evidence agent output objects, full reviewer objects,
   and each scenario author's separate raw response and economic model as JSON.
-  At reservation and activation, the verifier's research input and both
-  first-pass outputs must match the original assignments. The three variable
+  Both first-pass researchers need the same JSON object containing exactly
+  `symbol`, `as_of` (YYYY-MM-DD) and a nonempty `source_manifest` with unique
+  source IDs. Use the pinned company symbol. Keep additional instructions and
+  supporting documents in the assignment dependencies. At reservation and
+  activation, the verifier's research input and both first-pass outputs must
+  match the original assignments. The three variable
   reviewers must receive the score-blind packet for the pinned company and
   version, with the saved predecessor IDs, texts, types and categories and
   the same evidence pack as the verifier and successful evidence preflight.
@@ -108,11 +112,15 @@ exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
   `removed_variables` and `base_case`. Before reserving each scenario author
   and again at activation, the supervisor checks these inputs against the
   archived evidence preflight, blind review Base, variable packet and lead
-  decision. The unresolved issue count must be an integer. A mismatch
-  stops the assignment before it uses an execution. The evidence receipt
-  must identify the current pack and all three evidence agents. When the
-  request is archived with the response, the server recalculates the receipt
-  from the proof. Lead decisions must address the predecessor IDs in the
+  decision. It compares the blind predecessor list with the saved rows again
+  in case they changed under the same version ID. The unresolved issue count
+  must be an integer. A mismatch stops the assignment before it uses an
+  execution. Before variable and scenario work, the server reads the original
+  verifier report and checks that every claim is supported. A standalone
+  preflight receipt must match the source manifest hash, pack, agents and
+  counts of sources, claims and findings. When the request is archived with
+  the response, the server recalculates the receipt from the proof and
+  compares the submitted verifier output with the original. Lead decisions must address the predecessor IDs in the
   original blind review input. A final-set hash alone cannot start scenarios.
   Additional adopted contracts still apply.
   Preserve normal lead, preflight and independent challenge records. Archive
@@ -289,8 +297,10 @@ to repair a receipt.
 
 Accept the archive only after the supervised save and independent readback
 are complete. Acceptance freezes the folder. Use the run ID from the approved
-submission. The server checks the saved analysis and archive pins again
-before acceptance. All ten methodology hashes must match. Additional archive
+submission. Before acceptance, the server rechecks the saved analysis,
+archive pins, stage artifacts and bundled originals, including the save and
+readback records. Restore any missing or damaged originals before retrying
+acceptance. All ten methodology hashes must match. Additional archive
 dependencies must match the journal, which may contain further contextual pins.
 
 ### Publication and recovery checks

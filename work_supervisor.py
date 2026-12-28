@@ -241,12 +241,30 @@ def require_current(store, run, *, blind_input=None):
         store.base_validator(run['symbol'], run['base_version_id'], blind_input=blind_input)
 
 
+def check_research_input(run, obj):
+    # The verifier must receive this exact inventory, with no added or removed keys.
+    from evidence_provenance import _iso_date, _records
+    if (not isinstance(obj, dict) or set(obj) != {'symbol', 'as_of', 'source_manifest'}
+            or obj['symbol'] != run['symbol'] or not obj['source_manifest']):
+        raise RunConflict('Require the complete research inventory for the pinned company')
+    _iso_date(obj['as_of'], 'Initial research cutoff')
+    _records(obj['source_manifest'], 'source_id', 'Initial research inventory')
+
+
 def check_author_input(store, run, stage, obj):
-    require_current(store, run, blind_input=obj if stage in VARIABLES else None)
-    if stage == 'evidence_verifier':
+    blind = obj if stage in VARIABLES else None
+    if stage in SCENARIOS:
+        # The version ID can remain unchanged after editing a predecessor in place.
+        pin = run['stages']['variable_evidence']['package']['input']
+        blind = _json(check_file(store.archive, run, pin))
+    require_current(store, run, blind_input=blind)
+    if stage in SEARCH:
+        check_research_input(run, obj)
+    elif stage == 'evidence_verifier':
         from evidence_provenance import validate_evidence_candidate
         from review_proposal import verify_research_inputs
         validate_evidence_candidate(obj)
+        check_research_input(run, obj['research_input'])
         verify_research_inputs(run, store.archive, obj)
     elif stage in VARIABLES:
         from review_proposal import verify_variable_evidence
@@ -293,7 +311,7 @@ def before(store, run, e):
         if action == 'reserve':
             raise RunConflict('Register a complete package with prepare_assignment')
         eligible(run, stage)
-        if action == 'activate' and stage in (*VARIABLES, 'evidence_verifier'):
+        if action == 'activate' and stage in AUTHOR_STAGES:
             pin = run['stages'][stage].get('package', {}).get('input')
             if not pin or not store.archive:
                 raise RunConflict('Require the original supervised assignment before activation')

@@ -31,7 +31,9 @@ class WorkSupervisorTests(unittest.TestCase):
             if not source.exists():
                 source = source.parent / 'methodology' / name
             self.put(name, source.read_bytes())
-        self.inp = self.put('full.json', b'{"a":1}')
+        self.research = dict(symbol='TEST', as_of='2026-12-26', source_manifest=[dict(source_id='release')])
+        self.changed_research = dict(self.research, as_of='2026-12-27')
+        self.inp = self.put('full.json', json.dumps(self.research).encode())
         from review_preparation import DISPATCH_ROLES
         self.contracts = {n:self.put(n, (Path(__file__).parent/'docs'/n).read_bytes())
                           for n in set(DISPATCH_ROLES.values())}
@@ -100,7 +102,7 @@ class WorkSupervisorTests(unittest.TestCase):
         files = self.archive.get('TEST', 'run')['files']
         pins = [dict(path=name, sha256=digest, bytes=files[name]['bytes']) for name, digest in self.pins.items()]
         for stage in ('lead', 'evidence_preflight', 'variables_preflight'):
-            run['stages'][stage].update(agent_id='lead', lease_id=stage, input_hash=canonical_hash({'a': 1}))
+            run['stages'][stage].update(agent_id='lead', lease_id=stage, input_hash=canonical_hash(self.research))
             event = dict(action='output_contract', stage=stage,
                          dependencies=[self.inp] + pins,
                          outputs=[dict(path='decision.md', kind='output'), dict(path='notes.json', kind='handoff')])
@@ -108,6 +110,77 @@ class WorkSupervisorTests(unittest.TestCase):
                 validate_archive_event(self.archive, run, event)
             event['outputs'][0]['path'] = 'decision.JSON'
             validate_archive_event(self.archive, run, event)
+
+    def test_first_pass_requires_research_for_this_company(self):
+        research = dict(symbol='TEST', as_of='2026-12-26', source_manifest=[dict(source_id='release')])
+        for self.stage in ('evidence_assembler', 'omission_auditor'):
+            for i, bad in enumerate([dict(research, symbol='OTHER'), dict(research, source_manifest=[]),
+                                     dict(research, as_of='unknown'), dict(research, extra='unbound')]):
+                pin = self.put(f'{self.stage}-{i}.json', json.dumps(bad).encode())
+                with self.subTest(stage=self.stage, case=i), self.assertRaisesRegex(ValueError, 'research'):
+                    self.store.update('run', dict(self.prepare(), role_input=pin))
+                self.assertEqual(self.get()['revision'], 0)
+
+    def test_verifier_original_holds_variable_review_before_dispatch(self):
+        put = self.put
+        def changed(name, raw):
+            if name == 'evidence_verifier-output.json':
+                data = json.loads(raw)
+                data['checks'][0]['status'] = 'unsupported'
+                raw = json.dumps(data).encode()
+            return put(name, raw)
+        self.put = changed
+        with self.assertRaisesRegex(RunConflict, 'verifier|Verifier'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['variable_evidence']['attempt'], 0)
+
+    def test_standalone_preflight_must_match_verified_inventory(self):
+        put = self.put
+        def changed(name, raw):
+            if name == 'evidence_preflight.json':
+                response = json.loads(raw)['response']
+                response['evidence_provenance_receipt']['source_manifest_hash'] = '0' * 64
+                raw = json.dumps(response).encode()
+            return put(name, raw)
+        self.put = changed
+        with self.assertRaisesRegex(RunConflict, 'evidence_preflight'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['variable_evidence']['attempt'], 0)
+
+    def test_scenario_dispatch_rechecks_live_blind_predecessors(self):
+        update = self.store.update
+        def checked(key, event):
+            if event['stage'] == 'scenario_a' and event['action'] in ('prepare_assignment', 'activate'):
+                row = self.conn.execute('SELECT id, variable_text FROM analysis_version_key_variables LIMIT 1').fetchone()
+                sql = 'UPDATE analysis_version_key_variables SET variable_text=? WHERE id=?'
+                with self.conn:
+                    self.conn.execute(sql, ('Revised after blind review', row['id']))
+                try:
+                    with self.assertRaisesRegex(RunConflict, 'score-blind'):
+                        update(key, event)
+                    self.assertEqual(self.get()['revision'], event['expected_revision'])
+                finally:
+                    with self.conn:
+                        self.conn.execute(sql, (row['variable_text'], row['id']))
+            return update(key, event)
+        self.store.update = checked
+        self.setup_proposal()
+
+    def test_acceptance_requires_preserved_originals_after_readback(self):
+        receipt = self.save_for_archive()
+        self.finish_readback(receipt)
+        refs = self.archive_components('run')
+        for name in ('readback.json', 'commit.json', 'scenario_a-companion.json', 'lead.json'):
+            path = self.archive.path('TEST', 'run', name)
+            original = path.read_bytes()
+            try:
+                path.unlink()
+                with self.assertRaisesRegex(ValueError, 'archive'):
+                    self.accept_components('run', receipt, refs)
+                self.assertEqual(self.archive.get('TEST', 'run')['status'], 'in_progress')
+            finally:
+                path.write_bytes(original)
+        self.assertEqual(self.accept_components('run', receipt, refs)['status'], 'accepted')
 
     def test_adverse_verifier_envelope_blocks_proposal(self):
         put = self.put
@@ -389,7 +462,7 @@ class WorkSupervisorTests(unittest.TestCase):
         next_event = dict(self.prepare(), outputs=[dict(path='second.json', kind='output'),
                                                    dict(path='second-hand.json', kind='handoff')])
         with self.assertRaisesRegex(RunConflict, 'pinned stage input'):
-            self.store.update('run', dict(next_event, role_input=self.put('other.json', b'{"a":2}')))
+            self.store.update('run', dict(next_event, role_input=self.put('other.json', json.dumps(self.changed_research).encode())))
         self.store.update('run', next_event)
 
     def test_prior_author_cannot_switch_to_independent_peer(self):
@@ -543,6 +616,15 @@ class WorkSupervisorTests(unittest.TestCase):
         with self.subTest(case='inventory'), self.assertRaisesRegex(RunConflict, 'inventory'):
             verify_scenario_inputs(run, self.archive, dict(common, asset_inventory=[dict(id='different')]))
         verify_scenario_inputs(run, self.archive, common)
+        evidence = run['stages']['evidence_preflight']
+        good = evidence['artifacts']
+        for field in ('claim_count', 'source_count', 'finding_count', 'gap_count'):
+            altered = deepcopy(response)
+            altered['evidence_provenance_receipt'][field] = False
+            evidence['artifacts'] = [self.put(field + '.json', json.dumps(altered).encode())]
+            with self.subTest(field=field), self.assertRaisesRegex(RunConflict, 'evidence_preflight'):
+                verify_scenario_inputs(run, self.archive, common)
+        evidence['artifacts'] = good
         for stage, message in [('lead', 'lineage'), ('variables_preflight', 'variables_preflight')]:
             state = run['stages'][stage]
             pair = state['artifacts']
@@ -671,15 +753,16 @@ class WorkSupervisorTests(unittest.TestCase):
                     with self.conn:
                         self.conn.execute('UPDATE analysis_version_key_variables SET variable_text=? WHERE id=?',
                                           (row['variable_text'], row['id']))
-                path = self.archive.path('TEST', 'run', 'evidence_preflight.json')
-                original = path.read_bytes()
-                try:
-                    path.write_bytes(b'{}')
-                    with self.assertRaises(ValueError):
-                        update(key, event)
-                    self.assertEqual(self.get()['supervision']['author_executions'], 3)
-                finally:
-                    path.write_bytes(original)
+                for name in ('evidence_preflight.json', 'evidence_verifier-output.json'):
+                    path = self.archive.path('TEST', 'run', name)
+                    original = path.read_bytes()
+                    try:
+                        path.write_bytes(b'{}')
+                        with self.subTest(name=name), self.assertRaises(ValueError):
+                            update(key, event)
+                        self.assertEqual(self.get()['supervision']['author_executions'], 3)
+                    finally:
+                        path.write_bytes(original)
             return update(key, event)
         self.store.update = checked
         self.setup_proposal()
@@ -987,7 +1070,7 @@ class WorkSupervisorTests(unittest.TestCase):
         s = r['stages'][self.stage]
         self.assertEqual(s['status'], 'reserved')
         self.assertEqual(s['execution_attempts'], 0)
-        self.assertEqual(s['input_hash'], canonical_hash({'a': 1}))
+        self.assertEqual(s['input_hash'], canonical_hash(self.research))
         self.assertEqual(len(s['output_contract']['dependencies']), 12)
         self.assertIn('cutoff', s['output_contract']['binding']['methodology_hashes'])
         with self.assertRaises(RunConflict):
@@ -1039,7 +1122,7 @@ class WorkSupervisorTests(unittest.TestCase):
             self.store.update('run', other)
         other['agent_id'] = 'worker2'
         with self.assertRaises(RunConflict):
-            self.store.update('run', dict(other, role_input=self.put('other.json', b'{"a":2}')))
+            self.store.update('run', dict(other, role_input=self.put('other.json', json.dumps(self.changed_research).encode())))
         self.store.update('run', other)
         self.stage = 'evidence_assembler'
         self.apply('block', lease_id=s['lease_id'], message='Delivery uncertain')
@@ -1125,7 +1208,7 @@ class WorkSupervisorTests(unittest.TestCase):
     def test_activity_recovery_holds_unclassified_and_cancelled_bundles(self):
         from review_recovery import recovery_plan
         body = dict(id='audit', kind='agent', stage=self.stage, agent_id='auditor',
-                    label='Audit', input_hash=canonical_hash({'a':1}), status='running')
+                    label='Audit', input_hash=canonical_hash(self.research), status='running')
         self.apply('activity', activity=body)
         refs = [dict(path=n, sha256=h, bytes=self.archive.get('TEST','run')['files'][n]['bytes'])
                 for n,h in self.pins.items()]
@@ -1235,18 +1318,18 @@ class WorkSupervisorTests(unittest.TestCase):
     def test_retry_preserves_frozen_role_input_until_explicit_change(self):
         self.observe_stop(self.stopped_activation())
         self.apply('retry', worker_stopped=True, reason='Retry the same assignment')
-        new_input = self.put('changed.json', b'{"a":2}')
+        new_input = self.put('changed.json', json.dumps(self.changed_research).encode())
         def reserve():
             return self.store.update('run', dict(self.prepare(), role_input=new_input,
                  outputs=[dict(path='next.json', kind='output'), dict(path='next-handoff.json', kind='handoff')]))
         with self.assertRaisesRegex(RunConflict, 'pinned stage input'):
             reserve()
-        self.apply('invalidate', reason='Explicitly change role input', new_input_hash=canonical_hash({'a': 2}))
+        self.apply('invalidate', reason='Explicitly change role input', new_input_hash=canonical_hash(self.changed_research))
         self.apply('invalidate', reason='Retain the changed pin')
         with self.assertRaisesRegex(RunConflict, 'pinned stage input'):
             self.store.update('run', self.prepare())
         run = reserve()
-        self.assertEqual(run['stages'][self.stage]['input_hash'], canonical_hash({'a': 2}))
+        self.assertEqual(run['stages'][self.stage]['input_hash'], canonical_hash(self.changed_research))
         self.assertEqual(run['supervision']['author_executions'], 1)
 
     def test_infrastructure_resolution_rechecks_archive_and_interruption_before_first_completion(self):
@@ -2436,11 +2519,18 @@ class ControlHTTPTests(unittest.TestCase):
         client.request('/api/evaluations/NVDA/'+run_id, dict(base_version_id=1,
                        research_cutoff='2026-12-26T00:00:00Z', methodology_hashes=methods))
         contract = 'work-review-preflight.md'
+        files.plan['input'] = files.file('research.json', dict(symbol='NVDA', as_of='2026-12-26',
+                                                           source_manifest=[dict(source_id='release')]))
         files.plan.update(role=stage, contracts=[files.raw_file(contract, (files.repo/'docs'/contract).read_bytes())],
                           outputs=[dict(path=x, format='json') for x in ('a.json','h.json')])
         spec = dict(action='prepare_assignment', run_id=run_id, stage=stage, event_id='request-1',
                     expected_revision=0, report='dispatch.json', agent_id='test', dispatch=files.plan,
                     additional=[], kinds={'a.json':'output','h.json':'handoff'})
+        wrong = files.file('wrong.json', dict(symbol='OTHER', as_of='2026-12-26',
+                                               source_manifest=[dict(source_id='release')]))
+        with self.assertRaisesRegex(RunConflict, 'research'):
+            transfer(files.root, dict(spec, dispatch=dict(files.plan, input=wrong)), client)
+        self.assertEqual(client.request('/api/evaluations/NVDA/'+run_id)['evaluation']['files'], {})
         files.plan['contracts'] = [files.raw_file(contract, b'?')]
         with self.assertRaisesRegex(RunConflict, 'supporting contract'):
             transfer(files.root, spec, client)

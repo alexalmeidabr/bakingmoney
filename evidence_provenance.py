@@ -200,6 +200,15 @@ def _validate_first_pass_outputs(pack, assembler, auditor, sources):
     return coverage
 
 
+def validate_verifier_checks(report, claim_rows):
+    checks = _records(report.get("checks"), "path", "Evidence verifier checks")
+    _require(checks.keys() == claim_rows.keys(),
+             "Evidence verifier must check every final claim once")
+    _require(all(check.get("status") == "supported" and _text(check.get("detail"))
+                 for check in checks.values()),
+             "Evidence verifier has unsupported or unresolved final claims")
+
+
 def validate_evidence_provenance(pack, proof):
     """Validate evidence preflight and full review inputs using the same rules."""
     _require(isinstance(proof, dict), "A full v2 review requires evidence_provenance")
@@ -245,12 +254,7 @@ def validate_evidence_provenance(pack, proof):
         outputs[role] = output
 
     coverage = _validate_first_pass_outputs(pack, outputs['assembler'], outputs['omission_auditor'], sources)
-    checks = _records(outputs["claim_verifier"].get("checks"), "path", "Evidence verifier checks")
-    _require(checks.keys() == claim_rows.keys(),
-             "Evidence verifier must check every final claim once")
-    _require(all(check.get("status") == "supported" and _text(check.get("detail"))
-                 for check in checks.values()),
-             "Evidence verifier has unsupported or unresolved final claims")
+    validate_verifier_checks(outputs["claim_verifier"], claim_rows)
 
     lead = proof.get("lead")
     _require(isinstance(lead, dict) and lead.get("pack_hash") == pack_hash

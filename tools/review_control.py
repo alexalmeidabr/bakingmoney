@@ -13,7 +13,8 @@ from economic_review import METHOD_FILES
 from tools.evaluation_transfer import preserve_files
 from tools.review_recovery import get_file
 from tools.review_run import HTTPStore
-from work_supervisor import AUTHOR_STAGES, VERSION, check_author_outputs, check_supporting_document
+from work_supervisor import (AUTHOR_STAGES, SEARCH, VERSION, check_author_outputs,
+                             check_research_input, check_supporting_document)
 
 
 def transfer(root, spec, client):
@@ -38,6 +39,8 @@ def transfer(root, spec, client):
                 or plan['run_id'] != run['id'] or not isinstance(agent, str) or not agent or agent != agent.strip()):
             raise ValueError('Require eligible stage, exact dispatch plan and waiting author')
         report = dispatch_report(root, plan)
+        if stage in SEARCH:
+            check_research_input(run, _json(_read(root, plan['input'])))
         # Reject invalid instructions before uploading an immutable archive entry.
         support = next((p for p in plan['contracts'] if p['path'] == DISPATCH_ROLES[stage]), None)
         if not support:

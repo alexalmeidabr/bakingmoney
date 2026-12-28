@@ -692,6 +692,8 @@ def _verify_supervised_archive(store, conn, manifest, run, row, preview):
                    for state in (run['stages']['save'], run['stages']['readback']))):
         raise ValueError('Complete the supervised save and readback before accepting its archive')
     _verified_supervised_result(conn, run, row)
+    from review_proposal import verify_archive_originals
+    verify_archive_originals(run, evaluation_archive())
 
 
 def verify_archive_version(manifest, version_id, submission_hash, require_latest=True):

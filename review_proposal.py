@@ -15,6 +15,28 @@ def fingerprint(value):
                                      allow_nan=False).encode()).hexdigest()
 
 
+def verify_archive_originals(run, archive):
+    """Recheck the journal's required files before freezing a supervised archive."""
+    verified = set()
+    states = list(run['stages'].values())
+    states.extend(a for a in run.get('activities', {}).values() if a.get('output_bundle'))
+    for state in states:
+        bundle = state.get('output_bundle')
+        pins = list(state.get('artifacts', []))
+        if bundle:
+            pins.extend(state['output_contract']['dependencies'])
+            pins.extend(bundle['files'])
+            pins.append(bundle['manifest'])
+        for pin in pins:
+            key = (pin['path'], pin['sha256'], pin['bytes'])
+            if key not in verified:
+                try:
+                    check_file(archive, run, pin)
+                except (KeyError, OSError, ValueError) as exc:
+                    raise RunConflict('Restore the original archive file ' + pin['path']) from exc
+                verified.add(key)
+
+
 def clear_for_proposal(run, archive):
     from work_supervisor import global_hold, check_activities, check_author_contract, check_peer_dependencies
     from review_reservations import AUTHOR_STAGES
@@ -85,16 +107,24 @@ def verify_research_inputs(run, archive, candidate):
 def verify_verdict(run, state, original, author):
     """Only invocation metadata and accepted correction metadata may be omitted."""
     from review_correction import current
-    report = original['output'] if fingerprint(original) == fingerprint(author) else original
+    if not isinstance(original, dict):
+        raise RunConflict('Invalid archived verifier original')
+    envelope = original.get('role') == 'claim_verifier' and 'output' in original
+    if envelope and author is None and (original.get('run_id') != state['agent_id']
+                                        or original.get('input_hash') != state['input_hash']):
+        raise RunConflict('Verifier envelope differs from current invocation')
+    report = original['output'] if envelope else original
     if not isinstance(report, dict):
         raise RunConflict('Invalid archived verifier original')
     expected = binding(run, 'evidence_verifier')
-    for record in (original, report, author):
+    for record in (original, report, author or {}):
         if 'binding' in record and not same_binding(record['binding'], expected):
             raise RunConflict('Verifier report must bind exact current invocation')
         if record.get('correction_requests') or record.get('outcome') in ('rejected', 'broader_review'):
             raise RunConflict('Unresolved verifier verdict in archived original')
-    output = author['output']
+    if envelope and author is not None and fingerprint(original) != fingerprint(author):
+        raise RunConflict('Verifier envelope differs from archived original')
+    output = author['output'] if author is not None else None
     metadata = {'binding'}
     if report.get('version') == 'review_evidence_correction_assessment_v1':
         cycle = current(run)
@@ -109,11 +139,13 @@ def verify_verdict(run, state, original, author):
                                                        if p['kind'] == 'output'}):
             raise RunConflict('Require the accepted independent correction assessment')
         # The correction schema permits absent findings. Provenance requires an array.
-        if 'findings' not in report and output.get('findings') == []:
+        if 'findings' not in report and (output is None or output.get('findings') == []):
             report = dict(report, findings=[])
         metadata.update({'version', 'correction_id', 'input_hash', 'outcome', 'material_change',
                          'contrary_evidence_removed', 'remaining_evidence_sufficient',
                          'affected_conclusions_supported', 'rationale'})
+    if output is None:  # Standalone preflight response. No submitted proof to compare yet.
+        return report
     submitted_fields = {k: v for k, v in report.items() if k not in metadata or k in output}
     if fingerprint(submitted_fields) != fingerprint(output):
         raise RunConflict('Verifier output differs from archived original')
@@ -164,7 +196,7 @@ def verify_lead(run, archive, payload):
         raise RunConflict('Archive the complete lead adjudication before validation')
 
 
-def _current_evidence_receipt(run, pack, request, receipt):
+def _current_evidence_receipt(run, pack, request, receipt, inventory, original):
     from evidence_provenance import validate_evidence_provenance
     stages = run['stages']
     agents = dict(assembler=stages['evidence_assembler'].get('agent_id'),
@@ -174,15 +206,41 @@ def _current_evidence_receipt(run, pack, request, receipt):
             or receipt.get('pack_hash') != canonical_hash(pack) or receipt.get('agent_run_ids') != agents):
         return False
     if request is None:
-        return True  # Standalone responses are compared in full at proposal validation.
+        # Only the lead's gap list is absent from the original worker inputs.
+        return (type(receipt.get('gap_count')) is int and receipt['gap_count'] >= 0
+                and all(same_binding(receipt.get(k), v) for k, v in inventory.items()))
     try:
         expected = validate_evidence_provenance(pack, request.get('evidence_provenance'))
     except (KeyError, TypeError, ValueError):
         return False
-    return fingerprint(receipt) == fingerprint(expected)
+    if fingerprint(receipt) != fingerprint(expected):
+        return False
+    verifier = stages['evidence_verifier']
+    author = next(a for a in request['evidence_provenance']['agents'] if a['role'] == 'claim_verifier')
+    if author['input_hash'] != verifier['input_hash']:
+        return False
+    verify_verdict(run, verifier, original, author)
+    return True
 
 
 def _evidence_records(run, archive, pack):
+    from evidence_provenance import _records, pack_claims, validate_verifier_checks
+    verifier = run['stages']['evidence_verifier']
+    candidate = _json(check_file(archive, run, verifier['package']['input']))
+    if canonical_hash(pack) != canonical_hash(candidate['core_evidence_pack']):
+        return
+    original = original_document(run, archive, verifier, 'output')
+    report = verify_verdict(run, verifier, original, None)
+    try:
+        validate_verifier_checks(report, pack_claims(pack))
+        findings = _records(report.get('findings'), 'id', 'Verifier findings')
+    except ValueError as exc:
+        raise RunConflict('Require supported claims and findings in the original verifier report') from exc
+    manifest = candidate['source_manifest']
+    inventory = dict(source_manifest_hash=canonical_hash(manifest), claim_count=len(candidate['claims']),
+                     source_count=sum(s['status'] == 'accessible' for s in manifest),
+                     finding_count=len(findings) + len(candidate['assembler']['findings'])
+                                   + len(candidate['omission_auditor']['findings']))
     for doc in _stage_documents(run, archive, 'evidence_preflight'):
         response = doc.get('response', doc)
         request = doc.get('payload', doc.get('request'))
@@ -192,16 +250,14 @@ def _evidence_records(run, archive, pack):
         if (isinstance(response, dict) and response.get('ok') is True
                 and response.get('symbol') == run['symbol']
                 and canonical_hash(response.get('core_evidence_pack')) == canonical_hash(pack)
-                and _current_evidence_receipt(run, pack, request, response.get('evidence_provenance_receipt'))):
+                and _current_evidence_receipt(run, pack, request, response.get('evidence_provenance_receipt'),
+                                             inventory, original)):
             yield request, response
 
 
 def verify_variable_evidence(run, archive, blind):
     pack = blind.get('core_evidence_pack')
-    verifier = run['stages']['evidence_verifier']
-    candidate = _json(check_file(archive, run, verifier['package']['input']))
-    if (not isinstance(pack, dict) or canonical_hash(pack) != canonical_hash(candidate['core_evidence_pack'])
-            or not any(_evidence_records(run, archive, pack))):
+    if not isinstance(pack, dict) or not any(_evidence_records(run, archive, pack)):
         raise RunConflict('Blind review requires the verified pack from evidence_preflight')
 
 

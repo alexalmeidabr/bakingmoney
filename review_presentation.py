@@ -10,6 +10,7 @@ LABELS = {
     'running_progress_warning': 'Running – progress warning',
     'blocked': 'Blocked',
     'awaiting_approval': 'Awaiting approval',
+    'approved': 'Approved for explicit save',
     'completed': 'Completed', 'failed': 'Failed', 'cancelled': 'Cancelled',
     'abandoned': 'Abandoned', 'historical': 'Historical',
 }
@@ -98,6 +99,8 @@ def presentation(run, now, stage_names, events=None):
         state = status
     elif run.get('restore_reconciliation_required'):
         state = 'blocked'
+    elif status == 'completed' and run.get('supervisor_version'):
+        state = 'completed'
     elif status == 'completed':
         state = 'awaiting_approval' if run.get('review_outcome') in {'awaiting_approval', 'dry_run_complete'} else 'completed'
     elif active:
@@ -106,7 +109,8 @@ def presentation(run, now, stage_names, events=None):
     elif unresolved or any(n.get('status') in {'blocked', 'failed'} for n in nodes):
         state = 'failed' if any(n.get('status') == 'failed' for n in nodes) else 'blocked'
     elif run.get('stages', {}).get('scenario_validation', {}).get('status') == 'completed':
-        state = 'awaiting_approval'
+        decision = run['stages']['scenario_validation'].get('proposal', {}).get('decision', {})
+        state = {'approve':'approved', 'reject':'blocked'}.get(decision.get('outcome'), 'awaiting_approval')
     elif run.get('execution_status') == 'prepared':
         state = 'prepared'
     else:

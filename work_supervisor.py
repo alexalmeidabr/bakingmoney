@@ -1,0 +1,284 @@
+"""Supervised Work queue. The journal is the only durable scheduler state.
+
+No browser/session control, network dispatch, author simulation or model calls.
+Rebuild the queue from the same revision after restart, never from a UI timer.
+"""
+import base64
+import hashlib
+import json
+
+from agentic_review_provenance import canonical_hash
+from economic_contract_compatibility import required_dependencies as economic_dependencies
+from economic_review import METHOD_FILES
+from evaluation_archive import CHUNK_BYTES
+from review_continuation import check_budget, check_gate, check_host_certainty, required_dependencies
+from review_correction import check_gate as correction_gate, current
+from review_preparation import _json, DISPATCH_ROLES
+from review_recovery import binding, check_file, pins, validate_upload
+from review_reservations import AUTHOR_STAGES, used
+from review_runs import RunConflict, STAGES
+from review_workflow import execution_timings, receipt, stage_node_id
+
+VERSION = 'work_supervisor_v1'
+SCENARIOS = tuple(STAGES['scenario_validation'])
+VARIABLES = tuple(STAGES['lead'])
+SEARCH = tuple(STAGES['evidence_verifier'])
+
+
+def global_hold(run):
+    if run.get('abandonment') or run['status'] in {'completed','cancelled','historical'}:
+        return 'Review closed'
+    if run.get('restore_reconciliation_required'):
+        return 'Reconcile restored state first'
+    infra = run.get('infrastructure_recovery')
+    if infra and infra.get('state') != 'resolved_manually':
+        return 'Infrastructure recovery pending'
+    try:
+        check_host_certainty(run)
+    except RunConflict as exc:
+        return str(exc)
+    if run.get('review_kind') == 'challenge' and not run.get('challenge_decision'):
+        return 'Record the independent challenge disposition first'
+    return None
+
+
+def eligible(run, stage):
+    hold = global_hold(run)
+    if hold:
+        raise RunConflict(hold)
+    states = run['stages']
+    if any(states[s]['status'] != 'completed' for s in STAGES[stage]):
+        raise RunConflict('Predecessors incomplete')
+    check_gate(run, stage, STAGES)
+    correction_gate(run, stage, 'reserve' if stage in AUTHOR_STAGES else 'start')
+    check_budget(run, stage)
+    if stage == 'save':
+        if not run['save_required']:
+            raise RunConflict('Read-only review')
+        proposal = states['scenario_validation'].get('proposal', {})
+        if proposal.get('decision', {}).get('outcome') != 'approve':
+            raise RunConflict('Exact proposal requires local approval')
+
+
+def assignment(run, stage, state, now):
+    activation = state.get('reservation', {}).get('activation')
+    bundle = state.get('output_bundle')
+    markers = run.get('execution_measurements', {}).get(stage_node_id(stage, state), {})
+    times = execution_timings(markers)
+    if state['status'] in {'blocked','failed'}:
+        if state.get('failure', {}).get('kind') == 'analytical_validation':
+            action = 'resolve_finding'
+        else:
+            action = 'inspect_recovery' if bundle else 'reconcile_delivery'
+    elif bundle:
+        action = 'validate_originals'
+    elif activation:
+        action = 'await_originals' if 'host_started' in markers else 'reconcile_delivery'
+    elif state['status'] == 'reserved':
+        action = 'check_activation' if state.get('output_contract') else 'finish_contract'
+    elif stage == 'save':
+        action = 'reconcile_commit'
+    else:
+        action = 'continue_current_task'
+    return dict(stage=stage, status=state['status'], next=action,
+                activation_id=activation and activation['id'], lease_id=state.get('lease_id'),
+                stale=state['status']=='running' and now-state['progress_at'] >= run['warning_seconds'],
+                observed_host_seconds=times['observed_host_span']['seconds'],
+                archive_verified_at=bundle and bundle['verified_at'],
+                execution_count=used(state))
+
+
+def plan(run, now):
+    ready, held, tasks = [], {}, []
+    states = run['stages']
+    hold = global_hold(run)
+    for name, state in states.items():
+        if state['status'] == 'completed' or not run['save_required'] and name in ('save','readback'):
+            continue
+        if state['status'] != 'pending':
+            tasks.append(assignment(run, name, state, now))
+        elif all(states[s]['status']=='completed' for s in STAGES[name]):
+            try:
+                eligible(run, name)
+            except ValueError as exc:
+                held[name] = str(exc)
+            else:
+                ready.append(name)
+    cycle = current(run)
+    proposal = states['scenario_validation'].get('proposal', {})
+    decision = proposal.get('decision', {}).get('outcome')
+    if run['status'] == 'completed' and proposal and not run['save_required']:
+        summary = 'Read-only dry run complete'
+    elif hold:
+        summary = hold
+    elif cycle and cycle['status'] not in {'accepted','superseded'}:
+        summary = 'Evidence correction ' + cycle['status']
+    elif proposal and not decision:
+        summary = 'Awaiting local approval of the exact proposal'
+    elif decision == 'reject':
+        summary = 'Proposal rejected. Preserve the review and resolve requested changes.'
+    elif ready:
+        summary = 'Next eligible work — ' + ', '.join(k.replace('_',' ') for k in ready)
+    elif tasks:
+        summary = 'Current work — ' + ', '.join(t['stage'].replace('_',' ') + ' / ' +
+                                                t['next'].replace('_',' ') for t in tasks)
+    else:
+        summary = next(iter(held.values()), 'Inspect journal')
+    # Count committed invocations once, keeping unknown host measurements null.
+    timings = {}
+    for stage in sorted(AUTHOR_STAGES):
+        state = states[stage]
+        if not state.get('lease_id'):
+            continue
+        key = stage_node_id(stage, state)
+        spans = execution_timings(run.get('execution_measurements', {}).get(key, {}))
+        timings[key] = dict(host_seconds=spans['observed_host_span']['seconds'],
+                            dispatch_wait_seconds=spans['dispatch_to_host_start']['seconds'],
+                            package_bytes=state.get('package', {}).get('dependency_bytes'),
+                            output_bytes=state.get('checkpoint', {}).get('bytes'))
+    return dict(version=VERSION, revision=run['revision'], ready=ready, held=held,
+                current_author_measurements=timings,
+                assignments=tasks, summary=summary, proposal_id=proposal.get('id'),
+                decision=decision, correction=cycle and dict(id=cycle['id'],status=cycle['status']),
+                author_executions=sum(used(states[s]) for s in AUTHOR_STAGES),
+                scope='Dependency eligibility only. Check actual saves, archive and host. Never resend on timeout.')
+
+
+def require_current(store, run):
+    if not store.archive or not store.unsaved_validator or not store.base_validator:
+        raise RunConflict('Managed archive and actual saved-result check required')
+    store.unsaved_validator(run)
+    store.base_validator(run['symbol'], run['base_version_id'])
+
+
+def before(store, run, e):
+    action, stage = e.get('action'), e.get('stage')
+    if not e.get('event_id') or not e['event_id'].strip():
+        raise ValueError('Stable event_id required for supervised work')
+    if action in {'start','reserve','activate'}:
+        if stage not in STAGES:
+            raise ValueError('Unknown stage')
+        if action == 'start' and stage in AUTHOR_STAGES:
+            raise RunConflict('Use prepare_assignment for supervised authors')
+        if action == 'reserve':
+            raise RunConflict('Register a complete package with prepare_assignment')
+        eligible(run, stage)
+        if stage != 'readback':
+            require_current(store, run)
+        if action == 'activate':
+            for other in [*run['stages'].values(), *(h['state'] for h in run.get('stage_history', []))]:
+                if other.get('reservation', {}).get('activation', {}).get('id') == e.get('activation_id'):
+                    raise RunConflict('Activation ID already committed. Reconcile delivery, never resend.')
+    if action in {'cancel','retry','invalidate','evidence_amendment','adopt_economic_contract'}:
+        from review_continuation import descendants
+        affected = descendants(stage, STAGES) if action in {'retry','invalidate'} and stage in STAGES else STAGES
+        for key in affected:
+            s = run['stages'][key]
+            if (s.get('reservation', {}).get('activation') and not s.get('output_bundle')
+                    and not s.get('terminal_observation')):
+                raise RunConflict('Reconcile uncertain author delivery before retiring an assignment')
+        if action == 'cancel':
+            if not store.unsaved_validator:
+                raise RunConflict('Actual result reconciliation required')
+            store.unsaved_validator(run)
+        elif stage != 'readback' or action != 'retry':
+            require_current(store, run)
+    if action == 'invalidate' and stage == 'all':
+        raise RunConflict('Supervised runs retain their original release pins')
+
+
+def prepare(store, run, event, now):
+    """Expand immutable common pins without exposing other authors' work."""
+    stage = event.get('stage')
+    if stage not in AUTHOR_STAGES or event.get('activity_id') is not None:
+        raise ValueError('Tracked author required')
+    eligible(run, stage)
+    require_current(store, run)
+    role = receipt(event.get('role_input'))
+    if not role['path'].endswith('.json'):
+        raise ValueError('Complete JSON role input required')
+    obj = _json(check_file(store.archive, run, role))
+    if not isinstance(obj, dict) or not obj:
+        raise ValueError('Complete role input object required')
+    if stage == 'evidence_verifier':
+        from evidence_provenance import validate_evidence_candidate
+        validate_evidence_candidate(obj)
+    digest = canonical_hash(obj)
+    for group in (SEARCH, VARIABLES, SCENARIOS):
+        if stage not in group:
+            continue
+        for peer in group:
+            other = run['stages'][peer]
+            if peer == stage or not other.get('agent_id'):
+                continue
+            if other['input_hash'] != digest or other['agent_id'] == event.get('agent_id'):
+                raise RunConflict('Independent peers require the same frozen input and distinct authors')
+    if stage == 'evidence_verifier' and event.get('agent_id') in {
+            run['stages'][s]['agent_id'] for s in SEARCH}:
+        raise RunConflict('Independent verifier required')
+    m = store.archive.get(run['symbol'], run['id'])
+    if not set(METHOD_FILES) <= set(m['files']):
+        raise RunConflict('Archive all ten original methodology files first')
+    deps = [dict(path=n, sha256=run['input_hashes'][n], bytes=m['files'][n]['bytes'])
+            for n in sorted(METHOD_FILES)]
+    if run.get('continuation'):
+        deps.append(run['continuation']['document'])
+    deps += required_dependencies(run) + economic_dependencies(run) + [role]
+    extra = event.get('dependencies')
+    if not isinstance(extra, list):
+        raise ValueError('Include all additional role dependencies explicitly')
+    refs = {}
+    for p in deps + extra:
+        p = receipt(p)
+        if refs.setdefault(p['path'], p) != p:
+            raise ValueError('Conflicting dependency pins')
+    supporting = refs.get(DISPATCH_ROLES[stage])
+    if not supporting or not check_file(store.archive, run, supporting).strip():
+        raise ValueError('Include the complete role output contract before reserving an author')
+    reserve = dict(action='reserve', stage=stage, event_id=event['event_id'],
+                   input_hash=digest, agent_id=event.get('agent_id'))
+    store._transition(run, reserve, now)
+    state = run['stages'][stage]
+    store._transition(run, dict(action='output_contract', stage=stage, lease_id=state['lease_id'],
+                                dependencies=list(refs.values()), outputs=event.get('outputs')), now)
+    state['package'] = dict(input=role, prepared_at=now, dependency_count=len(refs),
+                            dependency_bytes=sum(p['bytes'] for p in refs.values()))
+
+
+def checkpoint(store, run, event, now):
+    """Seal producer receipts using a deterministic, retryable manifest."""
+    stage, aid = event.get('stage'), event.get('activity_id')
+    if stage not in STAGES:
+        raise ValueError('Unknown stage')
+    from review_recovery import target
+    if not target(run, stage, aid).get('output_contract'):
+        raise RunConflict('Register the output contract before checkpointing')
+    identity = binding(run, stage, aid)
+    if event.get('lease_id') != identity['lease_id']:
+        raise RunConflict('Stale assignment')
+    state = run['activities'][aid] if aid else run['stages'][stage]
+    contract = state.get('output_contract')
+    if not contract or contract['binding'] != identity or state.get('output_bundle'):
+        raise RunConflict('Exact unsealed output contract required')
+    files = pins(event.get('files'))
+    if not {p['path'] for p in contract['outputs']} <= {p['path'] for p in files}:
+        raise ValueError('All required originals and companions must be present')
+    for pin in files:
+        validate_upload(run, pin['path'], identity)
+        check_file(store.archive, run, pin)
+    body = dict(version='review_output_bundle_v1', binding=identity, contract=contract, files=files)
+    raw = json.dumps(body, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+    digest = hashlib.sha256(raw).hexdigest()
+    path = 'bundle-' + digest + '.json'
+    validate_upload(run, path, identity)
+    if path in {p['path'] for p in files}:
+        raise ValueError('Manifest cannot include itself')
+    for offset in range(0, len(raw), CHUNK_BYTES):
+        store.archive.upload(run['symbol'], run['id'], path, digest, len(raw), offset,
+                             base64.b64encode(raw[offset:offset+CHUNK_BYTES]).decode(), 'audit')
+    manifest = dict(path=path, sha256=digest, bytes=len(raw))
+    store._transition(run, dict(action='output_bundle', stage=stage, activity_id=aid,
+                                event_id=event['event_id'], lease_id=identity['lease_id'],
+                                manifest=manifest), now)
+    state['checkpoint'] = dict(files=len(files), bytes=sum(p['bytes'] for p in files),
+                               verified_at=now, manifest=manifest)

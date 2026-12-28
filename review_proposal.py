@@ -1,0 +1,166 @@
+"""An approval is local, scoped to one validated request and never a save."""
+import hashlib
+import json
+
+from review_continuation import check_host_certainty
+from review_preparation import _json
+from review_recovery import check_file, read_bundle, binding
+from review_runs import RunConflict
+from review_workflow import receipt
+
+
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'),
+                                     allow_nan=False).encode()).hexdigest()
+
+
+def clear_for_proposal(run, archive):
+    from work_supervisor import global_hold
+    from review_reservations import AUTHOR_STAGES
+    from review_correction import check_gate
+    hold = global_hold(run)
+    if hold:
+        raise RunConflict(hold)
+    check_gate(run, 'scenario_validation', 'complete')
+    check_host_certainty(run)
+    if any(b['status'] in {'open', 'amendment_started'} for b in run.get('blockers', {}).values()):
+        raise RunConflict('Resolve material findings first')
+    for stage in sorted(AUTHOR_STAGES):
+        state = run['stages'][stage]
+        if state['status'] != 'completed' or not state.get('output_bundle'):
+            raise RunConflict('Complete archived author bundle required for ' + stage)
+        read_bundle(archive, run, stage, state['output_bundle']['manifest'])
+
+
+def verify_authors(run, archive, payload):
+    from work_supervisor import SCENARIOS
+    roles = dict(assembler='evidence_assembler', omission_auditor='omission_auditor',
+                 claim_verifier='evidence_verifier', evidence='variable_evidence',
+                 challenger='variable_challenger', financial_impact='variable_impact')
+    for author in payload['evidence_provenance']['agents'] + payload['review_provenance']['reviewers']:
+        state = run['stages'][roles[author['role']]]
+        if author['run_id'] != state['agent_id'] or author['input_hash'] != state['input_hash']:
+            raise RunConflict('Reviewer proof differs from current assignment')
+        docs = [_json(check_file(archive, run, pin)) for pin in state['output_bundle']['files']
+                if pin['path'].lower().endswith('.json')]
+        output = author.get('output', author)
+        if not any(d == author or d == output or (
+                author['role'] == 'claim_verifier' and isinstance(d, dict)
+                and all(d.get(k) == v for k, v in output.items())) for d in docs):
+            raise RunConflict('Reviewer output differs from archived original')
+    authors = payload['review_provenance']['scenario_agents']
+    models = payload['economic_review']['scenario_models']
+    if len(authors) != 5 or len(models) != 5:
+        raise RunConflict('Five independent models required')
+    expected = dict(core_evidence_pack=payload['core_evidence_pack'],
+                    key_variables=payload['key_variables'],
+                    removed_variables=payload.get('removed_variables', []),
+                    base_case=payload['key_variable_review_packet']['base_case'])
+    for i, stage in enumerate(SCENARIOS):
+        state = run['stages'][stage]
+        common = _json(check_file(archive, run, state['package']['input']))
+        if (authors[i]['run_id'] != state['agent_id']
+                or any(common.get(k) != v for k, v in expected.items())):
+            raise RunConflict('Submitted author or frozen scenario input changed')
+        bundle = state['output_bundle']
+        originals = {fingerprint(_json(check_file(archive, run, pin)))
+                     for pin in bundle['files'] if pin['path'].lower().endswith('.json')}
+        if not {fingerprint(payload['scenario_runs'][i]), fingerprint(models[i])} <= originals:
+            raise RunConflict('Require exact archived scenario and economic model originals')
+
+
+def capture(store, run, event):
+    from work_supervisor import require_current
+    require_current(store, run)
+    clear_for_proposal(run, store.archive)
+    data = event.get('proposal')
+    if not isinstance(data, dict) or set(data) != {'request', 'preview'}:
+        raise ValueError('Provide the archived dry-run request and preview receipts')
+    request, preview = receipt(data['request']), receipt(data['preview'])
+    if any(p not in event['artifacts'] for p in (request, preview)):
+        raise ValueError('Retain request and preview as separate validation artifacts')
+    payload, result = [_json(check_file(store.archive, run, p)) for p in (request, preview)]
+    if (not isinstance(payload, dict) or payload.get('dry_run') is not True
+            or payload.get('work_review_run_id') != run['id']
+            or payload.get('mode') != 'new_version'
+            or payload.get('base_version_id') != run['base_version_id']
+            or payload.get('expected_latest_version_id', run['base_version_id']) != run['base_version_id']
+            or not isinstance(payload.get('scenario_runs'), list) or len(payload['scenario_runs']) != 5
+            or not isinstance(result, dict) or result.get('dry_run') is not True):
+        raise RunConflict('Full five-author dry run on the pinned version required')
+    if not store.preview_validator:
+        raise RunConflict('Server dry-run verification unavailable')
+    actual = store.preview_validator(run, payload)
+    if result.get('ok') is True:
+        result.pop('ok')
+    if (not actual.get('review_provenance_receipt') or not actual.get('evidence_provenance_receipt')
+            or actual.get('economic_review_receipt', {}).get('status') != 'identities_validated_review_recorded'
+            or 'economic_review_legacy_run_id' in payload):
+        raise RunConflict('Full provenance and economic review required')
+    prices = {s['scenario_name']: s['price_mid'] for s in actual['scenarios']}
+    if not prices['Bear'] < prices['Base'] < prices['Bull']:
+        raise RunConflict('Aggregated scenario midpoints must increase from Bear to Base to Bull')
+    verify_authors(run, store.archive, payload)
+    if fingerprint(actual) != fingerprint(result):
+        raise RunConflict('Archived preview differs from current dry run')
+    proposal = dict(run_id=run['id'], base_version_id=run['base_version_id'],
+                    lease_id=event['lease_id'], request=request, preview=preview,
+                    submission_hash=actual['submission_hash'], result_hash=fingerprint(result))
+    proposal['id'] = fingerprint(proposal)
+    return proposal
+
+
+def local_decision(store, run, event, now):
+    """Only invoked by the local operator path, never via update()/HTTP/MCP."""
+    from work_supervisor import require_current
+    stage = event.get('stage')
+    state = run['stages'].get(stage)
+    if not state or any(not isinstance(event.get(key), str) or not event[key].strip()
+                        for key in ('operator', 'reason')):
+        raise ValueError('Identified operator, stage and reason required')
+    if event['action'] == 'observe_terminal':
+        proof = receipt(event.get('proof'))
+        record = _json(check_file(store.archive, run, proof))
+        if (not state.get('reservation', {}).get('activation') or state.get('terminal_observation')
+                or state['status'] not in {'failed','blocked'} or not isinstance(record, dict)
+                or record.get('binding') != binding(run, stage)
+                or record.get('activation_id') != state['reservation']['activation']['id']
+                or record.get('host_agent_id') != state['agent_id']
+                or record.get('receipt_source') != 'host_controller'
+                or record.get('state') != 'stopped' or not record.get('host_event_id')):
+            raise RunConflict('Require exact original stopped host evidence for this blocked activation')
+        state['terminal_observation'] = dict(proof=proof, operator=event['operator'], at=now)
+        return
+    if event['action'] != 'decide_proposal' or stage != 'scenario_validation':
+        raise ValueError('Unsupported local action')
+    p = state.get('proposal', {})
+    if (not run['save_required'] or state['status'] != 'completed' or not p or p.get('decision')
+            or event.get('proposal_id') != p['id'] or event.get('outcome') not in ('approve','reject')
+            or run['stages']['save']['status'] != 'pending'):
+        raise RunConflict('Require the exact undecided proposal on a save-enabled run')
+    require_current(store, run)
+    if event['outcome'] == 'approve':
+        actual = capture(store, run, dict(proposal={k:p[k] for k in ('request','preview')},
+                                          artifacts=state['artifacts'], lease_id=state['lease_id']))
+        if actual != p:
+            raise RunConflict('Proposal identity changed')
+    p['decision'] = dict(outcome=event['outcome'], operator=event['operator'],
+                         reason=event['reason'], at=now)
+
+
+def check_publication(run, payload, preview, archive):
+    if not run.get('save_required'):
+        raise RunConflict('Read-only supervised run')
+    clear_for_proposal(run, archive)
+    validation = run['stages']['scenario_validation']
+    p = validation.get('proposal', {})
+    if (payload.get('dry_run') is not False or payload.get('mode') != 'new_version'
+            or validation['status'] != 'completed' or run['stages']['save']['status'] != 'running'
+            or p.get('decision', {}).get('outcome') != 'approve'
+            or p['submission_hash'] != preview.get('submission_hash')
+            or p['result_hash'] != fingerprint(dict(preview, dry_run=True))):
+        raise RunConflict('Approved dry run and current preview must match before publication')
+    original = _json(check_file(archive, run, p['request']))
+    check_file(archive, run, p['preview'])
+    if fingerprint(original) != fingerprint(dict(payload, dry_run=True)):
+        raise RunConflict('Only dry_run may change on approved publication')

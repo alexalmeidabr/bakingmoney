@@ -30,11 +30,15 @@ def relative_artifact(value):
 
 class ReviewRunStore:
 
-    def __init__(self, db_path, clock=time.time, archive=None, unsaved_validator=None):
+    def __init__(self, db_path, clock=time.time, archive=None, unsaved_validator=None, base_validator=None,
+                 preview_validator=None, readback_validator=None):
         self.db_path = str(db_path)
         self.clock = clock
         self.archive = archive
         self.unsaved_validator = unsaved_validator
+        self.base_validator = base_validator
+        self.preview_validator = preview_validator
+        self.readback_validator = readback_validator
         if READ_ONLY_REQUEST.get():
             return  # The LAN reader never initializes or migrates schemas.
         with self.connect() as c:
@@ -78,8 +82,18 @@ class ReviewRunStore:
         return r
 
     def create(self, symbol, base_version_id, input_hashes, run_id=None, save_required=True, warning_seconds=180, blocked_seconds=300,
-               review_kind='full', parent_run_id=None):
+               review_kind='full', parent_run_id=None, supervised=False):
         r = self._prepare_run(symbol,base_version_id,input_hashes,run_id,save_required,warning_seconds,blocked_seconds,review_kind,parent_run_id)
+        if type(supervised) is not bool:
+            raise ValueError('supervised must be boolean')
+        if supervised:
+            from work_supervisor import VERSION
+            from work_review_preflight import capabilities
+            if any(input_hashes.get(k) != h for k,h in capabilities()['methodology_hashes'].items()):
+                raise RunConflict('Supervised admission requires all ten deployed methodology pins')
+            if review_kind == 'challenge' and save_required:
+                raise ValueError('Challenge proposals require read-only review')
+            r['supervisor_version'] = VERSION
         run_id = r['id']; now = r['created_at']
         with self.connect() as c:
             old = c.execute('SELECT data FROM work_review_runs WHERE id=?', (run_id,)).fetchone()
@@ -87,7 +101,7 @@ class ReviewRunStore:
                 data = json.loads(old[0])
                 if any((data[k] != r[k] for k in ('symbol', 'base_version_id', 'input_hashes', 'save_required', 'warning_seconds', 'blocked_seconds'))):
                     raise RunConflict('Run ID already belongs to a different request')
-                if data.get('review_kind', 'full') != review_kind or data.get('parent_run_id') != parent_run_id:
+                if data.get('supervisor_version') != r.get('supervisor_version') or data.get('review_kind', 'full') != review_kind or data.get('parent_run_id') != parent_run_id:
                     raise RunConflict('Run ID already belongs to a different request')
                 return self.get(run_id)
             try:
@@ -128,6 +142,9 @@ class ReviewRunStore:
             events = lifecycle_events(connection, r)
         r.update(presentation(r, end if end is not None else now, STAGES, events))
         r.update(runtime_accounting(r, now, end, r, events))
+        if r.get('supervisor_version') and set(STAGES) == set(r['stages']):
+            from work_supervisor import plan
+            r['supervision'] = plan(r, now)
         if include_workflow:
             r['workflow'] = workflow(r, STAGES)
             from review_coordinator import coordinator_summary
@@ -253,9 +270,17 @@ class ReviewRunStore:
         with ARCHIVE_LOCK if self.archive is not None else nullcontext():
             return self._update(run_id,event)
 
-    def _update(self, run_id, event):
+    def operator_decision(self, run_id, event):
+        # Local administrator command only. Never copy a transport flag here.
+        with ARCHIVE_LOCK:
+            return self._update(run_id, event, local=True)
+
+    def _update(self, run_id, event, *, local=False):
         if not isinstance(event, dict):
             raise ValueError('Event must be an object')
+        local_action = event.get('action') in ('decide_proposal', 'observe_terminal')
+        if local_action != local:
+            raise RunConflict('Operator decisions require the local administration command')
         event_id = event.get('event_id') or str(uuid.uuid4())
         if not isinstance(event_id, str) or len(event_id) > 100:
             raise ValueError('Invalid event ID')
@@ -276,7 +301,16 @@ class ReviewRunStore:
                 raise RunConflict('Revision changed; refresh before updating')
             if r['status'] in TERMINAL and event.get('action') not in {'activity', 'measurement', 'recovery_dispatch_receipt', 'correction_dispatch_receipt'}:
                 raise RunConflict('Review is closed')
-            self._transition(r, event, now)
+            if r.get('supervisor_version'):
+                from work_supervisor import before
+                before(self, r, event)
+            if local:
+                if not r.get('supervisor_version') or r.get('restore_reconciliation_required'):
+                    raise RunConflict('A current supervised run is required')
+                from review_proposal import local_decision
+                local_decision(self, r, event, now)
+            else:
+                self._transition(r, event, now)
             r['revision'] += 1
             r['updated_at'] = now
             record = {**event, 'event_id': event_id, 'at': now, 'revision': r['revision']}
@@ -299,6 +333,12 @@ class ReviewRunStore:
             return
         if r.get('restore_reconciliation_required') and action not in {'cancel', 'recovery_dispatch_receipt', 'correction_dispatch_receipt'}:
             raise RunConflict('Reconcile restored run and artifacts before continuing')
+        if action in {'prepare_assignment', 'checkpoint_assignment'}:
+            if not r.get('supervisor_version'):
+                raise ValueError('Supervised events require explicit opt-in at creation')
+            from work_supervisor import prepare, checkpoint
+            (prepare if action == 'prepare_assignment' else checkpoint)(self, r, e, now)
+            return
         from review_correction import ACTIONS as CORRECTION_ACTIONS, transition as correct_evidence, check_gate as correction_gate
         if action in CORRECTION_ACTIONS:
             correct_evidence(self, r, e, now, STAGES)
@@ -483,11 +523,22 @@ class ReviewRunStore:
                     b=verify(self.archive,r,stage,pin)
                     if any(p not in artifacts for p in b['files']+[pin]):
                         raise ValueError('Legacy completion must retain every original, companion and manifest')
+                if stage == 'scenario_validation' and r.get('supervisor_version'):
+                    from review_proposal import capture
+                    s['proposal'] = capture(self, r, e)
+                if stage == 'save' and r.get('supervisor_version'):
+                    proposal = r['stages']['scenario_validation']['proposal']
+                    if e['submission_hash'] != proposal['submission_hash']:
+                        raise RunConflict('Save receipt differs from approved submission')
                 s.update(status='completed', artifacts=artifacts, finished_at=now, progress_at=now, message=message)
                 if 'saved_version_id' in e:
                     s['saved_version_id'] = e['saved_version_id']
                 if 'submission_hash' in e:
                     s['submission_hash'] = e['submission_hash']
+                if stage in {'save','readback'} and r.get('supervisor_version'):
+                    if not self.readback_validator:
+                        raise RunConflict('Actual saved-result verification required')
+                    self.readback_validator(r, e.get('saved_version_id'))
         elif action == 'retry':
             if s.get('reservation',{}).get('phase')=='reserved':
                 raise RunConflict('Cancel a proven never-activated reservation explicitly; uncertain dispatch must be held')

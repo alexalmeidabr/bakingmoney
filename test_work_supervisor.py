@@ -1,0 +1,344 @@
+import base64
+import hashlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from evaluation_archive import EvaluationArchive
+from review_runs import ReviewRunStore, RunConflict
+from work_review_preflight import capabilities
+from agentic_review_provenance import canonical_hash
+
+
+class WorkSupervisorTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.archive = EvaluationArchive(self.root / 'archive')
+        self.clock = 1000
+        self.restart()
+        self.pins = capabilities()['methodology_hashes']
+        self.args = dict(symbol='TEST', run_id='run', base_version_id=1,
+                         save_required=False, supervised=True,
+                         input_hashes={**self.pins, 'cutoff': '1' * 64})
+        self.store.create(**self.args)
+        self.archive.create('TEST', 'run', 1, '2026-12-26T00:00:00Z', self.pins)
+        for name in self.pins:
+            source = Path(__file__).parent / 'docs' / name
+            if not source.exists():
+                source = source.parent / 'methodology' / name
+            self.put(name, source.read_bytes())
+        self.inp = self.put('full.json', b'{"a":1}')
+        from review_preparation import DISPATCH_ROLES
+        self.contracts = {n:self.put(n, (Path(__file__).parent/'docs'/n).read_bytes())
+                          for n in set(DISPATCH_ROLES.values())}
+        self.stage = 'evidence_assembler'
+
+    def restart(self):
+        self.store = ReviewRunStore(self.root / 'ops.db', lambda: self.clock,
+                                    self.archive, lambda r: None, lambda symbol, base: None)
+
+    def put(self, name, raw):
+        digest = hashlib.sha256(raw).hexdigest()
+        self.archive.upload('TEST', 'run', name, digest, len(raw), 0,
+                            base64.b64encode(raw).decode())
+        return dict(path=name, sha256=digest, bytes=len(raw))
+
+    def get(self):
+        return self.store.get('run')
+
+    def event(self, action, **args):
+        r = self.get()
+        return dict(action=action, stage=self.stage, expected_revision=r['revision'],
+                    event_id='request-' + str(r['revision']), **args)
+
+    def apply(self, action, **args):
+        return self.store.update('run', self.event(action, **args))
+
+    def prepare(self):
+        from review_preparation import DISPATCH_ROLES
+        return self.event('prepare_assignment', agent_id='worker', role_input=self.inp,
+                          dependencies=[self.contracts[DISPATCH_ROLES[self.stage]]], outputs=[dict(path='answer.json', kind='output'),
+                                                    dict(path='handoff.json', kind='handoff')])
+
+    def active(self):
+        self.store.update('run', self.prepare())
+        s = self.get()['stages'][self.stage]
+        self.apply('activate', lease_id=s['lease_id'], activation_id='only-once')
+        return s
+
+    def test_prepare_is_atomic_and_replay_does_not_activate(self):
+        event = self.prepare()
+        self.assertEqual(self.get()['supervision']['ready'], [self.stage, 'omission_auditor'])
+        with self.assertRaises(ValueError):
+            self.store.update('run', dict(event, outputs=[]))
+        self.assertEqual(self.get()['revision'], 0)
+        self.store.update('run', event)
+        self.restart()
+        r = self.store.update('run', event)
+        self.assertEqual(r['revision'], 1)
+        self.assertEqual(r['supervision']['ready'], ['omission_auditor'])
+        s = r['stages'][self.stage]
+        self.assertEqual(s['status'], 'reserved')
+        self.assertEqual(s['execution_attempts'], 0)
+        self.assertEqual(s['input_hash'], canonical_hash({'a': 1}))
+        self.assertEqual(len(s['output_contract']['dependencies']), 12)
+        self.assertIn('cutoff', s['output_contract']['binding']['methodology_hashes'])
+        with self.assertRaises(RunConflict):
+            self.store.update('run', dict(event, event_id='second'))
+
+    def test_receipt_loss_late_checkpoint_and_no_implicit_completion(self):
+        s = self.active()
+        self.clock += 400
+        r = self.get()
+        self.assertEqual(r['supervision']['assignments'][0]['next'], 'reconcile_delivery')
+        self.assertTrue(r['supervision']['assignments'][0]['stale'])
+        with self.assertRaises(RunConflict):
+            self.apply('invalidate', worker_stopped=True, reason='timer')
+        files = [self.put('answer.json', b'{"result":1}')]
+        with self.assertRaises(ValueError):
+            self.apply('checkpoint_assignment', files=files, lease_id=s['lease_id'])
+        files.append(self.put('handoff.json', b'{}'))
+        event = self.event('checkpoint_assignment', files=files, lease_id=s['lease_id'])
+        r = self.store.update('run', event)
+        self.restart()
+        self.assertEqual(self.store.update('run', event)['revision'], r['revision'])
+        state = r['stages'][self.stage]
+        self.assertEqual(state['status'], 'running')
+        self.assertEqual(state['output_bundle']['files'], files)
+        self.assertNotIn('evidence_verifier', r['supervision']['ready'])
+        self.assertEqual(r['supervision']['assignments'][0]['next'], 'validate_originals')
+        self.assertIsNone(r['supervision']['assignments'][0]['observed_host_seconds'])
+        self.archive.path('TEST', 'run', 'answer.json').write_bytes(b'damaged')
+        with self.assertRaises(ValueError):
+            self.apply('complete', lease_id=s['lease_id'], artifacts=files)
+
+    def test_supervisor_does_not_apply_to_existing_runs(self):
+        old = self.store.create('OLD', 1, {'legacy':'b'*64}, run_id='old')
+        self.assertNotIn('supervision', old)
+        with self.assertRaises(RunConflict):
+            self.store.create(**dict(self.args, supervised=False))
+        with self.assertRaises(ValueError):
+            self.store.update('old', self.prepare())
+        with self.assertRaises(RunConflict):
+            self.apply('start', agent_id='bypass', input_hash='3'*64)
+
+    def test_parallel_package_and_stop_controls(self):
+        from review_recovery import binding
+        s = self.active()
+        self.stage = 'omission_auditor'
+        other = dict(self.prepare(), outputs=[dict(path='b.json', kind='output'),
+                                              dict(path='h.json', kind='handoff')])
+        with self.assertRaises(RunConflict):
+            self.store.update('run', other)
+        other['agent_id'] = 'worker2'
+        with self.assertRaises(RunConflict):
+            self.store.update('run', dict(other, role_input=self.put('other.json', b'{"a":2}')))
+        self.store.update('run', other)
+        self.stage = 'evidence_assembler'
+        self.apply('block', lease_id=s['lease_id'], message='Delivery uncertain')
+        with self.assertRaises(RunConflict):
+            self.apply('retry', worker_stopped=True, reason='timer')
+        proof = dict(binding=binding(self.get(), self.stage), activation_id='only-once',
+                     host_event_id='confirmed', host_agent_id='worker', receipt_source='host_controller',
+                     state='stopped')
+        event = self.event('observe_terminal', proof=self.put('stop.json', json.dumps(proof).encode()),
+                           operator='test', reason='Independently checked host state')
+        with self.assertRaises(RunConflict):
+            self.store.update('run', event)
+        self.store.operator_decision('run', event)
+        r = self.apply('retry', worker_stopped=True, reason='confirmed')
+        self.assertEqual(r['supervision']['author_executions'], 1)
+
+    def test_changed_base_blocks_activation(self):
+        r = self.store.update('run', self.prepare())
+        def stale(*_):
+            raise RunConflict('Base changed')
+        self.store.base_validator = stale
+        with self.assertRaisesRegex(RunConflict, 'Base changed'):
+            self.apply('activate', lease_id=r['stages'][self.stage]['lease_id'], activation_id='a')
+        self.assertEqual(self.get()['supervision']['author_executions'], 0)
+
+    def setup_proposal(self, save=True):
+        from test_agent_scenario_submission import AgentScenarioSubmissionTests
+        import web_server as web
+        from unittest.mock import patch
+        fixture = AgentScenarioSubmissionTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        self.web = web
+        self.conn = fixture.conn
+        for name, value in [('operational_db_path', self.root/'ops.db'), ('evaluation_archive', self.archive)]:
+            p = patch.object(web, name, return_value=value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.store.preview_validator = web.validate_supervised_preview
+        self.store.readback_validator = web.validate_review_readback
+        self.store.base_validator = web.validate_review_base
+        self.store.unsaved_validator = web.validate_review_unsaved
+        payload = dict(fixture.v2_payload(), dry_run=True, work_review_run_id='run')
+        self.payload = payload
+        from evidence_provenance import evidence_research_input, evidence_verifier_input
+        from agentic_review_provenance import blind_reviewer_input
+        if save:
+            with self.store.connect() as c:
+                c.execute("UPDATE work_review_runs SET data=json_set(data,'$.save_required',json('true'))")
+        proof = payload['evidence_provenance']
+        pack = payload['core_evidence_pack']
+        research = evidence_research_input(pack, [next(s for s in proof['source_manifest']
+                    if s['source_id'] == i) for i in proof['research_source_ids']])
+        first, second, verifier = proof['agents']
+        candidate = evidence_verifier_input(research, pack, proof['claims'], first['output'],
+                                             second['output'], proof['source_manifest'])
+        def author(stage, agent, data):
+            self.stage = stage
+            self.inp = self.put(stage+'-input.json', json.dumps(data).encode())
+            outputs = [dict(path=stage+'-'+k+'.json', kind=k) for k in ('output','handoff')]
+            result = self.store.update('run', dict(self.prepare(), agent_id=agent['run_id'], outputs=outputs))
+            lease = result['stages'][stage]['lease_id']
+            self.apply('activate', lease_id=lease, activation_id=stage)
+            files = [self.put(outputs[0]['path'],json.dumps(agent.get('output',agent)).encode()),
+                     self.put(outputs[1]['path'],b'{}')]
+            self.apply('checkpoint_assignment', files=files, lease_id=lease)
+            self.apply('complete', artifacts=files, lease_id=lease)
+
+        def finish(stage):
+            self.stage = stage
+            r = self.apply('start', input_hash='2'*64, agent_id='test')
+            self.apply('complete', lease_id=r['stages'][stage]['lease_id'], artifacts=[self.inp])
+
+        author('evidence_assembler', first, research)
+        author('omission_auditor', second, research)
+        author('evidence_verifier', verifier, candidate)
+        finish('evidence_preflight')
+        rows = self.conn.execute('SELECT * FROM analysis_version_key_variables ORDER BY id').fetchall()
+        blind = blind_reviewer_input('TEST', 1, pack, payload['key_variable_review_packet']['base_case'], rows)
+        for stage, reviewer in zip(('variable_evidence', 'variable_challenger','variable_impact'),
+                                   payload['review_provenance']['reviewers']):
+            author(stage, reviewer, blind)
+        finish('lead')
+        finish('variables_preflight')
+        common = dict(core_evidence_pack=payload['core_evidence_pack'],
+                      key_variables=payload['key_variables'], removed_variables=[],
+                      base_case=payload['key_variable_review_packet']['base_case'])
+        self.inp = self.put('common.json', json.dumps(common).encode())
+        for i, agent in enumerate(payload['review_provenance']['scenario_agents']):
+            self.stage = name = 'scenario_' + 'abcde'[i]
+            outputs = [dict(path=name+'-'+kind+'.json', kind=kind)
+                       for kind in ('output','companion','handoff')]
+            result = self.store.update('run', dict(self.prepare(), agent_id=agent['run_id'], outputs=outputs))
+            lease = result['stages'][name]['lease_id']
+            self.apply('activate', lease_id=lease, activation_id=name)
+            docs = [payload['scenario_runs'][i], payload['economic_review']['scenario_models'][i], {}]
+            files = [self.put(item['path'], json.dumps(doc).encode()) for item,doc in zip(outputs,docs)]
+            self.apply('checkpoint_assignment', files=files, lease_id=lease)
+            self.apply('complete', artifacts=files, lease_id=lease)
+        self.stage = 'scenario_validation'
+        r = self.apply('start', input_hash='2'*64, agent_id='validator')
+        preview = web.submit_agent_scenarios(self.conn, 'TEST', payload)
+        request = self.put('request.json', json.dumps(payload).encode())
+        response = self.put('preview.json', json.dumps(dict(ok=True, **preview)).encode())
+        event = self.event('complete', lease_id=r['stages'][self.stage]['lease_id'],
+                           artifacts=[request,response], proposal=dict(request=request,preview=response))
+        bad = self.put('bad.json', json.dumps(dict(preview, submission_hash='0'*64)).encode())
+        with self.assertRaisesRegex(RunConflict, 'Archived preview'):
+            self.store.update('run', dict(event, artifacts=[request,bad], proposal=dict(request=request,preview=bad)))
+        return self.store.update('run', event)['supervision']['proposal_id']
+
+    def test_approval_scope_and_exact_publication(self):
+        pid = self.setup_proposal()
+        event = self.event('decide_proposal', operator='test', proposal_id=pid,
+                           outcome='approve', reason='reviewed')
+        with self.assertRaises(RunConflict):
+            self.store.update('run', event)
+        with self.assertRaises(RunConflict):
+            self.store.operator_decision('run', dict(event, proposal_id='x'))
+        self.stage = 'save'
+        with self.assertRaises(RunConflict):
+            self.apply('start', agent_id='coordinator', input_hash='2'*64)
+        self.store.operator_decision('run',event)
+        self.apply('start', agent_id='coordinator', input_hash='2'*64)
+        submit = self.web.submit_agent_scenarios
+        final = dict(self.payload, dry_run=False)
+        with self.assertRaises(self.web.AnalysisConflictError):
+            submit(self.conn, 'TEST', dict(final, business_summary='Changed after approval'))
+        result = submit(self.conn, 'TEST', final)
+        self.assertFalse(result['dry_run'])
+        self.assertTrue(submit(self.conn, 'TEST', final)['already_saved'])
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0],2)
+        r = self.get()
+        args = dict(lease_id=r['stages']['save']['lease_id'], artifacts=[self.inp],
+                    submission_hash=r['stages']['scenario_validation']['proposal']['submission_hash'])
+        with self.assertRaises(ValueError):
+            self.apply('complete', saved_version_id=999, **args)
+        self.apply('complete', saved_version_id=2, **args)
+        self.stage = 'readback'
+        r = self.apply('start', agent_id='coordinator', input_hash='3'*64)
+        r = self.apply('complete', saved_version_id=2, artifacts=[self.inp],
+                       lease_id=r['stages']['readback']['lease_id'])
+        self.assertEqual(r['status'], 'completed')
+
+    def test_rejection_does_not_allow_approval_replay(self):
+        pid = self.setup_proposal()
+        event = self.event('decide_proposal', operator='test', proposal_id=pid,
+                           outcome='reject', reason='request a new assessment')
+        r = self.store.operator_decision('run',event)
+        self.assertEqual(r['presentation_status'], 'blocked')
+        self.assertNotIn('save', r['supervision']['ready'])
+        with self.assertRaises(RunConflict):
+            self.store.operator_decision('run',dict(event, event_id='approve',
+                                         expected_revision=r['revision'], outcome='approve'))
+
+    def test_read_only_proposal_cannot_publish(self):
+        self.setup_proposal(save=False)
+        self.assertEqual(self.get()['status'],'completed')
+        with self.assertRaises(self.web.AnalysisConflictError):
+            self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
+
+
+
+class ControlHTTPTests(unittest.TestCase):
+    def test_roundtrip_transfer_and_recovery(self):
+        from tools.review_control import transfer, HTTPStore
+        from test_review_handoffs import DispatchTests
+        from test_evaluation_archive_http import ArchiveHTTPTests
+        server = ArchiveHTTPTests()
+        server.setUp()
+        self.addCleanup(server.doCleanups)
+        self.addCleanup(server.tearDown)
+        client = HTTPStore(server.url)
+        files = DispatchTests()
+        files.setUp()
+        self.addCleanup(files.doCleanups)
+        stage = 'evidence_assembler'
+        run_id = files.plan['run_id']
+        methods = capabilities()['methodology_hashes']
+        client.create(symbol='NVDA', base_version_id=1, run_id=run_id, supervised=True,
+                      input_hashes=methods, save_required=False)
+        client.request('/api/evaluations/NVDA/'+run_id, dict(base_version_id=1,
+                       research_cutoff='2026-12-26T00:00:00Z', methodology_hashes=methods))
+        contract = 'work-review-preflight.md'
+        files.plan.update(role=stage, contracts=[files.raw_file(contract, (files.repo/'docs'/contract).read_bytes())],
+                          outputs=[dict(path=x, format='json') for x in ('a.json','h.json')])
+        spec = dict(action='prepare_assignment', run_id=run_id, stage=stage, event_id='request-1',
+                    expected_revision=0, report='dispatch.json', agent_id='test', dispatch=files.plan,
+                    additional=[], kinds={'a.json':'output','h.json':'handoff'})
+        result = transfer(files.root, spec, client)
+        b = result['contract']['binding']
+        with self.assertRaises(ValueError):
+            transfer(files.root, spec, client)
+        client.update(run_id, dict(action='activate', stage=stage, lease_id=b['lease_id'],
+                      activation_id='abc', expected_revision=1, event_id='activate-test'))
+        handoff = dict(version='review_handoff_v1', dispatch=result['dispatch'],
+                       outputs=[files.file('a.json', {'result':1}), files.file('h.json', {'id':'test'})])
+        checkpoint = dict(action='checkpoint_assignment', run_id=run_id, stage=stage, event_id='request-2',
+                          expected_revision=2, report='audit.json', binding=b, handoff=handoff)
+        with self.assertRaises(ValueError):
+            transfer(files.root, dict(checkpoint, binding=dict(b, attempt=100)), client)
+        result = transfer(files.root, checkpoint, client)
+        self.assertIn('manifest', result)
+        recovery = client.request('/api/review-runs/'+run_id+'/recovery')['recovery']
+        self.assertEqual(recovery['supervision']['assignments'][0]['next'],'validate_originals')
+        self.assertEqual(recovery['supervision']['author_executions'],1)

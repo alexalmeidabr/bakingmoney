@@ -220,6 +220,8 @@ def recovery_plan(archive, run):
         scope='Archive integrity only; no analytical approval, dispatch, repinning or valuation save')
     result.update(status=run['status'], abandonment=copy.deepcopy(run.get('abandonment')),
                   parent_run_id=run.get('parent_run_id'), replaces_run_id=run.get('replaces_run_id'))
+    if 'supervision' in run:
+        result['supervision'] = copy.deepcopy(run['supervision'])
     invocations=[(stage,None,s) for stage,s in run['stages'].items()]
     invocations += [(s['stage'],aid,s) for aid,s in run.get('activities',{}).items()
                     if s.get('output_contract') and not s.get('historical')]

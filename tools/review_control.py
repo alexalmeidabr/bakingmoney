@@ -1,0 +1,125 @@
+"""Local supervisor for external Work. Never starts agents or publishes valuations."""
+import argparse
+import json
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from evaluation_archive import token
+from review_preparation import _json, dispatch_report, handoff_report, write_once
+from review_recovery import binding, pins, validate_upload
+from tools.evaluation_transfer import preserve_files
+from tools.review_recovery import get_file
+from tools.review_run import HTTPStore
+from work_supervisor import VERSION
+
+
+def transfer(root, spec, client):
+    root = Path(root).resolve()
+    run = client.get(spec['run_id'])
+    stage = spec['stage']
+    if (run.get('supervisor_version') != VERSION or run['revision'] != spec['expected_revision']
+            or run['status'] in {'cancelled', 'completed'} or run.get('restore_reconciliation_required')
+            or not spec['event_id'].strip()):
+        raise ValueError('Refresh supervised run and reconcile any previous transfer before continuing')
+    prefix = '/api/evaluations/' + token(run['symbol']) + '/' + token(run['id'])
+    existing = client.request(prefix)['evaluation']
+    if existing['base_version_id'] != run['base_version_id'] or existing.get('historical'):
+        raise ValueError('Managed archive Base or generation differs')
+    event = {k: spec[k] for k in ('action', 'stage', 'expected_revision', 'event_id')}
+    name = token(spec['report'])
+    identity = None
+    if spec['action'] == 'prepare_assignment':
+        plan = spec['dispatch']
+        if (stage not in run['supervision']['ready'] or plan['role'] != stage
+                or plan['run_id'] != run['id'] or not spec['agent_id'].strip()):
+            raise ValueError('Require eligible stage, exact dispatch plan and waiting author')
+        report = dispatch_report(root, plan)
+        if (report['methodology_hashes'] != existing.get('methodology_hashes')
+                or any(run['input_hashes'].get(k) != h for k,h in report['methodology_hashes'].items())):
+            raise ValueError('Plan, journal and archive methodology pins must match')
+        outputs = [dict(path=o['path'], kind=spec['kinds'][o['path']]) for o in plan['outputs']]
+        if name in {o['path'] for o in outputs}:
+            raise ValueError('Dispatch report collides with an original')
+        files = pins(report['files'] + spec['additional'] + [write_once(root, name, report)])
+        event.update(role_input=plan['input'], dependencies=files,
+                     agent_id=spec['agent_id'], outputs=outputs)
+    elif spec['action'] == 'checkpoint_assignment':
+        state = run['stages'][stage]
+        identity = binding(run, stage)
+        if identity != spec['binding'] or state.get('output_bundle'):
+            raise ValueError('Require exact current unsealed invocation')
+        handoff = spec['handoff']
+        if handoff['dispatch'] not in state['output_contract']['dependencies']:
+            raise ValueError('Dispatch receipt is outside this contract')
+        report = handoff_report(root, handoff)
+        if (report['run_id'] != run['id'] or report['role'] != stage
+                or report['input_hash'] != state['input_hash']):
+            raise ValueError('Handoff identity changed')
+        files = pins(report['outputs'] + [write_once(root, name, report)])
+        event.update(lease_id=identity['lease_id'], files=files)
+    else:
+        raise ValueError('Expected prepare_assignment or checkpoint_assignment')
+    for pin in files:
+        validate_upload(run, pin['path'], identity)
+    roles = {k:v['role'] for k,v in existing['files'].items()}
+    roles[name] = 'audit'
+    preserve_files(prefix, root, files, client.request, roles=roles, output_binding=identity)
+    result = client.update(run['id'], event)
+    state = result['stages'][stage]
+    if identity:
+        manifest = state['checkpoint']['manifest']
+        get_file(prefix, manifest, client.request)
+        return dict(manifest=manifest, supervision=result['supervision'])
+    return dict(contract=state['output_contract'], dispatch=files[-1], supervision=result['supervision'])
+
+
+def local_operator(run_id, event):
+    import web_server as web
+    from review_runs import ReviewRunStore
+    store = ReviewRunStore(web.operational_db_path(), archive=web.evaluation_archive(),
+                           unsaved_validator=web.validate_review_unsaved,
+                           base_validator=web.validate_review_base,
+                           preview_validator=web.validate_supervised_preview)
+    run = store.get(run_id)
+    state = run['stages'][event['stage']]
+    if event['action'] == 'decide_proposal':
+        info = state['proposal']
+        confirmation = info['id']
+    elif event['action'] == 'observe_terminal':
+        info = state['reservation']['activation']
+        confirmation = info['id']
+    else:
+        raise ValueError('Unknown local decision')
+    print(json.dumps(dict(symbol=run['symbol'], run=run_id, current=info, requested=event), indent=2))
+    if not sys.stdin.isatty() or input('After independent review, type the full current ID to confirm: ') != confirmation:
+        raise ValueError('No decision recorded')
+    return store.operator_decision(run_id, event)['supervision']
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('command', choices=['plan','transfer','operator'])
+    parser.add_argument('run_id')
+    parser.add_argument('--api', default='http://127.0.0.1:8080')
+    parser.add_argument('--root', default='.')
+    parser.add_argument('--file')
+    args = parser.parse_args()
+    client = HTTPStore(args.api)
+    if args.command == 'plan':
+        result = client.get(args.run_id)['supervision']
+    else:
+        if not args.file:
+            parser.error('--file is required')
+        spec = _json(Path(args.file).read_bytes())
+        if spec['run_id'] != args.run_id:
+            raise ValueError('Run ID differs')
+        if args.command == 'operator':
+            result = local_operator(args.run_id, spec)
+        else:
+            result = transfer(args.root, spec, client)
+    print(json.dumps(result, indent=2))
+
+
+if __name__ == '__main__':
+    main()

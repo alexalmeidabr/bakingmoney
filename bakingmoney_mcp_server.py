@@ -177,6 +177,8 @@ def endpoint_tool(name: str, method: str, template: str) -> dict[str, Any]:
             if name == "upload_evaluation_batch" else
             " Read-only independent archive-byte retrieval. json_body.files has 1-32 entries with exact path, sha256, bytes, offset and limit; summed limits at most 1 MiB. Verify returned bytes independently and retain complete originals. Does not pass analytical or recovery gates. See docs/archive-transfer-performance.md."
             if name == "read_evaluation_batch" else
+            " Optional supervised=true at creation only enables work_supervisor_v1 for full new-version Work proposals. Use prepare_assignment and checkpoint_assignment via the journal. Local approval required before save. See docs/work-supervisor.md."
+            if name == "create_work_review_run" else
             " Use query.summary=1 for opt-in compact status; omit it for full contracts, events, recovery and analytical inputs. A status summary never replaces full mandatory reading. See docs/archive-transfer-performance.md."
             if name == "get_work_review_run" else
             " Read-only compatibility plan for explicitly adopted economic_contract_coverage_v1 / economic_review_v2. Archive/read exact policy and adoption manifest; record adopt_economic_contract through the existing CAS event tool. Does not migrate pins, clear blockers, reset budgets, dispatch or authorize saves. See docs/economic-review-v2.md."

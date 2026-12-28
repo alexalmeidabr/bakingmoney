@@ -442,6 +442,17 @@ def validate_review_unsaved(run):
         require_unsaved(conn, run)
 
 
+def validate_supervised_preview(run, payload):
+    """Called under the journal writer lock. Re-run only the dry validator."""
+    if payload.get('dry_run') is not True:
+        raise ValueError('Dry run required')
+    if run.get('evidence_correction', {}).get('cycles'):
+        from review_correction import check_submission
+        check_submission(run, payload, evaluation_archive())
+    with closing(get_db_connection()) as conn:
+        return _submit_agent_scenarios(conn, run['symbol'], payload, tracked_run=run)
+
+
 def validate_review_readback(run, saved_version_id):
     save = run['stages']['save']
     if save.get('status') != 'completed' or save.get('saved_version_id') != saved_version_id:
@@ -10567,6 +10578,8 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
         if result:
             return result
 
+    if tracked_run and tracked_run.get('supervisor_version') and mode != 'new_version':
+        raise AnalysisConflictError('Supervised full reviews require new_version')
     from economic_contract_compatibility import check_submission as check_economic_contract
     try:
         check_economic_contract(tracked_run, payload, evaluation_archive(), context_only=economic_context_only)
@@ -10820,6 +10833,12 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
         preview["external_total_weight_after"] = prior_weight + normalized_weight
     if payload.get("dry_run") is True:
         return {"dry_run": True, **preview}
+    if tracked_run and tracked_run.get('supervisor_version'):
+        from review_proposal import check_publication
+        try:
+            check_publication(tracked_run, payload, preview, evaluation_archive())
+        except ValueError as exc:
+            raise AnalysisConflictError(str(exc)) from exc
 
     if mode == "new_version":
         conn.execute("BEGIN IMMEDIATE")
@@ -17130,7 +17149,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
                              'History is local diagnostics and is excluded from portfolio backups. No data exists before monitoring was installed.']
             return self._send_json(sm.bound_response(data))
         if dispatch_operational_request(self, 'GET', path, query,
-                lambda: ReviewRunStore(operational_db_path(), archive=evaluation_archive(), unsaved_validator=validate_review_unsaved), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts, validate_review_unsaved):
+                lambda: ReviewRunStore(operational_db_path(), archive=evaluation_archive(), unsaved_validator=validate_review_unsaved, base_validator=validate_review_base, preview_validator=validate_supervised_preview, readback_validator=validate_review_readback), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts, validate_review_unsaved):
             return
         if dispatch_evaluation_request(self, 'GET', path, query, evaluation_archive(),
                 validate_review_base, verify_archive_version, evaluation_version_context,
@@ -17260,7 +17279,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
         if path == '/api/ib-connections/refresh':
             return self.handle_ib_connections_refresh()
         if dispatch_operational_request(self, 'POST', path, parse_qs(urlparse(self.path).query),
-                lambda: ReviewRunStore(operational_db_path(), archive=evaluation_archive(), unsaved_validator=validate_review_unsaved), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts, validate_review_unsaved):
+                lambda: ReviewRunStore(operational_db_path(), archive=evaluation_archive(), unsaved_validator=validate_review_unsaved, base_validator=validate_review_base, preview_validator=validate_supervised_preview, readback_validator=validate_review_readback), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts, validate_review_unsaved):
             return
         if dispatch_evaluation_request(self, 'POST', path, parse_qs(urlparse(self.path).query),
                 evaluation_archive(), validate_review_base, verify_archive_version, evaluation_version_context,

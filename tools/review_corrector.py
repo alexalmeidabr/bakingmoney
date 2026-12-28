@@ -10,7 +10,7 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agentic_review_provenance import canonical_hash
 from evaluation_archive import token
-from review_correction import current, dependencies, assignment_record, dispatch_binding
+from review_correction import current, assignment_record, dispatch_binding
 from tools.review_orchestrator import _preserve
 from tools.review_recovery import get_file
 from tools.review_run import HTTPStore
@@ -56,7 +56,9 @@ def orchestrate(run_id, request, host=None):
         assignment = assignment_record(run, task)
         prefix = '/api/evaluations/' + run['symbol'] + '/' + run_id
         # Full contracts, every mandatory dependency and every preserved original.
-        refs = dependencies(run) + [run['continuation']['document'], *run.get('recovery_validator_stops', {}).values()]
+        from economic_contract_compatibility import required_dependencies as economic_dependencies
+        from review_continuation import required_dependencies
+        refs = economic_dependencies(run) + required_dependencies(run) + [run['continuation']['document'], *run.get('recovery_validator_stops', {}).values()]
         states = [*run['stages'].values(), *run.get('activities', {}).values(),
                   *[entry['state'] for entry in run.get('stage_history', [])]]
         for state in states:

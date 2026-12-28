@@ -530,7 +530,8 @@ def assignment_record(run, task):
     # volatile. Every complete contract, pin, original and finding is retained.
     keys = ('id', 'symbol', 'base_version_id', 'input_hashes', 'save_required', 'revision',
             'review_kind', 'parent_run_id', 'stages', 'activities', 'stage_history',
-            'continuation', 'evidence_correction', 'blockers', 'execution_measurements',
+            'continuation', 'evidence_correction', 'economic_contract', 'supervisor_version',
+            'blockers', 'execution_measurements',
             'recovery_dispatches', 'reservation_reconciliations', 'challenge_decisions',
             'challenge_decision', 'replaces_run_id', 'restore_reconciliation_required', 'recovery_validator_stops')
     journal = {key: copy.deepcopy(run[key]) for key in keys if key in run}

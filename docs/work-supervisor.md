@@ -1,0 +1,144 @@
+# Phase 1 supervised Work reviews
+
+BakingMoney prepares and tracks work. ChatGPT Work still performs the research,
+independent reviews, lead adjudication, five forecasts and economic challenge.
+This path makes no direct OpenAI API requests. It has no scheduler that can
+wake a disconnected chat. A trusted host or the user must resume Work.
+
+## Start a new run
+
+1. Deploy the application and bridge together. Verify the capability response
+   includes `work_supervisor.version = work_supervisor_v1`. Run the usual
+   startup and source checks. Keep every analytical reading obligation.
+2. Use `create_work_review_run` with the usual full request, ten deployed
+   document hashes and any contextual dependencies. Add `supervised: true`
+   **only for a new run**. Use `save_required: false` for pilots and challenges.
+   Leave the option out for the existing workflow. Existing pins, journals and
+   valuations are unchanged. This first version covers full new-version
+   proposals. Scenario-only overlays use the existing workflow.
+3. Create the normal managed evaluation archive with the same symbol, run ID,
+   latest Base and canonical hashes. Follow the separate explicit adoption
+   procedures for continuation, evidence correction and economic review v2.
+   No policy is implicitly adopted. An active supervised run requires bound
+   Work submissions. A completed supervised run also fences unbound submissions
+   targeting its Base. Start a distinct authorized review for new work.
+4. Read `supervision` on the existing full, compact or recovery response.
+   The queue is recomputed from one journal revision. Eligible independent
+   stages may run concurrently subject to actual host capacity. Reserve them
+   one at a time against fresh revisions. Each group shares the same frozen
+   role input. Keep independent agents isolated from peer answers.
+
+## Prepare and preserve
+
+Run these commands from the BakingMoney checkout on the server computer.
+The helper uses the local BakingMoney HTTP origin. Set `--api` for a different
+loopback port. Work with only MCP can use the existing archive and journal
+tools with equivalent explicit receipts.
+
+```powershell
+python tools/review_control.py plan RUN_ID
+python tools/review_control.py transfer RUN_ID --root RUN_FOLDER --file prepare.json
+python tools/review_control.py transfer RUN_ID --root RUN_FOLDER --file checkpoint.json
+```
+
+All files in one transfer use distinct portable filenames directly inside the
+run folder. Use a fresh name for each generation. Supply real receipts with
+exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
+
+- Both transfer specifications contain `run_id`, `stage`, `action`, a stable
+  `event_id`, integer `expected_revision` and a new `report` filename.
+- For `prepare_assignment`, supply a real waiting `agent_id`, the complete
+  `review_dispatch_v1` object as `dispatch`, an explicit `additional` array
+  of other pinned role dependencies and a `kinds` map from each planned
+  filename to its archive contract kind. Include at least an output and a
+  handoff. Plan every mandatory companion. The helper validates the files,
+  generates the dispatch report, transfers the originals and checks a
+  separate download. The server verifies the role input and expands common
+  and adopted dependencies, then commits the reservation and output contract
+  in one journal revision. Direct journal callers supply `role_input`, full
+  `dependencies` including the named role contract and `outputs` with path
+  and kind. Preserve the returned contract and dispatch report receipt.
+- Check the complete package, real agent readiness and mandatory reading
+  instructions. Commit the existing `activate` event once with the exact
+  lease and unique activation ID before sending analytical work through
+  Work. An activation consumes a slot. It does not prove host delivery.
+- Preserve finished originals promptly with the bound transfer tool even
+  when a companion is outstanding. For `checkpoint_assignment`, supply the
+  exact contract `binding` and a `handoff` object with version
+  `review_handoff_v1`, the dispatch receipt in `dispatch` and all producer
+  receipts in `outputs`. The helper rechecks the original report, preserves
+  the files with their binding and reads back the server-generated bundle.
+  Direct events take the exact `lease_id` and `files`. A bundle cannot pass an
+  analytical gate. Use the existing independent validation and `complete`
+  events with every original, including the handoff report.
+- Retain the original evidence agent output objects, full reviewer objects,
+  and each scenario author's separate raw response and economic model as JSON.
+  The common scenario input includes `core_evidence_pack`, `key_variables`,
+  `removed_variables` and `base_case`. Additional adopted contracts still apply.
+  Preserve normal lead, preflight and independent challenge records.
+
+## Interruptions and corrections
+
+Read the current run, archive recovery plan and actual saved results first.
+If a transfer response is lost, inspect its exact event and manifest. An exact
+journal replay is idempotent. A partial upload can be resumed with unchanged
+bytes. Never infer dispatch failure from a timeout, missing measurement or
+stale heartbeat. Recover an intact bundle for validation before considering
+another execution. The queue is advisory and does not attest to host state.
+It displays current execution counts, pinned bytes and receipt-backed timings.
+Missing measurements stay unknown. Keep recording real invocation milestones.
+
+After explicit policy adoption, a verifier bundle containing a supported
+correction request enters the existing bounded correction workflow. Its limits,
+amendment scope, independence, preflight and host reconciliation rules remain
+in force. The existing corrector includes current economic and amendment
+dependencies. Without a trusted adapter, continue under supervision.
+
+If an activated author has failed or blocked without a complete bundle, only
+use `observe_terminal` after independently confirming a genuine host stop.
+The operator event needs an archived `proof` receipt for a JSON record with
+the exact binding, activation_id, host_agent_id, host_event_id,
+receipt_source `host_controller` and state `stopped`. Archive identity alone
+cannot establish authenticity. This records the stop without refunding an
+attempt or approving a retry. Other uncertainty holds still apply.
+
+## Approval and publication
+
+Complete the normal full economic review and submit a bound dry run with
+`work_review_run_id`. Archive the complete JSON request and response. Include
+both receipts in the scenario_validation completion artifacts and in
+`proposal` under `request` and `preview`. BakingMoney rechecks the Base, original
+bundles, reviewer identities, ordered aggregate price midpoints, economic
+models and recalculated preview. A read-only run ends here.
+
+Inspect the proposal and all findings independently. On the local server
+computer, use an interactive terminal and the normal application database
+configuration. An operator event file has this shape.
+
+```json
+{
+  "run_id": "RUN_ID",
+  "stage": "scenario_validation",
+  "action": "decide_proposal",
+  "event_id": "unique-decision-id",
+  "expected_revision": 42,
+  "operator": "local operator",
+  "outcome": "reject",
+  "reason": "Describe the actual review decision",
+  "proposal_id": "exact ID shown in supervision"
+}
+```
+
+Run `python tools/review_control.py operator RUN_ID --file decision.json`.
+Verify the displayed identity before entering the full ID. Choose `approve`
+only for a reviewed exact proposal. The same command handles an authorized
+stop observation using the relevant author stage and proof instead of proposal
+and outcome. Local filesystem and database access are trusted administrator
+privileges. Neither action is accepted over MCP or HTTP.
+
+A rejection leaves the proposal preserved. Use ordinary authorized invalidation
+and fresh affected gates for a revision. Approval alone never writes a valuation.
+Start the save stage explicitly and submit the approved request changing only
+`dry_run` to false. The server rechecks the preview and originals under the
+submission lock. Reconcile any uncertain commit before retrying. Complete save
+and readback against the actual saved ID and matching submission hash.

@@ -29,6 +29,7 @@ from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 ROOT = Path(__file__).resolve().parent
 COOKIE = '__Host-bakingmoney-mobile'
 SESSION_SECONDS = 8 * 60 * 60
+PIN_ATTEMPTS = 5
 MAX_RESPONSE = 32 * 1024 * 1024
 ID = r'[A-Za-z0-9_-]{1,120}'
 NEWS_STORY_ID = r'[A-Za-z0-9_][A-Za-z0-9._-]{0,99}'
@@ -124,16 +125,34 @@ def dpapi(data, decrypt=False):
         kernel.LocalFree(result.data)
 
 
+class CredentialError(ValueError):
+    """Safe-to-display local credential validation, never containing its value."""
+
+
+def credential_type(password):
+    if isinstance(password, str):
+        if re.fullmatch(r'[0-9]{4}', password):
+            return 'pin'
+        if 16 <= len(password) <= 256:
+            return 'password'
+    raise CredentialError('Use exactly 4 digits for a PIN, or a password of 16 to 256 characters')
+
+
 def password_record(password):
-    if not 16 <= len(password) <= 256:
-        raise ValueError('Use a unique password of 16 to 256 characters')
+    kind = credential_type(password)
     salt = secrets.token_bytes(32)
     digest = hashlib.pbkdf2_hmac('sha256', password.encode(), salt, 600000)
-    return {'salt': salt.hex(), 'hash': digest.hex()}
+    return {'salt': salt.hex(), 'hash': digest.hex(), 'credential_type': kind}
 
 
 def check_password(password, state):
-    if not isinstance(password, str) or not 16 <= len(password) <= 256:
+    try:
+        kind = credential_type(password)
+    except CredentialError:
+        return False
+    # Existing long-password configurations need no migration. A PIN must be
+    # explicitly recorded so it cannot bypass the persistent attempt budget.
+    if kind != state.get('credential_type', 'password'):
         return False
     digest = hashlib.pbkdf2_hmac('sha256', password.encode(), bytes.fromhex(state['salt']), 600000)
     return hmac.compare_digest(digest.hex(), state['hash'])
@@ -155,10 +174,28 @@ class StateStore:
         return state
 
     def write(self, state):
+        self._write(self.path / 'mobile.json', state)
+
+    def pin_attempt_file(self, state):
+        # Separate, per-credential records cannot overwrite configuration or a
+        # concurrently rotated credential. Restart/enable never replenish tries.
+        identity = hashlib.sha256(state['salt'].encode('ascii')).hexdigest()
+        return self.path / ('pin-attempts-' + identity + '.json')
+
+    def pin_failures(self, state):
+        failures = json.loads(self.pin_attempt_file(state).read_text(encoding='utf-8'))['failures']
+        if type(failures) is not int or not 0 <= failures <= PIN_ATTEMPTS:
+            raise ValueError('Invalid PIN attempt record')
+        return failures
+
+    def write_pin_failures(self, state, failures):
+        self._write(self.pin_attempt_file(state), {'failures': failures})
+
+    def _write(self, target, state):
         temporary = self.path / ('state-' + secrets.token_hex(8) + '.tmp')
         try:
             temporary.write_text(json.dumps(state), encoding='utf-8')
-            os.replace(temporary, self.path / 'mobile.json')
+            os.replace(temporary, target)
         finally:
             temporary.unlink(missing_ok=True)
 
@@ -290,7 +327,12 @@ class MobileHandler(BaseHTTPRequestHandler):
             return self.reply(200, LOGIN_CSS, 'text/css')
         if not self.authenticated(state):
             if self.path in ('/', '/mobile/login'):
-                return self.reply(200, LOGIN, 'text/html; charset=utf-8')
+                page = LOGIN
+                if state.get('credential_type') == 'pin':
+                    page = page.replace(b'<label>Password', b'<label>4-digit PIN').replace(
+                        b'minlength="16" maxlength="256"',
+                        b'minlength="4" maxlength="4" inputmode="numeric" pattern="[0-9]{4}"')
+                return self.reply(200, page, 'text/html; charset=utf-8')
             return self.deny(401)
         if self.path in ('/', '/static/index.html'):
             html = (ROOT / 'static/index.html').read_text(encoding='utf-8')
@@ -358,7 +400,22 @@ class MobileHandler(BaseHTTPRequestHandler):
                     return self.deny(429)
                 self.server.attempts.append(now)
             form = parse_qs(self.rfile.read(int(lengths[0])).decode('utf-8'), max_num_fields=2)
-            if set(form) != {'password'} or len(form['password']) != 1 or not check_password(form['password'][0], state):
+            if set(form) != {'password'} or len(form['password']) != 1:
+                return self.deny(401)
+            if state.get('credential_type') == 'pin':
+                with self.server.lock:
+                    failures = self.server.store.pin_failures(state)
+                    if failures >= PIN_ATTEMPTS:
+                        return self.pin_locked()
+                    # Reserve durably BEFORE verification. A process crash
+                    # cannot refund a guess; persistence failure denies access.
+                    self.server.store.write_pin_failures(state, failures + 1)
+                    if not check_password(form['password'][0], state):
+                        return self.pin_locked() if failures + 1 >= PIN_ATTEMPTS else self.deny(401)
+                    if self.server.store.read() != state:
+                        return self.deny()
+                    self.server.store.write_pin_failures(state, 0)
+            elif not check_password(form['password'][0], state):
                 return self.deny(401)
             # Disable/rotation during password hashing also fails closed.
             if self.server.store.read() != state:
@@ -379,6 +436,9 @@ class MobileHandler(BaseHTTPRequestHandler):
         except (ValueError, KeyError, OSError):
             return self.deny()
 
+    def pin_locked(self):
+        return self.reply(429, b'{"error":"Mobile PIN sign-in is locked. Reset mobile access on the Windows PC."}')
+
     do_HEAD = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = do_TRACE = do_CONNECT = lambda self: self.deny()
 
 
@@ -389,9 +449,9 @@ def default_store():
 
 
 def ask_password():
-    password = getpass.getpass('New unique mobile password (16+ characters): ')
-    if password != getpass.getpass('Repeat mobile password: '):
-        raise ValueError('Passwords differ')
+    password = getpass.getpass('New mobile PIN (4 digits) or password (16+ characters): ')
+    if password != getpass.getpass('Repeat mobile PIN or password: '):
+        raise CredentialError('PINs/passwords differ; enter the same value twice')
     return password_record(password)
 
 
@@ -429,6 +489,8 @@ def main(argv=None):
         protect_private_directory(store.path)
         (store.path / 'server.pem').write_bytes(args.cert.read_bytes())
         (store.path / 'key.dpapi').write_bytes(dpapi(args.key.read_bytes()))
+        if record['credential_type'] == 'pin':
+            store.write_pin_failures(record, 0)
         store.write(dict(enabled=False, bind=bind, subnet=str(network), port=args.port,
                          generation=secrets.token_hex(32), **record))
         print('Configured, disabled. Remove the staging private key. See docs/mobile-access.md for firewall and enable steps.')
@@ -437,6 +499,8 @@ def main(argv=None):
     if args.command in ('enable', 'disable', 'revoke'):
         if args.command == 'revoke':
             state.update(ask_password())
+            if state['credential_type'] == 'pin':
+                store.write_pin_failures(state, 0)
         state['generation'] = secrets.token_hex(32)
         state['enabled'] = args.command == 'enable'
         store.write(state)
@@ -459,5 +523,8 @@ def main(argv=None):
 if __name__ == '__main__':
     try:
         main()
+    except CredentialError as error:
+        raise SystemExit('Mobile setup/start failed: ' + str(error))
     except (ValueError, OSError, ssl.SSLError, subprocess.CalledProcessError):
         raise SystemExit('Mobile setup/start failed. Check local configuration, certificate, permissions and port; no desktop service was restarted.')
+

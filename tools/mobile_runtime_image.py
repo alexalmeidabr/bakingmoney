@@ -42,6 +42,37 @@ def runtime_is_packaged():
     raise OSError('Unable to determine Windows interpreter package identity')
 
 
+def runtime_is_appcontainer():
+    """Query the primary process token, independently of MSIX package identity."""
+    if os.name != 'nt':
+        raise OSError('Windows interpreter required')
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    advapi = ctypes.WinDLL('advapi32', use_last_error=True)
+    kernel.GetCurrentProcess.argtypes = []
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    advapi.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi.OpenProcessToken.restype = wintypes.BOOL
+    advapi.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                                          wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    advapi.GetTokenInformation.restype = wintypes.BOOL
+    token = wintypes.HANDLE()
+    # Query our primary token, not an identification-level impersonation token.
+    if not advapi.OpenProcessToken(kernel.GetCurrentProcess(), 8, ctypes.byref(token)) or not token.value:
+        raise OSError('Unable to open Windows interpreter token for query')
+    try:
+        flag, length = wintypes.DWORD(), wintypes.DWORD()
+        if (not advapi.GetTokenInformation(token, 29, ctypes.byref(flag), ctypes.sizeof(flag),
+                                           ctypes.byref(length)) or
+                length.value != ctypes.sizeof(flag) or flag.value not in (0, 1)):
+            raise OSError('Unable to determine Windows interpreter AppContainer identity')
+        return bool(flag.value)
+    finally:
+        if not kernel.CloseHandle(token):
+            raise OSError('Unable to close Windows interpreter token')
+
+
 if __name__ == '__main__':
     print(json.dumps({'launcher': sys.executable, 'image': runtime_image(),
-                      'packaged': runtime_is_packaged()}))
+                      'packaged': runtime_is_packaged(), 'appcontainer': runtime_is_appcontainer()}))

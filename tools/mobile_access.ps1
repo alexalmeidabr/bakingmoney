@@ -34,6 +34,37 @@ function Test-SpecificPackageSid([string]$Package) {
     catch { return $false }
 }
 
+function Test-PersistentPackageFamilyScope($Rule) {
+    # Windows 11 can store a family-name (PFN) condition separately from the
+    # Package SID. Older NetSecurity/COM projections omit that condition.
+    # Only use the exact local record when ActiveStore traces it to this store;
+    # a same-named local rule must never exempt an effective GPO/dynamic rule.
+    if ($Rule.PolicyStoreSourceType -ne 'Local' -or $Rule.PolicyStoreSource -ne 'PersistentStore') { return $false }
+    $key = $null
+    try {
+        $key = Get-Item -LiteralPath 'Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules' -ErrorAction Stop
+        if ($key.GetValueKind([string]$Rule.Name) -ne [Microsoft.Win32.RegistryValueKind]::String) { return $false }
+        $raw = $key.GetValue([string]$Rule.Name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    } catch { return $false }
+    finally { if ($null -ne $key) { $key.Dispose() } }
+    # Support the observed Windows schema only. Unknown/malformed records stay
+    # conflicts. Do not interpret PFN text in a display name or conditional ACE.
+    if ($raw -isnot [string] -or $raw -cnotmatch '^v2\.33\|.+\|$' -or $raw -match '[\x00-\x1f"]') { return $false }
+    $parts = $raw.Split('|')
+    for ($i = 1; $i -lt $parts.Count - 1; $i++) {
+        if ($parts[$i] -cnotmatch '^[A-Za-z][A-Za-z0-9_]*=[^|]+$') { return $false }
+    }
+    foreach ($required in @('Action=Allow', 'Active=TRUE', 'Dir=In')) {
+        $name = $required.Split('=')[0]
+        $conditions = @($parts | Where-Object { $_ -imatch ('^' + $name + '=') })
+        if ($conditions.Count -ne 1 -or $conditions[0] -cne $required) { return $false }
+    }
+    $families = @($parts | Where-Object { $_ -imatch '^PFN=' })
+    # Exact family name, including a 13-character publisher ID; no wildcard,
+    # alias, duplicate condition or guessed identity derived from a rule name.
+    return ($families.Count -eq 1 -and $families[0] -cmatch '^PFN=[A-Za-z0-9.-]{3,50}_[0-9a-hjkmnp-tv-z]{13}$')
+}
+
 if ($Action -eq 'Inspect') {
     foreach ($profile in Get-NetConnectionProfile) {
         if ($profile.NetworkCategory -ne 'Private') { continue }
@@ -91,7 +122,7 @@ if (-not $firewall.Enabled -or $firewall.DefaultInboundAction -ne 'Block') {
 # Fail closed on overlapping allow rules rather than silently relying on our
 # narrow rule while a broad Python/port exception also permits the listener.
 $conflicts = @()
-foreach ($rule in Get-NetFirewallRule -PolicyStore ActiveStore -Enabled True -Direction Inbound -Action Allow) {
+foreach ($rule in Get-NetFirewallRule -PolicyStore ActiveStore -TracePolicyStore -Enabled True -Direction Inbound -Action Allow) {
     if ($rule.Name -eq $ruleName) { continue }
     $apps = @($rule | Get-NetFirewallApplicationFilter)
     if ($apps.Count -ne 1) { throw 'Unable to inspect firewall application scope; no rules were changed.' }
@@ -109,7 +140,14 @@ foreach ($rule in Get-NetFirewallRule -PolicyStore ActiveStore -Enabled True -Di
     }
     $port = $rule | Get-NetFirewallPortFilter
     if ($port.Protocol -notin @('TCP', '6', 'Any', '256')) { continue }
-    if (Test-PortOverlap $port.LocalPort ([int]$state.port)) { $conflicts += $rule.Name }
+    if (-not (Test-PortOverlap $port.LocalPort ([int]$state.port))) { continue }
+    if ((-not $app.Package -or $app.Package -eq 'Any') -and (Test-PersistentPackageFamilyScope $rule)) {
+        if ($runtime.packaged -or $runtime.appcontainer) {
+            throw 'Package-family rules require an identity-aware audit for packaged or AppContainer Python. Use an unpackaged, non-AppContainer runtime for mobile setup; no rules were changed.'
+        }
+        continue
+    }
+    $conflicts += $rule.Name
 }
 if ($conflicts.Count) { throw ('Review overlapping inbound rules before setup; no rules were changed: ' + ($conflicts -join ', ')) }
 if ($PSCmdlet.ShouldProcess("$($state.bind):$($state.port), $subnet, $($profile.InterfaceAlias), $program", 'Create private-subnet HTTPS rule')) {

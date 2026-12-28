@@ -170,6 +170,30 @@ non-AppContainer runtime for this setup helper. An unpackaged AppContainer is
 explicitly rejected rather than being granted the package-rule exemption.
 Do not delete the listed Windows app rules to work around an older helper.
 
+Some Windows 11 rules instead store an exact **package family name** (`PFN`)
+while both NetSecurity's `Package` field and the older COM rule projection omit
+it. For example, `Desktop App Web Viewer` can report `Program: Any`, an empty
+`Package` and `LocalUser: Any`, while its stored rule contains
+`PFN=Microsoft.Win32WebViewHost_cw5n1h2txyewy`. The helper requests ActiveStore
+provenance with `-TracePolicyStore`. Only for a rule traced to local
+`PersistentStore` does it read the exact same rule ID from the read-only
+`HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules`
+registry key. An unambiguous exact PFN in the observed `v2.33` record format
+excludes that rule only for the already-proven unpackaged, non-AppContainer
+interpreter. This adds no Windows rule-name whitelist. GPO/dynamic or unknown
+origins, absent/unreadable/malformed records, other schema versions, wildcard or
+duplicate PFNs and genuinely broad Python/port rules still prevent setup.
+Registry values are never written, and unrelated Windows rules remain intact.
+The named Windows rule's owner alone is not used as an application restriction.
+
+References: Microsoft's [firewall rule model](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fasp/8c008258-166d-46d4-9090-f2ffaa01be4b)
+contains separate `wszPackageId` and `wszPackageFamilyName` fields;
+[rule-string grammar](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-gpfas/2efe0b76-7b4a-41ff-9050-1023f8196d16)
+describes the delimited registry representation;
+[package identity](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/package-identity-overview)
+documents exact family names and publisher IDs. The `v2.33` PFN fixture is from
+read-only Windows inspection, rather than an assumption based on the rule name.
+
 The single named rule permits TCP 8443 only for that actual Python process image,
 local IP, interface and exact remote subnet, on the Private profile, with edge
 traversal blocked. It prints the installed rule's filters for inspection.

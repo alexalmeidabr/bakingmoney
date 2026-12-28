@@ -70,6 +70,122 @@ class WorkSupervisorTests(unittest.TestCase):
         self.apply('activate', lease_id=s['lease_id'], activation_id='only-once')
         return s
 
+    def test_challenge_escalation_cannot_be_overwritten_to_close_blocked_work(self):
+        self.store = ReviewRunStore(self.root / 'challenge.db', lambda: self.clock,
+                                    self.archive, lambda r: None, lambda symbol, base: None)
+        self.store.create(**self.args, review_kind='challenge')
+        ids = ['one', 'two', 'three']
+        for agent in ids:
+            self.apply('activity', activity=dict(id=agent, label='Impact', kind='agent', agent_id=agent,
+                       input_hash='3'*64, status='completed', artifacts=[self.inp]))
+        decision = self.event('challenge_decision', decision='re_evaluate', reviewers=ids,
+                              reason='Material change', artifacts=[self.inp])
+        self.store.update('run', decision)
+        self.stopped_activation()
+        revision = self.get()['revision']
+        for outcome in ('no_change', 'supplement_only'):
+            with self.subTest(outcome=outcome), self.assertRaisesRegex(RunConflict, 'disposition'):
+                self.apply('challenge_decision', decision=outcome, reviewers=ids,
+                           reason='Close early', artifacts=[self.inp])
+        replay = self.store.update('run', decision)
+        self.assertEqual(replay['revision'], revision)
+        self.assertEqual(replay['challenge_decision']['decision'], 're_evaluate')
+
+    def test_invalidate_without_replacement_keeps_activated_input(self):
+        self.observe_stop(self.stopped_activation())
+        self.apply('invalidate', reason='Retire the old attempt', worker_stopped=True)
+        self.restart()
+        next_event = dict(self.prepare(), outputs=[dict(path='second.json', kind='output'),
+                                                   dict(path='second-hand.json', kind='handoff')])
+        with self.assertRaisesRegex(RunConflict, 'pinned stage input'):
+            self.store.update('run', dict(next_event, role_input=self.put('other.json', b'{"a":2}')))
+        self.store.update('run', next_event)
+
+    def test_prior_author_cannot_switch_to_independent_peer(self):
+        self.observe_stop(self.stopped_activation())
+        self.apply('retry', worker_stopped=True, reason='Recover after confirmed stop')
+        self.restart()
+        from review_recovery import binding
+        from review_reservations import approve_stop
+        waiting = dict(self.prepare(), agent_id='independent',
+                       outputs=[dict(path='reserve.json', kind='output'), dict(path='h.json', kind='handoff')])
+        identity = binding(self.store.update('run', waiting), self.stage)
+        host = dict(receipt_source='host_controller', binding=identity, host_agent_id='independent',
+                    host_event_id='never-started', state='stopped', activation_state='never_activated')
+        record = dict(version='review_reservation_stop_v1', binding=identity, host_stopped=True,
+                      activation_state='never_activated',
+                      host_receipt=self.put('never-started.json', json.dumps(host).encode()))
+        release = self.event('cancel_reservation', lease_id=identity['lease_id'], worker_stopped=True,
+                             reason='No activation', proof=self.put('release.json', json.dumps(record).encode()))
+        approve_stop(self.store, 'run', self.stage, release, 'fixture')
+        self.store.update('run', release)
+        self.stage = 'omission_auditor'
+        peer = dict(self.prepare(), outputs=[dict(path='independent.json', kind='output'),
+                                             dict(path='other-hand.json', kind='handoff')])
+        with self.assertRaisesRegex(RunConflict, 'distinct authors'):
+            self.store.update('run', peer)
+        with self.assertRaisesRegex(ValueError, 'whitespace'):
+            self.store.update('run', dict(peer, agent_id=' worker '))
+        self.store.update('run', dict(peer, agent_id='independent'))
+
+    def test_typed_binding_required_for_uploaded_original_and_bundle(self):
+        from review_recovery import binding, validate_upload, read_bundle
+        self.active()
+        run = self.get()
+        identity = binding(run, self.stage)
+        contract = run['stages'][self.stage]['output_contract']
+        wrong = dict(identity, attempt=True)
+        with self.assertRaisesRegex(ValueError, 'binding'):
+            validate_upload(run, 'answer.json', wrong)
+        files = [self.put('answer.json', b'{"answer":1}'), self.put('handoff.json', b'{}')]
+        bundle = dict(version='review_output_bundle_v1', binding=identity, contract=contract, files=files)
+        for i, change in enumerate((dict(binding=wrong), dict(contract=dict(contract, binding=wrong)))):
+            pin = self.put(f'wrong-{i}.json', json.dumps(dict(bundle, **change)).encode())
+            with self.subTest(case=i), self.assertRaisesRegex(ValueError, 'registered contract'):
+                read_bundle(self.archive, run, self.stage, pin)
+        self.apply('checkpoint_assignment', files=files, lease_id=identity['lease_id'])
+
+    def test_saved_author_inputs_and_outputs_must_survive_readback_and_replay(self):
+        start = self.approve_and_start(self.setup_proposal())
+        final = dict(self.payload, dry_run=False)
+        result = self.web.submit_agent_scenarios(self.conn, 'TEST', final)
+        version = result['version_id']
+        receipt = dict(saved_version_id=version, submission_hash=result['submission_hash'],
+                       artifacts=[self.put('commit.json', json.dumps(result).encode())])
+        self.apply('complete', lease_id=start['stages']['save']['lease_id'], **receipt)
+        self.stage = 'readback'
+        run = self.apply('start', agent_id='reader', input_hash='3'*64)
+        event = self.event('complete', lease_id=run['stages']['readback']['lease_id'], **receipt)
+        for table, field, altered in [
+                ('analysis_versions', 'core_evidence_pack_json', '{}'),
+                ('analysis_versions', 'raw_ai_response', '{}'),
+                ('analysis_version_key_variables', 'confidence', 8.125),
+                ('analysis_version_key_variables', 'source_variable_ids_json', '[true]'),
+                ('analysis_version_scenario_passes', 'parsed_json', '{}'),
+                ('analysis_version_scenario_passes', 'is_outlier', 5)]:
+            key = 'id' if table == 'analysis_versions' else 'analysis_version_id'
+            row = self.conn.execute(f'SELECT id, {field} FROM {table} WHERE {key}=? ORDER BY id LIMIT 1',
+                                    (version,)).fetchone()
+            def set_value(value):
+                self.conn.execute(f'UPDATE {table} SET {field}=? WHERE id=?', (value, row['id']))
+                self.conn.commit()
+            set_value(altered)
+            try:
+                with self.subTest(field=field, path='replay'), self.assertRaises(self.web.AnalysisConflictError):
+                    self.web.submit_agent_scenarios(self.conn, 'TEST', final)
+                with self.subTest(field=field, path='readback'), self.assertRaises(RunConflict):
+                    self.store.update('run', event)
+            finally:
+                set_value(row[field])
+        path = self.archive.path('TEST', 'run', 'request.json')
+        original = path.read_bytes()
+        path.write_bytes(b'{}')
+        with self.assertRaisesRegex(RunConflict, 'approved request'):
+            self.store.update('run', event)
+        path.write_bytes(original)
+        self.assertEqual(self.get()['revision'], run['revision'])
+        self.assertEqual(self.store.update('run', event)['status'], 'completed')
+
     def test_prepare_is_atomic_and_replay_does_not_activate(self):
         event = self.prepare()
         self.assertEqual(self.get()['supervision']['ready'], [self.stage, 'omission_auditor'])
@@ -1281,6 +1397,8 @@ class ControlHTTPTests(unittest.TestCase):
                           expected_revision=2, report='audit.json', binding=b, handoff=handoff)
         with self.assertRaises(ValueError):
             transfer(files.root, dict(checkpoint, binding=dict(b, attempt=100)), client)
+        with self.assertRaisesRegex(ValueError, 'exact current'):
+            transfer(files.root, dict(checkpoint, binding=dict(b, attempt=True)), client)
         result = transfer(files.root, checkpoint, client)
         self.assertIn('manifest', result)
         recovery = client.request('/api/review-runs/'+run_id+'/recovery')['recovery']

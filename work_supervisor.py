@@ -186,6 +186,8 @@ def before(store, run, e):
     action, stage = e.get('action'), e.get('stage')
     if not e.get('event_id') or not e['event_id'].strip():
         raise ValueError('Stable event_id required for supervised work')
+    if action == 'challenge_decision' and run.get('challenge_decision'):
+        raise RunConflict('Challenge disposition already recorded. Continue the required re-evaluation.')
     if action in {'start','reserve','activate'}:
         if stage not in STAGES:
             raise ValueError('Unknown stage')
@@ -324,6 +326,16 @@ def prepare(store, run, event, now):
         from evidence_provenance import validate_evidence_candidate
         validate_evidence_candidate(obj)
     digest = canonical_hash(obj)
+    agent = event.get('agent_id')
+    if not isinstance(agent, str) or not agent or agent != agent.strip():
+        raise ValueError('Require the exact nonblank author ID without surrounding whitespace')
+    # Only a committed activation counts here. A cancelled reservation can
+    # carry forward earlier attempts by a different author.
+    family = next(g for g in (SEARCH + ('evidence_verifier',), VARIABLES, SCENARIOS) if stage in g)
+    if any(h['stage'] in family and h['stage'] != stage
+           and h['state'].get('reservation', {}).get('activation')
+           and h['state']['agent_id'].strip() == agent for h in run.get('stage_history', [])):
+        raise RunConflict('Independent peers require distinct authors across attempts')
     for group in (SEARCH, VARIABLES, SCENARIOS):
         if stage not in group:
             continue
@@ -331,10 +343,10 @@ def prepare(store, run, event, now):
             other = run['stages'][peer]
             if peer == stage or not other.get('agent_id'):
                 continue
-            if other['input_hash'] != digest or other['agent_id'] == event.get('agent_id'):
+            if other['input_hash'] != digest or other['agent_id'].strip() == agent:
                 raise RunConflict('Independent peers require the same frozen input and distinct authors')
-    if stage == 'evidence_verifier' and event.get('agent_id') in {
-            run['stages'][s]['agent_id'] for s in SEARCH}:
+    if stage == 'evidence_verifier' and agent in {
+            run['stages'][s]['agent_id'].strip() for s in SEARCH}:
         raise RunConflict('Independent verifier required')
     m = store.archive.get(run['symbol'], run['id'])
     if not set(METHOD_FILES) <= set(m['files']):

@@ -617,8 +617,10 @@ class ReviewRunStore:
                 r['stages'][k] = {'status': 'pending', 'attempt': prior['attempt'], 'execution_attempts':used(prior)}
             if changed:
                 r['stages'][stage]['required_input_hash'] = changed
-            elif r.get('supervisor_version') and s.get('required_input_hash'):
-                r['stages'][stage]['required_input_hash'] = s['required_input_hash']
+            elif r.get('supervisor_version'):
+                pinned = s.get('required_input_hash') or (s.get('input_hash') if s.get('reservation') else None)
+                if pinned:
+                    r['stages'][stage]['required_input_hash'] = pinned
         else:
             raise ValueError('Unknown action')
         if action in {'start', 'progress', 'complete', 'fail', 'block'}:

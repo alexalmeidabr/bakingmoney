@@ -92,7 +92,9 @@ def validate_upload(run, path, identity):
         if not isinstance(identity,dict): raise ValueError('Exact output invocation binding required')
         stage=identity.get('stage');aid=identity.get('activity_id')
         state=target(run,stage,aid)
-        if binding(run,stage,aid)!=identity or not state.get('output_contract'):
+        expected = binding(run, stage, aid)
+        matches = same_binding(expected, identity) if run.get('supervisor_version') else expected == identity
+        if not matches or not state.get('output_contract'):
             raise ValueError('Output upload invocation binding differs from the current contract')
         if state.get('reservation',{}).get('phase')=='reserved':
             raise ValueError('Waiting reservations cannot publish analytical output before activation')
@@ -121,7 +123,12 @@ def read_bundle(archive, run, stage, manifest, activity_id=None):
     b=_json(raw)
     if not isinstance(b,dict) or set(b)!={'version','binding','contract','files'} or b['version']!='review_output_bundle_v1':
         raise ValueError('Invalid output bundle manifest')
-    if b['binding']!=binding(run,stage,activity_id) or b['contract']!=c:
+    expected = binding(run, stage, activity_id)
+    if run.get('supervisor_version'):
+        matches = same_binding(b['binding'], expected) and same_binding(b['contract'], c)
+    else:
+        matches = b['binding'] == expected and b['contract'] == c
+    if not matches:
         raise ValueError('Bundle does not match exact registered contract')
     files=pins(b['files'])
     check_ownership(run,b['binding'],files,new_destinations=False)

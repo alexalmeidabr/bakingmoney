@@ -453,6 +453,77 @@ def validate_supervised_preview(run, payload):
         return _submit_agent_scenarios(conn, run['symbol'], payload, tracked_run=run)
 
 
+def _verify_saved_work_inputs(conn, run, version_id, preview, proposal):
+    """Compare persisted analysis rows with the approved request, without repricing it."""
+    from review_preparation import _json
+    from review_proposal import fingerprint
+    from review_recovery import check_file
+    from review_runs import RunConflict
+
+    def matches(raw, expected):
+        return isinstance(raw, str) and fingerprint(_json(raw.encode('utf-8'))) == fingerprint(expected)
+
+    request = _json(check_file(evaluation_archive(), run, proposal['request']))
+    if _agent_submission_hash(request) != preview['submission_hash']:
+        raise RunConflict('Archived request differs from the approved submission')
+    version = conn.execute('''SELECT core_evidence_pack_json, raw_ai_response, score_methodology
+                              FROM analysis_versions WHERE id=?''', (version_id,)).fetchone()
+    if (version['score_methodology'] != preview['score_methodology']
+            or not matches(version['core_evidence_pack_json'], request['core_evidence_pack'])
+            or not matches(version['raw_ai_response'], _work_submission_record(request, preview))):
+        raise RunConflict('Saved evidence or author records differ from the approved submission')
+
+    variables = _normalize_manual_key_variables(request['key_variables'])
+    removed = validate_variable_change_review(conn, run['base_version_id'], variables,
+                                              request.get('removed_variables'))
+    saved = conn.execute('''SELECT variable_text, variable_type, driver_category, confidence, importance,
+                                   justification, source_variable_ids_json, reviewed_new_variable
+                            FROM analysis_version_key_variables WHERE analysis_version_id=? ORDER BY id''',
+                         (version_id,)).fetchall()
+    fields = ('variable_text', 'variable_type', 'driver_category', 'confidence', 'importance')
+    if len(saved) != len(variables):
+        raise RunConflict('Saved key variable count differs from the approved submission')
+    for row, item in zip(saved, variables):
+        sources = item['source_variable_ids']
+        if (any(row[k] != item[k] for k in fields)
+                or row['justification'] != (item['justification'] or None)
+                or row['reviewed_new_variable'] != (None if sources else 1)
+                or not matches(row['source_variable_ids_json'], sources)):
+            raise RunConflict('Saved key variables differ from the approved submission')
+    retired = conn.execute('''SELECT source_variable_id, variable_text, variable_type, driver_category,
+                                     confidence, importance, justification
+                              FROM analysis_version_removed_variables WHERE analysis_version_id=? ORDER BY id''',
+                           (version_id,)).fetchall()
+    if len(retired) != len(removed) or any(row[k] != item[k] for row, item in zip(retired, removed)
+                                           for k in row.keys()):
+        raise RunConflict('Saved variable removals differ from the approved submission')
+
+    passes = conn.execute('''SELECT pass_index, raw_response_text, parsed_json, is_outlier,
+                                    validation_status, rejection_reason
+                             FROM analysis_version_scenario_passes WHERE analysis_version_id=? ORDER BY pass_index''',
+                          (version_id,)).fetchall()
+    if len(passes) != len(request['scenario_runs']):
+        raise RunConflict('Saved scenario pass count differs from the approved submission')
+    for i, (row, original) in enumerate(zip(passes, request['scenario_runs']), 1):
+        outlier = i in preview['outlier_pass_indices']
+        if (row['pass_index'] != i or row['is_outlier'] != int(outlier)
+                or row['validation_status'] != 'valid' or row['rejection_reason'] != ('outlier' if outlier else None)
+                or not matches(row['raw_response_text'], original) or not matches(row['parsed_json'], original)):
+            raise RunConflict('Saved scenario pass differs from the approved submission')
+
+
+def _work_submission_record(payload, preview):
+    return dict(source='work_agents', base_version_id=preview['base_version_id'],
+                probability_meta=preview['probability_meta'], runs=payload['scenario_runs'],
+                evidence_provenance=payload.get('evidence_provenance') if preview.get('evidence_provenance_receipt') else None,
+                evidence_provenance_receipt=preview.get('evidence_provenance_receipt'),
+                review_provenance=payload.get('review_provenance'),
+                review_provenance_receipt=preview.get('review_provenance_receipt'),
+                economic_contract_adoption=payload.get('economic_contract_adoption'),
+                economic_review=payload.get('economic_review'),
+                economic_review_receipt=preview.get('economic_review_receipt'))
+
+
 def _verified_supervised_result(conn, run, row):
     """Compare the immutable approved preview and the actual stored scenario inputs."""
     from review_preparation import _json
@@ -482,6 +553,12 @@ def _verified_supervised_result(conn, run, row):
             or len(stored) != len(expected) or {s['scenario_name'] for s in stored} != set(expected)
             or any(s[k] != expected[s['scenario_name']][k] for s in stored for k in s.keys())):
         raise RunConflict('The saved scenarios differ from the approved preview')
+    try:
+        _verify_saved_work_inputs(conn, run, row['id'], preview, proposal)
+    except RunConflict:
+        raise
+    except (KeyError, OSError, ValueError, AnalysisValidationError) as exc:
+        raise RunConflict('Cannot verify saved Work inputs against the approved request') from exc
     return preview
 
 
@@ -491,6 +568,8 @@ def validate_review_readback(run, saved_version_id):
         raise ValueError('Readback must match the recorded save receipt')
     conn = get_db_connection()
     try:
+        if run.get('supervisor_version'):
+            conn.execute('BEGIN')  # Read all parts of the same committed version in one snapshot.
         row = conn.execute("""SELECT v.id, v.agent_submission_hash, v.agent_submission_preview_json FROM analysis_versions v
             JOIN analysis_roots r ON r.id=v.analysis_root_id
             WHERE r.symbol=? AND v.id=?""", (run['symbol'], saved_version_id)).fetchone()
@@ -10919,15 +10998,7 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
                 conn, root["id"], symbol, base["company_name"], current_price,
                 business_model, business_summary, aggregated["assumptions"],
                 final_scenarios, variables,
-                json.dumps({"source": "work_agents", "base_version_id": base_version_id,
-                            "probability_meta": probability_meta, "runs": raw_runs,
-                            "evidence_provenance": evidence_proof if evidence_receipt else None,
-                            "evidence_provenance_receipt": evidence_receipt,
-                            "review_provenance": payload.get("review_provenance"),
-                            "review_provenance_receipt": provenance_receipt,
-                            "economic_contract_adoption": payload.get("economic_contract_adoption"),
-                            "economic_review": payload.get("economic_review"),
-                            "economic_review_receipt": economic_receipt}, ensure_ascii=False),
+                json.dumps(_work_submission_record(payload, preview), ensure_ascii=False),
                 "work_agents_full_analysis" if supplied_variables is not None else "work_agents_scenarios",
                 scenario_passes=runs, core_evidence_pack=evidence,
                 core_evidence_generated_at=evidence_generated_at,

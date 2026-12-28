@@ -7,7 +7,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from evaluation_archive import token
 from review_preparation import DISPATCH_ROLES, _json, _read, dispatch_report, handoff_report, write_once
-from review_recovery import binding, pins, validate_upload
+from review_recovery import binding, pins, same_binding, validate_upload
 from tools.evaluation_transfer import preserve_files
 from tools.review_recovery import get_file
 from tools.review_run import HTTPStore
@@ -52,7 +52,7 @@ def transfer(root, spec, client):
     elif spec['action'] == 'checkpoint_assignment':
         state = run['stages'][stage]
         identity = binding(run, stage)
-        if identity != spec['binding'] or state.get('output_bundle'):
+        if not same_binding(identity, spec['binding']) or state.get('output_bundle'):
             raise ValueError('Require exact current unsealed invocation')
         handoff = spec['handoff']
         if handoff['dispatch'] not in state['output_contract']['dependencies']:

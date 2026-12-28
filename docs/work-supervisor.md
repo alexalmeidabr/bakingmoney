@@ -32,7 +32,15 @@ wake a disconnected chat. A trusted host or the user must resume Work.
    The queue is recomputed from one journal revision. Eligible independent
    stages may run concurrently subject to actual host capacity. Reserve them
    one at a time against fresh revisions. Each group shares the same frozen
-   role input. Keep independent agents isolated from peer answers.
+   role input. Keep independent agents isolated from peer answers. An activated
+   author cannot switch to a different role in the same independent group on
+   a later attempt. This includes switching between research and verification.
+   A reservation released before activation does not count as an execution.
+
+A supervised challenge records its disposition once. Replay the original event
+ID and unchanged payload if the response was lost. After `re_evaluate`, keep
+the review open through the validated dry run. A second disposition cannot
+close an unfinished re-evaluation.
 
 ## Prepare and preserve
 
@@ -138,7 +146,11 @@ rechecks it before retiring an activation without a complete bundle. The
 host event ID must be a nonblank string, and the binding must preserve the
 exact field types. Other uncertainty holds still apply.
 
-An author retry keeps the original role input hash. To change it, explicitly
+Supervised uploads and bundle manifests must preserve the types of all
+invocation fields, including integer attempt and Base IDs.
+
+An author retry or direct invalidation without a replacement hash keeps the
+original role input hash. To change it, explicitly
 invalidate the affected stage with a reason and `new_input_hash`, preserving
 the existing execution count and all amendment and correction requirements.
 
@@ -201,7 +213,10 @@ readback starts. An analytical failure requires resolving the finding before
 any recovery of a committed result.
 Save confirmation, readback and repeat submissions check the stored preview,
 forecast ranges, probabilities, assumptions and expected price against the
-approval. A market-price refresh may still change CAGR. Reconcile a mismatch
+approval. They also compare the saved Core Evidence Pack, provenance,
+key variables and removals, all five scenario responses and outlier flags
+with the approved request. Keep the archived request available for these
+checks. A market-price refresh may still change CAGR. Reconcile a mismatch
 against the original commit before proceeding. Never issue another valuation
 to repair a receipt.
 

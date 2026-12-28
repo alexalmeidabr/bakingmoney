@@ -142,3 +142,30 @@ Start the save stage explicitly and submit the approved request changing only
 `dry_run` to false. The server rechecks the preview and originals under the
 submission lock. Reconcile any uncertain commit before retrying. Complete save
 and readback against the actual saved ID and matching submission hash.
+
+### Publication and recovery checks
+
+Cancellation retains the supervised publication restriction for the original
+Base. A rejected or read-only proposal cannot be published by removing its
+review ID. New authorized work uses a distinct current review.
+
+Record the independent economic challenge as a completed agent activity in the
+economic_challenge phase with its actual reviewer ID, input hash and archived
+original JSON. Any current unfinished or failed analytical activity holds
+approval and publication. Preserve failed attempts in history through the
+existing authorized invalidation and recovery procedures.
+
+For author contracts, declare reviewer and raw scenario JSON as output.
+Declare each scenario economic model JSON as companion. Other archive files
+cannot replace these declared originals. Existing dependency files are downloaded
+and checked against both their receipts and local bytes before preparation.
+
+If a save commits but its acknowledgement is lost, inspect the actual saved
+version first. Use the existing journal event endpoint with action reconcile_save,
+stage save, the original lease_id, a stable event_id, expected_revision,
+saved_version_id, submission_hash and archived artifacts. The server verifies
+the company, original Base, committed result and approved submission before
+completing that save invocation. This action preserves its attempt count and
+failure history. It never submits a valuation or dispatches work. Then perform
+the ordinary independent readback stage. Resolve any separate infrastructure
+or analytical holds through their existing procedures.

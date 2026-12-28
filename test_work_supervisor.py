@@ -236,6 +236,13 @@ class WorkSupervisorTests(unittest.TestCase):
             self.apply('checkpoint_assignment', files=files, lease_id=lease)
             self.apply('complete', artifacts=files, lease_id=lease)
         self.stage = 'scenario_validation'
+        challenge = payload['economic_review']['challenge']
+        body = dict(id='economic-check', kind='agent', agent_id=challenge['reviewer_id'],
+                    label='Economic challenge', stage=self.stage, phase='economic_challenge',
+                    input_hash=challenge['input_hash'], status='running')
+        self.apply('activity', activity=body)
+        self.apply('activity', activity=dict(body, status='completed',
+                   artifacts=[self.put('economic-challenge.json', json.dumps(challenge).encode())]))
         r = self.apply('start', input_hash='2'*64, agent_id='validator')
         preview = web.submit_agent_scenarios(self.conn, 'TEST', payload)
         request = self.put('request.json', json.dumps(payload).encode())
@@ -297,6 +304,204 @@ class WorkSupervisorTests(unittest.TestCase):
         with self.assertRaises(self.web.AnalysisConflictError):
             self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
 
+
+
+    def test_cancelled_rejection_and_readonly_keep_publication_fence(self):
+        pid = self.setup_proposal()
+        self.store.operator_decision('run', self.event('decide_proposal', operator='test',
+            proposal_id=pid, outcome='reject', reason='Changes required'))
+        self.apply('cancel', reason='Close rejected review')
+        final = dict(self.payload, dry_run=False)
+        final.pop('work_review_run_id')
+        with self.assertRaises(self.web.AnalysisConflictError):
+            self.web.submit_agent_scenarios(self.conn, 'TEST', final)
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0],1)
+
+    def test_unresolved_activity_blocks_approval_and_publication(self):
+        pid = self.setup_proposal()
+        body = dict(id='unresolved', kind='agent', agent_id='another-reviewer',
+                    label='Follow-up challenge', stage='scenario_validation',
+                    phase='economic_challenge', input_hash='4'*64, status='running')
+        self.apply('activity', activity=body)
+        event = lambda: self.event('decide_proposal', operator='test', proposal_id=pid,
+                                  outcome='approve', reason='Reviewed')
+        with self.assertRaises(RunConflict):
+            self.store.operator_decision('run', event())
+        self.apply('activity', activity=dict(body,status='failed',message='Material finding'),
+                   failure_kind='analytical_validation',message='Material finding')
+        with self.assertRaises(RunConflict):
+            self.store.operator_decision('run', event())
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0],1)
+
+    def test_new_failed_activity_after_approval_blocks_save(self):
+        pid = self.setup_proposal()
+        self.store.operator_decision('run',self.event('decide_proposal',operator='test',
+            proposal_id=pid,outcome='approve',reason='Reviewed'))
+        self.stage='save'
+        self.apply('start',agent_id='coordinator',input_hash='2'*64)
+        body=dict(id='late-finding',kind='agent',agent_id='followup',label='Follow-up',
+                  stage='scenario_validation',input_hash='4'*64,status='running')
+        self.apply('activity',activity=body)
+        self.apply('activity',activity=dict(body,status='failed',message='Analytical failure'),
+                   failure_kind='analytical_validation',message='Analytical failure')
+        with self.assertRaises(self.web.AnalysisConflictError):
+            self.web.submit_agent_scenarios(self.conn,'TEST',dict(self.payload,dry_run=False))
+
+    def test_undeclared_scenario_cannot_substitute_original(self):
+        original_put, original_apply = self.put, self.apply
+        extra = []
+        def substitute(name,raw):
+            if name == 'scenario_a-output.json':
+                extra.append(original_put('extra-response.json',raw))
+                raw=b'{"unusable":true}'
+            return original_put(name,raw)
+        def checkpoint(action,**kw):
+            if self.stage=='scenario_a' and action=='checkpoint_assignment':
+                kw['files'].extend(extra)
+            return original_apply(action,**kw)
+        self.put,self.apply=substitute,checkpoint
+        with self.assertRaisesRegex(RunConflict,'original'):
+            self.setup_proposal()
+
+    def test_undeclared_model_and_reviewer_cannot_substitute_original(self):
+        for target in ('scenario_a-companion.json','variable_evidence-output.json'):
+            with self.subTest(target=target):
+                fixture=WorkSupervisorTests()
+                fixture.setUp()
+                try:
+                    original_put,original_apply=fixture.put,fixture.apply
+                    extra=[]
+                    def substitute(name,raw):
+                        if name==target:
+                            extra.append(original_put('extra-original.json',raw))
+                            raw=b'{"unusable":true}'
+                        return original_put(name,raw)
+                    def checkpoint(action,**kw):
+                        if action=='checkpoint_assignment' and extra:
+                            kw['files'].extend(extra)
+                            extra.clear()
+                        return original_apply(action,**kw)
+                    fixture.put,fixture.apply=substitute,checkpoint
+                    with self.assertRaisesRegex(RunConflict,'original'):
+                        fixture.setup_proposal()
+                finally:
+                    fixture.doCleanups()
+
+    def test_missing_economic_challenge_original_blocks_proposal(self):
+        original=self.apply
+        def omit_challenge(action,**kw):
+            if action=='activity' and kw.get('activity',{}).get('id')=='economic-check':
+                return self.get()
+            return original(action,**kw)
+        self.apply=omit_challenge
+        with self.assertRaisesRegex(RunConflict,'economic challenge'):
+            self.setup_proposal()
+
+    def test_committed_save_reconciliation_keeps_attempt_and_checks_identity(self):
+        pid=self.setup_proposal()
+        self.store.operator_decision('run',self.event('decide_proposal',operator='test',
+            proposal_id=pid,outcome='approve',reason='Reviewed'))
+        self.stage='save'
+        r=self.apply('start',agent_id='coordinator',input_hash='2'*64)
+        state=r['stages']['save']
+        final=dict(self.payload,dry_run=False)
+        with self.assertRaises(ValueError):
+            self.apply('reconcile_save',lease_id=state['lease_id'],artifacts=[self.inp],
+                       saved_version_id=2,
+                       submission_hash=self.get()['stages']['scenario_validation']['proposal']['submission_hash'])
+        self.web.submit_agent_scenarios(self.conn,'TEST',final)
+        self.apply('block',lease_id=state['lease_id'],message='Lost acknowledgement',
+                   failure_kind='infrastructure_interruption')
+        self.assertTrue(self.web.submit_agent_scenarios(self.conn,'TEST',final)['already_saved'])
+        args=dict(lease_id=state['lease_id'],artifacts=[self.inp],saved_version_id=2,
+                  submission_hash=self.get()['stages']['scenario_validation']['proposal']['submission_hash'])
+        for bad in [dict(args,lease_id='obsolete'),dict(args,saved_version_id=999),
+                    dict(args,submission_hash='0'*64)]:
+            with self.assertRaises(ValueError):
+                self.apply('reconcile_save',**bad)
+        event=self.event('reconcile_save',**args)
+        from tools.review_run import HTTPStore
+        import threading
+        server=self.web.BakingMoneyHTTPServer(('127.0.0.1',0),self.web.BakingMoneyHandler)
+        thread=threading.Thread(target=server.serve_forever,daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        client=HTTPStore('http://127.0.0.1:'+str(server.server_port))
+        with self.assertRaises(ValueError):
+            client.update('run',dict(event,artifacts=[dict(self.inp,sha256='0'*64)]))
+        r=client.update('run',event)
+        self.assertEqual(r['stages']['save']['attempt'],state['attempt'])
+        self.assertEqual(r['stages']['save']['status'],'completed')
+        self.assertIn('readback',r['supervision']['ready'])
+        self.assertEqual(client.update('run',event)['revision'],r['revision'])
+        self.stage='readback'
+        r=self.apply('start',agent_id='reader',input_hash='3'*64)
+        r=self.apply('complete',lease_id=r['stages']['readback']['lease_id'],
+                     saved_version_id=2,artifacts=[self.inp])
+        self.assertEqual(r['status'],'completed')
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0],2)
+
+
+    def test_cancelled_readonly_cannot_publish_unbound(self):
+        self.setup_proposal(save=False)
+        # Read-only full reviews finish automatically. Cancellation before the
+        # final gate is covered by the same persisted publication fence.
+        final=dict(self.payload,dry_run=False)
+        final.pop('work_review_run_id')
+        with self.assertRaises(self.web.AnalysisConflictError):
+            self.web.submit_agent_scenarios(self.conn,'TEST',final)
+
+    def test_verifier_handoff_reuses_only_verified_existing_dependencies(self):
+        from tools.review_control import transfer
+        from test_review_handoffs import DispatchTests
+        from unittest.mock import Mock, patch
+        fixture=DispatchTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        original=self.prepare
+        class HandoffChecked(Exception):
+            pass
+        def prepare_verifier():
+            if self.stage != 'evidence_verifier':
+                return original()
+            run=self.get()
+            prior=run['stages']['evidence_assembler']['output_bundle']['files'][0]
+            raw=self.archive.read('TEST','run',prior['path'])[0]
+            fixture.raw_file(prior['path'],raw)
+            fixture.raw_file(self.inp['path'],self.archive.read('TEST','run',self.inp['path'])[0])
+            contract='work-review-preflight.md'
+            fixture.plan.update(run_id='run',role=self.stage,input=self.inp,
+                contracts=[fixture.raw_file(contract,(fixture.repo/'docs'/contract).read_bytes())],
+                outputs=[dict(path=x,format='json') for x in ('verified.json','handed.json')])
+            client=Mock()
+            client.get.return_value=run
+            client.request.return_value={'evaluation':self.archive.get('TEST','run')}
+            client.update.return_value=run
+            # The journal mutation's return is not needed to verify transfer.
+            # Capture the event and end at that boundary.
+            client.update.side_effect=HandoffChecked()
+            spec=dict(run_id='run',stage=self.stage,expected_revision=run['revision'],
+                action='prepare_assignment',event_id='prepare-verifier',report='dispatch-verifier.json',
+                agent_id='verifier',dispatch=fixture.plan,additional=[prior],
+                kinds={'verified.json':'output','handed.json':'handoff'})
+            def check_read(prefix,pin,request):
+                return self.archive.read('TEST','run',pin['path'])[0]
+            with patch('tools.review_control.get_file',side_effect=check_read), patch(
+                    'tools.review_control.preserve_files') as upload:
+                with self.assertRaises(HandoffChecked):
+                    transfer(fixture.root,spec,client)
+                uploaded=upload.call_args.args[2]
+                self.assertNotIn(prior,uploaded)
+                self.assertIn(prior,client.update.call_args.args[1]['dependencies'])
+                fixture.raw_file(prior['path'],b'corrupt')
+                with self.assertRaises(ValueError):
+                    transfer(fixture.root,spec,client)
+            raise HandoffChecked
+        self.prepare=prepare_verifier
+        with self.assertRaises(HandoffChecked):
+            self.setup_proposal()
 
 
 class ControlHTTPTests(unittest.TestCase):

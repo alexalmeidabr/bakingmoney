@@ -76,7 +76,7 @@ def check_submission(c, symbol, payload):
         and r['base_version_id'] == requested_base and r['status'] != 'cancelled' for r in runs.values())
     supervised = any(r.get('supervisor_version') and not r.get('abandonment')
                      and (r['status'] not in {'cancelled','completed'}
-                          or r['status'] == 'completed' and r['base_version_id'] == requested_base)
+                          or r['base_version_id'] == requested_base)
                      for r in runs.values())
     if supplied is None and not fenced and not correction_tracked and not economic_tracked and not supervised:
         return  # Existing unbound Work submissions remain compatible elsewhere.

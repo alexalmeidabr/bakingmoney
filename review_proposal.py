@@ -25,11 +25,22 @@ def clear_for_proposal(run, archive):
     check_host_certainty(run)
     if any(b['status'] in {'open', 'amendment_started'} for b in run.get('blockers', {}).values()):
         raise RunConflict('Resolve material findings first')
+    for activity in run.get('activities', {}).values():
+        if activity.get('historical'):
+            continue
+        if activity.get('kind') == 'agent' and activity.get('status') != 'completed':
+            raise RunConflict('Complete or resolve independent analytical activities first')
     for stage in sorted(AUTHOR_STAGES):
         state = run['stages'][stage]
         if state['status'] != 'completed' or not state.get('output_bundle'):
             raise RunConflict('Complete archived author bundle required for ' + stage)
         read_bundle(archive, run, stage, state['output_bundle']['manifest'])
+
+
+def original_documents(run, archive, state, kinds):
+    declared = {p['path'] for p in state['output_contract']['outputs'] if p['kind'] in kinds}
+    return [_json(check_file(archive, run, pin)) for pin in state['output_bundle']['files']
+            if pin['path'] in declared and pin['path'].lower().endswith('.json')]
 
 
 def verify_authors(run, archive, payload):
@@ -41,8 +52,7 @@ def verify_authors(run, archive, payload):
         state = run['stages'][roles[author['role']]]
         if author['run_id'] != state['agent_id'] or author['input_hash'] != state['input_hash']:
             raise RunConflict('Reviewer proof differs from current assignment')
-        docs = [_json(check_file(archive, run, pin)) for pin in state['output_bundle']['files']
-                if pin['path'].lower().endswith('.json')]
+        docs = original_documents(run, archive, state, {'output'})
         output = author.get('output', author)
         if not any(d == author or d == output or (
                 author['role'] == 'claim_verifier' and isinstance(d, dict)
@@ -62,11 +72,19 @@ def verify_authors(run, archive, payload):
         if (authors[i]['run_id'] != state['agent_id']
                 or any(common.get(k) != v for k, v in expected.items())):
             raise RunConflict('Submitted author or frozen scenario input changed')
-        bundle = state['output_bundle']
-        originals = {fingerprint(_json(check_file(archive, run, pin)))
-                     for pin in bundle['files'] if pin['path'].lower().endswith('.json')}
-        if not {fingerprint(payload['scenario_runs'][i]), fingerprint(models[i])} <= originals:
-            raise RunConflict('Require exact archived scenario and economic model originals')
+        responses = original_documents(run, archive, state, {'output'})
+        models_on_disk = original_documents(run, archive, state, {'companion'})
+        if (payload['scenario_runs'][i] not in responses or models[i] not in models_on_disk):
+            raise RunConflict('Require exact declared scenario and economic model originals')
+    challenge = payload['economic_review']['challenge']
+    matching = [a for a in run.get('activities', {}).values() if not a.get('historical')
+                and a.get('phase') == 'economic_challenge' and a.get('kind') == 'agent'
+                and a.get('status') == 'completed' and a.get('agent_id') == challenge['reviewer_id']
+                and a.get('input_hash') == challenge['input_hash']]
+    if not any(challenge == _json(check_file(archive, run, pin))
+               for a in matching for pin in a.get('artifacts', [])
+               if pin['path'].lower().endswith('.json')):
+        raise RunConflict('Complete the matching independent economic challenge with its original output')
 
 
 def capture(store, run, event):
@@ -100,9 +118,9 @@ def capture(store, run, event):
     prices = {s['scenario_name']: s['price_mid'] for s in actual['scenarios']}
     if not prices['Bear'] < prices['Base'] < prices['Bull']:
         raise RunConflict('Aggregated scenario midpoints must increase from Bear to Base to Bull')
-    verify_authors(run, store.archive, payload)
     if fingerprint(actual) != fingerprint(result):
         raise RunConflict('Archived preview differs from current dry run')
+    verify_authors(run, store.archive, payload)
     proposal = dict(run_id=run['id'], base_version_id=run['base_version_id'],
                     lease_id=event['lease_id'], request=request, preview=preview,
                     submission_hash=actual['submission_hash'], result_hash=fingerprint(result))
@@ -160,7 +178,31 @@ def check_publication(run, payload, preview, archive):
             or p['submission_hash'] != preview.get('submission_hash')
             or p['result_hash'] != fingerprint(dict(preview, dry_run=True))):
         raise RunConflict('Approved dry run and current preview must match before publication')
+    verify_authors(run, archive, payload)
     original = _json(check_file(archive, run, p['request']))
     check_file(archive, run, p['preview'])
     if fingerprint(original) != fingerprint(dict(payload, dry_run=True)):
         raise RunConflict('Only dry_run may change on approved publication')
+
+
+def reconcile_save(store, run, event, now):
+    """Attach the verified commit to the original interrupted save invocation."""
+    state = run['stages'].get('save', {})
+    proposal = run['stages']['scenario_validation'].get('proposal', {})
+    if (not run.get('supervisor_version') or not run.get('save_required')
+            or event.get('stage') != 'save' or state.get('status') not in {'running','failed','blocked'}
+            or state.get('lease_id') != event.get('lease_id')
+            or not state.get('lease_id') or proposal.get('decision', {}).get('outcome') != 'approve'
+            or proposal.get('submission_hash') != event.get('submission_hash')
+            or state.get('failure', {}).get('kind') == 'analytical_validation'):
+        raise RunConflict('Require the original interrupted save and approved submission')
+    if not store.readback_validator:
+        raise RunConflict('Actual committed-result verification required')
+    prior = dict(status=state['status'], failure=state.get('failure'),
+                 finished_at=state.get('finished_at'))
+    state['status'] = 'running'
+    store._transition(run, dict(event, action='complete'), now)
+    state.setdefault('commit_reconciliations', []).append(dict(
+        event_id=event['event_id'], at=now, prior=prior,
+        saved_version_id=state['saved_version_id'], submission_hash=state['submission_hash']))
+    state.pop('failure', None)

@@ -6,7 +6,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from evaluation_archive import token
-from review_preparation import _json, dispatch_report, handoff_report, write_once
+from review_preparation import _json, _read, dispatch_report, handoff_report, write_once
 from review_recovery import binding, pins, validate_upload
 from tools.evaluation_transfer import preserve_files
 from tools.review_recovery import get_file
@@ -60,11 +60,22 @@ def transfer(root, spec, client):
         event.update(lease_id=identity['lease_id'], files=files)
     else:
         raise ValueError('Expected prepare_assignment or checkpoint_assignment')
+    uploads = []
     for pin in files:
-        validate_upload(run, pin['path'], identity)
-    roles = {k:v['role'] for k,v in existing['files'].items()}
-    roles[name] = 'audit'
-    preserve_files(prefix, root, files, client.request, roles=roles, output_binding=identity)
+        old = existing['files'].get(pin['path'])
+        if identity is not None:
+            validate_upload(run, pin['path'], identity)
+        if old is not None:
+            if any(old[k] != pin[k] for k in ('path', 'sha256', 'bytes')):
+                raise ValueError('Existing dependency receipt differs')
+            if get_file(prefix, pin, client.request) != _read(root, pin):
+                raise ValueError('Existing dependency bytes differ')
+        else:
+            validate_upload(run, pin['path'], identity)
+            uploads.append(pin)
+    roles = {name: 'audit'}
+    if uploads:
+        preserve_files(prefix, root, uploads, client.request, roles=roles, output_binding=identity)
     result = client.update(run['id'], event)
     state = result['stages'][stage]
     if identity:

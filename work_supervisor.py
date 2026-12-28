@@ -65,7 +65,9 @@ def assignment(run, stage, state, now):
     bundle = state.get('output_bundle')
     markers = run.get('execution_measurements', {}).get(stage_node_id(stage, state), {})
     times = execution_timings(markers)
-    if state['status'] in {'blocked','failed'}:
+    if stage == 'save':
+        action = 'reconcile_commit'
+    elif state['status'] in {'blocked','failed'}:
         if state.get('failure', {}).get('kind') == 'analytical_validation':
             action = 'resolve_finding'
         else:
@@ -76,8 +78,6 @@ def assignment(run, stage, state, now):
         action = 'await_originals' if 'host_started' in markers else 'reconcile_delivery'
     elif state['status'] == 'reserved':
         action = 'check_activation' if state.get('output_contract') else 'finish_contract'
-    elif stage == 'save':
-        action = 'reconcile_commit'
     else:
         action = 'continue_current_task'
     return dict(stage=stage, status=state['status'], next=action,

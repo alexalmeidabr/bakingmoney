@@ -185,3 +185,26 @@ evidence authors, an ongoing blocked review and the reserved Evidence Verifier.
 Full analytical contracts/source payloads are intentionally omitted. Tests check
 the actual production projection, unchanged stored data and analytical gates,
 and the rendered summary/lane. No running review was modified or interrupted.
+
+## Responsive graph direction
+
+Work Review, Company News and News Monitor display dependency ranks from left
+to right at viewport widths of 1024 CSS pixels and above. Parallel agents stack
+within each column, with coordinator tasks grouped in an aligned upper lane.
+Below 1024 pixels, ranks flow from top to bottom and coordinator task groups
+stack above their analytical peers. This includes typical phone landscape sizes.
+Graph overflow remains inside the existing scrollable, draggable viewport.
+
+Both renderers share arrow routing and breakpoint observation. Arrows attach to
+the right/left edges on desktop and bottom/top edges on mobile. Resizing changes
+the CSS layout and redraws arrows without replacing cards, closing dialogs or
+resetting view controls. Observer listeners are released on navigation. Status,
+dependencies, file pins, previous attempts and analytical gates are unchanged.
+
+The focused Node graph/News suites cover direction changes, scroll retention,
+listener cleanup and existing controls. The optional isolated browser check is
+`node tools/test_workflow_graph_browser.cjs` (Node 22+ and Chrome; set
+`BAKINGMONEY_TEST_CHROME` for another Chromium executable). It checks actual
+layout/arrow geometry across the breakpoint, coordinator controls, expanded
+view, page overflow and horizontal dragging using synthetic records only.
+`--serve` opens the same synthetic fixture for manual inspection.

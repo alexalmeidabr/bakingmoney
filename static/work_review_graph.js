@@ -86,6 +86,24 @@
   }
   return rows;
  }
+ // Keep this breakpoint aligned with the graph media rules in styles.css.
+ const horizontalQuery='(min-width: 1024px)';
+ const horizontalGraph = win => Boolean(win.matchMedia?.(horizontalQuery).matches);
+ function edgePath(a,b,root,horizontal) {
+  const x1=(horizontal?a.left+a.width:a.left+a.width/2)-root.left;
+  const y1=(horizontal?a.top+a.height/2:a.bottom)-root.top;
+  const x2=(horizontal?b.left-3:b.left+b.width/2)-root.left;
+  const y2=(horizontal?b.top+b.height/2:b.top-3)-root.top;
+  return horizontal ? `M ${x1} ${y1} C ${(x1+x2)/2} ${y1}, ${(x1+x2)/2} ${y2}, ${x2} ${y2}` :
+   `M ${x1} ${y1} C ${x1} ${(y1+y2)/2}, ${x2} ${(y1+y2)/2}, ${x2} ${y2}`;
+ }
+ function observeGraph(win,drawing,draw) {
+  const observer=win.ResizeObserver?new win.ResizeObserver(draw):null;
+  observer?.observe(drawing);
+  const media=win.matchMedia?.(horizontalQuery);
+  media?.addEventListener('change',draw);
+  return {disconnect(){observer?.disconnect();media?.removeEventListener('change',draw);}};
+ }
  async function readArtifact(fetcher, crypto, url, pin, signal) {
   if (!Number.isSafeInteger(pin.bytes) || pin.bytes < 0 || pin.bytes > 2 * 1024 * 1024) throw new Error('Use Download original for files larger than 2 MB.');
   const bytes = new Uint8Array(pin.bytes); let offset = 0;
@@ -478,9 +496,8 @@
     const tip=doc.createElementNS(NS,'path');tip.setAttribute('d','M 0 0 L 10 5 L 0 10 Z');marker.append(tip);defs.append(marker);svg.append(defs);
     for(const edge of graph.edges) {
      const a=cards.get(edge.source)?.getBoundingClientRect(),b=cards.get(edge.target)?.getBoundingClientRect();if(!a||!b)continue;
-     const x1=a.left+a.width/2-root.left,y1=a.bottom-root.top,x2=b.left+b.width/2-root.left,y2=b.top-root.top-3;
      const path=doc.createElementNS(NS,'path'),title=doc.createElementNS(NS,'title');
-     path.setAttribute('d',`M ${x1} ${y1} C ${x1} ${(y1+y2)/2}, ${x2} ${(y1+y2)/2}, ${x2} ${y2}`);
+     path.setAttribute('d',edgePath(a,b,root,horizontalGraph(win)));
      path.setAttribute('marker-end','url(#wr-arrow)');path.dataset.kind=edge.kind;
      path.setAttribute('tabindex','0');path.setAttribute('role','button');
      const label=(edge.kind==='handoff'?'Files: '+edge.artifacts.map(f=>f.path).join(', '):'Workflow dependency')+
@@ -490,7 +507,7 @@
      svg.append(path);
     }
    }
-   if(win.ResizeObserver){observer=new win.ResizeObserver(draw);observer.observe(drawing);}
+   observer=observeGraph(win,drawing,draw);
    draw();viewport.scrollTop=position.top;viewport.scrollLeft=position.left;
    if(viewportFocused) viewport.focus({preventScroll:true});
    if(focused) [...host.querySelectorAll('[data-workflow-node]')].find(n=>n.dataset.workflowNode===focused)?.focus({preventScroll:true});
@@ -498,7 +515,7 @@
   doc.addEventListener('keydown',e=>{if(e.key==='Escape'&&expanded&&!dialog?.open){expanded=false;render(currentRun,context);}});
   return {render,clear};
  }
- const api={selectRun,visibleGraph,levels,readArtifact,enablePan,reviewStatus,duration,runtimeText,blockerText,nodeKind,coordinatorTask,coordinatorPanel,create};
+ const api={selectRun,visibleGraph,levels,edgePath,horizontalGraph,observeGraph,readArtifact,enablePan,reviewStatus,duration,runtimeText,blockerText,nodeKind,coordinatorTask,coordinatorPanel,create};
  if(typeof module!=='undefined')module.exports=api;
  if(scope)scope.WorkReviewGraph=api;
 })(typeof window!=='undefined'?window:null);

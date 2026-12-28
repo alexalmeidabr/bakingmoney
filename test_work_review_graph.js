@@ -2,6 +2,29 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { visibleGraph, levels, readArtifact, selectRun } = require('./static/work_review_graph');
 
+test('arrows attach to right/left on desktop and bottom/top on mobile with scrolled bounds',()=>{
+ const {edgePath}=require('./static/work_review_graph');
+ const root={left:-100,top:-200};
+ const a={left:-80,top:-170,width:100,height:40,bottom:-130};
+ const b={left:180,top:30,width:120,height:60,bottom:90};
+ assert.equal(edgePath(a,b,root,true),'M 120 50 C 198.5 50, 198.5 260, 277 260');
+ assert.equal(edgePath(a,b,root,false),'M 70 70 C 70 148.5, 340 148.5, 340 227');
+});
+
+test('layout redraws on breakpoint changes and releases its media and size observers',()=>{
+ const {horizontalGraph,observeGraph}=require('./static/work_review_graph');
+ const media={matches:false,addEventListener(type,fn){assert.equal(type,'change');this.listener=fn;},
+  removeEventListener(type,fn){assert.equal(type,'change');assert.equal(fn,this.listener);this.listener=null;}};
+ let observed,disconnected=false,draws=0;
+ const win={matchMedia:query=>{assert.equal(query,'(min-width: 1024px)');return media;},
+  ResizeObserver:class{constructor(fn){this.fn=fn;}observe(node){observed=node;}disconnect(){disconnected=true;}}};
+ const graph={};const observer=observeGraph(win,graph,()=>draws++);
+ assert.equal(observed,graph);assert.equal(horizontalGraph(win),false);
+ media.matches=true;media.listener();assert.equal(horizontalGraph(win),true);assert.equal(draws,1);
+ media.matches=false;media.listener();assert.equal(horizontalGraph(win),false);assert.equal(draws,2);
+ observer.disconnect();assert(disconnected);assert.equal(media.listener,null);
+});
+
 test('company history includes unsaved challenges while viewed-version provenance stays separate',()=>{
  const closed={id:'challenge',status:'completed',review_outcome:'no_change',base_version_id:7,stages:{save:{}}};
  const producer={id:'producer',status:'completed',stages:{save:{saved_version_id:7}}};

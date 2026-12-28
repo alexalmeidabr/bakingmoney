@@ -31,7 +31,9 @@ def require_unsaved(conn, run):
                 and proposal.get('decision', {}).get('outcome') == 'approve' else None)
     versions = conn.execute("""SELECT v.id,v.created_at,v.agent_submission_hash,v.agent_submission_preview_json,v.raw_ai_response
         FROM analysis_versions v JOIN analysis_roots r ON r.id=v.analysis_root_id
-        WHERE r.symbol=? AND v.agent_submission_hash IS NOT NULL""", (run['symbol'],)).fetchall()
+        WHERE r.symbol=? AND (v.agent_submission_hash IS NOT NULL
+            OR (? AND v.agent_submission_preview_json IS NOT NULL))""",
+        (run['symbol'], bool(run.get('supervisor_version')))).fetchall()
     overlays = conn.execute("""SELECT e.id,e.created_at,e.analysis_version_id,e.agent_submission_preview_json
         FROM analysis_external_scenarios e JOIN analysis_versions v ON v.id=e.analysis_version_id
         JOIN analysis_roots r ON r.id=v.analysis_root_id
@@ -40,15 +42,19 @@ def require_unsaved(conn, run):
         for row in rows:
             # The approved request hash includes the run ID. A damaged preview
             # must never override this independent evidence of a committed save.
-            if kind == 'version' and approved and row['agent_submission_hash'] == approved:
-                raise RunConflict(f'Committed Work version {row["id"]} matches the approved submission. Reconcile it first')
             preview = obj(row['agent_submission_preview_json'])
+            if kind == 'version' and approved and approved in (row['agent_submission_hash'], preview.get('submission_hash')):
+                raise RunConflict(f'Committed Work version {row["id"]} matches the approved submission. Reconcile it first')
             raw = obj(row['raw_ai_response']) if kind=='version' else {}
             binding = preview.get('work_review_run_id',raw.get('work_review_run_id'))
             if isinstance(binding,str) and binding:
                 if binding != run['id']:
                     continue
                 raise RunConflict(f'Committed Work {kind} {row["id"]} exists for this review; reconcile its save/readback before changing review inputs or abandoning it')
+            if kind == 'version' and row['agent_submission_hash'] is None:
+                # A preview without a submission hash is relevant only when
+                # explicitly attributed to this run (checked above).
+                continue
             base = preview.get('base_version_id',raw.get('base_version_id')) if kind=='version' else row['analysis_version_id']
             when = recorded_at(row['created_at'])
             if base is not None and base != run['base_version_id']:

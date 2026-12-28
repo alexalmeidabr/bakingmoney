@@ -232,6 +232,10 @@ privileges. Neither action is accepted over MCP or HTTP.
 
 A rejection leaves the proposal preserved. Use ordinary authorized invalidation
 and fresh affected gates for a revision. Approval alone never writes a valuation.
+The supervised dry run includes `business_description` with the effective company
+name, business model and summary. Check these values even if the request
+inherits them from the Base. If an unsaved preview predates this field, retain
+it and validate a fresh proposal through the normal approval process.
 Start the save stage explicitly and submit the approved request changing only
 `dry_run` to false. The server rechecks the preview and originals under the
 submission lock. Reconcile any uncertain commit before retrying. Complete save
@@ -295,6 +299,11 @@ a JSON response or changing its filename still triggers this check. A downstream
 verifier can still receive the preceding research outputs. Check for paraphrases or embedded answers
 manually because file identity alone cannot detect those.
 
+Before restarting analytical validation, the supervisor checks for a committed
+save, verifies that the Base is still current and reopens the original archive
+and any adopted continuation policy. If the Base changes after dispatch, record
+the original host acknowledgement so delivery can still be reconciled.
+
 When the recovery plan shows `reconcile_delivery` for a committed validation
 dispatch, retrieve its original host acknowledgement. Never resend it.
 After acceptance, `await_validation` means the host still owes a result.
@@ -312,7 +321,10 @@ exception for reviews that predate archiving applies only to unsupervised runs.
 If a save commits but its acknowledgement is lost, inspect the actual saved
 version first. A committed version matching the approved submission hash
 prevents cancellation or abandonment even if its preview names another run.
-Readback and replay also verify the company name, business model and summary.
+A preview that identifies the run or approved submission also protects the
+commit if the database hash is missing. Readback and replay verify the saved
+symbol, submission source, evidence timestamp and approved business description.
+An edit to the Base after the commit cannot change that approved description.
 Use the existing journal event endpoint with action reconcile_save,
 stage save, the original lease_id, a stable event_id, expected_revision,
 saved_version_id, submission_hash and archived artifacts. The server verifies

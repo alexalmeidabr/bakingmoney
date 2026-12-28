@@ -475,15 +475,24 @@ def _verify_saved_work_inputs(conn, run, version_id, preview, proposal):
     request = _json(check_file(evaluation_archive(), run, proposal['request']))
     if _agent_submission_hash(request) != preview['submission_hash']:
         raise RunConflict('Archived request differs from the approved submission')
-    base = conn.execute('''SELECT company_name, business_model_text, business_summary_text
-                           FROM analysis_versions WHERE id=?''', (run['base_version_id'],)).fetchone()
-    if not base:
-        raise RunConflict('Cannot verify the original Base business description')
-    business = _work_business_description(run['symbol'], base, request)
+    business = preview.get('business_description')
+    if business is None:
+        # Already committed previews from before description binding.
+        base = conn.execute('''SELECT company_name, business_model_text, business_summary_text
+                               FROM analysis_versions WHERE id=?''', (run['base_version_id'],)).fetchone()
+        if not base:
+            raise RunConflict('Cannot verify the original Base business description')
+        business = _work_business_description(run['symbol'], base, request)
+        business['company_name'] = base['company_name']
     version = conn.execute('''SELECT core_evidence_pack_json, raw_ai_response, score_methodology,
+                                     symbol, source_trigger, core_evidence_generated_at,
                                      company_name, business_model_text, business_summary_text
                               FROM analysis_versions WHERE id=?''', (version_id,)).fetchone()
-    if (version['company_name'] != base['company_name']
+    generated = request.get('core_evidence_generated_at')
+    if (version['symbol'] != run['symbol'] or version['source_trigger'] != 'work_agents_full_analysis'
+            or version['core_evidence_generated_at'] != (generated.strip() if generated else None)):
+        raise RunConflict('Saved company, analysis source or evidence timestamp differs from the approved submission')
+    if (version['company_name'] != business['company_name']
             or version['business_model_text'] != business['business_model']
             or version['business_summary_text'] != business['business_summary']):
         raise RunConflict('Saved business description differs from the approved submission')
@@ -10944,6 +10953,12 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
         validated_business = _work_business_description(symbol, base, payload)
         business_model = validated_business["business_model"]
         business_summary = validated_business["business_summary"]
+        if tracked_run and tracked_run.get('supervisor_version'):
+            # Include the effective values even when the request inherits
+            # them from the Base. The operator approves this exact preview.
+            preview["business_description"] = dict(company_name=base["company_name"],
+                                                   business_model=business_model,
+                                                   business_summary=business_summary)
         _reject_corrupted_analysis_text({
             "company_name": base["company_name"], "business_model": business_model,
             "business_summary": business_summary, "key_variables": variables,

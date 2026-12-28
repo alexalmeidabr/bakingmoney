@@ -184,7 +184,13 @@ def plan(run, now):
     elif cycle and cycle['status'] not in {'accepted','superseded'}:
         summary = 'Evidence correction ' + cycle['status']
     elif proposal and not decision:
-        summary = 'Awaiting local approval of the exact proposal'
+        try:
+            check_activities(run)
+            current_economic_challenge(run)
+        except RunConflict as exc:
+            summary = str(exc)
+        else:
+            summary = 'Awaiting local approval of the exact proposal'
     elif decision == 'reject':
         summary = 'Proposal rejected. Preserve the review and resolve requested changes.'
     elif ready:
@@ -227,6 +233,21 @@ def before(store, run, e):
         raise ValueError('Stable event_id required for supervised work')
     if action == 'challenge_decision' and run.get('challenge_decision'):
         raise RunConflict('Challenge disposition already recorded. Continue the required re-evaluation.')
+    if action in {'recover_output', 'recover_legacy_output', 'recovery_dispatch'}:
+        # These events resume validation. A later host receipt must still be
+        # recordable even if the Base has changed since dispatch.
+        from review_recovery import check_archive_identity
+        check_host_certainty(run)
+        if stage not in {'save', 'readback'}:
+            require_current(store, run)
+        if not store.archive:
+            raise RunConflict('Recover the original managed archive first')
+        try:
+            check_archive_identity(run, store.archive.get(run['symbol'], run['id']))
+            if run.get('continuation'):
+                check_file(store.archive, run, run['continuation']['document'])
+        except (KeyError, OSError, ValueError) as exc:
+            raise RunConflict('Restore the original recovery archive and adopted policy') from exc
     if action in {'start','reserve','activate'}:
         if stage not in STAGES:
             raise ValueError('Unknown stage')

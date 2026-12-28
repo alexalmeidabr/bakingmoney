@@ -78,7 +78,19 @@ def presentation(run, now, stage_names, events=None):
             if k in blocker}, 'affected_stages': sorted(descendants(barrier, stage_names))})
     nodes = [dict(state, id='stage:' + name + ':' + state.get('lease_id', 'pending'), stage=name)
              for name, state in run.get('stages', {}).items()]
-    nodes.extend(node for node in run.get('activities', {}).values() if not node.get('historical'))
+    for activity in run.get('activities', {}).values():
+        if activity.get('historical'):
+            continue
+        nodes.append(activity)
+        # A status update can finish the task without resolving its recorded
+        # finding. Keep the task status and the publication hold distinct.
+        failure = activity.get('failure', {})
+        if (run.get('supervisor_version') and failure.get('kind') == 'analytical_validation'
+                and activity.get('status') not in {'blocked', 'failed'}):
+            stage = activity.get('stage')
+            unresolved.append(dict(id=activity['id'], stage=stage, status='blocked',
+                category=failure['kind'], reason=failure['reason'],
+                affected_stages=sorted(descendants(stage, stage_names)) if stage else []))
     for node in nodes:
         if node.get('status') not in {'failed', 'blocked'}:
             continue

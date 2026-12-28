@@ -212,6 +212,53 @@ class WorkSupervisorTests(unittest.TestCase):
                 read_bundle(self.archive, run, self.stage, pin)
         self.apply('checkpoint_assignment', files=files, lease_id=identity['lease_id'])
 
+    def test_missing_hash_cannot_hide_a_commit_bound_by_preview(self):
+        run = self.approve_and_start(self.setup_proposal())
+        result = self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
+        version = result['version_id']
+        sql = 'UPDATE analysis_versions SET agent_submission_hash=? WHERE id=?'
+        self.conn.execute(sql, (None, version))
+        self.conn.commit()
+        with self.assertRaisesRegex(RunConflict, 'Committed Work'):
+            self.apply('cancel', reason='Save response missing')
+        self.assertEqual(self.get()['revision'], run['revision'])
+        preview = self.conn.execute('SELECT agent_submission_preview_json FROM analysis_versions WHERE id=?',
+                                    (version,)).fetchone()[0]
+        update = 'UPDATE analysis_versions SET agent_submission_preview_json=? WHERE id=?'
+        self.conn.execute(update, (json.dumps(dict(json.loads(preview), work_review_run_id='other')), version))
+        self.conn.commit()
+        with self.assertRaisesRegex(RunConflict, 'Committed Work'):
+            self.apply('cancel', reason='Conflicting preview attribution')
+        self.conn.execute(update, (preview, version))
+        self.conn.execute(sql, (result['submission_hash'], version))
+        self.conn.commit()
+        saved = self.apply('reconcile_save', lease_id=run['stages']['save']['lease_id'],
+                           saved_version_id=version, submission_hash=result['submission_hash'],
+                           artifacts=[self.inp])
+        self.assertEqual(saved['supervision']['ready'], ['readback'])
+
+    def test_inherited_business_description_cannot_change_after_approval(self):
+        self.approve_and_start(self.setup_proposal())
+        self.assertNotIn('business_summary', self.payload)
+        original = self.conn.execute('SELECT business_summary_text FROM analysis_versions WHERE id=1').fetchone()[0]
+        sql = 'UPDATE analysis_versions SET business_summary_text=? WHERE id=1'
+        self.conn.execute(sql, ('New summary after approval',))
+        self.conn.commit()
+        final = dict(self.payload, dry_run=False)
+        with self.assertRaises(self.web.AnalysisConflictError):
+            self.web.submit_agent_scenarios(self.conn, 'TEST', final)
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0], 1)
+        self.conn.execute(sql, (original,))
+        self.conn.commit()
+        result = self.web.submit_agent_scenarios(self.conn, 'TEST', final)
+        self.assertEqual(result['version_id'], 2)
+        self.assertEqual(result['business_description']['business_summary'], original.strip())
+        self.conn.execute(sql, ('Edited Base after commit',))
+        self.conn.commit()
+        replay = self.web.submit_agent_scenarios(self.conn, 'TEST', final)
+        self.assertTrue(replay['already_saved'])
+        self.assertEqual(replay['business_description'], result['business_description'])
+
     def test_damaged_preview_binding_cannot_hide_approved_commit_from_cancellation(self):
         run = self.approve_and_start(self.setup_proposal())
         result = self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
@@ -294,6 +341,9 @@ class WorkSupervisorTests(unittest.TestCase):
         run = self.apply('start', agent_id='reader', input_hash='3'*64)
         event = self.event('complete', lease_id=run['stages']['readback']['lease_id'], **receipt)
         for table, field, altered in [
+                ('analysis_versions', 'symbol', 'OTHER'),
+                ('analysis_versions', 'source_trigger', 'manual'),
+                ('analysis_versions', 'core_evidence_generated_at', '2020-01-01T00:00:00Z'),
                 ('analysis_versions', 'company_name', 'Different company'),
                 ('analysis_versions', 'business_model_text', 'Different business model'),
                 ('analysis_versions', 'business_summary_text', 'Different summary'),
@@ -433,7 +483,22 @@ class WorkSupervisorTests(unittest.TestCase):
         invalid = self.put('empty.json', json.dumps(dict(stop, host_event_id='  ')).encode())
         with self.assertRaisesRegex(ValueError, 'terminal host'):
             self.apply('recovery_dispatch', host_receipt=invalid, **args)
-        self.apply('recovery_dispatch', host_receipt=self.put('stop.json', json.dumps(stop).encode()), **args)
+        stopped = self.put('stop.json', json.dumps(stop).encode())
+        from unittest.mock import patch
+        with patch.object(self.store, 'base_validator', side_effect=RunConflict('Base changed')):
+            with self.assertRaisesRegex(RunConflict, 'Base changed'):
+                self.apply('recover_output', lease_id=lease, worker_stopped=True, reason='Recover originals')
+            with self.assertRaisesRegex(RunConflict, 'Base changed'):
+                self.apply('recovery_dispatch', host_receipt=stopped, **args)
+        with patch.object(self.store, 'unsaved_validator', side_effect=RunConflict('Already committed')):
+            with self.assertRaisesRegex(RunConflict, 'Already committed'):
+                self.apply('recovery_dispatch', host_receipt=stopped, **args)
+        path = self.archive.path('TEST', 'run', 'policy.md')
+        path.write_bytes(b'damaged')
+        with self.assertRaisesRegex(RunConflict, 'policy'):
+            self.apply('recovery_dispatch', host_receipt=stopped, **args)
+        path.write_bytes(continuation.policy_document())
+        self.apply('recovery_dispatch', host_receipt=stopped, **args)
         def assert_guidance(expected):
             from review_recovery import recovery_plan
             run = self.get()
@@ -450,7 +515,8 @@ class WorkSupervisorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'acknowledgement'):
             self.apply('recovery_dispatch_receipt', host_receipt=wrong, **args)
         self.assertEqual(self.get()['recovery_dispatches'][dispatch]['state'], 'committed')
-        self.apply('recovery_dispatch_receipt', host_receipt=self.put('ack.json', json.dumps(ack).encode()), **args)
+        with patch.object(self.store, 'base_validator', side_effect=RunConflict('Base changed')):
+            self.apply('recovery_dispatch_receipt', host_receipt=self.put('ack.json', json.dumps(ack).encode()), **args)
         assert_guidance('await_validation')
 
     def test_prepare_is_atomic_and_replay_does_not_activate(self):
@@ -1399,7 +1465,13 @@ class WorkSupervisorTests(unittest.TestCase):
         self.apply('activity', activity=body)
         self.apply('activity', activity=dict(body, status='blocked', message='Material issue'),
                    failure_kind='analytical_validation')
-        self.apply('activity', activity=dict(body, status='completed'))
+        run = self.apply('activity', activity=dict(body, status='completed'))
+        from review_status import compact_status
+        for view in (run, compact_status(run)):
+            self.assertEqual(view['presentation_status'], 'blocked')
+            self.assertEqual(view['unresolved_blockers'][0]['reason'], 'Material issue')
+            self.assertEqual(view['unresolved_blockers'][0]['status'], 'blocked')
+            self.assertNotIn('Awaiting local approval', view['supervision']['summary'])
         with self.assertRaisesRegex(RunConflict, 'analytical finding'):
             self.store.operator_decision('run', self.event('decide_proposal', operator='fixture',
                 proposal_id=pid, outcome='approve', reason='Reviewed'))

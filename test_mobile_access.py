@@ -226,6 +226,72 @@ class MobileHTTPTests(unittest.TestCase):
                 self.assertEqual(self.login('0427')[0], 403)
         self.assertEqual(FakeBackend.calls, [])
 
+    def test_pin_reservation_is_committed_to_disk_before_verification(self):
+        state = self.use_pin()
+        commit, verify = mobile.os.fsync, mobile.check_password
+        events = []
+        def committed(fd):
+            commit(fd)
+            events.append(('commit', self.store.pin_failures(state)))
+        def verified(password, record):
+            events.append(('verify', self.store.pin_failures(state)))
+            return verify(password, record)
+        with mock.patch.object(mobile.os, 'fsync', side_effect=committed), \
+             mock.patch.object(mobile, 'check_password', side_effect=verified):
+            self.assertEqual(self.login('0427')[0], 303)
+        # Reading the record at the commit boundary also checks that Python's
+        # buffered writer was flushed before the OS commit was attempted.
+        self.assertEqual(events, [('commit', 1), ('verify', 1), ('commit', 0)])
+
+    def test_pin_reservation_commit_failure_prevents_verification_and_session(self):
+        self.use_pin()
+        with mock.patch.object(mobile.os, 'fsync', side_effect=OSError('synthetic commit failure')) as commit, \
+             mock.patch.object(mobile, 'check_password') as verify:
+            code, headers, _ = self.login('0427')
+        self.assertEqual(code, 403)
+        commit.assert_called_once()
+        verify.assert_not_called()
+        self.assertNotIn('Set-Cookie', headers)
+        self.assertEqual(self.server.sessions, {})
+        self.assertEqual(FakeBackend.calls, [])
+
+    def test_interrupted_counter_write_fails_closed_until_local_reset(self):
+        self.use_pin()
+        def interrupted_write(value, handle):
+            handle.write('{"failures":')
+            raise OSError('synthetic interrupted write')
+        with mock.patch.object(mobile.json, 'dump', side_effect=interrupted_write), \
+             mock.patch.object(mobile, 'check_password') as verify:
+            self.assertEqual(self.login('0427')[0], 403)
+            verify.assert_not_called()
+        self.assertEqual(self.login('0427')[0], 403)
+        self.assertEqual(self.server.sessions, {})
+        # A partial in-place write is not silently replaced with a fresh budget.
+        with mock.patch.object(mobile, 'default_store', return_value=self.store), \
+             mock.patch.object(mobile, 'ask_password', return_value=mobile.password_record('0853')), \
+             redirect_stdout(StringIO()):
+            mobile.main(['revoke'])
+            mobile.main(['enable'])
+        self.assertEqual(self.login('0853')[0], 303)
+
+    def test_pin_successful_verification_requires_reset_commit_before_session(self):
+        self.use_pin()
+        original_commit = mobile.os.fsync
+        commits = []
+        def reset_failure(fd):
+            commits.append(fd)
+            if len(commits) == 2:
+                raise OSError('synthetic reset commit failure')
+            original_commit(fd)
+        with mock.patch.object(mobile.os, 'fsync', side_effect=reset_failure), \
+             mock.patch.object(mobile, 'check_password', wraps=mobile.check_password) as verify:
+            code, headers, _ = self.login('0427')
+        self.assertEqual(code, 403)
+        self.assertEqual(len(commits), 2)
+        verify.assert_called_once()
+        self.assertNotIn('Set-Cookie', headers)
+        self.assertEqual(self.server.sessions, {})
+
     def test_local_rotation_during_pin_verification_cannot_restore_old_settings(self):
         old = self.use_pin()
         real_verify = mobile.check_password

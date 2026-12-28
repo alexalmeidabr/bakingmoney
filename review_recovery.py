@@ -153,6 +153,8 @@ def validate_archive_event(archive, run, event):
         from review_continuation import required_dependencies
         if any(pin not in c['dependencies'] for pin in required_dependencies(run)):
             raise ValueError('Include the full current amendment manifest in every new author contract')
+        from economic_contract_compatibility import check_dependencies
+        check_dependencies(run, c['dependencies'])
         declared={p['path']:p['sha256'] for p in c['dependencies']}
         if any(declared.get(name)!=digest for name,digest in run['input_hashes'].items() if name in METHOD_FILES):
             raise ValueError('Archive all complete pinned canonical methodology files before dispatch')
@@ -200,6 +202,8 @@ def record_output(archive, run, event, now):
             raise RunConflict('Output contract is immutable; retain original attempt')
         validate_archive_event(archive,run,event)
         s.setdefault('output_contract',c)
+        from economic_contract_compatibility import mark_contract
+        mark_contract(run, s)
     else:
         if not s.get('output_contract'): raise ValueError('Register complete output contract before dispatch')
         b=validate_archive_event(archive,run,event)

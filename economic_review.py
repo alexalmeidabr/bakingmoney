@@ -11,6 +11,8 @@ from datetime import date
 from agentic_review_provenance import canonical_hash
 
 VERSION = "economic_review_v1"
+ASSET_VERSION = "economic_review_v2"
+SUPPORTED_VERSIONS = (VERSION, ASSET_VERSION)
 POLICY = "economic_safeguards_2026_12_17"
 SCENARIOS = {"Bear", "Base", "Bull"}
 SCOPES = {"trajectory_recovery", "owner_cash", "funding_dilution",
@@ -96,7 +98,7 @@ def review_context(payload, aggregate, retained_indices):
     proof = payload["review_provenance"]
     agents = proof["scenario_agents"]
     retained = set(retained_indices)
-    return {
+    result = {
         "symbol": payload["core_evidence_pack"]["symbol"],
         "base_version_id": payload["base_version_id"],
         "pack_hash": proof["pack_hash"], "final_set_hash": proof["final_set_hash"],
@@ -106,6 +108,10 @@ def review_context(payload, aggregate, retained_indices):
                  for i, (a, r) in enumerate(zip(agents, payload["scenario_runs"]), 1)],
         "aggregate": scenario_vector(aggregate),
     }
+    if isinstance(payload.get('economic_review'), dict) and payload['economic_review'].get('version') == ASSET_VERSION:
+        result['economic_review_version'] = ASSET_VERSION
+        result['economic_contract_adoption'] = payload.get('economic_contract_adoption')
+    return result
 
 
 def challenge_input_hash(review):
@@ -147,7 +153,7 @@ def _cash_reconciliation(cash, allowed):
         same(cash[result], cash["unadjusted_fcf"] + sum(r["amount"] for r in rows), path + "." + result)
 
 
-def _model(model, raw_run, path, diagnostic=False):
+def _model(model, raw_run, path, diagnostic=False, assets=None):
     kind = model.get("model_type")
     require(kind in ("operating", "financial"), path, "operating or financial model_type required")
     opening = obj(model.get("opening"), path + ".opening")
@@ -155,6 +161,12 @@ def _model(model, raw_run, path, diagnostic=False):
         number(opening.get(key), path + ".opening." + key, key in ("cash", "debt", "preferred", "shares", "revenue"))
     require(opening["shares"] > 0 and type(opening.get("year")) is int, path, "positive starting shares and integer year required")
     text(model.get("funding_notes"), path + ".funding_notes")
+    if assets is None:
+        require('asset_units' not in opening and 'asset_funding_notes' not in model, path,
+                'v2 asset fields require economic_review_v2; they cannot be silently ignored')
+    else:
+        from economic_assets import opening as asset_opening
+        opening_units = asset_opening(model, assets, path)
     scenarios = model.get("scenarios")
     expected_names = {"Bear"} if diagnostic else SCENARIOS
     require(isinstance(scenarios, list) and len(scenarios) == len(expected_names) and all(isinstance(s, dict) for s in scenarios), path, "modeled scenarios required")
@@ -166,10 +178,14 @@ def _model(model, raw_run, path, diagnostic=False):
         years = s.get("years")
         require(isinstance(years, list) and len(years) == 5, sp, "five annual periods required")
         cash, debt, pref, shares = (opening[k] for k in ("cash", "debt", "preferred", "shares"))
+        asset_units = dict(opening_units) if assets is not None else None
         equity = number(opening.get("common_equity"), path + ".opening.common_equity", True) if kind == "financial" else None
         for i, row in enumerate(years, 1):
             rp = sp + f".years[{i}]"
             obj(row, rp)
+            if assets is None:
+                require(not {'asset_flows', 'asset_transfers', 'asset_units_close', 'asset_cash_net'} & set(row),
+                        rp, 'v2 asset flows require economic_review_v2')
             require(type(row.get("year")) is int and row["year"] == opening["year"] + i, rp, "consecutive annual periods required")
             for key in LEDGER:
                 number(row.get(key), rp + "." + key, key not in ("profit", "owner_cash"))
@@ -197,6 +213,10 @@ def _model(model, raw_run, path, diagnostic=False):
                 same(row["common_equity_close"], equity, rp + ".common_equity_close")
                 require(equity + .01 >= row["required_capital"], rp, "required common capital is unfunded")
             same(row["owner_cash"], owner, rp + ".owner_cash")
+            if assets is not None:
+                from economic_assets import annual as asset_annual
+                asset_units, asset_cash = asset_annual(row, asset_units, assets, rp)
+                cash += asset_cash
             cash += owner + row["debt_issued"] - row["debt_repaid"] + issue + row["preferred_issued"] - row["preferred_redeemed"] - buybacks - sum(row[k] for k in ("common_distributions", "preferred_dividends", "acquisitions", "tra_payments", "other_cash_uses"))
             debt += row["debt_issued"] - row["debt_repaid"] - row["debt_converted"]
             pref += row["preferred_issued"] - row["preferred_redeemed"] - row["preferred_converted"]
@@ -220,6 +240,13 @@ def _model(model, raw_run, path, diagnostic=False):
         require(0 < valuation["multiple_low"] <= valuation["multiple_high"] and valuation["fx_rate"] > 0 and valuation["shares_per_traded_unit"] > 0, sp, "positive ordered multiples, FX and traded-unit ratio required")
         text(valuation.get("justification"), sp + ".valuation.justification")
         text(valuation.get("cash_cross_check"), sp + ".valuation.cash_cross_check")
+        asset_values = None
+        if assets is None:
+            require(not {'nonoperating_assets', 'cash_value', 'cash_value_notes', 'other_claim_ids'} & set(valuation), sp,
+                    'v2 terminal asset fields require economic_review_v2')
+        else:
+            from economic_assets import terminal as asset_terminal
+            asset_values = asset_terminal(valuation, asset_units, cash, assets, sp + '.valuation')
         driver = {"profit": last["profit"], "owner_cash": last["owner_cash"], "book_value": equity}.get(basis)
         if kind == "financial" and basis in ("profit", "owner_cash"):
             driver -= last["preferred_dividends"]
@@ -227,9 +254,13 @@ def _model(model, raw_run, path, diagnostic=False):
         for endpoint in ("low", "high"):
             value = driver * valuation["multiple_" + endpoint] - valuation["other_claims"]
             if level == "enterprise":
-                value -= debt - cash + pref
+                value -= debt - (cash if asset_values is None else valuation['cash_value']) + pref
             elif kind == "operating":
                 value -= pref
+                if asset_values is not None:
+                    value += valuation['cash_value']
+            if asset_values is not None:
+                value += asset_values[endpoint]
             require(diagnostic or value > 0, sp, "nonpositive common value requires an explicit supported restructuring/zero-value representation; do not clamp prices")
             price = max(0, value) / shares * valuation["fx_rate"] * valuation["shares_per_traded_unit"]
             same(prices[s["name"]]["price_" + endpoint], price, sp + ".price_" + endpoint)
@@ -238,13 +269,18 @@ def _model(model, raw_run, path, diagnostic=False):
             "net_debt": debt - cash, "shares": shares, "owner_cash_multiples": cross}
         if kind == "financial":
             terminals[s["name"]]["common_equity"] = equity
+        if asset_values is not None:
+            terminals[s['name']].update(nonoperating_asset_value_low=asset_values['low'],
+                nonoperating_asset_value_high=asset_values['high'], cash_value=valuation['cash_value'],
+                asset_units=dict(asset_units))
     return terminals
 
 
 def validate_economic_review(payload, aggregate, retained_indices):
     review = obj(payload.get("economic_review"), "contract")
     finite_tree(review)
-    require(review.get("version") == VERSION and review.get("policy_version") == POLICY, "version", "current economic review contract required")
+    version = review.get('version')
+    require(version in SUPPORTED_VERSIONS and review.get("policy_version") == POLICY, "version", "supported economic review contract required")
     require(review.get("units") == "millions" and re.fullmatch(r"[A-Z]{3}", str(review.get("currency", ""))) is not None, "units", "millions and currency code required")
     require(re.fullmatch(r"[A-Z]{3}", str(review.get("price_currency", ""))) is not None, "price_currency", "traded price currency required")
     expected = review_context(payload, aggregate, retained_indices)
@@ -255,6 +291,16 @@ def validate_economic_review(payload, aggregate, retained_indices):
     for name, value in hashes.items():
         digest(value, "methodology_hashes." + name)
     allowed = {s["source_id"] for s in payload["evidence_provenance"]["source_manifest"] if s.get("status") == "accessible"}
+    assets = None
+    if version == ASSET_VERSION:
+        from economic_assets import inventory
+        assets = dict(inventory=inventory(review.get('asset_inventory'), allowed), allowed=allowed)
+        require(isinstance(payload.get('economic_contract_adoption'), dict), 'adoption', 'explicit recorded v2 contract adoption required')
+        require(payload['key_variable_review_packet']['base_case'].get('asset_inventory') == review['asset_inventory'],
+                'asset_inventory', 'the complete inventory must be included in the score-blind Base')
+    else:
+        require('asset_inventory' not in review and 'economic_contract_adoption' not in payload,
+                'version', 'v2 asset coverage/adoption cannot be downgraded or ignored')
     history = obj(review.get("growth_trajectory"), "growth_trajectory")
     rows = history.get("periods")
     require(isinstance(rows, list) and bool(rows), "growth_trajectory", "comparable history required")
@@ -297,7 +343,7 @@ def validate_economic_review(payload, aggregate, retained_indices):
         obj(model, f"scenario_models[{i}]")
         require(model.get("run_id") == binding["run_id"] and model.get("run_hash") == binding["run_hash"], "scenario_models", "model order/identity differs from original run")
         require(model.get("model_type") == review["cash_reconciliation"]["model_type"], "scenario_models", "cash normalization and model types differ")
-        terminals[binding["run_id"]] = _model(model, raw, f"scenario_models[{i}]")
+        terminals[binding["run_id"]] = _model(model, raw, f"scenario_models[{i}]", assets=assets)
         require(abs(model["opening"]["year"] - date.fromisoformat(payload["core_evidence_pack"]["as_of"]).year) <= 1,
                 f"scenario_models[{i}].opening.year", "opening fiscal year is not near the research cutoff")
         same(model["opening"]["owner_cash"], review["cash_reconciliation"]["normalized_annual_owner_cash"],
@@ -312,6 +358,11 @@ def validate_economic_review(payload, aggregate, retained_indices):
         require(item.get("unit") == ("million shares" if metric == "shares" else review["currency"] + " million"),
                 "Base." + metric, "Base units differ from financial model")
         same(item.get("value"), anchor[metric], "Base." + metric, 1e-6 if metric == "shares" else .01)
+    if assets is not None:
+        for metric in ('nonoperating_asset_value_low', 'nonoperating_asset_value_high', 'cash_value'):
+            item = obj(metrics.get(metric), 'Base.' + metric)
+            require(item.get('unit') == review['currency'] + ' million', 'Base.' + metric, 'asset Base units differ')
+            same(item.get('value'), anchor[metric], 'Base.' + metric)
     text(review.get("base_reconciliation_notes"), "base_reconciliation_notes")
     tests = review.get("downside_tests")
     require(isinstance(tests, list), "downside_tests", "explicit downside tests list required (may be empty for supported stable/improving trajectory)")
@@ -331,7 +382,7 @@ def validate_economic_review(payload, aggregate, retained_indices):
         for endpoint in ("price_low", "price_high"):
             number(test.get(endpoint), "downside_tests." + endpoint, True)
         require(test["price_low"] <= test["price_high"], "downside_tests", "ordered stress prices required")
-        stress_results[run_id + "/" + kind] = _model(model, {"scenarios": [{"name": "Bear", "price_low": test["price_low"], "price_high": test["price_high"]}]}, "downside_tests." + run_id + "." + kind, diagnostic=True)
+        stress_results[run_id + "/" + kind] = _model(model, {"scenarios": [{"name": "Bear", "price_low": test["price_low"], "price_high": test["price_high"]}]}, "downside_tests." + run_id + "." + kind, diagnostic=True, assets=assets)
         base_years = next(s["years"] for s in original["scenarios"] if s["name"] == "Base")
         stress_years = model["scenarios"][0]["years"]
         compare_year = -1 if kind == "persistent_weakness" else 0
@@ -359,13 +410,14 @@ def validate_economic_review(payload, aggregate, retained_indices):
     text(challenge.get("lead_id"), "challenge.lead_id")
     require(type(challenge.get("unresolved_material_count")) is int and challenge["unresolved_material_count"] == 0, "challenge", "unresolved material findings block submission")
     coverage = challenge.get("coverage")
-    require(isinstance(coverage, list) and len(coverage) == len(SCOPES), "challenge.coverage", "all seven economic scopes required")
+    required_scopes = SCOPES | ({'nonoperating_assets'} if assets is not None else set())
+    require(isinstance(coverage, list) and len(coverage) == len(required_scopes), "challenge.coverage", "all economic scopes required")
     scopes = set()
     run_ids = {r["run_id"] for r in expected["runs"]} | {"aggregate"}
     for row in coverage:
         obj(row, "challenge.coverage")
         scope = row.get("scope")
-        require(isinstance(scope, str) and scope in SCOPES and scope not in scopes, "challenge.coverage", "invalid/duplicate scope")
+        require(isinstance(scope, str) and scope in required_scopes and scope not in scopes, "challenge.coverage", "invalid/duplicate scope")
         scopes.add(scope)
         ids = row.get("run_ids")
         require(isinstance(ids, list) and all(isinstance(v, str) for v in ids) and len(ids) == len(run_ids) and set(ids) == run_ids, "challenge.coverage", "all original runs and aggregate must be reviewed")
@@ -395,7 +447,7 @@ def validate_economic_review(payload, aggregate, retained_indices):
         start = model["opening"]["profit"]
         end = terminals[model["run_id"]]["Base"]["profit"]
         delay_growth[model["run_id"]] = {str(n): (end / start) ** (1 / (5 - n)) - 1 if start > 0 and end > 0 else None for n in (1, 2)}
-    return {"version": VERSION, "policy_version": POLICY,
+    return {"version": version, "policy_version": POLICY,
             "status": "identities_validated_review_recorded", "review_hash": canonical_hash(review),
             "context_hash": canonical_hash(expected), "challenge_input_hash": challenge["input_hash"],
             "model_hashes": [canonical_hash(m) for m in models], "terminals": terminals,

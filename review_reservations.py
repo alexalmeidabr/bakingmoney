@@ -114,6 +114,8 @@ def transition(store, run, event, now, stages):
             reservation=dict(phase='reserved',reserved_at=now),
             message='Reserved and waiting; no analytical activation authorized')
         state.setdefault('updates',[]).append(dict(at=now,status='reserved',message=state['message']))
+        from economic_contract_compatibility import mark_invocation
+        mark_invocation(run, state)
         return
     if not state.get('lease_id') or event.get('lease_id')!=state['lease_id']:
         raise RunConflict('Exact current reservation lease required')

@@ -82,7 +82,7 @@ def dispatch(handler, method, path, query, store_factory, jobs_factory, validate
                 handler._send_json({'jobs': jobs.list()} if path == '/api/jobs' else {'job': jobs.get(path[len('/api/jobs/'):])})
         else:
             store = store_factory()
-            match = re.fullmatch('/api/review-runs/([A-Za-z0-9_-]+)(/events|/recovery|/replace)?', path)
+            match = re.fullmatch('/api/review-runs/([A-Za-z0-9_-]+)(/events|/recovery|/replace|/economic-contract)?', path)
             if path == '/api/review-runs':
                 if method == 'GET':
                     version = (query.get('version_id') or [None])[0]
@@ -126,6 +126,9 @@ def dispatch(handler, method, path, query, store_factory, jobs_factory, validate
             elif match and method == 'GET' and match[2] == '/recovery':
                 from review_recovery import recovery_plan
                 handler._send_json({'recovery': recovery_plan(store.archive, store.get(match[1]))})
+            elif match and method == 'GET' and match[2] == '/economic-contract':
+                from economic_contract_compatibility import compatibility
+                handler._send_json({'compatibility': compatibility(store.get(match[1]))})
             elif match and method == 'GET' and (not match[2]):
                 run = store.get(match[1])
                 handler._send_json({'run': compact_status(run) if query.get('summary') == ['1'] else run})

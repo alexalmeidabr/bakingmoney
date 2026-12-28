@@ -1,5 +1,18 @@
 # BakingMoney Project Source adoption
 
+Optional nonoperating-asset coverage: deploy `economic_contract_coverage_v1` and
+supported `economic_review_v2`, add `economic-review-v2.md`, and replace this
+supporting adoption guide. The default v1 contract, ten canonical hashes and
+existing policy bytes are unchanged. Refresh tools for
+`get_economic_contract_compatibility`; archive/read the exact v2 policy and
+explicitly record its per-run adoption manifest before new compatible work.
+Adoption preserves original pins, artifacts, histories, blockers, attempt budgets
+and saving intent; it completes no stage and grants no executions. Fresh affected
+role/preflight/scenario contracts and independent final validation remain required.
+META's factual preferred amendment is separate and stays unresolved until its
+ordinary full independent gates pass. No active run is migrated or dispatched
+by merge, deployment, tool refresh or source attachment changes alone.
+
 Optional bounded evidence correction: deploy `review_evidence_correction_v1`, add
 `evidence-correction.md` and replace this supporting document. The ten canonical
 hashes and original `review-continuation.md` bytes remain unchanged. Archive/read

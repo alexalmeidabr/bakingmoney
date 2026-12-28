@@ -64,3 +64,11 @@ silently migrate pins or reuse verification semantically. The optional recovery
 orchestrator plans by default; execution requires a genuine trusted host adapter,
 exact complete original byte readback and durable exclusive dispatch claims.
 Unsupported economic contracts and unresolved analytical/host findings remain held.
+
+For explicitly authorized nonoperating-asset coverage and existing-run economic
+compatibility, follow `docs/economic-review-v2.md`. Discover the opt-in feature,
+archive/read the exact policy and bind an explicit adoption manifest to the
+original complete run/Base/pins. Adoption never migrates sources, refunds attempts,
+clears findings, dispatches authors or grants saves. Rebuild affected independent
+work under fresh complete output contracts; retain whole original reviewer and
+scenario/model objects. Keep v1 history and all existing analytical/archive gates.

@@ -30,6 +30,9 @@ def compact_status(run):
                   scope='Status only; retrieve full detail for contracts, recovery and analytical validation.')
     from review_continuation import summary
     result['continuation'] = summary(run)
+    if run.get('economic_contract'):
+        result['economic_contract'] = {key: deepcopy(run['economic_contract'][key]) for key in (
+            'version', 'contract_version', 'event_id', 'revision', 'adopted_at', 'manifest', 'document')}
     from review_correction import current
     correction = current(run)
     if correction:

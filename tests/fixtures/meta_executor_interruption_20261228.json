@@ -1,0 +1,131 @@
+{
+  "fixture_version": 1,
+  "source": "Read-only MCP journal snapshot; no live archive/model/database used",
+  "captured_revision": 89,
+  "run_id": "5595348d-c226-4039-b9a1-60228698c118",
+  "symbol": "META",
+  "base_version_id": 983,
+  "events": [
+    {
+      "event_id": "meta-full-vi-complete-v1",
+      "action": "complete",
+      "stage": "variable_impact",
+      "lease_id": "07290714-9ded-4087-b7b8-5e77663933e5",
+      "artifacts": [
+        {
+          "path": "vi_output.json",
+          "sha256": "fbbf0b4e1a3b8868b1c0b1332e29be08c3969273470f5a17e50bc589d0cf5987",
+          "bytes": 109805
+        },
+        {
+          "path": "vi_sources.json",
+          "sha256": "023b049b43c70ebd41602e5552e7d7a9e03851505caa4fa22d251474add15bbc",
+          "bytes": 40807
+        },
+        {
+          "path": "vi_source_receipts.json",
+          "sha256": "d0cafae77adac5986ba0ceb8364c34e9a14c65d26e52ccf9a36c562457ca8bed",
+          "bytes": 11766
+        },
+        {
+          "path": "vi_web_receipts.json",
+          "sha256": "5e9c49595200eb42092ba9982e0fafea1a494e96ea7c0abee44a5f6a02d26f0f",
+          "bytes": 82284
+        },
+        {
+          "path": "vi_report.md",
+          "sha256": "97873ee96c392136a0a656f3aa03328e3c5a67758e786a3fa0e5349fc35af949",
+          "bytes": 65707
+        },
+        {
+          "path": "vi_handoff.json",
+          "sha256": "7e9bc8ddee1a2f96735171029c33b869e11096e1aae8ba6c976621e51f979ea3",
+          "bytes": 4487
+        },
+        {
+          "path": "vi_quantitative_companion.json",
+          "sha256": "43ebae6ceb18d5733d5d13ce0f20745b4b220fb83b02b1cc0b53ee1de587d26f",
+          "bytes": 412316
+        },
+        {
+          "path": "vi_cohort_sensitivity.json",
+          "sha256": "ca533c002744853b2fd944cdde4e3b6b23c6802c127b5893f702045326997087",
+          "bytes": 41646
+        },
+        {
+          "path": "vi_research_observations.json",
+          "sha256": "cb28ea06056d361e116238c679e994b033ea914706b1352ca33700661b4a2c49",
+          "bytes": 2487
+        },
+        {
+          "path": "vi_calculate.py",
+          "sha256": "7b3b8fb863c820776de3427018b619e8a40e005038cbfb3586b93c5b3f61090d",
+          "bytes": 13331
+        },
+        {
+          "path": "vi_cohort_sensitivity.py",
+          "sha256": "59a45d5cc6427e7313d860ec478dd3e5f735cb78f5ccc2ea8fa21c4dcc55b3d0",
+          "bytes": 6585
+        },
+        {
+          "path": "vi_assemble.py",
+          "sha256": "bc9fecdd9e61951f562a5b93d8b574167f4ba8700ca94d97e30c41a66d503a25",
+          "bytes": 59851
+        },
+        {
+          "path": "vi_final_check.py",
+          "sha256": "8727012a0cce5ae3963b50455bae564a911a7d0bad1b23320220101a8e30f786",
+          "bytes": 3932
+        },
+        {
+          "path": "vi_validation.json",
+          "sha256": "0c745e16f0b5f8bdbed0f4110ae4e92fea2b02751e392b10ae7045aca9519228",
+          "bytes": 2374
+        },
+        {
+          "path": "vi_readable_notes.md",
+          "sha256": "34b1f4e63a5879db8156102e0cc71e1adbff450afe645dca1bed01cec83b282b",
+          "bytes": 11664
+        },
+        {
+          "path": "vi_handoff_v2.json",
+          "sha256": "dc6c8cea552f05e06b54fa9245649e54424ba72adbbd311ddb7d1eb4bea7811e",
+          "bytes": 5000
+        },
+        {
+          "path": "vi_handoff_checked.json",
+          "sha256": "b5ff7ac2a95798f81b4cfff2bd0a6616a451bac20dc9ee4284c23f56a9939c70",
+          "bytes": 19325
+        }
+      ],
+      "message": "Actual real blind role author completed all19exact predecessor records, full mandatory reading/discovery, original findings and diagnostics. Complete unchanged originals/generations, full checked handoff and bound bundle were preserved and independently byte-read back; exact input/ID/type/category/score checks passed. Role delivery complete only: substantive Base/cohort/funding/legal/hurdle/overlap findings remain for lead adjudication before variables freeze.",
+      "expected_revision": 71,
+      "at": 1798455562.0075636,
+      "revision": 72
+    },
+    {
+      "expected_revision": 72,
+      "event_id": "meta-full-executor-offline-coordination-block-v1",
+      "action": "activity",
+      "activity": {
+        "id": "meta-full-main-coordination-v1",
+        "status": "blocked",
+        "message": "Confirmed infrastructure interruption: Work environment 6a740f25ffc48191959240a25dafdceb is offline. Read-only pwd failed environment_offline; existing byte-verifier session53070 cannot resume (transport disconnected; recovery timed out). MCP remains accessible. Fresh evidence assembler, omission audit, independent verifier and factual preflight; original workbook audit; and all three first-pass variable reviews are completed, fully archived and independently read back. Material Base/cohort/funding/legal/hurdle findings remain open for lead adjudication and one permitted targeted variable follow-up. No final variables, five scenario reviews, independent final economic review or final dry run completed. Local revised Base drafts remain unaccepted; last local write completion is unknown and must be inspected after reconnection, not blindly resent. Resume this same run with original cutoff/pins/budgets and preserved originals; no abandonment, worker redispatch, valuation save or analytical acceptance is authorized by this interruption."
+      },
+      "at": 1798457696.7703533,
+      "revision": 73
+    },
+    {
+      "expected_revision": 73,
+      "event_id": "meta-full-executor-reconnected-coordination-resume-v1",
+      "action": "activity",
+      "activity": {
+        "id": "meta-full-main-coordination-v1",
+        "status": "running",
+        "message": "Work environment reconnected: wait_for_environment returned ready and read-only pwd/file inventory succeeded. Current journal r73 and all ten deployed methodology hashes remain exact. Existing completed analytical stages and archive originals retained; no unresolved committed recovery dispatch or author assignment. Inspecting unaccepted local drafts before targeted variable follow-up under original cutoff and lifetime budgets. No valuation save; final validated dry run remains required."
+      },
+      "at": 1798459241.892986,
+      "revision": 74
+    }
+  ]
+}

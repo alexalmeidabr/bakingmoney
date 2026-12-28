@@ -329,6 +329,8 @@ def linked_execution(connection, symbol, run_id):
     events = lifecycle_events(connection, run)
     run.update(presentation(run, end if end is not None else now, STAGES, events))
     run.update(runtime_accounting(run, now, end, run, events))
+    from review_infrastructure import projection
+    run.update(projection(run, end if end is not None else now))
     from review_coordinator import coordinator_summary
     result['coordinator'] = coordinator_summary(run, events, end if end is not None else now)
     from review_status import RUN_FIELDS

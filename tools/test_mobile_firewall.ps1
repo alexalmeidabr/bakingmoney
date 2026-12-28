@@ -32,7 +32,11 @@ kind = os.environ.get('BM_MOBILE_TEST_IDENTITY', 'unpackaged')
 if kind == 'invalid':
     state['packaged'] = 'False'
 elif kind != 'missing':
-    state['packaged'] = kind == 'packaged'
+    state['packaged'] = kind in ('packaged', 'packaged-appcontainer')
+if kind == 'container-invalid':
+    state['appcontainer'] = 'False'
+elif kind != 'container-missing':
+    state['appcontainer'] = kind in ('appcontainer', 'packaged-appcontainer')
 print(json.dumps(state))
 '@
 [System.IO.File]::WriteAllText($probe, $fakeProbe)
@@ -112,9 +116,9 @@ foreach ($unknown in @('Any', '', 'missing', '*', 'unresolved-package', 'S-1-15-
     Expect-Failure ('Unscoped or unknown package was ignored: ' + $unknown)
 }
 $global:bmMobileTestrulePackage = $specificPackage
-foreach ($identity in @('packaged', 'missing', 'invalid')) {
+foreach ($identity in @('packaged', 'missing', 'invalid', 'appcontainer', 'packaged-appcontainer', 'container-missing', 'container-invalid')) {
     $env:BM_MOBILE_TEST_IDENTITY = $identity
-    Expect-Failure ('Unproven unpackaged runtime was accepted: ' + $identity)
+    Expect-Failure ('Unproven unrelated runtime was accepted: ' + $identity)
 }
 $env:BM_MOBILE_TEST_IDENTITY = 'unpackaged'
 $global:bmMobileTestappFailure = $true
@@ -131,6 +135,7 @@ $before = $global:bmMobileTestremoved
 Assert ($global:bmMobileTestremoved -eq $before + 1) 'Removal did not target mobile rule'
 Write-Output 'PASS: actual runtime image, interpreter rule conflict rejection, inspection, WhatIf, exact private/subnet/program/interface rule, public/default-allow/subnet/wildcard rejection and removal.'
 Write-Output 'PASS: package-scoped false positives, mixed broad rules, unknown filters, packaged/unknown runtime rejection and zero mutation on failure.'
+Write-Output 'PASS: unpackaged AppContainer and missing/invalid token identity cannot exempt package rules.'
 } finally {
     $env:BM_MOBILE_TEST_IMAGE = $oldImage
     $env:BM_MOBILE_TEST_IDENTITY = $oldIdentity

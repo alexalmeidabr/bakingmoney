@@ -94,6 +94,14 @@ def require_current_review(runs, supplied, base_version_id):
     return run
 
 
+def check_supervised_versions(run, payload):
+    from review_runs import RunConflict
+    base = run['base_version_id']
+    versions = (payload.get('base_version_id'), payload.get('expected_latest_version_id', base))
+    if any(type(version) is not int or version != base for version in versions):
+        raise RunConflict('Supervised version IDs must be integers matching the pinned Base')
+
+
 def check_submission(c, symbol, payload):
     """Called while holding the operations transaction until submission finishes."""
     from review_runs import RunConflict
@@ -119,6 +127,8 @@ def check_submission(c, symbol, payload):
     if supplied is None and not fenced and not correction_tracked and not economic_tracked and not supervised:
         return  # Existing unbound Work submissions remain compatible elsewhere.
     run = require_current_review(runs, supplied, payload.get('base_version_id'))
+    if run.get('supervisor_version'):
+        check_supervised_versions(run, payload)
     # A new journal ID cannot downgrade the approval requirements for this Base.
     # Include cancelled and abandoned runs, even after a replacement is created.
     protected = any(r.get('supervisor_version') and r['base_version_id'] == requested_base

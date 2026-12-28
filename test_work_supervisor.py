@@ -81,6 +81,111 @@ class WorkSupervisorTests(unittest.TestCase):
                        input_hash='3'*64, status='completed', artifacts=[report]))
         return ids
 
+    def test_handoff_cannot_substitute_for_a_contracted_lead_decision(self):
+        from review_proposal import verify_lead
+        run = self.get()
+        lead = dict(final_set_hash='1'*64, unresolved_issue_count=0, decisions=[])
+        payload = dict(review_provenance=dict(lead=lead), key_variables=[])
+        outputs = [dict(path='decision.md', kind='output'), dict(path='notes.json', kind='handoff')]
+        run['stages']['lead'].update(output_contract=dict(outputs=outputs), artifacts=[
+            self.put('decision.md', b'Unresolved objections'), self.put('notes.json', json.dumps(lead).encode())])
+        with self.assertRaisesRegex(RunConflict, 'lead adjudication'):
+            verify_lead(run, self.archive, payload)
+        outputs[1]['kind'] = 'output'
+        verify_lead(run, self.archive, payload)
+
+    def test_contracted_approval_records_require_json_outputs_at_registration(self):
+        from review_recovery import validate_archive_event
+        run = self.get()
+        files = self.archive.get('TEST', 'run')['files']
+        pins = [dict(path=name, sha256=digest, bytes=files[name]['bytes']) for name, digest in self.pins.items()]
+        for stage in ('lead', 'evidence_preflight', 'variables_preflight'):
+            run['stages'][stage].update(agent_id='lead', lease_id=stage, input_hash=canonical_hash({'a': 1}))
+            event = dict(action='output_contract', stage=stage,
+                         dependencies=[self.inp] + pins,
+                         outputs=[dict(path='decision.md', kind='output'), dict(path='notes.json', kind='handoff')])
+            with self.subTest(stage=stage), self.assertRaisesRegex(ValueError, 'JSON output'):
+                validate_archive_event(self.archive, run, event)
+            event['outputs'][0]['path'] = 'decision.JSON'
+            validate_archive_event(self.archive, run, event)
+
+    def test_adverse_verifier_envelope_blocks_proposal(self):
+        put = self.put
+        def adverse(name, raw):
+            if name == 'evidence_verifier-output.json':
+                agent = self.payload['evidence_provenance']['agents'][2]
+                agent['outcome'] = 'rejected'
+                raw = json.dumps(agent).encode()
+            return put(name, raw)
+        self.put = adverse
+        with self.assertRaisesRegex(RunConflict, 'Unresolved verifier verdict'):
+            self.setup_proposal()
+
+    def test_malformed_rejection_does_not_release_committed_correction(self):
+        import review_correction as correction
+        run = self.get()
+        identity = dict(run_id='run', base_version_id=1, task='correct')
+        dispatch_id = 'correction-' + canonical_hash(identity)
+        claim = dict(binding=identity, state='committed')
+        run['evidence_correction'] = dict(cycles=[dict(id='cycle', coordinator_id='lead',
+                                                    dispatches=dict(correct=claim))])
+        def acknowledge(host, name):
+            record = dict(binding=identity, receipt_source='host_controller', host_event_id='evt',
+                          coordinator_host_id=host, status='rejected', dispatch_id=dispatch_id)
+            event = self.event('correction_dispatch_receipt', task='correct', correction_id='cycle',
+                               host_receipt=self.put(name, json.dumps(record).encode()), dispatch_id=dispatch_id)
+            correction.dispatch(self.store, run, event, self.clock)
+        for i, host in enumerate(('   ', True, {'name': 'lead'})):
+            with self.subTest(host=host), self.assertRaisesRegex(ValueError, 'acknowledgement'):
+                acknowledge(host, f'invalid-{i}.json')
+            self.assertEqual(claim['state'], 'committed')
+        acknowledge('lead', 'valid.json')
+        self.assertEqual(claim['state'], 'rejected')
+
+    def test_supervised_submission_requires_integer_version_ids(self):
+        from review_saved_results import check_submission
+        request = dict(work_review_run_id='run', base_version_id=1, dry_run=True)
+        with self.store.connect() as conn:
+            for key in ('base_version_id', 'expected_latest_version_id'):
+                for value in (True, 1.0):
+                    with self.subTest(key=key, value=value), self.assertRaises(RunConflict):
+                        check_submission(conn, 'TEST', dict(request, **{key: value}))
+            self.assertEqual(check_submission(conn, 'TEST', request)['id'], 'run')
+
+    def test_changed_archive_base_blocks_checkpoint_and_recovery(self):
+        from review_recovery import recovery_plan
+        state = self.active()
+        lease = state['lease_id']
+        files = [self.put('answer.json', b'{"ok":true}'), self.put('handoff.json', b'{}')]
+        path = self.archive.path('TEST', 'run', 'manifest.json')
+        original = path.read_bytes()
+        path.write_bytes(json.dumps(dict(json.loads(original), base_version_id=9)).encode())
+        def plan():
+            return recovery_plan(self.archive, self.get())['stages'][self.stage]['next_action']
+        with self.subTest(phase='unsealed'):
+            self.assertEqual(plan(), 'reconcile_artifacts')
+        from unittest.mock import patch
+        import web_server as web
+        with patch.object(web, 'evaluation_archive', return_value=self.archive), \
+             patch.object(web, 'operational_db_path', return_value=self.root/'ops.db'):
+            with self.assertRaisesRegex(ValueError, 'archive'):
+                web.validate_review_output_upload('TEST', 'run', dict(path='answer.json'),
+                                                  state['output_contract']['binding'])
+            with self.assertRaisesRegex(ValueError, 'archive'):
+                web.validate_archived_artifacts(self.get(), dict(artifacts=files))
+        with self.assertRaisesRegex(ValueError, 'archive'):
+            self.apply('checkpoint_assignment', lease_id=lease, files=files)
+        self.assertFalse(any(p.startswith('bundle-') for p in self.archive.get('TEST','run')['files']))
+        path.write_bytes(original)
+        self.apply('checkpoint_assignment', lease_id=lease, files=files)
+        sealed = path.read_bytes()
+        path.write_bytes(json.dumps(dict(json.loads(sealed), base_version_id=True)).encode())
+        self.assertEqual(plan(), 'reconcile_artifacts')
+        with self.assertRaisesRegex(ValueError, 'archive'):
+            self.apply('complete', lease_id=lease, artifacts=files)
+        path.write_bytes(sealed)
+        self.apply('complete', lease_id=lease, artifacts=files)
+
     def test_supervised_admission_requires_portable_archive_identity(self):
         for run_id, symbol in [('_run', 'DEMO'), ('CON', 'DEMO2'), ('other', '.TEST')]:
             with self.subTest(run=run_id, symbol=symbol), self.assertRaises(ValueError):
@@ -1297,6 +1402,23 @@ class WorkSupervisorTests(unittest.TestCase):
     def test_challenge_must_come_from_declared_original(self):
         with self.assertRaisesRegex(RunConflict,'economic challenge'):
             self.setup_proposal(substitute_challenge=True)
+
+    def test_interrupted_peer_fragment_does_not_deadlock_a_clean_retry(self):
+        proof = self.stopped_activation()
+        raw = b'{"research":'
+        self.put('answer.json', raw)
+        self.observe_stop(proof)
+        self.apply('retry', worker_stopped=True, reason='Stopped during writing')
+        self.stage = 'omission_auditor'
+        request = dict(self.prepare(), agent_id='auditor',
+                       outputs=[dict(path='audit.json', kind='output'),
+                                dict(path='audit-handoff.json', kind='handoff')])
+        copy_pin = self.put('fragment.txt', raw)
+        with self.assertRaisesRegex(RunConflict, 'peer'):
+            self.store.update('run', dict(request, dependencies=request['dependencies'] + [copy_pin]))
+        result = self.store.update('run', request)
+        self.assertEqual(result['stages'][self.stage]['status'], 'reserved')
+        self.assertEqual(self.archive.read('TEST', 'run', 'answer.json')[0], raw)
 
     def test_renamed_peer_output_blocked_even_before_checkpoint(self):
         self.active()

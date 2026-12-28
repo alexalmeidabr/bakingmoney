@@ -676,7 +676,10 @@ def verify_archive_version(manifest, version_id, submission_hash, require_latest
 def validate_archived_artifacts(run, event):
     archive = evaluation_archive()
     try:
-        archive.get(run['symbol'], run['id'])
+        manifest = archive.get(run['symbol'], run['id'])
+        if run.get('supervisor_version'):
+            from review_recovery import check_archive_identity
+            check_archive_identity(run, manifest)
     except KeyError as exc:
         if run.get('supervisor_version'):
             from review_runs import RunConflict
@@ -699,7 +702,11 @@ def validate_review_output_upload(symbol, run_id, body, identity):
     if run.get('abandonment'):
         raise ValueError('Abandoned review archive is historical and read-only; late outputs cannot publish')
     # Exact immutable replay does not write new bytes or change ownership.
-    existing=evaluation_archive().get(symbol,run_id)['files'].get(body.get('path'))
+    manifest = evaluation_archive().get(symbol, run_id)
+    if run.get('supervisor_version'):
+        from review_recovery import check_archive_identity
+        check_archive_identity(run, manifest)
+    existing = manifest['files'].get(body.get('path'))
     if existing and existing['sha256']==body.get('sha256') and existing['bytes']==body.get('total_bytes'):
         return
     from review_recovery import validate_upload

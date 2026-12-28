@@ -514,8 +514,10 @@ def dispatch(store, run, event, now):
             raise RunConflict('Only a committed phase can receive a host acknowledgement')
         pin = receipt(event.get('host_receipt'))
         record = _read(store, run, pin)
+        host = record.get('coordinator_host_id') if isinstance(record, dict) else None
         if (not host_record_matches(run, record, identity) or record.get('dispatch_id') != dispatch_id
-                or record.get('status') not in {'accepted', 'rejected'} or not record.get('coordinator_host_id')):
+                or record.get('status') not in ('accepted', 'rejected') or not host
+                or (run.get('supervisor_version') and (not isinstance(host, str) or not host.strip()))):
             raise ValueError('Exact genuine correction host acknowledgement required')
         if record['status'] == 'accepted' and record['coordinator_host_id'] != c['coordinator_id']:
             raise ValueError('Acknowledged coordinator identity must match the correction coordinator')

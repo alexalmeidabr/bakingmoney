@@ -330,22 +330,26 @@ def check_peer_dependencies(archive, run, stage, dependencies, files, cache=None
     if not group:
         return
     peers = set(group) - {stage}
-    states = [run['stages'][name] for name in peers]
-    states.extend(h['state'] for h in run.get('stage_history', []) if h['stage'] in peers)
-    states.extend(a for a in run.get('activities', {}).values()
+    states = [(run['stages'][name], False) for name in peers]
+    states.extend((h['state'], True) for h in run.get('stage_history', []) if h['stage'] in peers)
+    states.extend((a, False) for a in run.get('activities', {}).values()
                   if a.get('kind') == 'agent' and a.get('stage') in peers)
     # Cache only within one locked check. Do not retain potentially large
     # originals or reuse previous observations after the archive lock is released.
     if cache is None:
         cache = {}
 
-    def json_identity(pin):
+    def json_identity(pin, *, interrupted=False):
         key = (pin['path'], pin['sha256'], pin['bytes'])
         if key not in cache:
             raw = check_file(archive, run, pin)
             try:
                 value = _json(raw)
-            except ValueError:
+            except ValueError as exc:
+                # A retired worker can leave a truncated original. Keep its path
+                # and byte digest blocked, without caching a valid JSON identity.
+                if interrupted and isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError)):
+                    return None
                 if pin['path'].lower().endswith('.json'):
                     raise
                 value = None  # Text and binary documents still use the raw digest.
@@ -353,7 +357,9 @@ def check_peer_dependencies(archive, run, stage, dependencies, files, cache=None
         return cache[key]
 
     paths, digests, identities = set(), set(), set()
-    for state in states:
+    for state, retired in states:
+        interrupted = (retired and state.get('status') in {'blocked', 'failed'}
+                       and not state.get('output_bundle'))
         # Include originals already uploaded before the peer seals its bundle.
         bundle = state.get('output_bundle', {})
         outputs = (state.get('output_contract', {}).get('outputs', []) +
@@ -365,7 +371,8 @@ def check_peer_dependencies(archive, run, stage, dependencies, files, cache=None
             archived = pin if 'sha256' in pin else files.get(pin['path'])
             if archived:
                 digests.add(archived['sha256'])
-                identity = json_identity({k: archived[k] for k in ('path', 'sha256', 'bytes')})
+                identity = json_identity({k: archived[k] for k in ('path', 'sha256', 'bytes')},
+                                         interrupted=interrupted)
                 if identity:
                     identities.add(identity)
     if any(p['path'].casefold() in paths or p['sha256'] in digests
@@ -443,7 +450,8 @@ def checkpoint(store, run, event, now):
     stage, aid = event.get('stage'), event.get('activity_id')
     if stage not in STAGES:
         raise ValueError('Unknown stage')
-    from review_recovery import target
+    from review_recovery import target, check_archive_identity
+    check_archive_identity(run, store.archive.get(run['symbol'], run['id']))
     if not target(run, stage, aid).get('output_contract'):
         raise RunConflict('Register the output contract before checkpointing')
     identity = binding(run, stage, aid)

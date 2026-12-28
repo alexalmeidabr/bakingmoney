@@ -74,8 +74,8 @@ def verify_verdict(run, state, original, author):
     for record in (original, report, author):
         if 'binding' in record and not same_binding(record['binding'], expected):
             raise RunConflict('Verifier report must bind exact current invocation')
-    if report.get('correction_requests') or report.get('outcome') in ('rejected', 'broader_review'):
-        raise RunConflict('Unresolved verifier verdict in archived original')
+        if record.get('correction_requests') or record.get('outcome') in ('rejected', 'broader_review'):
+            raise RunConflict('Unresolved verifier verdict in archived original')
     output = author['output']
     metadata = {'binding'}
     if report.get('version') == 'review_evidence_correction_assessment_v1':
@@ -106,7 +106,7 @@ def _stage_documents(run, archive, stage):
     declared = {p['path'] for p in state.get('output_contract', {}).get('outputs', [])
                 if p['kind'] == 'output' and p['path'].lower().endswith('.json')}
     for pin in state['artifacts']:
-        if pin['path'].lower().endswith('.json') and (not declared or pin['path'] in declared):
+        if pin['path'].lower().endswith('.json') and (not state.get('output_contract') or pin['path'] in declared):
             doc = _json(check_file(archive, run, pin))
             if isinstance(doc, dict):
                 yield doc
@@ -294,11 +294,11 @@ def capture(store, run, event):
     if (not isinstance(payload, dict) or payload.get('dry_run') is not True
             or payload.get('work_review_run_id') != run['id']
             or payload.get('mode') != 'new_version'
-            or payload.get('base_version_id') != run['base_version_id']
-            or payload.get('expected_latest_version_id', run['base_version_id']) != run['base_version_id']
             or not isinstance(payload.get('scenario_runs'), list) or len(payload['scenario_runs']) != 5
             or not isinstance(result, dict) or result.get('dry_run') is not True):
         raise RunConflict('Full five-author dry run on the pinned version required')
+    from review_saved_results import check_supervised_versions
+    check_supervised_versions(run, payload)
     if not store.preview_validator:
         raise RunConflict('Server dry-run verification unavailable')
     actual = store.preview_validator(run, payload)

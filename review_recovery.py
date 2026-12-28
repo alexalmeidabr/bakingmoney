@@ -117,6 +117,8 @@ def validate_upload(run, path, identity):
 
 
 def read_bundle(archive, run, stage, manifest, activity_id=None):
+    if run.get('supervisor_version'):
+        check_archive_identity(run, archive.get(run['symbol'], run['id']))
     s=target(run,stage,activity_id); c=s['output_contract']
     if c['binding']!=binding(run,stage,activity_id):
         raise ValueError('Output belongs to changed inputs or another attempt')
@@ -149,7 +151,8 @@ def check_archive_identity(run, manifest):
     from economic_review import METHOD_FILES
     if (manifest['symbol'] != run['symbol'] or manifest['run_id'] != run['id']
             or manifest['base_version_id'] != run['base_version_id']
-            or run.get('supervisor_version') and manifest.get('historical')):
+            or run.get('supervisor_version') and (manifest.get('historical')
+                                                   or type(manifest['base_version_id']) is not int)):
         raise ValueError('Managed archive run/baseline identity differs')
     archived, pinned = manifest['methodology_hashes'], run['input_hashes']
     if any(name not in archived or name not in pinned or archived[name] != pinned[name] for name in METHOD_FILES):
@@ -170,6 +173,9 @@ def validate_archive_event(archive, run, event):
             if not aid and stage in AUTHOR_STAGES:
                 check_author_contract(archive, run, stage, c)
                 check_peer_dependencies(archive, run, stage, c['dependencies'], m['files'])
+            elif not aid and stage in {'lead', 'evidence_preflight', 'variables_preflight'}:
+                if not any(p['kind'] == 'output' and p['path'].lower().endswith('.json') for p in c['outputs']):
+                    raise ValueError('Declare a JSON output for the supervised ' + stage + ' record')
             elif aid and s.get('kind') == 'agent' and s.get('phase') == 'economic_challenge':
                 from work_supervisor import check_economic_reviewer
                 check_economic_reviewer(run, s)
@@ -271,6 +277,12 @@ def recovery_plan(archive, run):
                   parent_run_id=run.get('parent_run_id'), replaces_run_id=run.get('replaces_run_id'))
     if 'supervision' in run:
         result['supervision'] = copy.deepcopy(run['supervision'])
+    archive_error = None
+    if run.get('supervisor_version'):
+        try:
+            check_archive_identity(run, archive.get(run['symbol'], run['id']))
+        except (KeyError, OSError, ValueError) as exc:
+            archive_error = str(exc)
     invocations=[(stage,None,s) for stage,s in run['stages'].items()]
     invocations += [(s['stage'],aid,s) for aid,s in run.get('activities',{}).items()
                     if s.get('output_contract') and not s.get('historical')]
@@ -328,6 +340,8 @@ def recovery_plan(archive, run):
                 p['next_action'] = 'reconcile_artifacts'
             elif s.get('failure', {}).get('kind') != 'analytical_validation':
                 p['next_action'] = 'check_activation' if s['status'] == 'reserved' else 'verify_never_activated'
+        if archive_error is not None and (c or s.get('legacy_output_recovery')):
+            p.update(output_state='unverifiable', next_action='reconcile_artifacts', error=archive_error)
         if run.get('abandonment') or (run.get('supervisor_version') and run.get('status') == 'cancelled'):
             # Keep integrity findings and budgets visible without suggesting a restart.
             p['next_action'] = 'historical_only'

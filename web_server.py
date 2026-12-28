@@ -422,15 +422,32 @@ def get_job_manager():
         return _job_managers[key]
 
 
-def validate_review_base(symbol, base_version_id):
+def _blind_review_rows(conn, base_version_id):
+    return conn.execute("""SELECT id, variable_text, variable_type, driver_category
+                           FROM analysis_version_key_variables
+                           WHERE analysis_version_id = ? ORDER BY id""", (base_version_id,)).fetchall()
+
+
+def validate_review_base(symbol, base_version_id, *, blind_input=None):
+    from review_runs import RunConflict
     conn = get_db_connection()
     try:
+        if blind_input is not None:
+            conn.execute('BEGIN')  # Read the latest ID and its predecessor rows in the same snapshot.
         row = conn.execute("""SELECT v.id FROM analysis_versions v
             JOIN analysis_roots r ON r.id=v.analysis_root_id
             WHERE r.symbol=? ORDER BY v.version_number DESC LIMIT 1""", (normalize_symbol(symbol),)).fetchone()
         if not row or row['id'] != base_version_id:
-            from review_runs import RunConflict
             raise RunConflict('Pinned review Base is no longer the latest saved version')
+        if blind_input is not None:
+            from agentic_review_provenance import blind_reviewer_input, canonical_hash
+            rows = _blind_review_rows(conn, base_version_id)
+            base = blind_input.get('base_case')
+            expected = blind_reviewer_input(symbol, base_version_id, blind_input.get('core_evidence_pack'), base, rows)
+            if (not isinstance(base, dict) or not base
+                    or type(blind_input.get('base_version_id')) is not int
+                    or canonical_hash(blind_input) != canonical_hash(expected)):
+                raise RunConflict('Require the complete score-blind input for the pinned Base')
     finally:
         conn.close()
 
@@ -10910,12 +10927,7 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
     provenance_receipt = None
     economic_receipt = None
     if supplied_variables is not None and score_methodology == FIVE_YEAR_OUTCOME_V2:
-        saved_rows = conn.execute(
-            """SELECT id, variable_text, variable_type, driver_category
-               FROM analysis_version_key_variables
-               WHERE analysis_version_id = ? ORDER BY id""",
-            (base_version_id,),
-        ).fetchall()
+        saved_rows = _blind_review_rows(conn, base_version_id)
         try:
             provenance_receipt = validate_full_review_provenance(
                 payload, symbol, base_version_id, saved_rows,

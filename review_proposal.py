@@ -64,6 +64,24 @@ def original_document(run, archive, state, kind):
     return _json(check_file(archive, run, pins[0]))
 
 
+def verify_research_inputs(run, archive, candidate):
+    """Bind the verifier's candidate to both independent first passes."""
+    for role, stage in (('assembler', 'evidence_assembler'), ('omission_auditor', 'omission_auditor')):
+        state = run['stages'][stage]
+        if canonical_hash(candidate['research_input']) != state['input_hash']:
+            raise RunConflict('Verifier research input differs from the original assignment')
+        original = original_document(run, archive, state, 'output')
+        if fingerprint(original) == fingerprint(candidate[role]):
+            continue
+        # Both the original output and its complete provenance envelope are supported.
+        if (not isinstance(original, dict) or original.get('role') != role
+                or original.get('run_id') != state['agent_id']
+                or original.get('input_hash') != state['input_hash']
+                or original.get('independent_first_pass') is not True
+                or fingerprint(original.get('output')) != fingerprint(candidate[role])):
+            raise RunConflict('Verifier candidate differs from the original ' + role + ' output')
+
+
 def verify_verdict(run, state, original, author):
     """Only invocation metadata and accepted correction metadata may be omitted."""
     from review_correction import current
@@ -116,12 +134,16 @@ def _lead_records(run, archive):
         if isinstance(proof, dict):
             lead = proof.get('lead', proof)
             if isinstance(lead, dict):
+                if 'unresolved_issue_count' in lead and type(lead['unresolved_issue_count']) is not int:
+                    raise RunConflict('Archived lead issue count must be an integer')
                 yield lead
 
 
 def verify_lead(run, archive, payload):
     """Check the recorded adjudication, including unresolved objections, before approval."""
     expected = payload['review_provenance']['lead']
+    if type(expected.get('unresolved_issue_count')) is not int:
+        raise RunConflict('Submitted lead issue count must be an integer')
     lineage = dict(final_set_hash=expected['final_set_hash'], key_variables=payload['key_variables'],
                    removed_variables=payload.get('removed_variables', []))
     found = False
@@ -174,6 +196,15 @@ def _evidence_records(run, archive, pack):
             yield request, response
 
 
+def verify_variable_evidence(run, archive, blind):
+    pack = blind.get('core_evidence_pack')
+    verifier = run['stages']['evidence_verifier']
+    candidate = _json(check_file(archive, run, verifier['package']['input']))
+    if (not isinstance(pack, dict) or canonical_hash(pack) != canonical_hash(candidate['core_evidence_pack'])
+            or not any(_evidence_records(run, archive, pack))):
+        raise RunConflict('Blind review requires the verified pack from evidence_preflight')
+
+
 def _variable_packets(run, archive):
     for doc in _stage_documents(run, archive, 'variables_preflight'):
         if 'key_variables' in doc and not run.get('economic_contract'):
@@ -219,6 +250,11 @@ def verify_scenario_inputs(run, archive, common):
             break
     else:
         raise RunConflict('Scenario Base or variables differ from variables_preflight')
+    pin = run['stages']['variable_evidence']['package']['input']
+    blind = _json(check_file(archive, run, pin))
+    if any(canonical_hash(blind.get(k)) != canonical_hash(common[k])
+           for k in ('base_case', 'core_evidence_pack')):
+        raise RunConflict('Scenario Base or evidence changed after blind variable review')
     found = False
     lineage_found = False
     for lead in _lead_records(run, archive):
@@ -238,8 +274,6 @@ def verify_scenario_inputs(run, archive, common):
         try:
             # Check coverage against the original blind packet. A truncated
             # final set must not define its own list of predecessor IDs.
-            pin = run['stages']['variable_evidence']['package']['input']
-            blind = _json(check_file(archive, run, pin))
             expected = {item['source_variable_id'] for item in blind['variables']}
             validate_lead_adjudication(lead, lead['final_set_hash'], expected)
         except (KeyError, TypeError, ValueError) as exc:

@@ -229,11 +229,26 @@ def plan(run, now):
                 scope='Dependency eligibility only. Check actual saves, archive and host. Never resend on timeout.')
 
 
-def require_current(store, run):
+def require_current(store, run, *, blind_input=None):
     if not store.archive or not store.unsaved_validator or not store.base_validator:
         raise RunConflict('Managed archive and actual saved-result check required')
     store.unsaved_validator(run)
-    store.base_validator(run['symbol'], run['base_version_id'])
+    if blind_input is None:
+        store.base_validator(run['symbol'], run['base_version_id'])
+    else:
+        store.base_validator(run['symbol'], run['base_version_id'], blind_input=blind_input)
+
+
+def check_author_input(store, run, stage, obj):
+    require_current(store, run, blind_input=obj if stage in VARIABLES else None)
+    if stage == 'evidence_verifier':
+        from evidence_provenance import validate_evidence_candidate
+        from review_proposal import verify_research_inputs
+        validate_evidence_candidate(obj)
+        verify_research_inputs(run, store.archive, obj)
+    elif stage in VARIABLES:
+        from review_proposal import verify_variable_evidence
+        verify_variable_evidence(run, store.archive, obj)
 
 
 def before(store, run, e):
@@ -276,7 +291,12 @@ def before(store, run, e):
         if action == 'reserve':
             raise RunConflict('Register a complete package with prepare_assignment')
         eligible(run, stage)
-        if stage != 'readback':
+        if action == 'activate' and stage in (*VARIABLES, 'evidence_verifier'):
+            pin = run['stages'][stage].get('package', {}).get('input')
+            if not pin or not store.archive:
+                raise RunConflict('Require the original supervised assignment before activation')
+            check_author_input(store, run, stage, _json(check_file(store.archive, run, pin)))
+        elif stage != 'readback':
             require_current(store, run)
         if action == 'activate':
             for other in [*run['stages'].values(), *(h['state'] for h in run.get('stage_history', []))]:
@@ -409,16 +429,15 @@ def prepare(store, run, event, now):
     if stage not in AUTHOR_STAGES or event.get('activity_id') is not None:
         raise ValueError('Tracked author required')
     eligible(run, stage)
-    require_current(store, run)
+    if not store.archive:
+        raise RunConflict('Managed archive required for supervised assignments')
     role = receipt(event.get('role_input'))
     if not role['path'].endswith('.json'):
         raise ValueError('Complete JSON role input required')
     obj = _json(check_file(store.archive, run, role))
     if not isinstance(obj, dict) or not obj:
         raise ValueError('Complete role input object required')
-    if stage == 'evidence_verifier':
-        from evidence_provenance import validate_evidence_candidate
-        validate_evidence_candidate(obj)
+    check_author_input(store, run, stage, obj)
     digest = canonical_hash(obj)
     agent = event.get('agent_id')
     if not isinstance(agent, str) or not agent or agent != agent.strip():

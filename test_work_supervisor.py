@@ -528,6 +528,10 @@ class WorkSupervisorTests(unittest.TestCase):
         lineage = dict(final_set_hash=read('lead.json')['final_set_hash'],
                        key_variables=common['key_variables'], removed_variables=common['removed_variables'])
         common['base_case']['asset_inventory'] = []
+        # The synthetic adoption includes re-review under the same v2 Base.
+        blind = read('variable_evidence-input.json')
+        blind['base_case'] = common['base_case']
+        run['stages']['variable_evidence']['package']['input'] = self.put('v2-blind.json', json.dumps(blind).encode())
         packet = read('variables_preflight.json')
         packet['base_case'] = common['base_case']
         preflight = dict(request=packet, response=dict(status='ready_for_analyst_review'))
@@ -606,6 +610,105 @@ class WorkSupervisorTests(unittest.TestCase):
                            saved_version_id=version, submission_hash=result['submission_hash'],
                            artifacts=[self.put('commit.json', json.dumps(result).encode())])
         self.assertEqual(saved['supervision']['ready'], ['readback'])
+
+    def test_verifier_requires_original_independent_research(self):
+        # Preserve support for a full agent record as well as a standalone output.
+        put = self.put
+        def envelope(name, raw):
+            if name == 'evidence_assembler-output.json':
+                agent = self.payload['evidence_provenance']['agents'][0]
+                raw = json.dumps(agent).encode()
+            return put(name, raw)
+        self.put = envelope
+        update = self.store.update
+        def checked(key, event):
+            if event['action'] == 'prepare_assignment' and event['stage'] == 'evidence_verifier':
+                candidate = json.loads(self.archive.read('TEST', 'run', event['role_input']['path'])[0])
+                for role in ('assembler', 'omission_auditor'):
+                    altered = deepcopy(candidate)
+                    altered[role]['findings'].append(dict(id='late', detail='Changed after checkpoint'))
+                    pin = self.put(role + '-altered.json', json.dumps(altered).encode())
+                    with self.subTest(role=role), self.assertRaisesRegex(RunConflict, 'original'):
+                        update(key, dict(event, role_input=pin))
+                self.assertEqual(self.get()['revision'], event['expected_revision'])
+            if event['action'] == 'activate' and event['stage'] == 'evidence_verifier':
+                path = self.archive.path('TEST', 'run', 'omission_auditor-output.json')
+                original = path.read_bytes()
+                try:
+                    path.write_bytes(b'{}')
+                    with self.assertRaises(ValueError):
+                        update(key, event)
+                    self.assertEqual(self.get()['supervision']['author_executions'], 2)
+                finally:
+                    path.write_bytes(original)
+            return update(key, event)
+        self.store.update = checked
+        self.setup_proposal()
+
+    def test_variable_review_requires_blind_current_preflight_input(self):
+        update = self.store.update
+        def checked(key, event):
+            if event['action'] == 'prepare_assignment' and event['stage'] == 'variable_evidence':
+                blind = json.loads(self.archive.read('TEST', 'run', event['role_input']['path'])[0])
+                scored = deepcopy(blind)
+                scored['variables'][0]['confidence'] = 8
+                altered = deepcopy(blind)
+                altered['variables'][0]['variable_text'] = 'Different predecessor'
+                for i, bad in enumerate([scored, altered, dict(blind, symbol='OTHER'), dict(blind, base_version_id=True),
+                                         dict(blind, core_evidence_pack={'stale':True})]):
+                    pin = self.put(f'blind-{i}.json', json.dumps(bad).encode())
+                    with self.subTest(case=i), self.assertRaises(RunConflict):
+                        update(key, dict(event, role_input=pin))
+                self.assertEqual(self.get()['revision'], event['expected_revision'])
+            if event['action'] == 'activate' and event['stage'] == 'variable_evidence':
+                row = self.conn.execute('SELECT id, variable_text FROM analysis_version_key_variables ORDER BY id').fetchone()
+                with self.conn:
+                    self.conn.execute("UPDATE analysis_version_key_variables SET variable_text='revised' WHERE id=?", (row['id'],))
+                try:
+                    with self.assertRaisesRegex(RunConflict, 'score-blind'):
+                        update(key, event)
+                finally:
+                    with self.conn:
+                        self.conn.execute('UPDATE analysis_version_key_variables SET variable_text=? WHERE id=?',
+                                          (row['variable_text'], row['id']))
+                path = self.archive.path('TEST', 'run', 'evidence_preflight.json')
+                original = path.read_bytes()
+                try:
+                    path.write_bytes(b'{}')
+                    with self.assertRaises(ValueError):
+                        update(key, event)
+                    self.assertEqual(self.get()['supervision']['author_executions'], 3)
+                finally:
+                    path.write_bytes(original)
+            return update(key, event)
+        self.store.update = checked
+        self.setup_proposal()
+
+    def test_scenarios_cannot_use_base_changed_after_blind_review(self):
+        put = self.put
+        def changed(name, raw):
+            if name in ('variables_preflight.json', 'common.json'):
+                data = json.loads(raw)
+                data['base_case']['late_change'] = 'unreviewed'
+                raw = json.dumps(data).encode()
+            return put(name, raw)
+        self.put = changed
+        with self.assertRaisesRegex(RunConflict, 'blind'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['scenario_a']['attempt'], 0)
+
+    def test_false_is_not_a_lead_issue_count(self):
+        put = self.put
+        def changed(name, raw):
+            if name == 'lead.json':
+                data = json.loads(raw)
+                data['unresolved_issue_count'] = False
+                raw = json.dumps(data).encode()
+            return put(name, raw)
+        self.put = changed
+        with self.assertRaisesRegex(RunConflict, 'lead'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['scenario_a']['attempt'], 0)
 
     def test_scenario_inputs_checked_before_consuming_attempts(self):
         update = self.store.update

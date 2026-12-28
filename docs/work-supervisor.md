@@ -99,10 +99,16 @@ exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
   events with every original, including the handoff report.
 - Retain the original evidence agent output objects, full reviewer objects,
   and each scenario author's separate raw response and economic model as JSON.
+  At reservation and activation, the verifier's research input and both
+  first-pass outputs must match the original assignments. The three variable
+  reviewers must receive the score-blind packet for the pinned company and
+  version, with the saved predecessor IDs, texts, types and categories and
+  the same evidence pack as the verifier and successful evidence preflight.
   The common scenario input includes `core_evidence_pack`, `key_variables`,
   `removed_variables` and `base_case`. Before reserving each scenario author
   and again at activation, the supervisor checks these inputs against the
-  archived evidence preflight, variable packet and lead decision. A mismatch
+  archived evidence preflight, blind review Base, variable packet and lead
+  decision. The unresolved issue count must be an integer. A mismatch
   stops the assignment before it uses an execution. The evidence receipt
   must identify the current pack and all three evidence agents. When the
   request is archived with the response, the server recalculates the receipt

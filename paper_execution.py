@@ -231,6 +231,8 @@ class PaperStore:
                 CREATE UNIQUE INDEX IF NOT EXISTS paper_one_active_contract ON paper_orders(account,conid) WHERE state NOT IN ('FILLED','CANCELLED','REJECTED');
                 CREATE TABLE IF NOT EXISTS paper_fills (exec_id TEXT PRIMARY KEY,ref TEXT,account TEXT,client_id INTEGER,conid INTEGER,quantity REAL,cum_qty REAL,price REAL,commission REAL,time TEXT);
                 CREATE TABLE IF NOT EXISTS paper_events (id INTEGER PRIMARY KEY,time TEXT,kind TEXT,message TEXT);
+                CREATE TABLE IF NOT EXISTS paper_order_evidence (id INTEGER PRIMARY KEY,ref TEXT NOT NULL,time TEXT NOT NULL,kind TEXT NOT NULL,data TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS paper_evidence_ref ON paper_order_evidence(ref,id);
             ''')
             c.execute('BEGIN IMMEDIATE')
             columns = {r['name'] for r in c.execute('PRAGMA table_info(paper_orders)')}
@@ -318,7 +320,44 @@ class PaperStore:
             self.change(lambda v:v['settings'].update(trading_session='auto'), bump=True)
     def orders(self, active=False):
         with self.db() as c:
-            return [dict(r) for r in c.execute("SELECT * FROM paper_orders" + (" WHERE state NOT IN ('FILLED','CANCELLED','REJECTED')" if active else '') + ' ORDER BY created_at,id')]
+            return self._order_rows(c, c.execute("SELECT * FROM paper_orders" + (" WHERE state NOT IN ('FILLED','CANCELLED','REJECTED')" if active else '') + ' ORDER BY created_at,id'))
+
+    @staticmethod
+    def _order_rows(c, rows):
+        rows = [dict(r) for r in rows]
+        if not rows: return rows
+        by_ref = {r['ref']: r for r in rows}
+        marks = ','.join('?' for _ in by_ref)
+        # Bound each response, keeping the complete append-only originals in SQLite.
+        evidence = c.execute(f'''SELECT * FROM (SELECT *,ROW_NUMBER() OVER
+            (PARTITION BY ref ORDER BY id DESC) AS rank FROM paper_order_evidence
+            WHERE ref IN ({marks})) WHERE rank<=50 OR kind='dispatch' ORDER BY id''', tuple(by_ref))
+        for item in evidence:
+            by_ref[item['ref']].setdefault('submission', []).append(dict(
+                id=item['id'], time=item['time'], kind=item['kind'], data=json.loads(item['data'])))
+        return rows
+
+    def order_evidence(self, ref, kind, data):
+        if kind not in {'dispatch', 'return', 'error', 'status', 'open_order', 'warning', 'exception'}:
+            raise ValueError('Unknown submission evidence kind')
+        payload = encode(data)
+        with self.db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            owned = c.execute('SELECT * FROM paper_orders WHERE ref=?', (ref,)).fetchone()
+            if not owned:
+                raise TradingBlocked('Submission evidence requires an existing durable order intent.')
+            if kind == 'dispatch':
+                if (any(data.get(k) != owned[k] for k in ('ref', 'account', 'client_id', 'conid', 'symbol', 'side', 'quantity', 'limit_price'))
+                        or not isinstance(data.get('order_id'), int) or isinstance(data['order_id'], bool) or data['order_id'] <= 0
+                        or owned['order_id'] is not None and owned['order_id'] != data['order_id']):
+                    raise TradingBlocked('Dispatch evidence differs from its durable intent.')
+                # Persist the API identity with the original dispatch even when
+                # the socket call never returns. Restart can correlate callbacks.
+                c.execute('UPDATE paper_orders SET order_id=? WHERE ref=?', (data['order_id'], ref))
+            last = c.execute('SELECT data FROM paper_order_evidence WHERE ref=? AND kind=? ORDER BY id DESC LIMIT 1', (ref, kind)).fetchone()
+            if not last or last['data'] != payload:
+                c.execute('INSERT INTO paper_order_evidence(ref,time,kind,data) VALUES (?,?,?,?)',
+                          (ref, stamp(), kind, payload))
     def status(self, offset=0, limit=50):
         with self.db() as c:
             control = self.control()
@@ -331,13 +370,13 @@ class PaperStore:
             current = self._public_cycle(latest) if latest else None
             if current:
                 current['stale'] = current['state'] == 'preview' and current['revision'] != control['revision']
-                current['orders'] = [dict(r) for r in c.execute('SELECT * FROM paper_orders WHERE cycle_id=? ORDER BY row_index', (current['id'],))]
+                current['orders'] = self._order_rows(c, c.execute('SELECT * FROM paper_orders WHERE cycle_id=? ORDER BY row_index', (current['id'],)))
             return dict(control=control, cycles=cycles, current_plan=current,
-                        open_orders=[dict(r) for r in c.execute("SELECT * FROM paper_orders WHERE state NOT IN ('FILLED','CANCELLED','REJECTED') ORDER BY created_at,id")],
+                        open_orders=self._order_rows(c, c.execute("SELECT * FROM paper_orders WHERE state NOT IN ('FILLED','CANCELLED','REJECTED') ORDER BY created_at,id")),
                         activity=dict(pending_orders=pending, active_cycles=active_cycles,
                                       working=bool(pending or active_cycles or control.get('busy') or control.get('command') or
                                                    (control.get('preparation') or {}).get('status') == 'running')),
-                        orders=[dict(r) for r in c.execute('SELECT * FROM paper_orders ORDER BY created_at DESC,rowid DESC LIMIT ? OFFSET ?', (limit, offset))],
+                        orders=self._order_rows(c, c.execute('SELECT * FROM paper_orders ORDER BY created_at DESC,rowid DESC LIMIT ? OFFSET ?', (limit, offset))),
                         fills=[dict(r) for r in c.execute('SELECT * FROM paper_fills ORDER BY time DESC,exec_id DESC LIMIT ? OFFSET ?', (limit, offset))],
                         events=[dict(r) for r in c.execute('SELECT * FROM paper_events ORDER BY id DESC LIMIT ? OFFSET ?', (limit, offset))],
                         **{'total_'+key: c.execute('SELECT count(*) FROM paper_'+key).fetchone()[0] for key in ('orders', 'fills', 'events', 'cycles')},
@@ -480,10 +519,37 @@ def native_state(status, filled, quantity):
             'PendingSubmit': 'SUBMITTING', 'ApiPending': 'SUBMITTING', 'PendingCancel': 'CANCEL_REQUESTED'}.get(status, 'UNCERTAIN')
 
 
+def submission_state(remote, filled, quantity, *, verified_filled=0):
+    details = remote.get('broker_details') or {}
+    if details.get('what_if') is True:
+        return 'UNCERTAIN', 'TWS returned a what-if result, not an execution confirmation. Reconcile before retrying; it will not be resent.'
+    # Only independently validated, deduplicated executions may override a
+    # cache-only outcome. A status.filled/cumQty claim alone is insufficient.
+    if quantity > 0 and verified_filled == quantity and filled == quantity:
+        return 'FILLED', None
+    state = native_state(remote.get('status'), filled, quantity)
+    cached = remote.get('identity_source') == 'local_cache'
+    rejected = remote.get('rejection_reported') or any(entry.get('code') == 201 for entry in details.get('log', []))
+    if cached and rejected:
+        return 'REJECTION_PENDING', 'TWS reported an order rejection; broker confirmation is missing. Reconcile before retrying; it will not be resent.'
+    if (remote.get('status') not in {'Filled', 'Cancelled', 'ApiCancelled'} and details.get('transmit') is False
+            and (not cached or remote.get('callback_observed'))):
+        return 'UNTRANSMITTED', 'TWS reports this order as untransmitted. Review its warning in TWS; cash remains reserved and it will not be resent.'
+    if cached and remote.get('status') in {'Filled', 'Cancelled', 'ApiCancelled', 'Inactive'}:
+        # A local SDK cancellation/rejection is not a completed broker receipt.
+        # Never release reservations using cache-only terminal evidence.
+        return 'UNCERTAIN', 'Only a local terminal status is available; broker outcome is unconfirmed. Reconcile before retrying; it will not be resent.'
+    if state == 'REJECTED':
+        return state, 'TWS reports this order as rejected/inactive. Review the broker messages before preparing a new plan.'
+    return state, None
+
+
 class PaperEngine:
     def __init__(self, store, broker, clock=now_utc, action_lock=None):
         self.store, self.broker, self.clock = store, broker, clock
         self.action_lock = action_lock or threading.RLock()
+        if hasattr(broker, 'set_submission_recorder'):
+            broker.set_submission_recorder(store.order_evidence, store.orders(active=True))
     def startup(self):
         self.store.pause('App restarted; reconcile and explicitly enable paper execution.', force=True)
         self.store.use_automatic_hours()
@@ -573,6 +639,9 @@ class PaperEngine:
             if cum > local['filled']:
                 local['filled'] = cum
                 self.store.update_order(local['ref'], filled=cum)
+        with self.store.db() as c:
+            witnessed = {r['ref']: number(r['shares']) for r in c.execute(
+                'SELECT ref,SUM(quantity) AS shares FROM paper_fills GROUP BY ref')}
         observed = {}
         for remote in data['orders']:
             if remote.get('account') != self.broker.account: raise TradingBlocked('Foreign account in paper order snapshot.')
@@ -604,17 +673,24 @@ class PaperEngine:
             if changed_price or changed_ids:
                 self.store.pause('Broker order price or permanent identity changed; review the order in TWS.', failure=True)
                 raise TradingBlocked('Broker order price or permanent identity changed; review the order in TWS.')
+            if remote.get('broker_details'):
+                self.store.order_evidence(local['ref'], 'status', dict(remote['broker_details'],
+                    source=remote.get('identity_source'), callback_observed=remote.get('callback_observed', False)))
             observed[local['ref']] = remote
             filled = max(local['filled'], number(remote.get('filled')))
             if not 0 <= filled <= local['quantity']: raise TradingBlocked('Invalid broker filled quantity.')
-            state = native_state(remote.get('status'), filled, local['quantity'])
-            if local['state'] in TERMINAL and state not in TERMINAL: state = local['state']
+            state, reason = submission_state(remote, filled, local['quantity'],
+                                             verified_filled=witnessed.get(local['ref'], 0))
+            if local['state'] in TERMINAL and state not in TERMINAL:
+                state, reason = local['state'], local.get('reason')
             if local['state'] == 'CANCEL_REQUESTED' and state not in TERMINAL | {'UNCERTAIN'}:
                 state = 'CANCEL_REQUESTED'
             self.store.update_order(local['ref'], state=state, filled=filled, perm_id=remote.get('perm_id') or local['perm_id'],
-                                    order_id=remote.get('order_id') if remote.get('order_id') is not None else local['order_id'], updated_at=stamp(self.clock()))
+                                    order_id=remote.get('order_id') if remote.get('order_id') is not None else local['order_id'],
+                                    reason=reason, updated_at=stamp(self.clock()))
             local.update(state=state, filled=filled)
             if state == 'UNCERTAIN': problem = 'Broker order state is uncertain; no automatic replay is allowed.'
+            if state in {'UNTRANSMITTED', 'REJECTION_PENDING'}: problem = reason
         for local in self.store.orders(active=True):
             if local['ref'] not in observed:
                 if local['filled'] >= local['quantity']:
@@ -625,9 +701,6 @@ class PaperEngine:
         # A terminal receipt can disappear from the next completed-order query.
         # Keep its filled quantity blocked until durable, deduplicated execution
         # shares prove it; a missing callback must never release the reservation.
-        with self.store.db() as c:
-            witnessed = {r['ref']: number(r['shares']) for r in c.execute(
-                'SELECT ref,SUM(quantity) AS shares FROM paper_fills GROUP BY ref')}
         pending_execution = any(number(o['filled']) > witnessed.get(o['ref'], 0) for o in saved.values())
         execution_wait = 'Broker filled quantity awaits execution evidence; reconcile before enabling.'
         holdings_mismatch = 'Paper holdings changed outside verified executions; review and reconcile before enabling.'
@@ -1030,7 +1103,8 @@ class PaperEngine:
                         filled = number(remote.get('filled', 0))
                         if not 0 <= filled <= intent['quantity'] or number(remote.get('quantity')) != intent['quantity'] or number(remote.get('limit_price')) != intent['limit_price']:
                             raise TradingBlocked('Submission receipt quantity or price mismatch.')
-                        self.store.update_order(intent['ref'], state=native_state(remote.get('status'), filled, intent['quantity']),
+                        state, reason = submission_state(remote, filled, intent['quantity'])
+                        self.store.update_order(intent['ref'], state=state, reason=reason,
                                                 order_id=remote.get('order_id'), perm_id=remote.get('perm_id'), filled=filled)
                     except OrderNotSubmitted as exc:
                         self.store.update_order(intent['ref'], state='REJECTED', reason=str(exc)[:1000])

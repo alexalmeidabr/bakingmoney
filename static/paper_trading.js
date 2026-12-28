@@ -31,6 +31,8 @@
     let localOperations = {}, connectionReceivedAt = null, ageTimer = null, ageGeneration = 0;
     const expandedReasons = new Set();
     const terminal = new Set(['FILLED','CANCELLED','REJECTED']);
+    const orderLabels = {SUBMITTING:'Submitting',SUBMITTED:'Submitted',PARTIAL:'Partially filled',FILLED:'Filled',CANCELLED:'Cancelled',REJECTED:'Rejected',UNTRANSMITTED:'Awaiting transmission',REJECTION_PENDING:'Rejected — confirmation pending',CANCEL_REQUESTED:'Cancellation requested',UNCERTAIN:'Outcome unknown'};
+    const orderTone = state => ['UNCERTAIN','REJECTED','UNTRANSMITTED','REJECTION_PENDING'].includes(state) ? 'blocked' : 'submitted';
     const visible = () => !doc.hidden && root.classList.contains('active');
     const node = (tag, text, parent) => {
       const n = doc.createElement(tag); if (text !== undefined) n.textContent = text;
@@ -222,10 +224,10 @@
         const cell = node('td',undefined,tr);
         if (key === 'state') {
           const badge = node('span',text,cell); badge.className = `paper-state ${row.tone || 'neutral'}`;
-        } else if (key === 'reason' && row.check) {
-          const check=row.check, broker=check.broker_preview, q=check.quote;
+        } else if (key === 'reason' && (row.check || row.submission?.length)) {
+          const check=row.check || {}, broker=check.broker_preview, q=check.quote;
           const detail=reasonDetails(cell,row);
-          node('summary',row[key] ? text : broker?.commission_source==='maximum_range' ? 'Fee range used / check details' : broker?.warningText || broker?.messages?.length ? 'Broker warning / check details' : 'Check details',detail);
+          node('summary',row[key] ? text : row.submission?.length ? 'Submission details / broker messages' : broker?.commission_source==='maximum_range' ? 'Fee range used / check details' : broker?.warningText || broker?.messages?.length ? 'Broker warning / check details' : 'Check details',detail);
           if(row[key])node('p',row[key],detail);
           if(q){
             node('p',`Bid ${price(q.bid)} · Ask ${price(q.ask)}`,detail);
@@ -242,6 +244,22 @@
             for(const item of (broker.messages || []).slice(0,20))node('p',`Broker message ${value(item.code)}: ${value(item.message)}`,detail);
             if(broker.error)node('p',`Broker error${broker.error_code!=null?' '+broker.error_code:''}: ${broker.error}`,detail);
           }
+          for(const event of row.submission || []){
+            const item=event.data || {}, at=new Date(event.time).toLocaleString();
+            if(event.kind==='dispatch')node('p',`Dispatch ${at}: order ${value(item.order_id)}, transmit=${value(item.transmit)}, whatIf=${value(item.what_if)}, ${value(item.exchange)} ${value(item.tif)}`,detail);
+            else {
+              if(item.status)node('p',`TWS ${event.kind} ${at}: ${item.status}${item.transmit===false?' — untransmitted':''}`,detail);
+              if(item.message)node('p',`Broker message${item.code!=null?' '+item.code:''}: ${item.message}`,detail);
+              if(item.warning)node('p',`Broker warning: ${item.warning}`,detail);
+              if(item.why_held)node('p',`Held reason: ${item.why_held}`,detail);
+              if(item.advanced_error)node('p',`Broker rejection details: ${item.advanced_error}`,detail);
+              for(const log of item.log || [])if(log.message)node('p',`Order log${log.code?' '+log.code:''}: ${log.message}`,detail);
+            }
+          }
+          if(row.submission?.length){
+            const raw=node('details',undefined,detail);node('summary','Recorded submission evidence (dispatch and latest 50 events)',raw);
+            node('pre',JSON.stringify(row.submission,null,2),raw);
+          }
         } else if (key === 'reason' && row[key] && text !== row[key]) {
           const detail = reasonDetails(cell,row);
           node('summary',text,detail); node('p',row[key],detail);
@@ -254,11 +272,10 @@
       const linked = current?.orders || [], seen = new Set();
       const orderRow = (order, item={}) => {
         seen.add(order.id);
-        const labels = {SUBMITTING:'Submitting',SUBMITTED:'Submitted',PARTIAL:'Partially filled',FILLED:'Filled',CANCELLED:'Cancelled',REJECTED:'Rejected',CANCEL_REQUESTED:'Cancellation requested',UNCERTAIN:'Outcome unknown'};
         return {...order,side:order.side === 'BUY' ? 'Buy' : 'Sell',target_weight_mid:item.target_weight_mid,
           check:order.cycle_id===current?.id ? current.checks?.[String(order.row_index)] : null,
           estimated_value:Number.isFinite(order.quantity) && Number.isFinite(order.limit_price) ? order.quantity*order.limit_price : null,
-          state:labels[order.state] || order.state,tone:order.state === 'UNCERTAIN' || order.state === 'REJECTED' ? 'blocked' : 'submitted'};
+          state:orderLabels[order.state] || order.state,tone:orderTone(order.state)};
       };
       const entries = rows.map((item,index)=>{
         const order = linked.find(o=>o.cycle_id === current.id && o.row_index === index);
@@ -311,7 +328,7 @@
       renderPlan(history);
       const orders=node('details',undefined,history); node('summary','Order history',orders);
       orders.open=expandedCycles.has('orders'); orders.addEventListener('toggle',()=>{if(orders.open)expandedCycles.add('orders');else expandedCycles.delete('orders');});
-      table('Submitted orders',[['symbol','Symbol'],['side','Side'],['trading_session','Allowed hours',sessionName],['quantity','Shares'],['filled','Filled'],['limit_price','Limit · USD',price],['state','Status'],['reason','Details']],data.orders || [],orders);
+      table('Submitted orders',[['symbol','Symbol'],['side','Side'],['trading_session','Allowed hours',sessionName],['quantity','Shares'],['filled','Filled'],['limit_price','Limit · USD',price],['state','Status'],['reason','Details']],(data.orders || []).map(o=>({...o,state:orderLabels[o.state] || o.state,tone:orderTone(o.state)})),orders);
       const cycles=node('details',undefined,history); cycles.className='paper-history-detail'; node('summary','Plans and execution details',cycles);
       cycles.open=expandedCycles.has('plans'); cycles.addEventListener('toggle',()=>{if(cycles.open)expandedCycles.add('plans');else expandedCycles.delete('plans');});
       (data.cycles || []).forEach(cycle=>{

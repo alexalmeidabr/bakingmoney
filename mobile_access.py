@@ -189,7 +189,16 @@ class StateStore:
         return failures
 
     def write_pin_failures(self, state, failures):
-        self._write(self.pin_attempt_file(state), {'failures': failures})
+        # PIN checks are serialized by the gateway lock. Commit this record
+        # in place: a temp-file rename could recover the older counter after
+        # an OS crash even if the temporary file's contents were flushed.
+        # A partial/corrupt record fails closed; only local rotation resets it.
+        with self.pin_attempt_file(state).open('w', encoding='utf-8') as handle:
+            json.dump({'failures': failures}, handle)
+            handle.flush()
+            # On Windows fsync calls the CRT _commit disk-flush operation.
+            # Let failures propagate: no verification/session may follow them.
+            os.fsync(handle.fileno())
 
     def _write(self, target, state):
         temporary = self.path / ('state-' + secrets.token_hex(8) + '.tmp')

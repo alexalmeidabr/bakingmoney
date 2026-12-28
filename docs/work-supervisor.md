@@ -145,20 +145,32 @@ and readback against the actual saved ID and matching submission hash.
 
 ### Publication and recovery checks
 
-Cancellation retains the supervised publication restriction for the original
-Base. A rejected or read-only proposal cannot be published by removing its
-review ID. New authorized work uses a distinct current review.
+Cancellation and replacement retain the supervised publication restriction
+for the original Base. Removing the review ID or switching to an unsupervised
+review cannot publish a rejected full proposal. A new full review that supplies
+key variables on this Base must use supervision and obtain its own approval.
+A read-only review on this Base can still preview proposals. Scenario-only
+work remains available through the existing save-enabled workflow.
 
 Record the independent economic challenge as a completed agent activity in the
-economic_challenge phase with its actual reviewer ID, input hash and archived
-original JSON. Any current unfinished or failed analytical activity holds
-approval and publication. Preserve failed attempts in history through the
-existing authorized invalidation and recovery procedures.
+`economic_challenge` phase with its actual reviewer ID and input hash. Register
+an activity output contract with one JSON `output` and the required handoff.
+Use the activity ID for both `activity_id` and `lease_id` when checkpointing
+the bundle. Complete the activity with every original. Extra attachments
+cannot replace the declared response. Unfinished independent reviews and
+unresolved analytical findings, including coordinator and system findings,
+hold approval and publication. Preserve failed attempts in history through
+the existing authorized invalidation and recovery procedures.
 
 For author contracts, declare reviewer and raw scenario JSON as output.
 Declare each scenario economic model JSON as companion. Other archive files
 cannot replace these declared originals. Existing dependency files are downloaded
 and checked against both their receipts and local bytes before preparation.
+Keep peer outputs out of independent assignment inputs. The server checks
+paths and file hashes against current and historical peers in each research,
+variable review and scenario group. A downstream verifier can still receive
+the preceding research outputs. Check for paraphrases or embedded answers
+manually because file identity alone cannot detect those.
 
 If a save commits but its acknowledgement is lost, inspect the actual saved
 version first. Use the existing journal event endpoint with action reconcile_save,
@@ -169,3 +181,13 @@ completing that save invocation. This action preserves its attempt count and
 failure history. It never submits a valuation or dispatches work. Then perform
 the ordinary independent readback stage. Resolve any separate infrastructure
 or analytical holds through their existing procedures.
+
+If readback itself fails or blocks after a recorded commit, confirm the
+interruption and inspect the saved version. For a classified infrastructure
+interruption, stall or missing artifact, recover the required artifacts and
+use `reconcile_readback` on stage `readback` with that invocation's lease,
+a stable event ID, the current revision, the saved version ID, submission
+hash and archived artifacts. The server reads the committed row again and
+checks the approved submission. This works even after the second interruption.
+It preserves prior failures and consumes no additional attempt. It cannot
+override an analytical failure.

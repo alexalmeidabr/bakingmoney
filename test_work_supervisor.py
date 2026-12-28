@@ -161,7 +161,7 @@ class WorkSupervisorTests(unittest.TestCase):
             self.apply('activate', lease_id=r['stages'][self.stage]['lease_id'], activation_id='a')
         self.assertEqual(self.get()['supervision']['author_executions'], 0)
 
-    def setup_proposal(self, save=True):
+    def setup_proposal(self, save=True, *, substitute_challenge=False, peer_dependency=False):
         from test_agent_scenario_submission import AgentScenarioSubmissionTests
         import web_server as web
         from unittest.mock import patch
@@ -228,7 +228,10 @@ class WorkSupervisorTests(unittest.TestCase):
             self.stage = name = 'scenario_' + 'abcde'[i]
             outputs = [dict(path=name+'-'+kind+'.json', kind=kind)
                        for kind in ('output','companion','handoff')]
-            result = self.store.update('run', dict(self.prepare(), agent_id=agent['run_id'], outputs=outputs))
+            request = dict(self.prepare(), agent_id=agent['run_id'], outputs=outputs)
+            if peer_dependency and name == 'scenario_b':
+                request['dependencies'].append(self.get()['stages']['scenario_a']['output_bundle']['files'][0])
+            result = self.store.update('run', request)
             lease = result['stages'][name]['lease_id']
             self.apply('activate', lease_id=lease, activation_id=name)
             docs = [payload['scenario_runs'][i], payload['economic_review']['scenario_models'][i], {}]
@@ -241,8 +244,21 @@ class WorkSupervisorTests(unittest.TestCase):
                     label='Economic challenge', stage=self.stage, phase='economic_challenge',
                     input_hash=challenge['input_hash'], status='running')
         self.apply('activity', activity=body)
-        self.apply('activity', activity=dict(body, status='completed',
-                   artifacts=[self.put('economic-challenge.json', json.dumps(challenge).encode())]))
+        aid = body['id']
+        challenge_input = {k:v for k,v in payload['economic_review'].items() if k != 'challenge'}
+        refs = [dict(path=n, sha256=h, bytes=self.archive.get('TEST','run')['files'][n]['bytes'])
+                for n,h in self.pins.items()]
+        refs.append(self.put('challenge-input.json',json.dumps(challenge_input).encode()))
+        self.apply('output_contract', activity_id=aid, lease_id=aid, dependencies=refs,
+                   outputs=[dict(path='economic-challenge.json',kind='output'),
+                            dict(path='challenge-handoff.json',kind='handoff')])
+        original = dict(challenge,unresolved_material_count=1) if substitute_challenge else challenge
+        files = [self.put('economic-challenge.json',json.dumps(original).encode()),
+                 self.put('challenge-handoff.json',b'{}')]
+        self.apply('checkpoint_assignment',activity_id=aid,lease_id=aid,files=files)
+        if substitute_challenge:
+            files.append(self.put('extra-challenge.json',json.dumps(challenge).encode()))
+        self.apply('activity', activity=dict(body, status='completed',artifacts=files))
         r = self.apply('start', input_hash='2'*64, agent_id='validator')
         preview = web.submit_agent_scenarios(self.conn, 'TEST', payload)
         request = self.put('request.json', json.dumps(payload).encode())
@@ -317,6 +333,110 @@ class WorkSupervisorTests(unittest.TestCase):
             self.web.submit_agent_scenarios(self.conn, 'TEST', final)
         self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0],1)
 
+    def test_cannot_rebind_rejected_proposal_to_another_run(self):
+        pid = self.setup_proposal()
+        self.store.operator_decision('run', self.event('decide_proposal', operator='fixture',
+            proposal_id=pid, outcome='reject', reason='Material changes required'))
+        self.apply('cancel', reason='Closing rejected proposal')
+        for save in (False, True):
+            with self.subTest(save=save):
+                rid = 'later-' + str(save)
+                self.store.create('TEST', 1, self.pins, run_id=rid, save_required=save)
+                payload = dict(self.payload, work_review_run_id=rid)
+                self.assertTrue(self.web.submit_agent_scenarios(self.conn,'TEST',payload)['dry_run'])
+                with self.assertRaises(self.web.AnalysisConflictError):
+                    self.web.submit_agent_scenarios(self.conn,'TEST',dict(payload,dry_run=False))
+                self.store.update(rid,dict(action='cancel',reason='End test',expected_revision=self.store.get(rid)['revision']))
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0],1)
+
+    def test_challenge_must_come_from_declared_original(self):
+        with self.assertRaisesRegex(RunConflict,'economic challenge'):
+            self.setup_proposal(substitute_challenge=True)
+
+    def test_renamed_peer_output_blocked_even_before_checkpoint(self):
+        self.active()
+        self.put('answer.json', b'{"research":"private"}')
+        alias = self.put('other.json', b'{"research":"private"}')
+        self.stage = 'omission_auditor'
+        request = dict(self.prepare(), agent_id='auditor',
+                       outputs=[dict(path='audit.json', kind='output'),
+                                dict(path='audit-handoff.json', kind='handoff')])
+        request['dependencies'].append(alias)
+        with self.assertRaisesRegex(RunConflict, 'peer'):
+            self.store.update('run', request)
+        self.assertEqual(self.get()['stages'][self.stage]['status'], 'pending')
+
+    def test_scenario_peer_response_rejected_before_reservation(self):
+        with self.assertRaisesRegex(RunConflict,'peer'):
+            self.setup_proposal(peer_dependency=True)
+        self.assertEqual(self.get()['stages']['scenario_b']['attempt'],0)
+
+    def test_system_finding_cannot_be_cleared_by_status_alone(self):
+        pid = self.setup_proposal()
+        body = dict(id='system-check', label='System check', kind='system',
+                    stage='scenario_validation', phase='final_dry_run', status='running')
+        self.apply('activity', activity=body)
+        self.apply('activity', activity=dict(body, status='blocked', message='Material issue'),
+                   failure_kind='analytical_validation')
+        self.apply('activity', activity=dict(body, status='completed'))
+        with self.assertRaisesRegex(RunConflict, 'analytical finding'):
+            self.store.operator_decision('run', self.event('decide_proposal', operator='fixture',
+                proposal_id=pid, outcome='approve', reason='Reviewed'))
+
+    def test_coordinator_finding_holds_approved_proposal(self):
+        pid = self.setup_proposal()
+        self.store.operator_decision('run',self.event('decide_proposal',operator='fixture',
+            proposal_id=pid,outcome='approve',reason='Reviewed'))
+        self.stage = 'save'
+        self.apply('start',agent_id='coordinator',input_hash='2'*64)
+        body = dict(id='followup', label='Independent follow-up', kind='coordinator',
+                    stage='scenario_validation', phase='economic_challenge',
+                    agent_id='coordinator',input_hash='4'*64,status='running')
+        self.apply('activity',activity=body)
+        self.apply('activity',activity=dict(body,status='failed',message='Material finding'),
+                   message='Material finding',failure_kind='analytical_validation')
+        with self.assertRaises(self.web.AnalysisConflictError):
+            self.web.submit_agent_scenarios(self.conn,'TEST',dict(self.payload,dry_run=False))
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0],1)
+
+    def test_repeated_interrupted_readback_reconciles_same_commit(self):
+        pid = self.setup_proposal()
+        self.store.operator_decision('run',self.event('decide_proposal',operator='fixture',
+            proposal_id=pid,outcome='approve',reason='Reviewed'))
+        self.stage = 'save'
+        r = self.apply('start',agent_id='coordinator',input_hash='2'*64)
+        result = self.web.submit_agent_scenarios(self.conn,'TEST',dict(self.payload,dry_run=False))
+        commit = dict(saved_version_id=result['version_id'],submission_hash=result['submission_hash'],
+                      artifacts=[self.inp])
+        r = self.apply('complete',lease_id=r['stages']['save']['lease_id'],**commit)
+        executions = r['supervision']['author_executions']
+        self.stage = 'readback'
+        for i in range(2):
+            r = self.apply('start',agent_id='reader',input_hash='3'*64)
+            lease = r['stages']['readback']['lease_id']
+            r = self.apply('block',lease_id=lease,message='Lost response',
+                           failure_kind='infrastructure_interruption')
+            if i == 0:
+                self.apply('retry',worker_stopped=True,reason='Retry readback')
+        self.assertEqual(r['supervision']['assignments'][0]['next'], 'reconcile_readback')
+        e = self.event('reconcile_readback',lease_id=lease,**commit)
+        for change in (dict(lease_id='obsolete'),dict(saved_version_id=999),
+                       dict(submission_hash='0'*64),dict(stage='save')):
+            with self.assertRaises(ValueError):
+                self.store.update('run',dict(e,**change))
+        client = self.http_client()
+        with self.assertRaises(ValueError):
+            client.update('run', dict(e, artifacts=[dict(self.inp, sha256='0'*64)]))
+        r = client.update('run', e)
+        self.assertEqual(r['status'],'completed')
+        self.assertEqual(r['workflow']['coordinator']['status'], 'completed')
+        prior = r['stages']['readback']['commit_reconciliations'][0]['prior']
+        self.assertEqual(prior['failure']['kind'], 'infrastructure_interruption')
+        self.assertEqual(r['stages']['readback']['attempt'],2)
+        self.assertEqual(r['supervision']['author_executions'],executions)
+        self.assertEqual(client.update('run',e)['revision'],r['revision'])
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0],2)
+
     def test_unresolved_activity_blocks_approval_and_publication(self):
         pid = self.setup_proposal()
         body = dict(id='unresolved', kind='agent', agent_id='another-reviewer',
@@ -390,12 +510,25 @@ class WorkSupervisorTests(unittest.TestCase):
     def test_missing_economic_challenge_original_blocks_proposal(self):
         original=self.apply
         def omit_challenge(action,**kw):
+            if kw.get('activity_id') == 'economic-check':
+                return self.get()
             if action=='activity' and kw.get('activity',{}).get('id')=='economic-check':
                 return self.get()
             return original(action,**kw)
         self.apply=omit_challenge
         with self.assertRaisesRegex(RunConflict,'economic challenge'):
             self.setup_proposal()
+
+    def http_client(self):
+        from tools.review_run import HTTPStore
+        import threading
+        server=self.web.BakingMoneyHTTPServer(('127.0.0.1',0),self.web.BakingMoneyHandler)
+        thread=threading.Thread(target=server.serve_forever,daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return HTTPStore('http://127.0.0.1:'+str(server.server_port))
 
     def test_committed_save_reconciliation_keeps_attempt_and_checks_identity(self):
         pid=self.setup_proposal()
@@ -420,15 +553,7 @@ class WorkSupervisorTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.apply('reconcile_save',**bad)
         event=self.event('reconcile_save',**args)
-        from tools.review_run import HTTPStore
-        import threading
-        server=self.web.BakingMoneyHTTPServer(('127.0.0.1',0),self.web.BakingMoneyHandler)
-        thread=threading.Thread(target=server.serve_forever,daemon=True)
-        thread.start()
-        self.addCleanup(thread.join)
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        client=HTTPStore('http://127.0.0.1:'+str(server.server_port))
+        client = self.http_client()
         with self.assertRaises(ValueError):
             client.update('run',dict(event,artifacts=[dict(self.inp,sha256='0'*64)]))
         r=client.update('run',event)

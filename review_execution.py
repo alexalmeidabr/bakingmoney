@@ -17,7 +17,13 @@ def lifecycle_events(connection, run):
     rows = connection.execute('SELECT revision,' + columns +
         ' FROM work_review_events WHERE run_id=? AND revision<=? ORDER BY revision',
         (run['id'], run['revision'])).fetchall()
-    return [dict(revision=row[0], **dict(zip(fields, row[1:]))) for row in rows]
+    events = [dict(revision=row[0], **dict(zip(fields, row[1:]))) for row in rows]
+    # Both reconciliation events complete an existing lease. Preserve the
+    # distinct journal actions but project completion for runtime and closure.
+    for event in events:
+        if event['action'] in {'reconcile_save', 'reconcile_readback'}:
+            event['action'] = 'complete'
+    return events
 
 
 def runtime_accounting(run, now, end, origin, events):
@@ -229,7 +235,7 @@ def closed_activity_updates(connection, run):
     closed = connection.execute("""SELECT revision FROM work_review_events
         WHERE run_id=? AND revision<=? AND (
             json_extract(data,'$.action') IN ('cancel','abandon_and_replace') OR
-            (json_extract(data,'$.action')='complete' AND json_extract(data,'$.stage')=?) OR
+            (json_extract(data,'$.action') IN ('complete','reconcile_readback') AND json_extract(data,'$.stage')=?) OR
             (json_extract(data,'$.action')='challenge_decision' AND
              json_extract(data,'$.decision') IN ('no_change','supplement_only')))
         ORDER BY revision DESC LIMIT 1""", (run['id'], run['revision'], final)).fetchone()

@@ -15,7 +15,7 @@ def fingerprint(value):
 
 
 def clear_for_proposal(run, archive):
-    from work_supervisor import global_hold
+    from work_supervisor import global_hold, check_activities, check_peer_dependencies
     from review_reservations import AUTHOR_STAGES
     from review_correction import check_gate
     hold = global_hold(run)
@@ -25,15 +25,13 @@ def clear_for_proposal(run, archive):
     check_host_certainty(run)
     if any(b['status'] in {'open', 'amendment_started'} for b in run.get('blockers', {}).values()):
         raise RunConflict('Resolve material findings first')
-    for activity in run.get('activities', {}).values():
-        if activity.get('historical'):
-            continue
-        if activity.get('kind') == 'agent' and activity.get('status') != 'completed':
-            raise RunConflict('Complete or resolve independent analytical activities first')
+    check_activities(run)
+    files = archive.get(run['symbol'], run['id'])['files']
     for stage in sorted(AUTHOR_STAGES):
         state = run['stages'][stage]
         if state['status'] != 'completed' or not state.get('output_bundle'):
             raise RunConflict('Complete archived author bundle required for ' + stage)
+        check_peer_dependencies(run, stage, state['output_contract']['dependencies'], files)
         read_bundle(archive, run, stage, state['output_bundle']['manifest'])
 
 
@@ -81,10 +79,13 @@ def verify_authors(run, archive, payload):
                 and a.get('phase') == 'economic_challenge' and a.get('kind') == 'agent'
                 and a.get('status') == 'completed' and a.get('agent_id') == challenge['reviewer_id']
                 and a.get('input_hash') == challenge['input_hash']]
-    if not any(challenge == _json(check_file(archive, run, pin))
-               for a in matching for pin in a.get('artifacts', [])
-               if pin['path'].lower().endswith('.json')):
-        raise RunConflict('Complete the matching independent economic challenge with its original output')
+    if len(matching) != 1 or not matching[0].get('output_bundle'):
+        raise RunConflict('Complete the matching independent economic challenge with its original bundle')
+    reviewer = matching[0]
+    read_bundle(archive, run, 'scenario_validation', reviewer['output_bundle']['manifest'], reviewer['id'])
+    originals = original_documents(run, archive, reviewer, {'output'})
+    if len(originals) != 1 or fingerprint(originals[0]) != fingerprint(challenge):
+        raise RunConflict('The economic challenge must match its sole declared JSON output')
 
 
 def capture(store, run, event):
@@ -185,17 +186,32 @@ def check_publication(run, payload, preview, archive):
         raise RunConflict('Only dry_run may change on approved publication')
 
 
-def reconcile_save(store, run, event, now):
-    """Attach the verified commit to the original interrupted save invocation."""
-    state = run['stages'].get('save', {})
+def reconcile_commit(store, run, event, now):
+    """Verify an existing commit on the interrupted save or readback lease."""
+    from review_recovery import RECOVERABLE_FAILURES
+    from work_supervisor import global_hold
+    stage = 'readback' if event['action'] == 'reconcile_readback' else 'save'
+    state = run['stages'][stage]
     proposal = run['stages']['scenario_validation'].get('proposal', {})
     if (not run.get('supervisor_version') or not run.get('save_required')
-            or event.get('stage') != 'save' or state.get('status') not in {'running','failed','blocked'}
+            or event.get('stage') != stage or state.get('status') not in {'running','failed','blocked'}
             or state.get('lease_id') != event.get('lease_id')
             or not state.get('lease_id') or proposal.get('decision', {}).get('outcome') != 'approve'
             or proposal.get('submission_hash') != event.get('submission_hash')
             or state.get('failure', {}).get('kind') == 'analytical_validation'):
-        raise RunConflict('Require the original interrupted save and approved submission')
+        raise RunConflict(f'Require the original interrupted {stage} and approved submission')
+    if stage == 'readback':
+        saved = run['stages']['save']
+        hold = global_hold(run)
+        if hold:
+            raise RunConflict(hold)
+        if (state['status'] not in {'failed', 'blocked'}
+                or state.get('failure', {}).get('kind') not in RECOVERABLE_FAILURES
+                or saved['status'] != 'completed'
+                or type(event.get('saved_version_id')) is not int
+                or event['saved_version_id'] != saved.get('saved_version_id')
+                or event.get('submission_hash') != saved.get('submission_hash')):
+            raise RunConflict('Require an interrupted readback of the exact committed version')
     if not store.readback_validator:
         raise RunConflict('Actual committed-result verification required')
     prior = dict(status=state['status'], failure=state.get('failure'),

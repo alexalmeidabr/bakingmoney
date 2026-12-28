@@ -333,9 +333,9 @@ class ReviewRunStore:
             return
         if r.get('restore_reconciliation_required') and action not in {'cancel', 'recovery_dispatch_receipt', 'correction_dispatch_receipt'}:
             raise RunConflict('Reconcile restored run and artifacts before continuing')
-        if action == 'reconcile_save':
-            from review_proposal import reconcile_save
-            reconcile_save(self, r, e, now)
+        if action in {'reconcile_save', 'reconcile_readback'}:
+            from review_proposal import reconcile_commit
+            reconcile_commit(self, r, e, now)
             return
         if action in {'prepare_assignment', 'checkpoint_assignment'}:
             if not r.get('supervisor_version'):

@@ -87,4 +87,14 @@ def check_submission(c, symbol, payload):
             or run['status'] == 'cancelled' or run.get('restore_reconciliation_required')
             or run['base_version_id'] != payload.get('base_version_id')):
         raise RunConflict('Work submission requires the current unfinished review ID and matching Base; abandoned work cannot publish')
+    # A new journal ID cannot downgrade the approval requirements for this Base.
+    # Include cancelled and abandoned runs, even after a replacement is created.
+    protected = any(r.get('supervisor_version') and r['base_version_id'] == requested_base
+                    for r in runs.values())
+    if protected and payload.get('dry_run') is not True:
+        if not run.get('save_required'):
+            raise RunConflict('Read-only review cannot publish on a supervised Base')
+        if (not run.get('supervisor_version') and payload.get('mode') == 'new_version'
+                and payload.get('key_variables') is not None):
+            raise RunConflict('Full publication on this Base requires a supervised review and approval')
     return copy.deepcopy(run)

@@ -14,7 +14,7 @@ from evaluation_archive import CHUNK_BYTES
 from review_continuation import check_budget, check_gate, check_host_certainty, required_dependencies
 from review_correction import check_gate as correction_gate, current
 from review_preparation import _json, DISPATCH_ROLES
-from review_recovery import binding, check_file, pins, validate_upload
+from review_recovery import RECOVERABLE_FAILURES, binding, check_file, pins, validate_upload
 from review_reservations import AUTHOR_STAGES, used
 from review_runs import RunConflict, STAGES
 from review_workflow import execution_timings, receipt, stage_node_id
@@ -42,6 +42,20 @@ def global_hold(run):
     return None
 
 
+def check_activities(run):
+    for activity in run.get('activities', {}).values():
+        if activity.get('historical'):
+            continue
+        if activity.get('failure', {}).get('kind') == 'analytical_validation':
+            raise RunConflict('Resolve the analytical finding before proceeding')
+        if activity.get('status') == 'completed':
+            continue
+        if (activity.get('kind') == 'agent' or activity.get('phase') == 'economic_challenge'
+                or (activity.get('stage') == 'scenario_validation'
+                    and activity.get('status') in {'failed', 'blocked'})):
+            raise RunConflict('Complete or resolve outstanding review activities first')
+
+
 def eligible(run, stage):
     hold = global_hold(run)
     if hold:
@@ -53,6 +67,7 @@ def eligible(run, stage):
     correction_gate(run, stage, 'reserve' if stage in AUTHOR_STAGES else 'start')
     check_budget(run, stage)
     if stage == 'save':
+        check_activities(run)
         if not run['save_required']:
             raise RunConflict('Read-only review')
         proposal = states['scenario_validation'].get('proposal', {})
@@ -70,6 +85,8 @@ def assignment(run, stage, state, now):
     elif state['status'] in {'blocked','failed'}:
         if state.get('failure', {}).get('kind') == 'analytical_validation':
             action = 'resolve_finding'
+        elif stage == 'readback' and state.get('failure', {}).get('kind') in RECOVERABLE_FAILURES:
+            action = 'reconcile_readback'
         else:
             action = 'inspect_recovery' if bundle else 'reconcile_delivery'
     elif bundle:
@@ -185,6 +202,32 @@ def before(store, run, e):
             require_current(store, run)
     if action == 'invalidate' and stage == 'all':
         raise RunConflict('Supervised runs retain their original release pins')
+
+
+def check_peer_dependencies(run, stage, dependencies, files):
+    group = next((g for g in (SEARCH, VARIABLES, SCENARIOS) if stage in g), ())
+    if not group:
+        return
+    peers = set(group) - {stage}
+    states = [run['stages'][name] for name in peers]
+    states.extend(h['state'] for h in run.get('stage_history', []) if h['stage'] in peers)
+    states.extend(a for a in run.get('activities', {}).values()
+                  if a.get('kind') == 'agent' and a.get('stage') in peers)
+    paths, digests = set(), set()
+    for state in states:
+        # Include originals already uploaded before the peer seals its bundle.
+        bundle = state.get('output_bundle', {})
+        outputs = (state.get('output_contract', {}).get('outputs', []) +
+                   bundle.get('files', []) + state.get('artifacts', []))
+        if bundle:
+            outputs.append(bundle['manifest'])
+        for pin in outputs:
+            paths.add(pin['path'].casefold())
+            digest = pin.get('sha256') or files.get(pin['path'], {}).get('sha256')
+            if digest:
+                digests.add(digest)
+    if any(p['path'].casefold() in paths or p['sha256'] in digests for p in dependencies):
+        raise RunConflict('Independent author dependencies cannot include peer outputs or copies')
 
 
 def prepare(store, run, event, now):

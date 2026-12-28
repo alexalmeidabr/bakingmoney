@@ -152,6 +152,19 @@ class WorkSupervisorTests(unittest.TestCase):
                         check_submission(conn, 'TEST', dict(request, **{key: value}))
             self.assertEqual(check_submission(conn, 'TEST', request)['id'], 'run')
 
+    def test_unclassified_stop_holds_verified_bundle(self):
+        from review_recovery import recovery_plan
+        lease = self.active()['lease_id']
+        self.apply('checkpoint_assignment', lease_id=lease,
+                   files=[self.put('answer.json', b'{"ok":true}'), self.put('handoff.json', b'{}')])
+        run = self.apply('block', lease_id=lease, message='Unclassified stop')
+        with self.assertRaisesRegex(ValueError, 'Explicit recoverable failure'):
+            self.apply('recover_output', lease_id=lease, worker_stopped=True, reason='Stopped')
+        inventory = recovery_plan(self.archive, run)['stages'][self.stage]
+        self.assertEqual(inventory['output_state'], 'bundle_verified')
+        self.assertEqual(inventory['next_action'], 'classify_failure')
+        self.assertEqual(run['supervision']['assignments'][0]['next'], 'classify_failure')
+
     def test_changed_archive_base_blocks_checkpoint_and_recovery(self):
         from review_recovery import recovery_plan
         state = self.active()
@@ -241,15 +254,35 @@ class WorkSupervisorTests(unittest.TestCase):
         self.assertEqual(run['supervision']['author_executions'], 1)
         guidance('validate_originals', 'resume_validation')
 
-    def test_adoption_cannot_schedule_downstream_work_from_old_gates(self):
-        import economic_contract_compatibility as compatibility
+    def test_adopted_contract_holds_old_proposal(self):
         self.setup_proposal()
+        run = self.adopt_after_proposal()
+        self.assertEqual(run['presentation_status'], 'blocked')
+        self.assertIn('post-adoption', run['supervision']['summary'])
+        self.assertNotIn('save', run['supervision']['ready'])
+
+    def test_adopted_contract_holds_old_approval(self):
+        pid = self.setup_proposal()
+        self.store.operator_decision('run', self.event('decide_proposal', operator='fixture',
+            proposal_id=pid, outcome='approve', reason='Reviewed before adoption'))
+        run = self.adopt_after_proposal()
+        self.assertEqual(run['presentation_status'], 'blocked')
+        self.assertEqual(run['supervision']['decision'], 'approve')
+        self.assertIn('post-adoption', run['supervision']['summary'])
+        self.assertNotIn('save', run['supervision']['ready'])
+
+    def adopt_after_proposal(self):
+        import economic_contract_compatibility as compatibility
         document = self.put('policy.md', compatibility.policy_bytes())
         manifest = dict(version=compatibility.FEATURE, run_id='run', base_version_id=1,
                         input_hashes=self.get()['input_hashes'], from_version=compatibility.VERSION,
                         to_version=compatibility.ASSET_VERSION, document=document,
                         reason='Synthetic v2 adoption', revalidation_stages=list(compatibility.REVALIDATE))
-        self.apply('adopt_economic_contract', manifest=self.put('adoption.json', json.dumps(manifest).encode()))
+        return self.apply('adopt_economic_contract', manifest=self.put('adoption.json', json.dumps(manifest).encode()))
+
+    def test_adoption_cannot_schedule_downstream_work_from_old_gates(self):
+        self.setup_proposal()
+        self.adopt_after_proposal()
         self.stage = 'scenario_a'
         run = self.apply('invalidate', reason='Rebuild under adopted contract')
         self.assertNotIn(self.stage, run['supervision']['ready'])
@@ -815,6 +848,27 @@ class WorkSupervisorTests(unittest.TestCase):
         with patch.object(self.store, 'base_validator', side_effect=RunConflict('Base changed')):
             self.apply('recovery_dispatch_receipt', host_receipt=self.put('ack.json', json.dumps(ack).encode()), **args)
         assert_guidance('await_validation')
+
+    def test_reserved_archive_names_rejected_before_assignment(self):
+        for index, name in enumerate(('Manifest.json', 'EVALUATION-INDEX.JSON')):
+            request = self.prepare()
+            request['outputs'][index]['path'] = name
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'Reserved metadata'):
+                self.store.update('run', request)
+        self.assertEqual(self.get()['revision'], 0)
+        self.assertEqual(self.get()['supervision']['author_executions'], 0)
+        self.active()
+
+    def test_upload_must_use_exact_reserved_spelling(self):
+        from review_recovery import binding, validate_upload
+        self.active()
+        run = self.get()
+        identity = binding(run, self.stage)
+        for path in ('Answer.json', 'handoff.JSON'):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'exact spelling'):
+                validate_upload(run, path, identity)
+            validate_upload(run, path.lower(), identity)
+        validate_upload(run, 'extra.txt', identity)
 
     def test_prepare_is_atomic_and_replay_does_not_activate(self):
         event = self.prepare()
@@ -1595,12 +1649,26 @@ class WorkSupervisorTests(unittest.TestCase):
         with self.assertRaisesRegex(RunConflict,'economic challenge'):
             self.setup_proposal(substitute_challenge=True)
 
+    def test_rejected_checkpoint_fragment_allows_clean_peer(self):
+        state = self.active()
+        raw = b'{"research":'
+        self.apply('checkpoint_assignment', lease_id=state['lease_id'],
+                   files=[self.put('answer.json', raw), self.put('handoff.json', b'{}')])
+        self.apply('fail', lease_id=state['lease_id'], message='Rejected incomplete JSON',
+                   failure_kind='analytical_validation')
+        self.apply('retry', worker_stopped=True, reason='Rejected original')
+        self.check_clean_peer(raw)
+        self.assertEqual(self.get()['supervision']['author_executions'], 1)
+
     def test_interrupted_peer_fragment_does_not_deadlock_a_clean_retry(self):
         proof = self.stopped_activation()
         raw = b'{"research":'
         self.put('answer.json', raw)
         self.observe_stop(proof)
         self.apply('retry', worker_stopped=True, reason='Stopped during writing')
+        self.check_clean_peer(raw)
+
+    def check_clean_peer(self, raw):
         self.stage = 'omission_auditor'
         request = dict(self.prepare(), agent_id='auditor',
                        outputs=[dict(path='audit.json', kind='output'),
@@ -2078,7 +2146,15 @@ class ControlHTTPTests(unittest.TestCase):
             transfer(files.root, spec, client)
         self.assertNotIn(contract, client.request('/api/evaluations/NVDA/'+run_id)['evaluation']['files'])
         files.plan['contracts'] = [files.raw_file(contract, (files.repo/'docs'/contract).read_bytes())]
+        # The local handoff always adds one receipt to the server's 500-file bundle.
+        extra = [dict(path=f'item-{i}.txt', format='text') for i in range(498)]
+        oversized = dict(spec, dispatch=dict(files.plan, outputs=files.plan['outputs'] + extra),
+                         kinds={**spec['kinds'], **{o['path']:'companion' for o in extra}})
+        with self.assertRaisesRegex(ValueError, 'handoff report'):
+            transfer(files.root, oversized, client)
+        self.assertFalse((files.root / 'dispatch.json').exists())
         for changes in (dict(expected_revision=False), dict(kinds={'a.json':'handoff','h.json':'handoff'}),
+                        dict(report='MANIFEST.JSON'),
                         dict(report='A.JSON'), dict(additional=[files.file('h.json', {'wrong':'input'})])):
             with self.subTest(changes=changes):
                 with self.assertRaises(ValueError):

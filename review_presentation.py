@@ -67,6 +67,7 @@ def node_presentation(node, run, now):
 
 
 def presentation(run, now, stage_names, events=None):
+    from economic_contract_compatibility import needs_revalidation
     from review_continuation import descendants
     unresolved = []
     for blocker in run.get('blockers', {}).values():
@@ -125,8 +126,11 @@ def presentation(run, now, stage_names, events=None):
     elif run.get('supervisor_version') and run.get('stages', {}).get('save', {}).get('status') == 'completed':
         state = 'awaiting_readback'
     elif run.get('stages', {}).get('scenario_validation', {}).get('status') == 'completed':
-        decision = run['stages']['scenario_validation'].get('proposal', {}).get('decision', {})
-        state = {'approve':'approved', 'reject':'blocked'}.get(decision.get('outcome'), 'awaiting_approval')
+        if run.get('supervisor_version') and needs_revalidation(run, 'scenario_validation'):
+            state = 'blocked'
+        else:
+            decision = run['stages']['scenario_validation'].get('proposal', {}).get('decision', {})
+            state = {'approve':'approved', 'reject':'blocked'}.get(decision.get('outcome'), 'awaiting_approval')
     elif run.get('execution_status') == 'prepared':
         state = 'prepared'
     else:

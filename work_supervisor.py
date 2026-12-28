@@ -107,12 +107,9 @@ def eligible(run, stage):
     if any(states[s]['status'] != 'completed' for s in STAGES[stage]):
         raise RunConflict('Predecessors incomplete')
     if run.get('economic_contract'):
-        from economic_contract_compatibility import REVALIDATE
-        adoption = run['economic_contract']['event_id']
+        from economic_contract_compatibility import needs_revalidation
         for predecessor in STAGES[stage]:
-            prior = states[predecessor]
-            if predecessor in REVALIDATE and (prior.get('economic_contract_adoption_id') != adoption
-                    or prior.get('economic_contract_registered_id') != adoption or not prior.get('output_bundle')):
+            if needs_revalidation(run, predecessor):
                 raise RunConflict('Fresh post-adoption work required for ' + predecessor)
     check_gate(run, stage, STAGES)
     correction_gate(run, stage, 'reserve' if stage in AUTHOR_STAGES else 'start')
@@ -167,6 +164,7 @@ def assignment(run, stage, state, now):
 
 
 def plan(run, now):
+    from economic_contract_compatibility import needs_revalidation
     ready, held, tasks = [], {}, []
     states = run['stages']
     hold = global_hold(run)
@@ -192,6 +190,8 @@ def plan(run, now):
         summary = hold
     elif cycle and cycle['status'] not in {'accepted','superseded'}:
         summary = 'Evidence correction ' + cycle['status']
+    elif proposal and needs_revalidation(run, 'scenario_validation'):
+        summary = 'Fresh post-adoption work required before proposal approval or save'
     elif proposal and not decision:
         try:
             check_activities(run)
@@ -378,8 +378,11 @@ def check_peer_dependencies(archive, run, stage, dependencies, files, cache=None
 
     paths, digests, identities = set(), set(), set()
     for state, retired in states:
+        # Sealing proves preservation only. A rejected original can still be
+        # truncated. Keep checking every receipt and rejecting byte-for-byte copies.
         interrupted = (retired and state.get('status') in {'blocked', 'failed'}
-                       and not state.get('output_bundle'))
+                       and (not state.get('output_bundle')
+                            or state.get('failure', {}).get('kind') == 'analytical_validation'))
         # Include originals already uploaded before the peer seals its bundle.
         bundle = state.get('output_bundle', {})
         outputs = (state.get('output_contract', {}).get('outputs', []) +

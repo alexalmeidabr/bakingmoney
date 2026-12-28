@@ -37,6 +37,16 @@ def marker(run):
                 contract_version=adoption['contract_version'])
 
 
+def needs_revalidation(run, stage):
+    adoption = run.get('economic_contract')
+    if not adoption or stage not in REVALIDATE:
+        return False
+    state = run['stages'][stage]
+    return (state.get('economic_contract_adoption_id') != adoption['event_id']
+            or state.get('economic_contract_registered_id') != adoption['event_id']
+            or not state.get('output_bundle'))
+
+
 def required_dependencies(run):
     a = run.get('economic_contract')
     return [copy.deepcopy(a[k]) for k in ('document', 'manifest')] if a else []

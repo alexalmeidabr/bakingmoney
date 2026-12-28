@@ -1,9 +1,10 @@
 """Administrative durability only. Never dispatches, validates analysis or saves."""
 import copy
 import json
-from evaluation_archive import token, ArchiveConflict
+from evaluation_archive import token, upload_name, ArchiveConflict
 from review_workflow import receipt
 
+MAX_FILES = 500
 ACTIONS = {'output_contract', 'output_bundle', 'recover_output'}
 FAILURES = {'infrastructure_interruption', 'missing_artifacts', 'analytical_validation', 'stall'}
 RECOVERABLE_FAILURES = {'infrastructure_interruption', 'missing_artifacts', 'stall'}
@@ -32,8 +33,8 @@ def same_binding(actual, expected):
 
 
 def pins(values):
-    if not isinstance(values, list) or not values or len(values)>500:
-        raise ValueError('Nonempty complete file receipt list required (maximum 500)')
+    if not isinstance(values, list) or not values or len(values)>MAX_FILES:
+        raise ValueError(f'Nonempty complete file receipt list required (maximum {MAX_FILES})')
     result = [receipt(p) for p in values]
     for p in result: token(p['path'])
     if len({p['path'].casefold() for p in result}) != len(result):
@@ -50,13 +51,13 @@ def check_file(archive, run, pin):
 
 
 def validate_destinations(deps, outputs):
-    if not isinstance(outputs,list) or not 1<=len(outputs)<=500:
+    if not isinstance(outputs,list) or not 1<=len(outputs)<=MAX_FILES:
         raise ValueError('Declare every required original and companion before dispatch')
     for out in outputs:
         if not isinstance(out,dict) or set(out)!={'path','kind'} or out['kind'] not in {
                 'output','companion','source_receipt','handoff','manifest'}:
             raise ValueError('Output requires portable path and declared kind')
-        token(out['path'])
+        upload_name(out['path'])
     names = [p['path'].casefold() for p in deps+outputs]
     if len(set(names))!=len(names) or not {'output','handoff'}<={p['kind'] for p in outputs}:
         raise ValueError('Distinct complete output and handoff names required')
@@ -91,7 +92,7 @@ def check_ownership(run, identity, outputs, new_destinations=True):
 
 def validate_upload(run, path, identity):
     """Called under the archive lock shared with contract transactions."""
-    token(path)
+    upload_name(path)
     if identity is not None:
         if not isinstance(identity,dict): raise ValueError('Exact output invocation binding required')
         stage=identity.get('stage');aid=identity.get('activity_id')
@@ -107,6 +108,10 @@ def validate_upload(run, path, identity):
             raise ValueError('Output upload requires an active or recoverable invocation')
         if path.casefold() in {p['path'].casefold() for p in state['output_contract']['dependencies']}:
             raise ValueError('Output collides with protected input')
+        # The archive reserves names ignoring case, but bundle receipts are exact.
+        if any(p['path'] != path and p['path'].casefold() == path.casefold()
+               for p in state['output_contract']['outputs']):
+            raise ValueError('Use the exact spelling of the reserved output filename')
         check_ownership(run,identity,[{'path':path}],new_destinations=False)
     else:
         states=[*run['stages'].values(),*run.get('activities',{}).values(),
@@ -272,6 +277,8 @@ def validation_guidance(run, stage, default):
     dispatches = run.get('recovery_dispatches')
     status = run['stages'][stage]['status']
     interrupted = run.get('supervisor_version') and status in {'failed', 'blocked'}
+    if interrupted and not run['stages'][stage].get('failure', {}).get('kind'):
+        default = 'classify_failure'
     if not dispatches or (status != 'running' and not interrupted):
         return default
     from review_continuation import dispatch_identity

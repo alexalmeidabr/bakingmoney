@@ -5,9 +5,9 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from evaluation_archive import token
+from evaluation_archive import token, upload_name
 from review_preparation import DISPATCH_ROLES, _json, _read, dispatch_report, handoff_report, write_once
-from review_recovery import binding, check_ownership, pins, same_binding, validate_destinations, validate_upload
+from review_recovery import MAX_FILES, binding, check_ownership, pins, same_binding, validate_destinations, validate_upload
 from tools.evaluation_transfer import preserve_files
 from tools.review_recovery import get_file
 from tools.review_run import HTTPStore
@@ -28,7 +28,7 @@ def transfer(root, spec, client):
     if existing['base_version_id'] != run['base_version_id'] or existing.get('historical'):
         raise ValueError('Managed archive Base or generation differs')
     event = {k: spec[k] for k in ('action', 'stage', 'expected_revision', 'event_id')}
-    name = token(spec['report'])
+    name = upload_name(spec['report'])
     identity = None
     if spec['action'] == 'prepare_assignment':
         plan = spec['dispatch']
@@ -51,6 +51,10 @@ def transfer(root, spec, client):
         if not isinstance(spec.get('additional'), list):
             raise ValueError('List every additional role dependency')
         inputs = pins(report['files'] + spec['additional'])
+        if len(outputs) >= MAX_FILES:
+            raise ValueError('Leave one file slot for the handoff report')
+        if len(inputs) >= MAX_FILES:
+            raise ValueError('Leave one file slot for the dispatch report')
         validate_destinations(inputs + [dict(path=name)], outputs)
         check_author_outputs(stage, outputs)
         # A new reservation has no binding yet. Include every protected
@@ -76,6 +80,8 @@ def transfer(root, spec, client):
         if (report['run_id'] != run['id'] or report['role'] != stage
                 or report['input_hash'] != state['input_hash']):
             raise ValueError('Handoff identity changed')
+        if len(report['outputs']) >= MAX_FILES:
+            raise ValueError('Leave one file slot for the handoff report')
         files = pins(report['outputs'] + [write_once(root, name, report)])
         event.update(lease_id=identity['lease_id'], files=files)
     else:

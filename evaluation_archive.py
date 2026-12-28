@@ -29,6 +29,13 @@ def token(value):
     return value
 
 
+def upload_name(path):
+    token(path)
+    if path.casefold() in {'manifest.json', 'evaluation-index.json'}:
+        raise ValueError('Reserved metadata filename')
+    return path
+
+
 def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
@@ -113,9 +120,7 @@ class EvaluationArchive:
             return manifest
 
     def upload(self, symbol, run_id, path, sha256, total_bytes, offset, content_base64, role='other'):
-        token(path)
-        if path.casefold() in {'manifest.json', 'evaluation-index.json'} or path.startswith('.'):
-            raise ValueError('Reserved metadata filename')
+        upload_name(path)
         if role not in ROLES or not re.fullmatch('[0-9a-f]{64}', str(sha256)):
             raise ValueError('Valid role and SHA256 required')
         if type(total_bytes) is not int or not 0 <= total_bytes <= MAX_FILE_BYTES or type(offset) is not int or offset < 0:

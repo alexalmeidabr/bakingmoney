@@ -64,7 +64,11 @@ python tools/review_control.py transfer RUN_ID --root RUN_FOLDER --file checkpoi
 ```
 
 All files in one transfer use distinct portable filenames directly inside the
-run folder. Use a fresh name for each generation. Supply real receipts with
+run folder. Match the exact spelling and case of every reserved output.
+The archive reserves `manifest.json` and `evaluation-index.json` in all
+letter cases. Each local transfer needs a slot for its generated report
+within the 500-file limit. Plan at most 499 outputs including companions.
+Use a fresh name for each generation. Supply real receipts with
 exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
 
 - Both transfer specifications contain `run_id`, `stage`, `action`, a stable
@@ -113,7 +117,9 @@ exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
   Submitted decisions must agree with the archived lead decisions.
 
   After economic v2 adoption, rebuild the affected stages under their fresh
-  contracts before assigning dependent work. Include the recorded
+  contracts before assigning dependent work. A prior proposal and its decision
+  remain in the journal. They cannot authorize a save under the new contract.
+  Include the recorded
   `economic_contract_adoption` marker and the same explicit `asset_inventory`
   as the frozen Base in every scenario input. Use declared JSON outputs for
   the full lead lineage and paired variable preflight. Handoffs cannot supply
@@ -319,6 +325,11 @@ Before restarting analytical validation, the supervisor checks for a committed
 save, verifies that the Base is still current and reopens the original archive
 and any adopted continuation policy. If the Base changes after dispatch, record
 the original host acknowledgement so delivery can still be reconciled.
+
+If a verified bundle shows `classify_failure`, establish why the stage stopped.
+Use the explicitly adopted continuation policy and `classify_blocker` to
+record the supported classification. A complete archive alone does not
+establish an infrastructure interruption or authorize a restart.
 
 When the recovery plan shows `reconcile_delivery` for a committed validation
 dispatch, retrieve its original host acknowledgement. Never resend it.

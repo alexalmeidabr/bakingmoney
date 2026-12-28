@@ -426,20 +426,17 @@ const CompanyNews = (() => {
       const seen = new Set();
       for (const edge of visible.edges) {
         const a=bounds(edge.source), b=bounds(edge.target);
-        const x1=a.left+a.width/2-root.left, y1=a.bottom-root.top;
-        const x2=b.left+b.width/2-root.left, y2=b.top-root.top-2;
-        const key=[x1,y1,x2,y2].join();
+        const key=reviewUI.edgePath(a,b,root,reviewUI.horizontalGraph(window));
         if (seen.has(key)) continue;
         seen.add(key);
-        const middle=(y1+y2)/2, path=document.createElementNS(svgNS,'path');
-        path.setAttribute('d','M '+x1+' '+y1+' C '+x1+' '+middle+', '+x2+' '+middle+', '+x2+' '+y2);
+        const path=document.createElementNS(svgNS,'path');
+        path.setAttribute('d',key);
         path.setAttribute('marker-end','url(#'+markerId+')');
         path.dataset.kind=edge.kind;
         svg.append(path);
       }
     }
-    const observer = new ResizeObserver(draw);
-    observer.observe(graph);
+    const observer = reviewUI.observeGraph(window,graph,draw);
     const escape = event => {
       if (event.key==='Escape' && section.classList.contains('wr-expanded') && !dialog?.open) {
         expand.click(); expand.focus();

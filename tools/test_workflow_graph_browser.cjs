@@ -1,0 +1,144 @@
+/* Isolated Chromium layout regression. Run with Node 22+ and Chrome installed:
+   node tools/test_workflow_graph_browser.cjs
+   Optional BAKINGMONEY_TEST_CHROME selects another Chromium executable.
+   Uses only synthetic in-memory records, a loopback server and a fresh profile. */
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const os=require('node:os');
+const http=require('node:http');
+const {spawn}=require('node:child_process');
+const {once}=require('node:events');
+const root=path.resolve(__dirname,'..');
+const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function eventually(fn,label){
+ for(let i=0;i<100;i++){const value=await fn();if(value)return value;await pause(50);}
+ throw new Error('Timed out: '+label);
+}
+const nodes=[
+ {id:'admin',label:'Prepare inputs',kind:'coordinator'},
+ ...Array.from({length:5},(_,i)=>({id:'a'+i,label:'Evidence author '+i,kind:'agent',parents:['admin']})),
+ {id:'coord',label:'Check preparation',kind:'coordinator',parents:['admin']},
+ {id:'lead',label:'Analytical Lead',kind:'coordinator',origin:'stage',stage:'lead',parents:['a0','a1','a2','a3','a4','coord']},
+ {id:'scenario',label:'Scenario',kind:'agent',parents:['lead']},
+ {id:'final',label:'Final validation',kind:'system',parents:['scenario']}
+];
+const edges=nodes.flatMap(n=>(n.parents||[]).map(source=>({source,target:n.id,kind:source==='a0'?'handoff':'dependency',artifacts:[]})));
+const fixture=`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="/static/styles.css"><link rel="stylesheet" href="/static/mobile.css">
+<button onclick="document.getElementById('work').style.display='';document.getElementById('news').style.display='none'">Work graph</button>
+<button onclick="document.getElementById('work').style.display='none';document.getElementById('news').style.display=''">News graph</button>
+<div style="max-width:1200px;margin:auto"><div id="work"></div><div id="news" style="display:none"></div></div>
+<div id="analysis-news-panel" hidden></div><button id="analysis-detail-news-tab" hidden></button>
+<script src="/static/work_review_graph.js"></script><script src="/static/company_news.js"></script>
+<script>
+const nodes=${JSON.stringify(nodes)},edges=${JSON.stringify(edges)};
+const coordinator={label:'Waiting',reason:'Synthetic recorded status',task_count:2,historical_task_count:0};
+const record={id:'synthetic',symbol:'TEST',base_version_id:1,status:'running',stages:{save:{}},
+ workflow:{coordinator,nodes:nodes.map(n=>({...n,status:'completed',artifacts:[]})),edges}};
+const story={id:'synthetic',title:'Synthetic disclosure',status:'no_change',development:'developing',revision:1,sources:[],
+ review_execution:{coordinator},agents:nodes.map(n=>({...n,stage:n.stage||'evidence',state:'completed',artifacts:[],
+ inputs:(n.parents||[]).map(agent_id=>({agent_id,artifact_names:agent_id==='a0'?['brief.md']:[]}))}))};
+window.fetch=async()=>new Response(JSON.stringify({story,history:[]}));
+window.renderer=WorkReviewGraph.create(window,document.getElementById('work'),()=>{});
+renderer.render(record,{mode:'company',runs:[record]});
+CompanyNews.openMonitorStory(document.getElementById('news'),'TEST','synthetic',()=>{},()=>{}).then(()=>{
+ document.querySelector('.news-execution-log').open=true;window.ready=true;
+});
+</script>`;
+
+async function main(){
+ const server=http.createServer((req,res)=>{
+  if(req.url==='/'){res.setHeader('Content-Type','text/html');res.end(fixture);return;}
+  if(['/static/styles.css','/static/mobile.css','/static/work_review_graph.js','/static/company_news.js'].includes(req.url)){
+   res.setHeader('Content-Type',req.url.endsWith('.css')?'text/css':'text/javascript');res.end(fs.readFileSync(path.join(root,req.url)));return;
+  }
+  res.writeHead(404);res.end();
+ });
+ server.listen(0,'127.0.0.1');await once(server,'listening');
+ if(process.argv.includes('--serve')){
+  console.log('http://127.0.0.1:'+server.address().port+'/');
+  await new Promise(resolve=>process.once('SIGINT',resolve));server.close();server.closeAllConnections();return;
+ }
+ const temp=fs.realpathSync(os.tmpdir()),profile=fs.mkdtempSync(path.join(temp,'bakingmoney-graph-'));
+ let chrome,ws;
+ try{
+  chrome=spawn(process.env.BAKINGMONEY_TEST_CHROME||'C:/Program Files/Google/Chrome/Application/chrome.exe',[
+   '--headless=new','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1','--user-data-dir='+profile,
+   '--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-extensions',
+   '--disable-crash-reporter','--disable-breakpad','about:blank'
+  ],{windowsHide:true,stdio:['ignore','ignore','pipe']});
+  let errors='';chrome.stderr.on('data',data=>errors+=data);chrome.on('error',error=>errors+=error.message);
+  const active=path.join(profile,'DevToolsActivePort');
+  const port=await eventually(()=>{if(chrome.exitCode!==null)throw new Error(errors);return fs.existsSync(active)&&fs.readFileSync(active,'utf8').split('\n')[0];},'Chromium '+errors);
+  const pages=await(await fetch('http://127.0.0.1:'+port+'/json/list')).json();
+  ws=new WebSocket(pages.find(p=>p.type==='page').webSocketDebuggerUrl);await once(ws,'open');
+  let seq=0;const pending=new Map(),exceptions=[];
+  ws.addEventListener('message',event=>{
+   const message=JSON.parse(event.data);
+   if(message.id){const p=pending.get(message.id);pending.delete(message.id);message.error?p.reject(message.error):p.resolve(message.result);}
+   if(message.method==='Runtime.exceptionThrown')exceptions.push(message.params.exceptionDetails.text);
+  });
+  const send=(method,params={})=>new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});ws.send(JSON.stringify({id,method,params}));});
+  const evaluate=async expression=>{
+   const value=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});
+   if(value.exceptionDetails)throw new Error(value.exceptionDetails.exception?.description||value.exceptionDetails.text);
+   return value.result.value;
+  };
+  await send('Runtime.enable');await send('Page.enable');
+  await send('Page.navigate',{url:'http://127.0.0.1:'+server.address().port+'/'});
+  await eventually(()=>evaluate('Boolean(window.ready)'),'graphs ready');
+  const results=[];
+  for(const width of [1440,390,1023,1024,844,390]){
+   await send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<1024});
+   await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+   for(const id of ['work','news']){
+    await evaluate(`document.getElementById('work').style.display='${id==='work'?'':'none'}';document.getElementById('news').style.display='${id==='news'?'':'none'}'`);
+    const check=async()=>evaluate(`(()=>{
+     const host=document.getElementById('${id}'),graph=host.querySelector('${id==='work'?'.wr-graph':'.news-graph'}');
+     const cards=[...graph.querySelectorAll('.wr-node')],box=label=>cards.find(n=>n.querySelector('strong').textContent===label)?.getBoundingClientRect();
+     const a=box('Prepare inputs'),b=box('Evidence author 0'),c=box('Analytical Lead');
+     const horizontal=innerWidth>=1024;
+     const direction=horizontal?b.left>a.right&&c.left>b.right:b.top>a.bottom&&c.top>b.bottom;
+     const parallel=cards.filter(n=>n.querySelector('strong').textContent.startsWith('Evidence author'));
+     const siblings=horizontal?parallel.every(n=>Math.abs(n.getBoundingClientRect().left-b.left)<1):true;
+     const paths=[...graph.querySelectorAll('path[marker-end]')];
+     const geometry=paths.every(p=>{
+      const v=p.getAttribute('d').match(/-?[\\d.]+/g).map(Number),r=graph.getBoundingClientRect();
+      return cards.some(n=>{const a=n.getBoundingClientRect();return Math.abs(v[0]+r.left-(horizontal?a.right:a.left+a.width/2))<1&&Math.abs(v[1]+r.top-(horizontal?a.top+a.height/2:a.bottom))<1;})&&
+       cards.some(n=>{const b=n.getBoundingClientRect();return Math.abs(v.at(-2)+r.left-(horizontal?b.left-3:b.left+b.width/2))<1&&Math.abs(v.at(-1)+r.top-(horizontal?b.top+b.height/2:b.top-3))<1;});
+     });
+     return {direction,siblings,geometry,edges:paths.length,overflow:document.documentElement.scrollWidth<=innerWidth+1};
+    })()`);
+    const value=await eventually(async()=>{const v=await check();return v.direction&&v.geometry&&v;},id+' layout at '+width);
+    assert(value.siblings,JSON.stringify(value));assert.equal(value.edges,edges.length);assert(value.overflow,JSON.stringify(value));
+    // Coordinator collapse, visibility projection and expanded mode keep working.
+    for(const text of ['Collapse coordinator tasks','Expand coordinator tasks','Hide coordinator & system steps','Show coordinator & system steps','Expand graph','Exit expanded view']){
+     await evaluate(`[...document.getElementById('${id}').querySelectorAll('button')].find(n=>n.textContent==='${text}').click()`);
+     await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+    }
+    const refreshed=await check();assert(refreshed.direction&&refreshed.geometry,JSON.stringify(refreshed));
+    await evaluate(`document.getElementById('${id}').querySelector('.wr-info').click()`);
+    assert(await evaluate('Boolean(document.querySelector("dialog[open]"))'));
+    await evaluate('document.querySelector("dialog[open]").close()');
+    results.push({width,graph:id,...value});
+   }
+  }
+  // Real pointer input still pans desktop columns; graph redraw keeps its offset.
+  await send('Emulation.setDeviceMetricsOverride',{width:1200,height:900,deviceScaleFactor:1,mobile:false});
+  await evaluate("document.getElementById('work').style.display='';document.getElementById('news').style.display='none'");
+  await evaluate("document.querySelector('#work .wr-viewport').scrollIntoView({block:'center'})");
+  const point=await evaluate("(()=>{const v=document.querySelector('#work .wr-viewport');v.scrollLeft=0;const r=v.getBoundingClientRect();return {x:r.left+Math.min(400,r.width/2),y:r.top+80}})()");
+  await send('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:1});
+  await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:point.x-100,y:point.y,button:'left',buttons:1});
+  await send('Input.dispatchMouseEvent',{type:'mouseReleased',x:point.x-100,y:point.y,button:'left',clickCount:1});
+  assert(await evaluate("document.querySelector('#work .wr-viewport').scrollLeft>0"),'Desktop drag pans horizontally');
+  assert.deepEqual(exceptions,[]);console.log(JSON.stringify({passed:true,results,desktopPan:true,exceptions}));
+ }finally{
+  ws?.close();if(chrome){chrome.kill();await Promise.race([once(chrome,'exit'),pause(1000)]);}
+  server.close();server.closeAllConnections();
+  const target=fs.realpathSync(profile);assert.equal(path.dirname(target).toLowerCase(),temp.toLowerCase());assert(path.basename(target).startsWith('bakingmoney-graph-'));
+  for(let i=0;i<10;i++){try{fs.rmSync(target,{recursive:true,force:true});break;}catch{await pause(100);}}
+ }
+}
+main().catch(error=>{console.error(error);process.exitCode=1;});

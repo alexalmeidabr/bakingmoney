@@ -43,7 +43,7 @@ test('actual META fixture renders running remediation, factual blockers and sepa
 
 // Small DOM boundary double: callbacks, focus, asynchronous dialog close and
 // text/tree changes remain real behavior of the renderer under test.
-function browser(fetcher,onMode=()=>{},layout=false) {
+function browser(fetcher,onMode=()=>{},layout=false,media=null) {
  const doc={listeners:{},activeElement:null};
  class Element {
   constructor(tag){this.tagName=tag;this.children=[];this.attrs={};this.dataset={};this.className='';this.listeners={};this.open=false;this.parent=null;this.ownText='';this.scrollLeft=0;this.scrollTop=0;this.clientLeft=1;this.clientTop=1;this.clientWidth=600;this.clientHeight=400;this.captured=null;}
@@ -82,6 +82,7 @@ function browser(fetcher,onMode=()=>{},layout=false) {
  doc.body=new Element('body');doc.activeElement=doc.body;
  const host=new Element('div');doc.body.append(host);
  const win={document:doc,fetch:fetcher,crypto,setTimeout,clearTimeout};
+ if(media)win.matchMedia=()=>media;
  const renderer=create(win,host,onMode);
  const button=name=>host.querySelectorAll('button').find(n=>n.textContent===name||n.getAttribute('aria-label')===name);
  return {doc,host,win,renderer,button};
@@ -90,6 +91,22 @@ function run(id='run') {return {id,symbol:'MU',base_version_id:1,status:'running
  {id:'a',kind:'agent',label:'Author',status:'completed',artifacts:[]},
  {id:'b',kind:'system',label:'Save',status:'pending',artifacts:[]}
 ],edges:[]}};}
+
+test('Work renderer redraws arrow direction on resize without replacing cards or losing scroll',()=>{
+ const listeners=new Set(),media={matches:true,addEventListener:(_,fn)=>listeners.add(fn),removeEventListener:(_,fn)=>listeners.delete(fn)};
+ const b=browser(async()=>new Response('{}'),()=>{},true,media);
+ const current=run();current.workflow.edges=[{source:'a',target:'b',kind:'dependency',artifacts:[]}];
+ b.renderer.render(current,{mode:'company'});
+ const viewport=b.host.querySelector('.wr-viewport'),card=b.host.querySelector('.wr-node');
+ const paths=()=>b.host.querySelector('svg').querySelectorAll('path').filter(p=>p.getAttribute('marker-end'));
+ const first=paths()[0].getAttribute('d');viewport.scrollLeft=40;viewport.scrollTop=70;
+ media.matches=false;for(const listener of listeners)listener();
+ assert.notEqual(paths()[0].getAttribute('d'),first);assert.equal(b.host.querySelector('.wr-node'),card);
+ assert.equal(viewport.scrollLeft,40);assert.equal(viewport.scrollTop,70);
+ media.matches=true;for(const listener of listeners)listener();assert.equal(paths()[0].getAttribute('d'),first);
+ b.renderer.render(current,{mode:'company'});assert.equal(listeners.size,1);
+ b.renderer.clear();assert.equal(listeners.size,0);
+});
 
 test('evidence correction shows running label, exact finding, proposal, gap and independent outcome',()=>{
  const b=browser(async()=>new Response('{}'));

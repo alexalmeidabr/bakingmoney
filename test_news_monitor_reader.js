@@ -1,7 +1,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
 const {dom,settle}=require('./news_monitor_test_support');
 
-function readerHarness(fetcher,layout=false){
+function readerHarness(fetcher,layout=false,media=null){
  const {document,host}=dom();
  if(layout){
   const create=document.createElement;
@@ -16,12 +16,29 @@ function readerHarness(fetcher,layout=false){
   fetch:async url=>{calls.push(url);return fetcher(url);},
   ResizeObserver:class{constructor(draw){observers.push(draw);}observe(){}disconnect(){disconnected++;}}});
  vm.runInContext('this.window=this;',context);
+ if(media)context.matchMedia=()=>media;
  vm.runInContext(fs.readFileSync('static/work_review_graph.js','utf8'),context);
  vm.runInContext(fs.readFileSync('static/company_news.js','utf8')+';this.reader=CompanyNews;',context);
  return {document,host,company,tab,reader:context.reader,calls,disconnected:()=>disconnected,
   redraw:()=>observers.at(-1)()};
 }
 function response(title='News',agents=[]){return new Response(JSON.stringify({story:{title,status:'no_change',development:'developing',summary:'Summary',revision:1,sources:[],agents},history:[]}));}
+
+test('News renderer redraws arrows across desktop/mobile without replacing cards and cleans up listeners',async()=>{
+ const listeners=new Set(),media={matches:true,addEventListener:(_,fn)=>listeners.add(fn),removeEventListener:(_,fn)=>listeners.delete(fn)};
+ const agents=[{id:'a',label:'Evidence',stage:'Evidence',state:'completed',inputs:[],artifacts:[]},
+  {id:'b',label:'Lead',stage:'lead',state:'completed',inputs:[{agent_id:'a',artifact_names:[]}],artifacts:[]}];
+ const h=readerHarness(()=>response('Disclosure',agents),true,media);
+ await h.reader.openMonitorStory(h.host,'MU','event',()=>{},()=>{});
+ const viewport=h.host.querySelector('.news-viewport'),card=h.host.querySelector('.news-node');
+ const edge=()=>h.host.querySelector('svg').querySelectorAll('path').find(p=>p.getAttribute('marker-end'));
+ const first=edge().getAttribute('d');viewport.scrollLeft=40;viewport.scrollTop=70;
+ media.matches=false;for(const listener of listeners)listener();
+ assert.notEqual(edge().getAttribute('d'),first);assert.equal(h.host.querySelector('.news-node'),card);
+ assert.equal(viewport.scrollLeft,40);assert.equal(viewport.scrollTop,70);
+ media.matches=true;for(const listener of listeners)listener();assert.equal(edge().getAttribute('d'),first);
+ h.reader.closeMonitorStory();assert.equal(listeners.size,0);
+});
 
 for(const monitor of [true,false])test(`${monitor?'Monitor':'Company'} displays current running remediation separately from factual blockers`,async()=>{
  const fixture=require('./tests/fixtures/meta_review_revision75_presentation.json');

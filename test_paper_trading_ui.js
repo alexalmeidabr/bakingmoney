@@ -64,6 +64,22 @@ test('ineligible or expired evidence cannot be confirmed even with checked boxes
   assert.match(texts(h.el('paper-order-evidence')),/still reports a working order/);
 });
 
+test('cached local status is disclosed without acting as broker confirmation or implicit consent',async()=>{
+  const order={ref:'bm-paper-old',cycle_id:'old-cycle',state:'UNCERTAIN',symbol:'NU'};
+  const data=status({orders:[order],open_orders:[order]});
+  data.control.order_recovery={id:'a'.repeat(32),ref:order.ref,account:'DU123',revision:1,eligible:true,
+    expires_at:'2026-12-28T19:02:00Z',evidence:{order,observed_at:'2026-12-28T19:00:00Z',holdings:[],blockers:[],
+      cached_diagnostics:[{identity_source:'local_cache',status:'Cancelled',broker_details:{warning:'<script>old warning</script>'}}]}};
+  const h=harness(()=>response(data),{now:()=>Date.parse('2026-12-28T19:00:00Z')});await h.app.refresh();
+  h.el('paper-review-order').events.click();
+  assert.match(texts(h.el('paper-order-evidence')),/not accept it as broker confirmation/);
+  assert.match(texts(h.el('paper-order-evidence')),/Preserved local cached status/);
+  assert.match(texts(h.el('paper-order-evidence')),/<script>old warning<\/script>/);
+  assert.equal(h.el('paper-resolve-order').disabled,true);
+  assert.equal(h.el('paper-order-attest').checked,false);
+  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+});
+
 test('submission outcomes and delayed broker messages remain visible without preview checks',async()=>{
   const order={id:'nu-order',cycle_id:'latest',row_index:0,symbol:'AAA',side:'BUY',quantity:600,filled:0,
     limit_price:13.24,state:'UNTRANSMITTED',reason:'TWS reports this order as untransmitted.',

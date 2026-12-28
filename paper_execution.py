@@ -626,6 +626,8 @@ class PaperEngine:
             self.store.pause(message, failure=True)
             raise TradingBlocked(message)
         saved = {o['ref']: o for o in self.store.orders()}
+        from paper_order_recovery import check_resolved_evidence
+        check_resolved_evidence(self,saved.values(),data)
         previous = self.store.control().get('last_snapshot') or {}
         expected = previous.get('positions')
         expected = {str(k): number(v['quantity']) for k, v in expected.items()} if expected is not None else None
@@ -635,11 +637,7 @@ class PaperEngine:
         problem = None
         for fill in data['fills']:
             local = saved.get(fill.get('ref'))
-            if not local:
-                from paper_order_recovery import matching_resolved, hold_conflict
-                reviewed = matching_resolved(saved.values(), fill)
-                if reviewed: hold_conflict(self, reviewed, fill, 'ambiguous execution')
-                continue
+            if not local: continue
             if any(str(fill.get(k)) != str(local[k]) for k in ('account', 'client_id', 'conid')):
                 raise TradingBlocked('Execution account/client/contract mismatch.')
             if local['perm_id'] not in (None, 0) and fill.get('perm_id') not in (None, 0, local['perm_id']):
@@ -647,9 +645,6 @@ class PaperEngine:
             qty, cum, price = (number(fill.get(k)) for k in ('quantity', 'cum_qty', 'price'))
             if not fill.get('exec_id') or not 0 < qty <= local['quantity'] or not qty <= cum <= local['quantity'] or price <= 0:
                 raise TradingBlocked('Invalid execution report; manual reconciliation required.')
-            if local['state'] == 'REVIEWED_NOT_EXECUTED':
-                from paper_order_recovery import hold_conflict
-                hold_conflict(self, local, fill, 'execution')
             self.store.fill(fill)
             if cum > local['filled']:
                 local['filled'] = cum
@@ -661,10 +656,10 @@ class PaperEngine:
         for remote in data['orders']:
             if remote.get('account') != self.broker.account: raise TradingBlocked('Foreign account in paper order snapshot.')
             local = saved.get(remote.get('ref'))
+            # Only an exact historical cache diagnostic explicitly preserved in
+            # the resolution can pass the conflict preflight above.
+            if local and local['state']=='REVIEWED_NOT_EXECUTED': continue
             if not local:
-                from paper_order_recovery import matching_resolved, hold_conflict
-                reviewed = matching_resolved(saved.values(), remote)
-                if reviewed: hold_conflict(self, reviewed, remote, 'ambiguous order')
                 if remote.get('status') not in {'Filled', 'Cancelled', 'ApiCancelled', 'Inactive'}:
                     problem = 'An external or untracked paper order is open; reconcile it before enabling.'
                 continue
@@ -691,9 +686,6 @@ class PaperEngine:
             if changed_price or changed_ids:
                 self.store.pause('Broker order price or permanent identity changed; review the order in TWS.', failure=True)
                 raise TradingBlocked('Broker order price or permanent identity changed; review the order in TWS.')
-            if local['state'] == 'REVIEWED_NOT_EXECUTED':
-                from paper_order_recovery import hold_conflict
-                hold_conflict(self, local, remote, 'order')
             if remote.get('broker_details'):
                 self.store.order_evidence(local['ref'], 'status', dict(remote['broker_details'],
                     source=remote.get('identity_source'), callback_observed=remote.get('callback_observed', False)))
@@ -806,12 +798,12 @@ class PaperEngine:
         if positions_verified and not problem:
             self.store.change(lambda v: v.update(last_snapshot=public, account=self.broker.account))
         if problem:
-            if not strict and problem == 'An order is missing from broker history; reconcile before enabling. It will not be resent.':
+            if not strict:
                 from paper_order_recovery import retain_pending_review
                 # The review acknowledges no execution/checkpoint and grants no
                 # permission. Keep monitoring without discarding the user's
-                # bounded proposal for the same unchanged absent intent.
-                if retain_pending_review(self): return data
+                # bounded proposal for the same unchanged absent intent/cache.
+                if retain_pending_review(self,data): return data
             self.store.pause(problem, failure=True)
             if strict: raise TradingBlocked(problem)
         return data

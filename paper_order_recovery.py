@@ -46,12 +46,63 @@ def _key(local):
                for f in local['fills']], active=local['active']))
 
 
-def retain_pending_review(engine):
-    from paper_execution import date
+def _broker_evidence(data):
+    # Bind source changes as well as financial identities. Local SDK diagnostics
+    # are retained in full: acknowledging one never acknowledges a later update.
+    orders=[]
+    for remote in sorted(data['orders'],key=lambda x:str((x.get('ref'),x.get('perm_id'),x.get('order_id')))):
+        item={k:remote.get(k) for k in ('ref','account','client_id','conid','symbol','side','quantity',
+            'filled','status','outside_rth','perm_id','order_id','limit_price','identity_source')}
+        if remote.get('identity_source')=='local_cache': item['cached_diagnostic']=remote
+        orders.append(item)
+    return dict(positions=[{k:p.get(k) for k in ('conid','symbol','quantity','sec_type','currency')}
+            for _,p in sorted(data['positions'].items())],orders=orders,
+        fills=[{k:f.get(k) for k in ('exec_id','ref','account','client_id','conid','quantity','cum_qty','price','perm_id')}
+            for f in sorted(data['fills'],key=lambda x:x.get('exec_id',''))])
+
+
+def _cached_zero_fill(order, remote):
+    from paper_execution import number
+    details=remote.get('broker_details') or {}
+    if (remote.get('identity_source')!='local_cache' or remote.get('status') not in {'Cancelled','ApiCancelled','Inactive'}
+            or details.get('what_if') is not False or details.get('transmit') is not True): return False
+    if any(str(remote.get(k))!=str(order[k]) for k in ('ref','account','client_id','conid','symbol','side')): return False
+    if any(order[k] not in (None,0) and remote.get(k)!=order[k] for k in ('perm_id','order_id')): return False
+    try:
+        return (number(remote.get('filled'))==0 and number(remote.get('quantity'))==number(order['quantity'])
+            and number(remote.get('limit_price'))==number(order['limit_price'])
+            and bool(remote.get('outside_rth',False))==(order.get('trading_session','regular')=='extended'))
+    except (ValueError,TypeError,OverflowError): return False
+
+
+def _acknowledged_cache(store, order, remote):
+    from paper_execution import digest
+    if not _cached_zero_fill(order,remote): return False
+    with store.db() as c:
+        row=c.execute('SELECT receipt FROM paper_order_resolutions WHERE ref=?',(order['ref'],)).fetchone()
+    if not row: return False
+    return any(digest(remote)==digest(old) for old in json.loads(row['receipt'])['final_evidence'].get('cached_diagnostics',[]))
+
+
+def check_resolved_evidence(engine, orders, data):
+    orders=list(orders);by_ref={o['ref']:o for o in orders}
+    for kind,items in (('execution',data['fills']),('order',data['orders'])):
+        for remote in items:
+            local=by_ref.get(remote.get('ref'))
+            if not local or local['state']!=RESOLVED: local=matching_resolved(orders,remote)
+            if local and not (kind=='order' and _acknowledged_cache(engine.store,local,remote)):
+                # This is an investigation hold, not acceptance of these fields.
+                # Preserve even malformed or financially conflicting reports.
+                with engine.action_lock: hold_conflict(engine,local,remote,kind)
+
+
+def retain_pending_review(engine, data):
+    from paper_execution import date, digest
     with engine.store.db() as c: local = _local(c)
     p = local['control'].get('order_recovery')
     return bool(p and local['control']['state']=='paused' and not local['active']
         and p['evidence']['local_key']==_key(local)
+        and p['evidence']['broker_key']==digest(_broker_evidence(data))
         and date(p['created_at']) <= engine.clock() <= date(p['expires_at']))
 
 
@@ -71,7 +122,8 @@ def _evidence(engine, account, revision, ref):
             or order['state'] not in REVIEWABLE):
         raise TradingBlocked('Choose a currently unresolved order owned by this paper executor.')
     data = engine.broker.snapshot(); engine._identity(data)
-    blockers = []
+    check_resolved_evidence(engine,local['orders'],data)
+    blockers = [];cached_diagnostics=[]
     if number(order['filled']) != 0 or any(f['ref'] == ref for f in local['fills']):
         blockers.append('This order has fill evidence; ordinary execution reconciliation is required.')
     age = (engine.clock() - date(order['created_at'])).total_seconds()
@@ -82,6 +134,9 @@ def _evidence(engine, account, revision, ref):
     orders_by_ref = {o['ref']:o for o in local['orders']}
     for remote in data['orders']:
         if remote.get('account') != account: raise TradingBlocked('Foreign account in order-review snapshot.')
+        if _cached_zero_fill(order,remote):
+            cached_diagnostics.append(remote)
+            continue  # Completed fresh queries contain no matching receipt.
         exact = (remote.get('ref') == ref
             or order['perm_id'] not in (None,0) and remote.get('perm_id') == order['perm_id']
             or order['order_id'] is not None and remote.get('client_id') == order['client_id'] and remote.get('order_id') == order['order_id'])
@@ -122,20 +177,12 @@ def _evidence(engine, account, revision, ref):
     for fill in local['fills']: witnessed[fill['ref']] = witnessed.get(fill['ref'],0) + number(fill['quantity'])
     if any(number(o['filled']) > witnessed.get(o['ref'],0) for o in local['orders']):
         blockers.append('A reported fill still lacks complete deduplicated execution evidence.')
-    # Bind execution and holding identities, not changing NAV/market prices.
-    semantic = dict(positions=[{k:p.get(k) for k in ('conid','symbol','quantity','sec_type','currency')}
-                               for _,p in sorted(data['positions'].items())],
-        orders=sorted(data['orders'], key=lambda x:str((x.get('ref'),x.get('perm_id'),x.get('order_id')))),
-        fills=[{k:f.get(k) for k in ('exec_id','ref','account','client_id','conid','quantity','cum_qty','price','perm_id')}
-               for f in sorted(data['fills'], key=lambda x:x.get('exec_id',''))])
-    # Callback logs/receipt times are diagnostic, not new financial evidence.
-    semantic['orders'] = [{k:o.get(k) for k in ('ref','account','client_id','conid','symbol','side','quantity',
-        'filled','status','outside_rth','perm_id','order_id','limit_price')} for o in semantic['orders']]
+    semantic = _broker_evidence(data)
     with engine.store.db() as c:
         if _key(_local(c)) != _key(local): raise TradingBlocked('Order-review inputs changed during broker checks; check again.')
     return dict(order={k:order.get(k) for k in FIELDS}, blockers=sorted(set(blockers)),
         local_key=_key(local), broker_key=digest(semantic), observed_at=data['observed_at'],
-        broker_evidence=semantic,
+        broker_evidence=semantic,cached_diagnostics=cached_diagnostics,
         baseline_at=baseline.get('observed_at'), holdings=[dict(conid=k,expected=expected.get(k,0),actual=actual.get(k,0),
         symbol=data['positions'].get(k,{}).get('symbol',k)) for k in sorted(actual.keys() | expected.keys())],
         broker_order_count=len(data['orders']), broker_execution_count=len(data['fills']))
@@ -215,10 +262,17 @@ def resolve(engine, request):
 
 
 def hold_conflict(engine, local, evidence, kind):
-    from paper_execution import TradingBlocked, stamp
+    from paper_execution import TradingBlocked, stamp, encode
     issue = dict(ref=local['ref'],symbol=local['symbol'],kind=kind,observed_at=stamp(engine.clock()))
-    engine.store.order_evidence(local['ref'],'error',dict(manual_resolution_conflict=True,issue=issue,evidence=evidence))
-    engine.store.change(lambda c:c.update(order_resolution_conflict=issue))
+    # Commit the raw observation and persistent latch together. A failure during
+    # subsequent pause/cycle cleanup must not leave only an unlatched audit row.
+    with engine.store.db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        value=json.loads(c.execute('SELECT data FROM paper_control WHERE id=1').fetchone()[0])
+        c.execute('INSERT INTO paper_order_evidence(ref,time,kind,data) VALUES (?,?,?,?)',
+            (local['ref'],stamp(engine.clock()),'error',encode(dict(manual_resolution_conflict=True,issue=issue,evidence=evidence))))
+        value['order_resolution_conflict']=issue
+        c.execute('UPDATE paper_control SET data=? WHERE id=1',(encode(value),))
     message = 'Broker evidence appeared for a manually reviewed order; execution is held for investigation.'
     engine.store.pause(message,failure=True)
     raise TradingBlocked(message)
@@ -226,9 +280,12 @@ def hold_conflict(engine, local, evidence, kind):
 
 def matching_resolved(orders, evidence):
     for local in orders:
-        if local['state'] != RESOLVED or any(str(evidence.get(k)) != str(local[k]) for k in ('account','client_id','conid')):
+        if local['state'] != RESOLVED or str(evidence.get('account')) != str(local['account']):
             continue
+        # A nonzero permanent ID identifies the order even when completedOrder
+        # omits both API IDs, or other reported fields now conflict.
+        if local['perm_id'] not in (None,0) and evidence.get('perm_id')==local['perm_id']: return local
+        if any(str(evidence.get(k)) != str(local[k]) for k in ('client_id','conid')): continue
         if (not evidence.get('ref') or evidence.get('ref') == local['ref']
-                or local['perm_id'] not in (None,0) and evidence.get('perm_id') == local['perm_id']
                 or local['order_id'] is not None and evidence.get('order_id') == local['order_id']):
             return local

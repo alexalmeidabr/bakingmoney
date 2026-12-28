@@ -189,6 +189,137 @@ class OrderRecoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(TradingBlocked,'manually reviewed'):self.engine.reconcile()
         self.assertEqual(self.store.control()['order_resolution_conflict']['ref'],self.ref)
 
+    def test_changed_order_fields_cannot_bypass_the_durable_reappearance_hold(self):
+        resolve(self.engine,self.request())
+        self.engine.command('preview')  # The ordinary post-review gate was already satisfied.
+        remote=dict(self.original,status='Submitted',limit_price=self.original['limit_price']+1)
+        self.broker.data['orders']=[remote]
+        with self.assertRaisesRegex(TradingBlocked,'manually reviewed'):self.engine.reconcile()
+        self.assertEqual(self.store.control()['order_resolution_conflict']['ref'],self.ref)
+        self.assertEqual(self.store.orders()[0]['submission'][-1]['data']['evidence'],remote)
+        self.broker.data['orders']=[];self.engine.startup()
+        for action in ('reconcile','preview','run'):
+            with self.subTest(action=action),self.assertRaisesRegex(TradingBlocked,'manually reviewed'):
+                self.engine.command(action,account=self.broker.account)
+        self.assertEqual(len(self.broker.sent),1)
+
+    def test_conflicting_execution_is_preserved_before_normal_validation(self):
+        resolve(self.engine,self.request())
+        remote=dict(exec_id='conflicting',ref=self.ref,account=self.broker.account,client_id=999,
+            conid=self.original['conid'],quantity=1,cum_qty=1,price=100,perm_id=888)
+        self.broker.data['fills']=[remote]
+        with self.assertRaisesRegex(TradingBlocked,'manually reviewed'):self.engine.reconcile()
+        self.assertEqual(self.store.control()['order_resolution_conflict']['ref'],self.ref)
+        self.assertEqual(self.store.orders()[0]['submission'][-1]['data']['evidence'],remote)
+        self.assertEqual(self.store.status()['total_fills'],0)
+
+    def test_pause_cleanup_failure_cannot_lose_the_durable_conflict_observation(self):
+        resolve(self.engine,self.request())
+        remote=dict(self.original,status='Submitted',limit_price=self.original['limit_price']+1)
+        self.broker.data['orders']=[remote]
+        with patch.object(self.store,'change',side_effect=RuntimeError('Pause cleanup unavailable')):
+            with self.assertRaisesRegex(RuntimeError,'cleanup'):self.engine.reconcile()
+        reopened=PaperStore(self.store.path)
+        self.assertEqual(reopened.control()['order_resolution_conflict']['ref'],self.ref)
+        self.assertEqual(reopened.orders()[0]['submission'][-1]['data']['evidence'],remote)
+        self.broker.data['orders']=[];self.engine.startup()
+        with self.assertRaisesRegex(TradingBlocked,'manually reviewed'):self.engine.reconcile()
+
+    def test_completed_order_without_ref_or_api_ids_matches_its_known_permanent_id(self):
+        self.store.update_order(self.ref,perm_id=777);resolve(self.engine,self.request())
+        remote=dict(self.original,ref='',client_id=None,order_id=None,perm_id=777,
+            status='Cancelled',identity_source='completed')
+        self.broker.data['orders']=[remote]
+        with self.assertRaisesRegex(TradingBlocked,'manually reviewed'):self.engine.reconcile()
+        self.assertEqual(self.store.control()['order_resolution_conflict']['ref'],self.ref)
+        self.assertEqual(self.store.orders()[0]['submission'][-1]['data']['evidence'],remote)
+        self.broker.data['orders']=[];self.engine.startup()
+        with self.assertRaisesRegex(TradingBlocked,'manually reviewed'):self.engine.reconcile()
+
+    def test_permanent_identity_conflict_is_held_even_if_client_or_contract_changed(self):
+        self.store.update_order(self.ref,perm_id=777);resolve(self.engine,self.request())
+        self.broker.data['orders']=[dict(self.original,ref='',client_id=999,conid=999,perm_id=777,
+            status='Cancelled',identity_source='completed')]
+        with self.assertRaisesRegex(TradingBlocked,'manually reviewed'):self.engine.reconcile()
+        self.assertEqual(self.store.control()['order_resolution_conflict']['ref'],self.ref)
+
+    def cached_cancel(self):
+        return dict(self.original,status='Cancelled',filled=0,identity_source='local_cache',
+            callback_observed=False,rejection_reported=False,
+            broker_details=dict(transmit=True,what_if=False,log=[dict(message='Old cached rejection',code=201)]))
+
+    def test_cached_zero_fill_diagnostic_can_be_explicitly_reviewed_and_not_mistaken_for_new_evidence(self):
+        cached=self.cached_cancel();self.broker.data['orders']=[cached]
+        self.engine.reconcile(strict=False)
+        p=self.proposal();self.assertTrue(p['eligible'])
+        self.assertEqual(p['evidence']['cached_diagnostics'],[cached])
+        self.engine.step(monitor=True)
+        self.assertEqual(self.store.control()['order_recovery']['id'],p['id'])
+        self.assertGreater(self.store.buy_commitments(self.broker.account),0)
+        result=resolve(self.engine,self.request(p))
+        self.assertEqual(result['final_evidence']['cached_diagnostics'],[cached])
+        self.engine.reconcile();self.engine.startup();self.engine.reconcile()
+        self.assertFalse(self.store.control().get('order_resolution_conflict'))
+        self.assertEqual(self.store.orders()[0]['state'],RESOLVED)
+        self.assertEqual(self.store.buy_commitments(self.broker.account),0)
+        self.assertEqual(len(self.broker.sent),1)
+        # A fresh broker receipt with otherwise identical fields is new evidence.
+        self.broker.data['orders']=[dict(cached,identity_source='completed')]
+        with self.assertRaisesRegex(TradingBlocked,'manually reviewed'):self.engine.reconcile()
+
+    def test_cached_diagnostic_changes_invalidate_confirmation_and_later_create_a_hold(self):
+        cached=self.cached_cancel();self.broker.data['orders']=[cached];self.engine.reconcile(strict=False)
+        request=self.request()
+        self.broker.data['orders']=[dict(cached,broker_details=dict(cached['broker_details'],warning='New warning'))]
+        with self.assertRaisesRegex(TradingBlocked,'evidence changed'):resolve(self.engine,request)
+        self.broker.data['orders']=[cached];resolve(self.engine,self.request())
+        self.broker.data['orders']=[dict(cached,broker_details=dict(cached['broker_details'],warning='New warning'))]
+        with self.assertRaisesRegex(TradingBlocked,'manually reviewed'):self.engine.reconcile()
+        self.assertEqual(self.store.control()['order_resolution_conflict']['ref'],self.ref)
+
+    def test_cached_active_filled_untransmitted_or_conflicting_orders_cannot_be_ignored(self):
+        cached=self.cached_cancel()
+        for changes in (dict(status='Submitted'),dict(filled=1),dict(status='Filled'),
+                dict(broker_details=dict(transmit=False,what_if=False)),
+                dict(broker_details=dict(transmit=True,what_if=True)),
+                dict(quantity=self.original['quantity']+1),dict(limit_price=self.original['limit_price']+1),
+                dict(ref='external',conid=999,status='Submitted')):
+            with self.subTest(changes=changes):
+                self.broker.data['orders']=[dict(cached,**changes)]
+                self.assertFalse(self.proposal()['eligible'])
+        # Cache-only diagnostics cannot hide an authoritative open/completed match.
+        self.broker.data['orders']=[cached,dict(cached,identity_source='api')]
+        self.assertFalse(self.proposal()['eligible'])
+
+    def test_native_broker_cache_does_not_deadlock_manual_review_or_reopen_its_resolution(self):
+        from test_paper_submission import SubmissionBoundaryTests
+        from ib_insync import TradeLogEntry
+        native=SubmissionBoundaryTests('test_cached_rejection_is_retained_when_broker_queries_omit_it')
+        native.setUp()
+        try:
+            broker,intent=native.recorded_broker()
+            with native.session():
+                broker.submit(intent);trade=native.ib.open[0]
+                trade.orderStatus.status='Cancelled'
+                trade.log.append(TradeLogEntry(NOW,'Cancelled','Old cached rejection',201))
+                native.ib.trades=lambda:[trade]
+                native.ib.reqAllOpenOrders=lambda:[]
+                native.ib.reqCompletedOrders=lambda *a:[]
+                engine=PaperEngine(native.store,broker);engine.startup()
+                baseline=broker.snapshot();baseline['execution_totals']={}
+                native.store.change(lambda c:c.update(account=broker.account,last_snapshot=baseline))
+                engine.reconcile(strict=False)
+                p=prepare(engine,broker.account,native.store.control()['revision'],intent['ref'])
+                self.assertTrue(p['eligible']);self.assertEqual(len(p['evidence']['cached_diagnostics']),1)
+                engine.step(monitor=True)
+                self.assertEqual(native.store.control()['order_recovery']['id'],p['id'])
+                request=dict(self.request(p),account=broker.account,order_ref=intent['ref'])
+                resolve(engine,request);engine.reconcile()
+                self.assertEqual(native.store.orders()[0]['state'],RESOLVED)
+                self.assertFalse(native.store.control().get('order_resolution_conflict'))
+                self.assertEqual(sum(call[0]=='place' for call in native.ib.calls),1)
+        finally:native.tearDown()
+
     def test_unique_contract_claim_is_released_but_original_cycle_slot_is_not_replayed(self):
         resolve(self.engine,self.request());self.assertEqual(self.store.orders(active=True),[])
         with self.assertRaisesRegex(TradingBlocked,'new preview'):self.engine.command('run',account=self.broker.account)

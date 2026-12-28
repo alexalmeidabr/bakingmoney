@@ -29,6 +29,14 @@ unexplained holdings difference blocks disposition. Validated fills of other
 orders are added to the original holdings baseline, not mistaken for external
 changes. No quote, fee, cash or trading-hours limit is relaxed.
 
+A local SDK cancellation/rejection is not an authoritative order receipt. A
+zero-fill terminal cache entry for this exact unchanged intent can be preserved
+as a diagnostic during explicit review when the completed fresh broker queries
+contain no matching receipt. Active, filled, untransmitted, what-if, conflicting
+or unidentified cache entries cannot use this exception. The complete cached
+diagnostic and its source must remain unchanged across preparation, confirmation
+and the final persisted receipt. Its presence and meaning are shown in the review.
+
 The review expires after 120 seconds and binds the order, account, revision,
 baseline, complete original order/filled ledger and broker identity evidence.
 New settings, Pause/Stop/restart, changed evidence or a different selection
@@ -55,8 +63,13 @@ to recognize this additional disposition without changing original orders.
 SQLite backups retain the new table with the rest of the journal.
 
 If the original order or its executions later reappear, the engine records the
-evidence and a durable conflict hold. It does not silently accept the new state
-or resume trading; the hold survives restart and needs separate investigation.
+evidence and a durable conflict hold before ordinary field validation. Known
+permanent IDs still match when completed responses omit their reference or API
+IDs. Only the exact historical zero-fill local cache diagnostic explicitly
+preserved in the manual receipt is exempt from reappearance detection. A fresh
+broker receipt or any change to that diagnostic triggers the hold. It does not
+silently accept the new state or resume trading; the hold survives restart and
+needs separate investigation.
 
 The two POST actions are local same-origin, CSRF protected, exact-account/revision
 bound, owner-thread queued and excluded from MCP mutation routes. Confirmation

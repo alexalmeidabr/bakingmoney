@@ -25,6 +25,12 @@ def binding(run, stage, activity_id=None):
     return result
 
 
+def same_binding(actual, expected):
+    """Compare all invocation fields without treating booleans as integer IDs."""
+    return json.dumps(actual, sort_keys=True, allow_nan=False) == json.dumps(
+        expected, sort_keys=True, allow_nan=False)
+
+
 def pins(values):
     if not isinstance(values, list) or not values or len(values)>500:
         raise ValueError('Nonempty complete file receipt list required (maximum 500)')

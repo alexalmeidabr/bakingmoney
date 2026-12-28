@@ -57,6 +57,15 @@ def check_activities(run):
             raise RunConflict('Complete or resolve outstanding review activities first')
 
 
+def current_economic_challenge(run):
+    """Count independent reviews before matching the submitted reviewer or input."""
+    challenges = [a for a in run.get('activities', {}).values() if not a.get('historical')
+                  and a.get('phase') == 'economic_challenge' and a.get('kind') == 'agent']
+    if len(challenges) != 1:
+        raise RunConflict('Require exactly one current independent economic challenge')
+    return challenges[0]
+
+
 def eligible(run, stage):
     hold = global_hold(run)
     if hold:
@@ -69,6 +78,7 @@ def eligible(run, stage):
     check_budget(run, stage)
     if stage == 'save':
         check_activities(run)
+        current_economic_challenge(run)
         if not run['save_required']:
             raise RunConflict('Read-only review')
         proposal = states['scenario_validation'].get('proposal', {})

@@ -117,6 +117,19 @@ both receipts in the scenario_validation completion artifacts and in
 bundles, reviewer identities, ordered aggregate price midpoints, economic
 models and recalculated preview. A read-only run ends here.
 
+At proposal creation, approval and publication, the server reads the archived
+receipts for every completed prerequisite, including evidence preflight, lead
+adjudication and variable preflight. If files are missing or damaged, restore
+the exact originals before continuing. Each variable reviewer must supply the
+complete archived review, including the blind first pass and all records.
+A nested copy of the original cannot justify changes to those records.
+
+Any binding in the verifier report must match the current invocation. For a
+correction, include the full binding, correction ID and corrected input hash.
+If the accepted independent assessment omits `findings`, supply `findings: []`
+in the evidence proof. Keep all checks and any actual findings unchanged.
+Preserve the original assessment exactly as archived.
+
 Inspect the proposal and all findings independently. On the local server
 computer, use an interactive terminal and the normal application database
 configuration. An operator event file has this shape.
@@ -147,7 +160,8 @@ and fresh affected gates for a revision. Approval alone never writes a valuation
 Start the save stage explicitly and submit the approved request changing only
 `dry_run` to false. The server rechecks the preview and originals under the
 submission lock. Reconcile any uncertain commit before retrying. Complete save
-and readback against the actual saved ID and matching submission hash.
+and readback with explicit `saved_version_id` and `submission_hash` fields.
+Both events must identify the same approved submission and committed version.
 
 ### Publication and recovery checks
 
@@ -170,6 +184,13 @@ cannot replace the declared response. Unfinished independent reviews and
 unresolved analytical findings, including coordinator and system findings,
 hold approval and publication. Preserve failed attempts in history through
 the existing authorized invalidation and recovery procedures.
+
+Only one independent economic challenge can be current. A second review
+blocks publication even if the first already has approval. Reconcile any
+uncertain save first. If nothing committed, resolve the findings, invalidate
+`scenario_validation` under the normal safeguards and record a fresh
+independent challenge. Repeat validation and obtain a new approval. Both
+previous challenges remain in the journal.
 
 Declare exactly one authoritative JSON `output` per author. For a verifier,
 use this output for the verdict, including any correction assessment. For

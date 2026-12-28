@@ -542,10 +542,16 @@ class ReviewRunStore:
                 if stage == 'scenario_validation' and r.get('supervisor_version'):
                     from review_proposal import capture
                     s['proposal'] = capture(self, r, e)
-                if stage == 'save' and r.get('supervisor_version'):
+                if stage in {'save', 'readback'} and r.get('supervisor_version'):
                     proposal = r['stages']['scenario_validation']['proposal']
-                    if e['submission_hash'] != proposal['submission_hash']:
-                        raise RunConflict('Save receipt differs from approved submission')
+                    if e.get('submission_hash') != proposal['submission_hash']:
+                        raise RunConflict('Completion receipt differs from approved submission')
+                    if stage == 'readback':
+                        saved = r['stages']['save']
+                        if (saved['status'] != 'completed' or type(e.get('saved_version_id')) is not int
+                                or e['saved_version_id'] != saved.get('saved_version_id')
+                                or e['submission_hash'] != saved.get('submission_hash')):
+                            raise RunConflict('Readback must match the committed version and submission')
                 s.update(status='completed', artifacts=artifacts, finished_at=now, progress_at=now, message=message)
                 if 'saved_version_id' in e:
                     s['saved_version_id'] = e['saved_version_id']

@@ -8,7 +8,7 @@ from evidence_provenance import pack_claims, validate_evidence_candidate
 from review_continuation import (_archive, _policy, _text, _id, check_budget,
                                  check_host_certainty, descendants, host_stop)
 from review_preparation import _json
-from review_recovery import binding, check_file, read_bundle
+from review_recovery import binding, check_file, read_bundle, same_binding
 from review_workflow import receipt, preserve_attempts
 
 VERSION = 'review_evidence_correction_v1'
@@ -73,7 +73,7 @@ def _bundle_report(store, run, pin):
     # META r95 used this original report envelope. Its complete immutable output
     # contract/bundle above still supplies every original methodology pin. Keep
     # the raw report unchanged; never accept arbitrary subsets or unknown extras.
-    if actual != expected and actual != legacy:
+    if not same_binding(actual, expected) and (run.get('supervisor_version') or not same_binding(actual, legacy)):
         raise ValueError('Verifier report must bind exact current invocation')
     return report
 

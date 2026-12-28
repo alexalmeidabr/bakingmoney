@@ -95,6 +95,13 @@ on the PC and choose a credential again. A successful sign-in before the limit
 resets the count. The protected attempt record is written before verification;
 gateway restart, time passing, or disable/enable does not clear it. Concurrent
 attempts share the same limit. Missing or corrupt attempt records fail closed.
+The counter is committed in place using Python buffer flush followed by
+[`os.fsync`](https://docs.python.org/3/library/os.html#os.fsync), which calls the
+Windows CRT `_commit` disk-flush operation. Verification starts only after the
+reservation commit succeeds, and a new session requires a committed counter
+reset too. Commit failures deny sign-in. An interrupted write that leaves an
+invalid record requires the same local `revoke` recovery; it does not create a
+fresh attempt budget. No rename is used for these counter records.
 Already authenticated sessions retain their normal expiry; use `revoke` to
 invalidate them too. Long passwords retain the existing shared 10/minute limit.
 The certificate must contain the selected IP as a SAN, must match its key, and

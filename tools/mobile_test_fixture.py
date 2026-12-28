@@ -22,6 +22,8 @@ def main():
     gateway = MobileHTTPTests()
     gateway.setUp()
     try:
+        if '--pin' in sys.argv:
+            gateway.use_pin()
         gateway.server.backend_port = desktop.server.server_port
         conn = web.get_db_connection()
         with conn:
@@ -43,3 +45,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+

@@ -106,6 +106,14 @@ def eligible(run, stage):
     states = run['stages']
     if any(states[s]['status'] != 'completed' for s in STAGES[stage]):
         raise RunConflict('Predecessors incomplete')
+    if run.get('economic_contract'):
+        from economic_contract_compatibility import REVALIDATE
+        adoption = run['economic_contract']['event_id']
+        for predecessor in STAGES[stage]:
+            prior = states[predecessor]
+            if predecessor in REVALIDATE and (prior.get('economic_contract_adoption_id') != adoption
+                    or prior.get('economic_contract_registered_id') != adoption or not prior.get('output_bundle')):
+                raise RunConflict('Fresh post-adoption work required for ' + predecessor)
     check_gate(run, stage, STAGES)
     correction_gate(run, stage, 'reserve' if stage in AUTHOR_STAGES else 'start')
     check_budget(run, stage)
@@ -139,7 +147,8 @@ def assignment(run, stage, state, now):
         elif stage == 'readback' and state.get('failure', {}).get('kind') in RECOVERABLE_FAILURES:
             action = 'reconcile_readback'
         else:
-            action = 'inspect_recovery' if bundle else 'reconcile_delivery'
+            from review_recovery import validation_guidance
+            action = validation_guidance(run, stage, 'inspect_recovery') if bundle else 'reconcile_delivery'
     elif bundle:
         from review_recovery import validation_guidance
         action = validation_guidance(run, stage, 'validate_originals')
@@ -233,6 +242,17 @@ def before(store, run, e):
         raise ValueError('Stable event_id required for supervised work')
     if action == 'challenge_decision' and run.get('challenge_decision'):
         raise RunConflict('Challenge disposition already recorded. Continue the required re-evaluation.')
+    if (run.get('recovery_dispatches') and action in {'cancel', 'retry', 'invalidate', 'evidence_amendment',
+                                                       'adopt_economic_contract', 'recover_output'}
+            and not (action == 'recover_output' and e.get('activity_id'))):
+        from review_continuation import descendants
+        from review_correction import verify_recovery_validators_stopped
+        affected = (descendants(stage, STAGES) if action == 'invalidate' and stage in STAGES else
+                    {stage} if action in {'retry', 'recover_output'} else STAGES)
+        stops = e.get('host_stops', {})
+        if not isinstance(stops, dict):
+            raise ValueError('Exact recovery-validator stop receipt map required')
+        verify_recovery_validators_stopped(store, run, affected, stops, unfinished_only=True)
     if action in {'recover_output', 'recover_legacy_output', 'recovery_dispatch'}:
         # These events resume validation. A later host receipt must still be
         # recordable even if the Base has changed since dispatch.

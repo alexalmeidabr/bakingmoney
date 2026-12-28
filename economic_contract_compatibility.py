@@ -129,9 +129,12 @@ def _documents(archive, run, stage):
     if not contract or any(p not in contract['dependencies'] for p in required_dependencies(run)):
         raise RunConflict('Complete compatible output contract required for ' + stage)
     bundle = read_bundle(archive, run, stage, state.get('output_bundle', {}).get('manifest'))
+    if run.get('supervisor_version') and stage in {'lead', 'variables_preflight'}:
+        from review_recovery import stage_json_records
+        return [_json(check_file(archive, run, pin)) for pin in stage_json_records(state, bundle['files'])]
     docs = []
     for pin in bundle['files']:
-        if pin['path'].endswith('.json'):
+        if (pin['path'].lower() if run.get('supervisor_version') else pin['path']).endswith('.json'):
             docs.append(_json(check_file(archive, run, pin)))
     return docs
 

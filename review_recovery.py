@@ -257,13 +257,32 @@ def record_output(archive, run, event, now):
         s.setdefault('output_bundle',dict(manifest=pin,files=b['files'],verified_at=now))
 
 
+def stage_json_records(state, files):
+    """Contracted gate decisions must come from declared outputs, never handoffs."""
+    contract = state.get('output_contract')
+    declared = {p['path'] for p in contract['outputs'] if p['kind'] == 'output'} if contract else None
+    for pin in files:
+        if (isinstance(pin, dict) and str(pin.get('path', '')).lower().endswith('.json')
+                and (declared is None or pin['path'] in declared)):
+            yield pin
+
+
 def validation_guidance(run, stage, default):
     """Keep instructions tied to this exact lease and its host acknowledgement."""
     dispatches = run.get('recovery_dispatches')
-    if not dispatches or run['stages'][stage]['status'] != 'running':
+    status = run['stages'][stage]['status']
+    interrupted = run.get('supervisor_version') and status in {'failed', 'blocked'}
+    if not dispatches or (status != 'running' and not interrupted):
         return default
     from review_continuation import dispatch_identity
-    record = dispatches.get(dispatch_identity(binding(run, stage)), {})
+    key = dispatch_identity(binding(run, stage))
+    record = dispatches.get(key, {})
+    if run.get('supervisor_version') and key in run.get('recovery_validator_stops', {}):
+        return default
+    if interrupted and record.get('state') == 'accepted':
+        return 'verify_validator_stop'
+    if interrupted and record.get('state') == 'rejected':
+        return default
     return {'committed': 'reconcile_delivery', 'accepted': 'await_validation',
             'rejected': 'inspect_recovery'}.get(record.get('state'), default)
 

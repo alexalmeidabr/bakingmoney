@@ -103,13 +103,11 @@ def verify_verdict(run, state, original, author):
 
 def _stage_documents(run, archive, stage):
     state = run['stages'][stage]
-    declared = {p['path'] for p in state.get('output_contract', {}).get('outputs', [])
-                if p['kind'] == 'output' and p['path'].lower().endswith('.json')}
-    for pin in state['artifacts']:
-        if pin['path'].lower().endswith('.json') and (not state.get('output_contract') or pin['path'] in declared):
-            doc = _json(check_file(archive, run, pin))
-            if isinstance(doc, dict):
-                yield doc
+    from review_recovery import stage_json_records
+    for pin in stage_json_records(state, state['artifacts']):
+        doc = _json(check_file(archive, run, pin))
+        if isinstance(doc, dict):
+            yield doc
 
 
 def _lead_records(run, archive):
@@ -178,10 +176,10 @@ def _evidence_records(run, archive, pack):
 
 def _variable_packets(run, archive):
     for doc in _stage_documents(run, archive, 'variables_preflight'):
-        if 'key_variables' in doc:
+        if 'key_variables' in doc and not run.get('economic_contract'):
             yield doc
         response = doc.get('response')
-        packet = doc.get('request', doc.get('payload'))
+        packet = doc.get('request') if run.get('economic_contract') else doc.get('request', doc.get('payload'))
         if (isinstance(packet, dict) and isinstance(response, dict)
                 and response.get('status') == 'ready_for_analyst_review'
                 and response.get('ok', True) is True and response.get('symbol', run['symbol']) == run['symbol']
@@ -198,6 +196,14 @@ def verify_scenario_inputs(run, archive, common):
             or not common['base_case'] or not isinstance(common.get('key_variables'), list)
             or len(common['key_variables']) < 6 or not isinstance(common.get('removed_variables'), list)):
         raise RunConflict('Complete frozen scenario inputs required')
+    if run.get('economic_contract'):
+        from economic_contract_compatibility import marker
+        if not same_binding(common.get('economic_contract_adoption'), marker(run)):
+            raise RunConflict('Scenario input requires the exact economic adoption marker')
+        inventory = common.get('asset_inventory')
+        if (not isinstance(inventory, list)
+                or canonical_hash(inventory) != canonical_hash(common['base_case'].get('asset_inventory'))):
+            raise RunConflict('Scenario asset inventory must match the adopted Base inventory')
     if not any(_evidence_records(run, archive, common['core_evidence_pack'])):
         raise RunConflict('Scenario evidence differs from evidence_preflight')
     frozen = {k: common[k] for k in ('key_variables', 'removed_variables')}
@@ -214,6 +220,7 @@ def verify_scenario_inputs(run, archive, common):
     else:
         raise RunConflict('Scenario Base or variables differ from variables_preflight')
     found = False
+    lineage_found = False
     for lead in _lead_records(run, archive):
         decision = {'decisions', 'unresolved_issue_count', 'base_reconciliation', 'source_review_notes'} & lead.keys()
         if 'final_set_hash' not in lead and not decision:
@@ -222,10 +229,12 @@ def verify_scenario_inputs(run, archive, common):
                 or any(k in lead and canonical_hash(lead[k]) != canonical_hash(v) for k, v in frozen.items())):
             raise RunConflict('Scenario inputs conflict with the archived lead adjudication')
         # Adopted economic v2 runs may retain the separate, complete lineage record.
-        if not decision and frozen.keys() <= lead.keys():
-            if run.get('economic_contract'):
-                found = True
-            continue
+        if frozen.keys() <= lead.keys():
+            lineage_found = True
+            if not decision:
+                if run.get('economic_contract'):
+                    found = True
+                continue
         try:
             # Check coverage against the original blind packet. A truncated
             # final set must not define its own list of predecessor IDs.
@@ -236,6 +245,8 @@ def verify_scenario_inputs(run, archive, common):
         except (KeyError, TypeError, ValueError) as exc:
             raise RunConflict('Require complete archived lead adjudication before scenario work') from exc
         found = True
+    if run.get('economic_contract') and not lineage_found:
+        raise RunConflict('Archive the complete post-adoption lead lineage before assigning scenario authors')
     if not found:
         raise RunConflict('Archive the lead adjudication before assigning scenario authors')
 

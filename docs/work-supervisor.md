@@ -112,6 +112,14 @@ exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
   lineage format remains supported on runs that explicitly adopted it.
   Submitted decisions must agree with the archived lead decisions.
 
+  After economic v2 adoption, rebuild the affected stages under their fresh
+  contracts before assigning dependent work. Include the recorded
+  `economic_contract_adoption` marker and the same explicit `asset_inventory`
+  as the frozen Base in every scenario input. Use declared JSON outputs for
+  the full lead lineage and paired variable preflight. Handoffs cannot supply
+  missing gate decisions. The same rule applies to the paired evidence
+  preflight after correction. JSON output extensions are case-insensitive.
+
   Each scenario agent’s `raw_response` must be unambiguous JSON with unique
   keys. It must match the archived response. Numeric fields in frozen inputs
   and financial models cannot be replaced with JSON booleans.
@@ -315,6 +323,14 @@ the original host acknowledgement so delivery can still be reconciled.
 When the recovery plan shows `reconcile_delivery` for a committed validation
 dispatch, retrieve its original host acknowledgement. Never resend it.
 After acceptance, `await_validation` means the host still owes a result.
+If the same lease is interrupted again, `verify_validator_stop` means the
+accepted validator may still be working. Before manual recovery or retirement,
+obtain the actual terminal host receipt and archive it. Supply its file receipt
+in `host_stops` keyed by the recovery dispatch ID. The host record must contain
+the original binding and dispatch ID, `receipt_source` set to `host_controller`,
+a nonblank `host_event_id`, `host_agent_id` matching the acknowledged validator
+and `state` set to `stopped`. Preserve the existing lease for validation.
+Never send the dispatch again.
 For a rejected dispatch, inspect the host record before continuing.
 Resolve each `recovery_started` blocker with `resolve_blocker`, the blocker ID,
 a reason and archived evidence once the interruption has been addressed.

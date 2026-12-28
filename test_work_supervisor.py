@@ -186,6 +186,92 @@ class WorkSupervisorTests(unittest.TestCase):
         path.write_bytes(sealed)
         self.apply('complete', lease_id=lease, artifacts=files)
 
+    def test_policy_adoption_checks_supervised_archive_before_pinning(self):
+        import review_continuation as continuation
+        from unittest.mock import patch
+        pin = self.put('policy.md', continuation.policy_document())
+        manifest = self.archive.get('TEST', 'run')
+        for change in (dict(historical=True), dict(methodology_hashes={}), dict(base_version_id=True)):
+            with self.subTest(keys=list(change)), patch.object(self.archive, 'get', return_value=dict(manifest, **change)):
+                with self.assertRaisesRegex(ValueError, 'archive'):
+                    self.apply('adopt_recovery_policy', policy_version=continuation.VERSION, document=pin, reason='Adopt')
+        self.assertEqual(self.get()['revision'], 0)
+        self.apply('adopt_recovery_policy', policy_version=continuation.VERSION, document=pin, reason='Adopt')
+
+    def test_recovery_validator_cannot_be_replaced_on_a_second_interruption(self):
+        import review_continuation as continuation
+        from review_recovery import binding, recovery_plan
+        self.apply('adopt_recovery_policy', policy_version=continuation.VERSION,
+                   document=self.put('policy.md', continuation.policy_document()), reason='Adopt')
+        lease = self.active()['lease_id']
+        files = [self.put('answer.json', b'{"original":true}'), self.put('handoff.json', b'{}')]
+        self.apply('checkpoint_assignment', files=files, lease_id=lease)
+        identity = binding(self.get(), self.stage)
+        dispatch = continuation.dispatch_identity(identity)
+        args = dict(lease_id=lease, dispatch_id=dispatch)
+        stop = dict(receipt_source='host_controller', binding=identity, host_agent_id=identity['agent_id'],
+                    state='stopped', host_event_id='confirmed')
+        self.apply('block', lease_id=lease, failure_kind='infrastructure_interruption', message='Offline')
+        self.apply('recovery_dispatch', **args, reason='Resume', claimant_id='test',
+                   host_receipt=self.put('stop.json', json.dumps(stop).encode()))
+        self.apply('block', lease_id=lease, failure_kind='infrastructure_interruption', message='Offline again')
+        def guidance(expected, inventory=None):
+            run = self.get()
+            self.assertEqual(recovery_plan(self.archive, run)['stages'][self.stage]['next_action'], inventory or expected)
+            self.assertEqual(run['supervision']['assignments'][0]['next'], expected)
+        with self.subTest(state='committed'):
+            guidance('reconcile_delivery')
+        ack = dict(receipt_source='host_controller', binding=identity, validator_host_id='reader',
+                   dispatch_id=dispatch, status='accepted', host_event_id='ack')
+        self.apply('recovery_dispatch_receipt', **args, host_receipt=self.put('ack.json', json.dumps(ack).encode()))
+        with self.subTest(state='accepted'):
+            guidance('verify_validator_stop')
+        for action in ('cancel', 'invalidate', 'recover_output'):
+            with self.subTest(action=action), self.assertRaisesRegex(ValueError, 'validator'):
+                self.apply(action, lease_id=lease, worker_stopped=True, reason='Recover')
+        proof = dict(stop, host_agent_id='reader', dispatch_id=dispatch, host_event_id='reader-stopped')
+        wrong = self.put('wrong-stop.json', json.dumps(dict(proof, host_agent_id='another-reader')).encode())
+        with self.assertRaisesRegex(ValueError, 'validator'):
+            self.apply('recover_output', lease_id=lease, worker_stopped=True, reason='Resume originals',
+                       host_stops={dispatch:wrong})
+        pin = self.put('reader-stop.json', json.dumps(proof).encode())
+        run = self.apply('recover_output', lease_id=lease, worker_stopped=True, reason='Resume originals',
+                         host_stops={dispatch:pin})
+        self.assertEqual(run['recovery_validator_stops'][dispatch], pin)
+        self.assertEqual(run['supervision']['author_executions'], 1)
+        guidance('validate_originals', 'resume_validation')
+
+    def test_adoption_cannot_schedule_downstream_work_from_old_gates(self):
+        import economic_contract_compatibility as compatibility
+        self.setup_proposal()
+        document = self.put('policy.md', compatibility.policy_bytes())
+        manifest = dict(version=compatibility.FEATURE, run_id='run', base_version_id=1,
+                        input_hashes=self.get()['input_hashes'], from_version=compatibility.VERSION,
+                        to_version=compatibility.ASSET_VERSION, document=document,
+                        reason='Synthetic v2 adoption', revalidation_stages=list(compatibility.REVALIDATE))
+        self.apply('adopt_economic_contract', manifest=self.put('adoption.json', json.dumps(manifest).encode()))
+        self.stage = 'scenario_a'
+        run = self.apply('invalidate', reason='Rebuild under adopted contract')
+        self.assertNotIn(self.stage, run['supervision']['ready'])
+        self.assertIn('adoption', run['supervision']['held'][self.stage])
+        self.assertEqual(run['supervision']['author_executions'], 11)
+
+    def test_correction_preflight_uses_only_the_declared_json_output(self):
+        from review_correction import validate_preflight
+        self.setup_proposal(correction=True)
+        run = self.get()
+        state = run['stages']['evidence_preflight']
+        raw = self.archive.read('TEST', 'run', 'evidence_preflight.json')[0]
+        notes = self.put('notes.json', raw)
+        answer = self.put('answer.JSON', json.dumps(json.loads(raw)['response']).encode())
+        state['output_contract'] = dict(outputs=[dict(path=answer['path'], kind='output'),
+                                                  dict(path=notes['path'], kind='handoff')])
+        with self.subTest(source='handoff'), self.assertRaisesRegex(ValueError, 'preflight'):
+            validate_preflight(self.store, run, [answer, notes])
+        actual = self.put('paired.JSON', raw)
+        state['output_contract']['outputs'][0]['path'] = actual['path']
+        validate_preflight(self.store, run, [actual])
+
     def test_supervised_admission_requires_portable_archive_identity(self):
         for run_id, symbol in [('_run', 'DEMO'), ('CON', 'DEMO2'), ('other', '.TEST')]:
             with self.subTest(run=run_id, symbol=symbol), self.assertRaises(ValueError):
@@ -399,17 +485,38 @@ class WorkSupervisorTests(unittest.TestCase):
         from review_proposal import verify_scenario_inputs
         self.setup_proposal()
         run = self.get()
-        run['economic_contract'] = dict(event_id='explicit-adoption')
+        from economic_contract_compatibility import marker, ASSET_VERSION
+        run['economic_contract'] = dict(event_id='explicit-adoption', contract_version=ASSET_VERSION,
+                                        manifest=self.put('adoption.json', b'{}'))
         def read(name):
             return json.loads(self.archive.read('TEST', 'run', name)[0])
         response = read('evidence_preflight.json')['response']
         common = read('common.json')
         lineage = dict(final_set_hash=read('lead.json')['final_set_hash'],
                        key_variables=common['key_variables'], removed_variables=common['removed_variables'])
-        for stage, data in [('lead', lineage), ('evidence_preflight', response)]:
+        common['base_case']['asset_inventory'] = []
+        packet = read('variables_preflight.json')
+        packet['base_case'] = common['base_case']
+        preflight = dict(request=packet, response=dict(status='ready_for_analyst_review'))
+        for stage, data in [('lead', lineage), ('evidence_preflight', response), ('variables_preflight', preflight)]:
             run['stages'][stage]['artifacts'] = [self.put(stage + '-only.json', json.dumps(data).encode())]
+        with self.subTest(case='no adoption'), self.assertRaisesRegex(RunConflict, 'adoption'):
+            verify_scenario_inputs(run, self.archive, common)
+        common.update(economic_contract_adoption=marker(run), asset_inventory=[])
+        with self.subTest(case='inventory'), self.assertRaisesRegex(RunConflict, 'inventory'):
+            verify_scenario_inputs(run, self.archive, dict(common, asset_inventory=[dict(id='different')]))
         verify_scenario_inputs(run, self.archive, common)
+        for stage, message in [('lead', 'lineage'), ('variables_preflight', 'variables_preflight')]:
+            state = run['stages'][stage]
+            pair = state['artifacts']
+            state['artifacts'] = [self.put('prior-' + stage + '.json',
+                                          self.archive.read('TEST', 'run', stage + '.json')[0]
+                                          if stage == 'lead' else json.dumps(packet).encode())]
+            with self.subTest(stage=stage), self.assertRaisesRegex(RunConflict, message):
+                verify_scenario_inputs(run, self.archive, common)
+            state['artifacts'] = pair
         del run['economic_contract']
+        del common['economic_contract_adoption']
         with self.assertRaisesRegex(RunConflict, 'lead adjudication'):
             verify_scenario_inputs(run, self.archive, common)
 

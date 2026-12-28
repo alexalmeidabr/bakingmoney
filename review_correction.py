@@ -437,11 +437,15 @@ def resume_reconciled_hold(store, run, event, now):
     run['status'] = 'running'
 
 
-def verify_recovery_validators_stopped(store, run, affected, stops):
+def verify_recovery_validators_stopped(store, run, affected, stops, *, unfinished_only=False):
     """Accepted recovery delivery never proves its validation worker terminated."""
     for dispatch in run.get('recovery_dispatches', {}).values():
         if dispatch['state'] != 'accepted' or dispatch['binding']['stage'] not in affected:
             continue
+        if unfinished_only:
+            state = run['stages'][dispatch['binding']['stage']]
+            if state['status'] == 'completed' or state.get('lease_id') != dispatch['binding']['lease_id']:
+                continue
         pin = stops.get(dispatch['id']) or run.get('recovery_validator_stops', {}).get(dispatch['id'])
         if pin is None:
             raise ValueError('Exact terminal recovery-validator host receipt required before retiring its binding')
@@ -583,9 +587,13 @@ def validate_preflight(store, run, artifacts):
     if c['status'] not in {'accepted', 'superseded'}:
         raise RunConflict('Independent correction acceptance required before preflight')
     candidate = final_candidate(store.archive, run)
-    for pin in artifacts or []:
-        if not isinstance(pin, dict) or not str(pin.get('path', '')).endswith('.json'):
-            continue
+    records = artifacts or []
+    if run.get('supervisor_version'):
+        from review_recovery import stage_json_records
+        records = stage_json_records(run['stages']['evidence_preflight'], records)
+    else:
+        records = [p for p in records if isinstance(p, dict) and str(p.get('path', '')).endswith('.json')]
+    for pin in records:
         record = _read(store, run, pin)
         if not isinstance(record, dict) or not {'payload', 'response'} <= set(record):
             continue

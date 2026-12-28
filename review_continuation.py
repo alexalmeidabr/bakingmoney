@@ -42,6 +42,10 @@ def _evidence(archive, run, values):
 def _archive(store, run):
     if not store.archive: raise ValueError('Managed archive required')
     archive = store.archive.get(run['symbol'], run['id'])
+    if run.get('supervisor_version'):
+        from review_recovery import check_archive_identity
+        check_archive_identity(run, archive)
+        return
     if (archive['symbol'] != run['symbol'] or archive['run_id'] != run['id']
             or archive['base_version_id'] != run['base_version_id']
             or any(run['input_hashes'].get(k) != v for k,v in archive['methodology_hashes'].items())):

@@ -9797,6 +9797,8 @@ def get_analysis_detail(conn, symbol, version_id=None):
         version_payload["evidence_provenance_receipt"] = raw_review.get("evidence_provenance_receipt")
         version_payload["economic_review"] = raw_review.get("economic_review")
         version_payload["economic_review_receipt"] = raw_review.get("economic_review_receipt")
+        if raw_review.get('economic_contract_adoption') is not None:
+            version_payload['economic_contract_adoption'] = raw_review['economic_contract_adoption']
         version_payload["economic_review_status"] = (
             raw_review["economic_review_receipt"]["status"] if raw_review.get("economic_review_receipt")
             else "not_reviewed_under_contract"
@@ -10467,6 +10469,7 @@ def submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=False
     from evaluation_archive import LOCK
     from contextlib import ExitStack
     from review_saved_results import check_submission
+    tracked_run = None
     with LOCK, ExitStack() as stack:
         if operational_db_path().exists():
             store = ReviewRunStore(operational_db_path())
@@ -10484,10 +10487,11 @@ def submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=False
                     raise AnalysisConflictError(str(exc)) from exc
         elif isinstance(payload,dict) and payload.get('work_review_run_id'):
             raise AnalysisConflictError('Work review journal is unavailable')
-        return _submit_agent_scenarios(conn,symbol,payload,economic_context_only=economic_context_only)
+        return _submit_agent_scenarios(conn,symbol,payload,economic_context_only=economic_context_only,
+                                      tracked_run=tracked_run)
 
 
-def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=False):
+def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=False, tracked_run=None):
     """Import Work-agent passes using the existing scenario and probability calculations."""
     if not isinstance(payload, dict):
         raise ValueError("JSON object is required")
@@ -10563,6 +10567,11 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
         if result:
             return result
 
+    from economic_contract_compatibility import check_submission as check_economic_contract
+    try:
+        check_economic_contract(tracked_run, payload, evaluation_archive(), context_only=economic_context_only)
+    except ValueError as exc:
+        raise AnalysisConflictError(str(exc)) from exc
     supplied_variables = payload.get("key_variables")
     evidence = payload.get("core_evidence_pack")
     evidence_proof = payload.get("evidence_provenance")
@@ -10729,6 +10738,8 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
         evidence = validate_core_evidence_pack(evidence, symbol)
     if payload.get('work_review_run_id') is not None:
         preview['work_review_run_id'] = payload['work_review_run_id']
+    if payload.get('economic_contract_adoption') is not None:
+        preview['economic_contract_adoption'] = payload['economic_contract_adoption']
     provenance_receipt = None
     economic_receipt = None
     if supplied_variables is not None and score_methodology == FIVE_YEAR_OUTCOME_V2:
@@ -10852,6 +10863,7 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
                             "evidence_provenance_receipt": evidence_receipt,
                             "review_provenance": payload.get("review_provenance"),
                             "review_provenance_receipt": provenance_receipt,
+                            "economic_contract_adoption": payload.get("economic_contract_adoption"),
                             "economic_review": payload.get("economic_review"),
                             "economic_review_receipt": economic_receipt}, ensure_ascii=False),
                 "work_agents_full_analysis" if supplied_variables is not None else "work_agents_scenarios",

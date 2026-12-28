@@ -72,7 +72,9 @@ def check_submission(c, symbol, payload):
         and (r['status'] not in {'cancelled', 'completed'} or
              (r['status'] == 'completed' and r.get('review_outcome') in {'dry_run_complete', 'awaiting_approval'}
               and r['base_version_id'] == requested_base)) for r in runs.values())
-    if supplied is None and not fenced and not correction_tracked:
+    economic_tracked = any(r.get('economic_contract') and not r.get('abandonment')
+        and r['base_version_id'] == requested_base and r['status'] != 'cancelled' for r in runs.values())
+    if supplied is None and not fenced and not correction_tracked and not economic_tracked:
         return  # Existing unbound Work submissions remain compatible elsewhere.
     run = runs.get(supplied) if isinstance(supplied,str) else None
     active = [r for r in runs.values() if r['status'] not in {'cancelled','completed'}]

@@ -305,6 +305,10 @@ class ReviewRunStore:
             return
         if action in {'start', 'reserve', 'activate', 'complete', 'retry', 'invalidate', 'evidence_amendment'}:
             correction_gate(r, stage, action, e)
+        from economic_contract_compatibility import ACTION as ECONOMIC_ACTION, transition as adopt_economic_contract
+        if action == ECONOMIC_ACTION:
+            adopt_economic_contract(self, r, e, now)
+            return
         from review_continuation import ACTIONS as CONTINUATION_ACTIONS, transition as continue_review, check_gate, check_budget
         if action in CONTINUATION_ACTIONS:
             continue_review(self, r, e, now, STAGES)
@@ -357,6 +361,9 @@ class ReviewRunStore:
                 if any(pin not in body.get('artifacts',[]) for pin in bundle['files']):
                     raise ValueError('Activity completion must retain every original bundle artifact')
             record_activity(r, e, now, STAGES)
+            if not old:
+                from economic_contract_compatibility import mark_invocation
+                mark_invocation(r, r['activities'][body['id']])
             return
         if action == 'measurement':
             record_measurement(r, e, now, STAGES)
@@ -430,6 +437,8 @@ class ReviewRunStore:
             check_budget(r, stage)
             if 'execution_attempts' in s:s['execution_attempts']=used(s)+1
             s.update(status='running', attempt=s['attempt'] + 1, lease_id=str(uuid.uuid4()), agent_id=e['agent_id'], input_hash=e['input_hash'], started_at=now, progress_at=now, heartbeat_at=now, message=message)
+            from economic_contract_compatibility import mark_invocation
+            mark_invocation(r, s)
         elif action in ('heartbeat', 'progress', 'complete', 'fail', 'block'):
             if s['status'] != 'running' and not (s['status']=='reserved' and action in {'fail','block'}):
                 raise RunConflict('Stage is not running')

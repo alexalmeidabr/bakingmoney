@@ -3,7 +3,7 @@ import hashlib
 from pathlib import Path
 import re
 
-from economic_review import VERSION, POLICY, METHOD_FILES
+from economic_review import VERSION, ASSET_VERSION, SUPPORTED_VERSIONS, POLICY, METHOD_FILES
 from agentic_review_provenance import canonical_hash
 
 CAPABILITIES_VERSION = 'work_review_capabilities_v1'
@@ -12,6 +12,7 @@ FEATURES = ('challenge_reviews_v1', 'company_review_history_v1', 'review_prepara
 
 
 def capabilities(root=None):
+    from economic_contract_compatibility import metadata
     root = Path(root) if root is not None else Path(__file__).resolve().parent
     hashes = {}
     for name in sorted(METHOD_FILES):
@@ -21,11 +22,12 @@ def capabilities(root=None):
         except OSError as exc:
             raise ValueError('Deployed methodology file unavailable: ' + name) from exc
     return dict(capabilities_version=CAPABILITIES_VERSION, economic_review_version=VERSION,
+        supported_economic_review_versions=list(SUPPORTED_VERSIONS), economic_contract_coverage=metadata(),
         legacy_output_recovery_version='review_legacy_output_v1',
         review_replacement_version='review_replacement_v1',
         policy_version=POLICY, candidate_preflight_version=CANDIDATE_VERSION,
         economic_review_required_for='new_full_v2_work_submissions',
-        methodology_hashes=hashes, features=list(FEATURES),
+        methodology_hashes=hashes, features=[*FEATURES, 'economic_contract_coverage_v1'],
         endpoints=dict(candidate_preflight='/api/analysis/{symbol}/core-evidence/candidate-preflight',
                        evidence_preflight='/api/analysis/{symbol}/core-evidence/preflight',
                        economic_context='/api/analysis/{symbol}/economic-review/context',
@@ -54,6 +56,11 @@ def check_startup(deployed, requirements):
     versions = ('capabilities_version', 'economic_review_version', 'policy_version', 'candidate_preflight_version')
     supported = (CAPABILITIES_VERSION, VERSION, POLICY, CANDIDATE_VERSION)
     for field, local in zip(versions, supported):
+        if field == 'economic_review_version' and requirements.get(field) == ASSET_VERSION:
+            if (ASSET_VERSION not in deployed.get('supported_economic_review_versions', [])
+                    or 'economic_contract_coverage_v1' not in requirements.get('required_features', [])):
+                raise ValueError('Explicit supported v2 economic-contract feature required')
+            continue
         if requirements.get(field) != local or deployed.get(field) != local:
             raise ValueError('Work review contract mismatch: ' + field)
     pins = requirements.get('methodology_hashes')
@@ -67,8 +74,9 @@ def check_startup(deployed, requirements):
     available = deployed.get('features', [])
     if (not isinstance(required_features,list) or not all(isinstance(x,str) for x in required_features)
             or not isinstance(available,list) or not all(isinstance(x,str) for x in available)
-            or not set(required_features) <= set(FEATURES) or not set(required_features) <= set(available)):
+            or not set(required_features) <= set(FEATURES) | {'economic_contract_coverage_v1'}
+            or not set(required_features) <= set(available)):
         raise ValueError('Required Work review features are not deployed')
-    return dict(status='compatible', **{field: deployed[field] for field in versions},
+    return dict(status='compatible', **{field: requirements[field] for field in versions},
                 methodology_hashes=dict(pins), capabilities_hash=canonical_hash(deployed),
                 scope='Startup compatibility only; no analytical stage completed.')

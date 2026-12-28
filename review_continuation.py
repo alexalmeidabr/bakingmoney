@@ -320,10 +320,20 @@ def dispatch_identity(identity):
     return 'recovery-' + canonical_hash(identity)
 
 
-def host_stop(record, identity):
-    if (not isinstance(record, dict) or record.get('receipt_source') != 'host_controller'
-            or record.get('binding') != identity or record.get('host_agent_id') != identity['agent_id']
-            or record.get('state') != 'stopped' or not record.get('host_event_id')):
+def host_record_matches(run, record, identity):
+    if not isinstance(record, dict) or record.get('receipt_source') != 'host_controller':
+        return False
+    event_id = record.get('host_event_id')
+    if run.get('supervisor_version'):
+        from review_recovery import same_binding
+        return (isinstance(event_id, str) and bool(event_id.strip())
+                and same_binding(record.get('binding'), identity))
+    return bool(event_id) and record.get('binding') == identity
+
+
+def host_stop(record, identity, run):
+    if (not host_record_matches(run, record, identity)
+            or record.get('host_agent_id') != identity['agent_id'] or record.get('state') != 'stopped'):
         raise ValueError('Genuine exact-invocation terminal host receipt required; uncertain hosts remain held')
 
 
@@ -342,7 +352,7 @@ def _dispatch(store, run, event, now, stages):
         claimant_id = _id(event.get('claimant_id'))
         if existing: raise RunConflict('Dispatch already committed; reconcile host acknowledgement, never resend')
         pin = receipt(event.get('host_receipt'))
-        host_stop(_json(check_file(store.archive, run, pin)), identity)
+        host_stop(_json(check_file(store.archive, run, pin)), identity, run)
         # Same exact output recovery gate; no retry budget, analytical completion,
         # replacement author or assumption changes are introduced here.
         record_output(store.archive, run, dict(action='recover_output', stage=stage,
@@ -359,9 +369,8 @@ def _dispatch(store, run, event, now, stages):
     # commitment can block each other's only supported continuation paths.
     pin = receipt(event.get('host_receipt'))
     record = _json(check_file(store.archive, run, pin))
-    if (not isinstance(record, dict) or record.get('receipt_source') != 'host_controller'
-            or record.get('binding') != identity or record.get('dispatch_id') != dispatch_id
-            or record.get('status') not in {'accepted','rejected'} or not record.get('host_event_id')
+    if (not host_record_matches(run, record, identity) or record.get('dispatch_id') != dispatch_id
+            or record.get('status') not in {'accepted','rejected'}
             or not isinstance(record.get('validator_host_id'),str) or not record['validator_host_id'].strip()):
         raise ValueError('Exact dispatched validation host acknowledgement required')
     existing.update(state=record['status'], acknowledgement=pin, acknowledged_at=now,

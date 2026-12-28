@@ -87,6 +87,8 @@ def eligible(run, stage):
 
 
 def assignment(run, stage, state, now):
+    from review_presentation import node_presentation
+    node = dict(state, id=stage_node_id(stage, state))
     activation = state.get('reservation', {}).get('activation')
     bundle = state.get('output_bundle')
     markers = run.get('execution_measurements', {}).get(stage_node_id(stage, state), {})
@@ -112,7 +114,7 @@ def assignment(run, stage, state, now):
         action = 'continue_current_task'
     return dict(stage=stage, status=state['status'], next=action,
                 activation_id=activation and activation['id'], lease_id=state.get('lease_id'),
-                stale=state['status']=='running' and now-state['progress_at'] >= run['warning_seconds'],
+                stale=node_presentation(node, run, now) == 'running_progress_warning',
                 observed_host_seconds=times['observed_host_span']['seconds'],
                 archive_verified_at=bundle and bundle['verified_at'],
                 execution_count=used(state))
@@ -253,9 +255,13 @@ def check_author_contract(archive, run, role, contract):
     if not pin:
         raise RunConflict('Missing supporting contract for ' + role)
     check_supporting_document(run, role, check_file(archive, run, pin))
+    check_author_outputs(role, contract['outputs'])
+
+
+def check_author_outputs(role, outputs):
     kinds = ('output', 'companion') if role in SCENARIOS else ('output',)
     for kind in kinds:
-        names = [p['path'] for p in contract['outputs']
+        names = [p['path'] for p in outputs
                  if p['kind'] == kind and p['path'].lower().endswith('.json')]
         if len(names) != 1:
             raise RunConflict(f'{role} requires exactly one JSON {kind} original')

@@ -10,7 +10,7 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agentic_review_provenance import canonical_hash
 from evaluation_archive import token
-from review_correction import current, assignment_record, dispatch_binding
+from review_correction import current, assignment_record, dispatch_binding, continuation_already_started
 from tools.review_orchestrator import _preserve
 from tools.review_recovery import get_file
 from tools.review_run import HTTPStore
@@ -31,6 +31,9 @@ def orchestrate(run_id, request, host=None):
         except (ValueError, KeyError, OSError, TimeoutError) as exc:
             return dict(status='held', reason=str(exc))
     task = 'correct' if c and c['status'] == 'queued' else 'continue' if c and c['status'] == 'accepted' else None
+    if task == 'continue' and continuation_already_started(run):
+        return dict(status='plan_only' if host is None else 'held', task=None, correction=copy.deepcopy(c),
+                    reason='Evidence preflight already started. Resume from the current journal.')
     if host is None:
         return dict(status='plan_only', task=task, correction=copy.deepcopy(c),
                     reason='A configured trusted execution host is required; no worker was dispatched')

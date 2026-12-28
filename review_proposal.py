@@ -135,6 +135,50 @@ def verify_lead(run, archive, payload):
         raise RunConflict('Archive the complete lead adjudication before validation')
 
 
+def verify_preflights(run, archive, payload, preview):
+    """Match the current stage records to the exact inputs validated by the server."""
+    def documents(stage):
+        state = run['stages'][stage]
+        declared = {p['path'] for p in state.get('output_contract', {}).get('outputs', [])
+                    if p['kind'] == 'output' and p['path'].lower().endswith('.json')}
+        for pin in state['artifacts']:
+            if pin['path'].lower().endswith('.json') and (not declared or pin['path'] in declared):
+                doc = _json(check_file(archive, run, pin))
+                if isinstance(doc, dict):
+                    yield doc
+
+    pack = payload['core_evidence_pack']
+    proof = payload['evidence_provenance']
+    for doc in documents('evidence_preflight'):
+        response = doc.get('response', doc)
+        request = doc.get('payload', doc.get('request'))
+        if request is not None and (not isinstance(request, dict)
+                or fingerprint(request.get('core_evidence_pack')) != fingerprint(pack)
+                or fingerprint(request.get('evidence_provenance')) != fingerprint(proof)):
+            continue
+        if (isinstance(response, dict) and response.get('ok') is True
+                and response.get('symbol') == run['symbol']
+                and fingerprint(response.get('core_evidence_pack')) == fingerprint(pack)
+                and fingerprint(response.get('evidence_provenance_receipt')) ==
+                    fingerprint(preview['evidence_provenance_receipt'])):
+            break
+    else:
+        raise RunConflict('Archive the matching successful evidence_preflight response')
+
+    packet = payload['key_variable_review_packet']
+    for doc in documents('variables_preflight'):
+        if fingerprint(doc) == fingerprint(packet):
+            return  # The server also revalidates the full packet in the dry run.
+        response = doc.get('response')
+        if (fingerprint(doc.get('request', doc.get('payload'))) == fingerprint(packet)
+                and isinstance(response, dict) and response.get('status') == 'ready_for_analyst_review'
+                and response.get('ok', True) is True and response.get('symbol', run['symbol']) == run['symbol']
+                and fingerprint(response.get('base_version_id', run['base_version_id'])) ==
+                    fingerprint(run['base_version_id'])):
+            return
+    raise RunConflict('Archive the matching variables_preflight packet and preserve its result')
+
+
 def verify_authors(run, archive, payload):
     from work_supervisor import SCENARIOS, check_author_contract, current_economic_challenge
     roles = dict(assembler='evidence_assembler', omission_auditor='omission_auditor',
@@ -224,6 +268,7 @@ def capture(store, run, event):
     if fingerprint(actual) != fingerprint(result):
         raise RunConflict('Archived preview differs from current dry run')
     verify_authors(run, store.archive, payload)
+    verify_preflights(run, store.archive, payload, actual)
     proposal = dict(run_id=run['id'], base_version_id=run['base_version_id'],
                     lease_id=event['lease_id'], request=request, preview=preview,
                     submission_hash=actual['submission_hash'], result_hash=fingerprint(result))
@@ -295,6 +340,7 @@ def check_publication(run, payload, preview, archive):
             or p['result_hash'] != fingerprint(dict(preview, dry_run=True))):
         raise RunConflict('Approved dry run and current preview must match before publication')
     verify_authors(run, archive, payload)
+    verify_preflights(run, archive, payload, preview)
     original = _json(check_file(archive, run, p['request']))
     check_file(archive, run, p['preview'])
     if fingerprint(original) != fingerprint(dict(payload, dry_run=True)):

@@ -49,8 +49,7 @@ def check_file(archive, run, pin):
     return raw
 
 
-def contract(run, stage, dependencies, outputs, activity_id=None):
-    deps = pins(dependencies)
+def validate_destinations(deps, outputs):
     if not isinstance(outputs,list) or not 1<=len(outputs)<=500:
         raise ValueError('Declare every required original and companion before dispatch')
     for out in outputs:
@@ -61,6 +60,11 @@ def contract(run, stage, dependencies, outputs, activity_id=None):
     names = [p['path'].casefold() for p in deps+outputs]
     if len(set(names))!=len(names) or not {'output','handoff'}<={p['kind'] for p in outputs}:
         raise ValueError('Distinct complete output and handoff names required')
+
+
+def contract(run, stage, dependencies, outputs, activity_id=None):
+    deps = pins(dependencies)
+    validate_destinations(deps, outputs)
     identity=binding(run,stage,activity_id)
     check_ownership(run,identity,outputs,new_destinations=not bool(target(run,stage,activity_id).get('output_contract')))
     return dict(version='review_output_contract_v1',binding=identity,
@@ -289,6 +293,14 @@ def recovery_plan(archive, run):
                     p.update(output_state='unverifiable',next_action='reconcile_artifacts',error=str(exc))
             if p['invalid_files']: p.update(output_state='unverifiable',next_action='reconcile_artifacts')
             if s.get('failure',{}).get('kind')=='analytical_validation': p['next_action']='resolve_analytical_failure'
+        if run.get('supervisor_version') and s.get('reservation', {}).get('phase') == 'reserved':
+            # Outputs are expected only after activation. Keep any contradictory
+            # originals or broken dependencies visible for reconciliation.
+            p['missing_files'] = []
+            if p['preserved_files'] or p['invalid_files']:
+                p['next_action'] = 'reconcile_artifacts'
+            elif s.get('failure', {}).get('kind') != 'analytical_validation':
+                p['next_action'] = 'check_activation' if s['status'] == 'reserved' else 'verify_never_activated'
         if run.get('abandonment') or (run.get('supervisor_version') and run.get('status') == 'cancelled'):
             # Keep integrity findings and budgets visible without suggesting a restart.
             p['next_action'] = 'historical_only'

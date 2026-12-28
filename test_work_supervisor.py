@@ -186,6 +186,120 @@ class WorkSupervisorTests(unittest.TestCase):
         self.assertEqual(self.get()['revision'], run['revision'])
         self.assertEqual(self.store.update('run', event)['status'], 'completed')
 
+    def test_supervisor_and_graph_share_host_start_freshness(self):
+        from review_workflow import stage_node_id
+        state = self.active()
+        self.clock += 210
+        node = stage_node_id(self.stage, state)
+        event = self.event('measurement', node_id=node, milestone='host_started', source='host_receipt',
+                           occurred_at=self.clock, artifacts=[self.put('started.json', b'{"start":1210}')])
+        event.pop('stage')
+        run = self.store.update('run', event)
+        self.assertNotIn(node, run['progress_warning_nodes'])
+        self.assertFalse(run['supervision']['assignments'][0]['stale'])
+        self.clock += 181
+        run = self.get()
+        self.assertIn(node, run['progress_warning_nodes'])
+        self.assertTrue(run['supervision']['assignments'][0]['stale'])
+
+    def test_waiting_reservation_does_not_need_missing_originals(self):
+        from review_recovery import recovery_plan
+        run = self.store.update('run', self.prepare())
+        state = run['stages'][self.stage]
+        self.restart()
+        recovery = recovery_plan(self.archive, self.get())['stages'][self.stage]
+        self.assertEqual(recovery['next_action'], 'check_activation')
+        self.assertEqual(recovery['missing_files'], [])
+        self.apply('block', lease_id=state['lease_id'], message='No delivery confirmation')
+        recovery = recovery_plan(self.archive, self.get())['stages'][self.stage]
+        self.assertEqual(recovery['next_action'], 'verify_never_activated')
+
+    def test_correction_dispatch_cannot_reopen_approval_wait(self):
+        import review_correction as correction
+        from tools.review_corrector import orchestrate
+        self.setup_proposal(correction=True)
+        run = self.get()
+        cycle = correction.current(run)
+        identity = correction.dispatch_binding(run, cycle, 'continue')
+        dispatch_id = 'correction-' + canonical_hash(identity)
+        assignment = self.put('late.json', json.dumps(correction.assignment_record(run, 'continue')).encode())
+        stop = self.put('late-stop.json', json.dumps(dict(receipt_source='host_controller',
+                        binding=identity, state='stopped', host_event_id='late')).encode())
+        with self.subTest(path='planner'):
+            self.assertIsNone(orchestrate('run', lambda path: {'run': run})['task'])
+        from unittest.mock import Mock
+        host = Mock()
+        self.assertEqual(orchestrate('run', lambda path: {'run': run}, host)['status'], 'held')
+        host.status.assert_not_called()
+        host.dispatch_evidence_correction.assert_not_called()
+        with self.assertRaisesRegex(RunConflict, 'already'):
+            self.apply('correction_dispatch', correction_id=cycle['id'], task='continue',
+                       dispatch_id=dispatch_id, claimant_id='test', assignment=assignment, host_receipt=stop)
+        self.assertEqual(self.get()['revision'], run['revision'])
+
+    def test_stale_evidence_preflight_cannot_validate_proposal(self):
+        put = self.put
+        def stale(name, raw):
+            if name == 'evidence_preflight.json':
+                data = json.loads(raw)
+                data['response']['evidence_provenance_receipt'] = {'different': True}
+                raw = json.dumps(data).encode()
+            return put(name, raw)
+        self.put = stale
+        with self.assertRaisesRegex(RunConflict, 'evidence_preflight'):
+            self.setup_proposal()
+
+    def test_unrelated_variables_preflight_cannot_validate_proposal(self):
+        put = self.put
+        def stale(name, raw):
+            if name == 'variables_preflight.json':
+                data = json.loads(raw)
+                data['key_variables'][0]['confidence'] = 1.2
+                raw = json.dumps(dict(request=data, response={'status':'ready_for_analyst_review'})).encode()
+            return put(name, raw)
+        self.put = stale
+        with self.assertRaisesRegex(RunConflict, 'variables_preflight'):
+            self.setup_proposal()
+
+    def test_correction_stop_requires_exact_typed_host_original(self):
+        put = self.put
+        def change(name, raw):
+            if name == 'host-stop.json':
+                data = json.loads(raw)
+                data['binding']['attempt'] = True
+                raw = json.dumps(data).encode()
+            return put(name, raw)
+        self.put = change
+        with self.assertRaisesRegex(ValueError, 'terminal host'):
+            self.setup_proposal(correction=True)
+
+    def test_recovery_dispatch_needs_concrete_host_event_and_typed_ack(self):
+        import review_continuation as continuation
+        from review_recovery import binding
+        self.apply('adopt_recovery_policy', policy_version=continuation.VERSION,
+                   document=self.put('policy.md', continuation.policy_document()), reason='Adopt')
+        state = self.active()
+        lease = state['lease_id']
+        files = [self.put('answer.json', b'{"a":1}'), self.put('handoff.json', b'{}')]
+        self.apply('checkpoint_assignment', files=files, lease_id=lease)
+        self.apply('block', lease_id=lease, failure_kind='infrastructure_interruption', message='Lost response')
+        identity = binding(self.get(), self.stage)
+        dispatch = continuation.dispatch_identity(identity)
+        stop = dict(receipt_source='host_controller', binding=identity, host_agent_id=identity['agent_id'],
+                    state='stopped', host_event_id='confirmed')
+        args = dict(lease_id=lease, dispatch_id=dispatch, reason='Resume validation', claimant_id='test')
+        invalid = self.put('empty.json', json.dumps(dict(stop, host_event_id='  ')).encode())
+        with self.assertRaisesRegex(ValueError, 'terminal host'):
+            self.apply('recovery_dispatch', host_receipt=invalid, **args)
+        self.apply('recovery_dispatch', host_receipt=self.put('stop.json', json.dumps(stop).encode()), **args)
+        ack = dict(receipt_source='host_controller', binding=identity, validator_host_id='reader',
+                   dispatch_id=dispatch, status='accepted', host_event_id='ack')
+        wrong = self.put('wrong.json', json.dumps(dict(ack, binding=dict(identity, base_version_id=True))).encode())
+        with self.assertRaisesRegex(ValueError, 'acknowledgement'):
+            self.apply('recovery_dispatch_receipt', host_receipt=wrong, **args)
+        self.assertEqual(self.get()['recovery_dispatches'][dispatch]['state'], 'committed')
+        self.apply('recovery_dispatch_receipt', host_receipt=self.put('ack.json', json.dumps(ack).encode()), **args)
+
     def test_prepare_is_atomic_and_replay_does_not_activate(self):
         event = self.prepare()
         self.assertEqual(self.get()['supervision']['ready'], [self.stage, 'omission_auditor'])
@@ -1385,6 +1499,12 @@ class ControlHTTPTests(unittest.TestCase):
             transfer(files.root, spec, client)
         self.assertNotIn(contract, client.request('/api/evaluations/NVDA/'+run_id)['evaluation']['files'])
         files.plan['contracts'] = [files.raw_file(contract, (files.repo/'docs'/contract).read_bytes())]
+        for changes in (dict(expected_revision=False), dict(kinds={'a.json':'handoff','h.json':'handoff'}),
+                        dict(report='A.JSON'), dict(additional=[files.file('h.json', {'wrong':'input'})])):
+            with self.subTest(changes=changes):
+                with self.assertRaises(ValueError):
+                    transfer(files.root, dict(spec, **changes), client)
+                self.assertEqual(client.request('/api/evaluations/NVDA/'+run_id)['evaluation']['files'], {})
         result = transfer(files.root, spec, client)
         b = result['contract']['binding']
         with self.assertRaises(ValueError):

@@ -69,7 +69,7 @@ def orchestrate(run_id, request, host=None, max_dispatches=3):
             if dispatch_id in run.get('recovery_dispatches', {}):
                 raise ValueError('This original lease already has a recovery dispatch; reconcile')
             stopped = host.status(copy.deepcopy(identity))
-            host_stop(stopped, identity)
+            host_stop(stopped, identity, run)
             prefix = '/api/evaluations/' + run['symbol'] + '/' + run_id
             contract = run['stages'][stage]['output_contract']
             bundle = run['stages'][stage]['output_bundle']

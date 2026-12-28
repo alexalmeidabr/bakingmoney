@@ -7,20 +7,21 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from evaluation_archive import token
 from review_preparation import DISPATCH_ROLES, _json, _read, dispatch_report, handoff_report, write_once
-from review_recovery import binding, pins, same_binding, validate_upload
+from review_recovery import binding, pins, same_binding, validate_destinations, validate_upload
 from tools.evaluation_transfer import preserve_files
 from tools.review_recovery import get_file
 from tools.review_run import HTTPStore
-from work_supervisor import VERSION, check_supporting_document
+from work_supervisor import AUTHOR_STAGES, VERSION, check_author_outputs, check_supporting_document
 
 
 def transfer(root, spec, client):
     root = Path(root).resolve()
     run = client.get(spec['run_id'])
     stage = spec['stage']
-    if (run.get('supervisor_version') != VERSION or run['revision'] != spec['expected_revision']
+    if (run.get('supervisor_version') != VERSION or type(spec['expected_revision']) is not int
+            or run['revision'] != spec['expected_revision']
             or run['status'] in {'cancelled', 'completed'} or run.get('restore_reconciliation_required')
-            or not spec['event_id'].strip()):
+            or not isinstance(spec['event_id'], str) or not spec['event_id'].strip() or len(spec['event_id']) > 100):
         raise ValueError('Refresh supervised run and reconcile any previous transfer before continuing')
     prefix = '/api/evaluations/' + token(run['symbol']) + '/' + token(run['id'])
     existing = client.request(prefix)['evaluation']
@@ -31,8 +32,9 @@ def transfer(root, spec, client):
     identity = None
     if spec['action'] == 'prepare_assignment':
         plan = spec['dispatch']
-        if (stage not in run['supervision']['ready'] or plan['role'] != stage
-                or plan['run_id'] != run['id'] or not spec['agent_id'].strip()):
+        agent = spec.get('agent_id')
+        if (stage not in AUTHOR_STAGES or stage not in run['supervision']['ready'] or plan['role'] != stage
+                or plan['run_id'] != run['id'] or not isinstance(agent, str) or not agent or agent != agent.strip()):
             raise ValueError('Require eligible stage, exact dispatch plan and waiting author')
         report = dispatch_report(root, plan)
         # Reject invalid instructions before uploading an immutable archive entry.
@@ -43,10 +45,20 @@ def transfer(root, spec, client):
         if (report['methodology_hashes'] != existing.get('methodology_hashes')
                 or any(run['input_hashes'].get(k) != h for k,h in report['methodology_hashes'].items())):
             raise ValueError('Plan, journal and archive methodology pins must match')
+        if not isinstance(spec.get('kinds'), dict) or set(spec['kinds']) != {o['path'] for o in plan['outputs']}:
+            raise ValueError('Declare one kind per planned output')
         outputs = [dict(path=o['path'], kind=spec['kinds'][o['path']]) for o in plan['outputs']]
-        if name in {o['path'] for o in outputs}:
-            raise ValueError('Dispatch report collides with an original')
-        files = pins(report['files'] + spec['additional'] + [write_once(root, name, report)])
+        if not isinstance(spec.get('additional'), list):
+            raise ValueError('List every additional role dependency')
+        inputs = pins(report['files'] + spec['additional'])
+        validate_destinations(inputs + [dict(path=name)], outputs)
+        check_author_outputs(stage, outputs)
+        archived = {path.casefold() for path in existing['files']}
+        if any(o['path'].casefold() in archived for o in outputs):
+            raise ValueError('Use fresh output names for this assignment')
+        for pin in spec['additional']:
+            _read(root, pin)
+        files = pins(inputs + [write_once(root, name, report)])
         event.update(role_input=plan['input'], dependencies=files,
                      agent_id=spec['agent_id'], outputs=outputs)
     elif spec['action'] == 'checkpoint_assignment':

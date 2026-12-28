@@ -66,8 +66,8 @@ exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
   of other pinned role dependencies and a `kinds` map from each planned
   filename to its archive contract kind. Include at least an output and a
   handoff. Plan every mandatory companion. The helper validates the files,
-  generates the dispatch report, transfers the originals and checks a
-  separate download. The server verifies the role input and expands common
+  checks output kinds and filename collisions before uploading, generates
+  the dispatch report, transfers the originals and checks a separate download. The server verifies the role input and expands common
   and adopted dependencies, then commits the reservation and output contract
   in one journal revision. Direct journal callers supply `role_input`, full
   `dependencies` including the named role contract and `outputs` with path
@@ -124,7 +124,10 @@ Before cancelling a supervised review, reconcile each waiting reservation,
 including any marked blocked or failed. Follow the verified never-activation
 procedure in `work-review-recovery.md` and use `cancel_reservation` only after
 local approval of the original host evidence. An activated worker requires
-the separate stop procedure below.
+the separate stop procedure below. The recovery inventory shows waiting
+reservations as awaiting activation or requiring proof of non-activation. No
+author output is due before activation. A recorded host start counts as a fresh
+progress signal in both the assignment list and the workflow graph.
 
 After explicit policy adoption, a verifier bundle containing a supported
 correction request enters the existing bounded correction workflow. Its limits,
@@ -133,7 +136,12 @@ in force. The existing corrector includes current economic and amendment
 dependencies. Only the declared verifier JSON output can start a supervised
 correction. The filename extension is case-insensitive. Handoff summaries and
 attachments do not initiate corrections. Without a trusted adapter, continue
-under supervision.
+under supervision. Once evidence preflight has started for an accepted
+correction, resume from the current journal. The helper and server decline a
+late automatic continuation even if the original coordinator continued
+manually. Existing delivery acknowledgements still require reconciliation.
+Supervised recovery and correction host receipts require nonblank string
+event IDs and exact invocation field types.
 
 If an activated author has failed or blocked without a complete bundle, only
 use `observe_terminal` after independently confirming a genuine host stop.
@@ -169,6 +177,16 @@ adjudication and variable preflight. If files are missing or damaged, restore
 the exact originals before continuing. Each variable reviewer must supply the
 complete archived review, including the blind first pass and all records.
 A nested copy of the original cannot justify changes to those records.
+
+For `evidence_preflight`, preserve the successful JSON response with the
+company, exact Core Evidence Pack and evidence provenance receipt. A combined
+`payload` and `response` record must include the submitted evidence and proof.
+Keep the combined record for the existing correction workflow.
+For `variables_preflight`, retain the exact `key_variable_review_packet` as
+JSON or pair it with the successful response under `request` and `response`.
+The adopted economic v2 workflow still requires the pair. When using output
+contracts, declare these records as JSON outputs. The supervisor checks them
+against the proposal at validation, approval and publication.
 
 Any binding in the verifier report must match the current invocation. For a
 correction, include the full binding, correction ID and corrected input hash.

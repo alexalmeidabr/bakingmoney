@@ -6,7 +6,7 @@ from pathlib import Path
 from agentic_review_provenance import canonical_hash
 from evidence_provenance import pack_claims, validate_evidence_candidate
 from review_continuation import (_archive, _policy, _text, _id, check_budget,
-                                 check_host_certainty, descendants, host_stop)
+                                 check_host_certainty, descendants, host_record_matches, host_stop)
 from review_preparation import _json
 from review_recovery import binding, check_file, read_bundle, same_binding
 from review_workflow import receipt, preserve_attempts
@@ -211,6 +211,7 @@ def transition(store, run, event, now, stages):
                 'candidate', 'mode', 'rationale', 'sources', 'gap'}
         if (not isinstance(m, dict) or set(m) != keys or m['version'] != 'review_evidence_correction_candidate_v1'
                 or m['run_id'] != run['id'] or m['base_version_id'] != run['base_version_id']
+                or (run.get('supervisor_version') and type(m['base_version_id']) is not int)
                 or m['input_hashes'] != run['input_hashes'] or m['correction_id'] != c['id']):
             raise ValueError('Complete correction manifest with original identity and pins required')
         _text(m['rationale'])
@@ -237,7 +238,7 @@ def transition(store, run, event, now, stages):
             if s.get('reservation', {}).get('phase') == 'reserved':
                 raise RunConflict('Reconcile waiting reservations before correction')
             if requires_stop(s) or (s.get('lease_id') and s['status'] in {'running', 'blocked', 'failed'}):
-                host_stop(_read(store, run, stops.get(name)), binding(run, name))
+                host_stop(_read(store, run, stops.get(name)), binding(run, name), run)
         verify_recovery_validators_stopped(store, run, affected, stops)
         # Active dependent activities must also be positively stopped, not inferred.
         probe = copy.deepcopy(run)
@@ -245,7 +246,7 @@ def transition(store, run, event, now, stages):
         for aid, activity in probe.get('activities', {}).items():
             original = run['activities'][aid]
             if activity.get('retired_at') == now and not original.get('historical') and original['status'] == 'running':
-                host_stop(_read(store, run, stops.get(aid)), binding(run, original.get('stage'), aid))
+                host_stop(_read(store, run, stops.get(aid)), binding(run, original.get('stage'), aid), run)
         preserve_attempts(run, affected, now)
         for name in affected:
             s = run['stages'][name]
@@ -292,6 +293,8 @@ def transition(store, run, event, now, stages):
         c.update(status='accepted' if passed else 'held', assessment=pin, assessed_at=now,
                  verification_outcome=a['outcome'], verifier_binding=binding(run, 'evidence_verifier'),
                  reason=a['rationale'])
+        if passed and run.get('supervisor_version'):
+            c['preflight_attempt_at_acceptance'] = run['stages']['evidence_preflight']['attempt']
         if passed and c.get('gap'):
             c['accepted_removal'] = True
         if passed:
@@ -443,10 +446,8 @@ def verify_recovery_validators_stopped(store, run, affected, stops):
         if pin is None:
             raise ValueError('Exact terminal recovery-validator host receipt required before retiring its binding')
         record = _read(store, run, pin)
-        if (not isinstance(record, dict) or record.get('receipt_source') != 'host_controller'
-                or record.get('binding') != dispatch['binding'] or record.get('dispatch_id') != dispatch['id']
-                or record.get('host_agent_id') != dispatch['validator_host_id']
-                or record.get('state') != 'stopped' or not record.get('host_event_id')):
+        if (not host_record_matches(run, record, dispatch['binding']) or record.get('dispatch_id') != dispatch['id']
+                or record.get('host_agent_id') != dispatch['validator_host_id'] or record.get('state') != 'stopped'):
             raise ValueError('Exact terminal recovery-validator host receipt required before retiring its binding')
         run.setdefault('recovery_validator_stops', {})[dispatch['id']] = receipt(pin)
 
@@ -483,6 +484,16 @@ def dispatch_binding(run, c, task):
                 input_hash=c.get('new_input_hash', c['original_binding']['input_hash']))
 
 
+def continuation_already_started(run):
+    # After manual continuation, the last accepted cycle remains in the journal.
+    # It must not be interpreted as a fresh assignment on a later host restart.
+    if not run.get('supervisor_version'):
+        return False
+    preflight = run['stages']['evidence_preflight']
+    baseline = current(run).get('preflight_attempt_at_acceptance', 0)
+    return preflight['status'] != 'pending' or preflight['attempt'] > baseline
+
+
 def dispatch(store, run, event, now):
     from review_runs import RunConflict
     c = (next((c for c in run.get('evidence_correction', {}).get('cycles', [])
@@ -503,9 +514,8 @@ def dispatch(store, run, event, now):
             raise RunConflict('Only a committed phase can receive a host acknowledgement')
         pin = receipt(event.get('host_receipt'))
         record = _read(store, run, pin)
-        if (record.get('receipt_source') != 'host_controller' or record.get('binding') != identity
-                or record.get('dispatch_id') != dispatch_id or record.get('status') not in {'accepted', 'rejected'}
-                or not record.get('host_event_id') or not record.get('coordinator_host_id')):
+        if (not host_record_matches(run, record, identity) or record.get('dispatch_id') != dispatch_id
+                or record.get('status') not in {'accepted', 'rejected'} or not record.get('coordinator_host_id')):
             raise ValueError('Exact genuine correction host acknowledgement required')
         if record['status'] == 'accepted' and record['coordinator_host_id'] != c['coordinator_id']:
             raise ValueError('Acknowledged coordinator identity must match the correction coordinator')
@@ -519,17 +529,23 @@ def dispatch(store, run, event, now):
     check_host_certainty(run)
     if (task == 'correct' and c['status'] != 'queued') or (task == 'continue' and c['status'] != 'accepted'):
         raise RunConflict('Correction phase is not ready for host continuation')
+    if task == 'continue' and continuation_already_started(run):
+        raise RunConflict('Evidence preflight already started. Do not duplicate continuation.')
+    if run.get('supervisor_version'):
+        from work_supervisor import require_current
+        require_current(store, run)
     # No unrelated analytical or protocol blocker can be dispatched around.
     if any(b['status'] in {'open', 'amendment_started'} and b['id'] != c['blocker_id']
            for b in run.get('blockers', {}).values()):
         raise RunConflict('Resolve unrelated blockers before automatic continuation')
     pin = receipt(event.get('assignment'))
     assignment = _read(store, run, pin)
-    if assignment != assignment_record(run, task):
+    expected = assignment_record(run, task)
+    matches = same_binding(assignment, expected) if run.get('supervisor_version') else assignment == expected
+    if not matches:
         raise ValueError('Archive complete current assignment before exclusive dispatch commitment')
     stop = _read(store, run, event.get('host_receipt'))
-    if (stop.get('receipt_source') != 'host_controller' or stop.get('binding') != identity
-            or stop.get('state') != 'stopped' or not stop.get('host_event_id')):
+    if not host_record_matches(run, stop, identity) or stop.get('state') != 'stopped':
         raise ValueError('Positive exact phase host readiness required')
     c['dispatches'][task] = dict(id=dispatch_id, state='committed', binding=identity,
         claimant_id=_id(event.get('claimant_id')), assignment=pin, host_receipt=receipt(event['host_receipt']), committed_at=now)

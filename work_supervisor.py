@@ -76,6 +76,9 @@ def eligible(run, stage):
     check_gate(run, stage, STAGES)
     correction_gate(run, stage, 'reserve' if stage in AUTHOR_STAGES else 'start')
     check_budget(run, stage)
+    if stage in {'scenario_validation', 'save'} and any(
+            b['status'] == 'recovery_started' for b in run.get('blockers', {}).values()):
+        raise RunConflict('Resolve recovered blockers with archived evidence first')
     if stage == 'save':
         check_activities(run)
         current_economic_challenge(run)
@@ -105,7 +108,8 @@ def assignment(run, stage, state, now):
         else:
             action = 'inspect_recovery' if bundle else 'reconcile_delivery'
     elif bundle:
-        action = 'validate_originals'
+        from review_recovery import validation_guidance
+        action = validation_guidance(run, stage, 'validate_originals')
     elif activation:
         action = 'await_originals' if 'host_started' in markers else 'reconcile_delivery'
     elif state['status'] == 'reserved':

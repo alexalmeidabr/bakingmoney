@@ -88,7 +88,10 @@ exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
 - Retain the original evidence agent output objects, full reviewer objects,
   and each scenario author's separate raw response and economic model as JSON.
   The common scenario input includes `core_evidence_pack`, `key_variables`,
-  `removed_variables` and `base_case`. Additional adopted contracts still apply.
+  `removed_variables` and `base_case`. Before reserving each scenario author
+  and again at activation, the supervisor checks these inputs against the
+  archived evidence preflight, variable packet and lead decision. A mismatch
+  stops the assignment before it uses an execution. Additional adopted contracts still apply.
   Preserve normal lead, preflight and independent challenge records. Archive
   the complete `review_provenance.lead` object as JSON at the lead stage,
   either directly or inside the provenance record. When using an output
@@ -280,13 +283,25 @@ a JSON response or changing its filename still triggers this check. A downstream
 verifier can still receive the preceding research outputs. Check for paraphrases or embedded answers
 manually because file identity alone cannot detect those.
 
+When the recovery plan shows `reconcile_delivery` for a committed validation
+dispatch, retrieve its original host acknowledgement. Never resend it.
+After acceptance, `await_validation` means the host still owes a result.
+For a rejected dispatch, inspect the host record before continuing.
+Resolve each `recovery_started` blocker with `resolve_blocker`, the blocker ID,
+a reason and archived evidence once the interruption has been addressed.
+Reconcile uncertain delivery first. Outstanding recovery blockers hold
+proposal validation and publication.
+
 Supervised save and readback completion require a readable managed archive
 and verified artifact receipts. If the archive is unavailable, restore it
 and retry the same event after checking the journal revision. The legacy
 exception for reviews that predate archiving applies only to unsupervised runs.
 
 If a save commits but its acknowledgement is lost, inspect the actual saved
-version first. Use the existing journal event endpoint with action reconcile_save,
+version first. A committed version matching the approved submission hash
+prevents cancellation or abandonment even if its preview names another run.
+Readback and replay also verify the company name, business model and summary.
+Use the existing journal event endpoint with action reconcile_save,
 stage save, the original lease_id, a stable event_id, expected_revision,
 saved_version_id, submission_hash and archived artifacts. The server verifies
 the company, original Base, committed result and approved submission before

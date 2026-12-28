@@ -2,7 +2,7 @@
 import hashlib
 import json
 
-from agentic_review_provenance import canonical_hash
+from agentic_review_provenance import canonical_hash, matches_reviewed_variable
 from review_continuation import check_host_certainty
 from review_preparation import _json
 from review_recovery import check_file, read_bundle, binding, same_binding
@@ -24,7 +24,7 @@ def clear_for_proposal(run, archive):
         raise RunConflict(hold)
     check_gate(run, 'scenario_validation', 'complete')
     check_host_certainty(run)
-    if any(b['status'] in {'open', 'amendment_started'} for b in run.get('blockers', {}).values()):
+    if any(b['status'] in {'open', 'amendment_started', 'recovery_started'} for b in run.get('blockers', {}).values()):
         raise RunConflict('Resolve material findings first')
     check_activities(run)
     files = archive.get(run['symbol'], run['id'])['files']
@@ -98,27 +98,33 @@ def verify_verdict(run, state, original, author):
         raise RunConflict('Verifier output differs from archived original')
 
 
-def verify_lead(run, archive, payload):
-    """Check the recorded adjudication, including unresolved objections, before approval."""
-    state = run['stages']['lead']
+def _stage_documents(run, archive, stage):
+    state = run['stages'][stage]
     declared = {p['path'] for p in state.get('output_contract', {}).get('outputs', [])
                 if p['kind'] == 'output' and p['path'].lower().endswith('.json')}
+    for pin in state['artifacts']:
+        if pin['path'].lower().endswith('.json') and (not declared or pin['path'] in declared):
+            doc = _json(check_file(archive, run, pin))
+            if isinstance(doc, dict):
+                yield doc
+
+
+def _lead_records(run, archive):
+    for doc in _stage_documents(run, archive, 'lead'):
+        proof = doc.get('review_provenance', doc)
+        if isinstance(proof, dict):
+            lead = proof.get('lead', proof)
+            if isinstance(lead, dict):
+                yield lead
+
+
+def verify_lead(run, archive, payload):
+    """Check the recorded adjudication, including unresolved objections, before approval."""
     expected = payload['review_provenance']['lead']
     lineage = dict(final_set_hash=expected['final_set_hash'], key_variables=payload['key_variables'],
                    removed_variables=payload.get('removed_variables', []))
     found = False
-    for pin in state['artifacts']:
-        if not pin['path'].lower().endswith('.json') or (declared and pin['path'] not in declared):
-            continue
-        doc = _json(check_file(archive, run, pin))
-        if not isinstance(doc, dict):
-            continue
-        proof = doc.get('review_provenance', doc)
-        if not isinstance(proof, dict):
-            continue
-        lead = proof.get('lead', proof)
-        if not isinstance(lead, dict):
-            continue
+    for lead in _lead_records(run, archive):
         # The adopted economic v2 contract also supports a separate lineage record.
         if lineage.keys() <= lead.keys():
             if canonical_hash({k: lead[k] for k in lineage}) != canonical_hash(lineage):
@@ -135,48 +141,85 @@ def verify_lead(run, archive, payload):
         raise RunConflict('Archive the complete lead adjudication before validation')
 
 
-def verify_preflights(run, archive, payload, preview):
-    """Match the current stage records to the exact inputs validated by the server."""
-    def documents(stage):
-        state = run['stages'][stage]
-        declared = {p['path'] for p in state.get('output_contract', {}).get('outputs', [])
-                    if p['kind'] == 'output' and p['path'].lower().endswith('.json')}
-        for pin in state['artifacts']:
-            if pin['path'].lower().endswith('.json') and (not declared or pin['path'] in declared):
-                doc = _json(check_file(archive, run, pin))
-                if isinstance(doc, dict):
-                    yield doc
-
-    pack = payload['core_evidence_pack']
-    proof = payload['evidence_provenance']
-    for doc in documents('evidence_preflight'):
+def _evidence_records(run, archive, pack):
+    for doc in _stage_documents(run, archive, 'evidence_preflight'):
         response = doc.get('response', doc)
         request = doc.get('payload', doc.get('request'))
         if request is not None and (not isinstance(request, dict)
-                or fingerprint(request.get('core_evidence_pack')) != fingerprint(pack)
-                or fingerprint(request.get('evidence_provenance')) != fingerprint(proof)):
+                or canonical_hash(request.get('core_evidence_pack')) != canonical_hash(pack)):
             continue
         if (isinstance(response, dict) and response.get('ok') is True
                 and response.get('symbol') == run['symbol']
-                and fingerprint(response.get('core_evidence_pack')) == fingerprint(pack)
-                and fingerprint(response.get('evidence_provenance_receipt')) ==
-                    fingerprint(preview['evidence_provenance_receipt'])):
+                and canonical_hash(response.get('core_evidence_pack')) == canonical_hash(pack)
+                and isinstance(response.get('evidence_provenance_receipt'), dict)):
+            yield request, response
+
+
+def _variable_packets(run, archive):
+    for doc in _stage_documents(run, archive, 'variables_preflight'):
+        if 'key_variables' in doc:
+            yield doc
+        response = doc.get('response')
+        packet = doc.get('request', doc.get('payload'))
+        if (isinstance(packet, dict) and isinstance(response, dict)
+                and response.get('status') == 'ready_for_analyst_review'
+                and response.get('ok', True) is True and response.get('symbol', run['symbol']) == run['symbol']
+                and fingerprint(response.get('base_version_id', run['base_version_id'])) ==
+                    fingerprint(run['base_version_id'])):
+            yield packet
+
+
+def verify_scenario_inputs(run, archive, common):
+    """Check the shared freeze before reservation and again before spending an execution."""
+    from agentic_review_provenance import _matching_hash
+    if (not isinstance(common, dict) or not isinstance(common.get('core_evidence_pack'), dict)
+            or not common['core_evidence_pack'] or not isinstance(common.get('base_case'), dict)
+            or not common['base_case'] or not isinstance(common.get('key_variables'), list)
+            or len(common['key_variables']) < 6 or not isinstance(common.get('removed_variables'), list)):
+        raise RunConflict('Complete frozen scenario inputs required')
+    if not any(_evidence_records(run, archive, common['core_evidence_pack'])):
+        raise RunConflict('Scenario evidence differs from evidence_preflight')
+    frozen = {k: common[k] for k in ('key_variables', 'removed_variables')}
+    for packet in _variable_packets(run, archive):
+        if (str(packet.get('symbol', '')).strip().upper() == run['symbol']
+                and fingerprint(packet.get('base_version_id')) == fingerprint(run['base_version_id'])
+                and canonical_hash(packet.get('base_case')) == canonical_hash(common['base_case'])
+                and canonical_hash(packet.get('removed_variables', [])) == canonical_hash(frozen['removed_variables'])
+                and isinstance(packet.get('key_variables'), list)
+                and len(packet['key_variables']) == len(frozen['key_variables'])
+                and all(matches_reviewed_variable(a, b)
+                        for a, b in zip(frozen['key_variables'], packet['key_variables']))):
+            break
+    else:
+        raise RunConflict('Scenario Base or variables differ from variables_preflight')
+    found = False
+    for lead in _lead_records(run, archive):
+        if 'final_set_hash' not in lead:
+            continue
+        if (not _matching_hash(lead['final_set_hash'], frozen) or lead.get('unresolved_issue_count', 0)
+                or any(k in lead and canonical_hash(lead[k]) != canonical_hash(v) for k, v in frozen.items())):
+            raise RunConflict('Scenario inputs conflict with the archived lead adjudication')
+        found = True
+    if not found:
+        raise RunConflict('Archive the lead adjudication before assigning scenario authors')
+
+
+def verify_preflights(run, archive, payload, preview):
+    """Match the current stage records to the exact inputs validated by the server."""
+    pack = payload['core_evidence_pack']
+    for request, response in _evidence_records(run, archive, pack):
+        if request is not None and (fingerprint(request.get('core_evidence_pack')) != fingerprint(pack)
+                or fingerprint(request.get('evidence_provenance')) != fingerprint(payload['evidence_provenance'])):
+            continue
+        if (fingerprint(response['core_evidence_pack']) == fingerprint(pack)
+                and fingerprint(response['evidence_provenance_receipt']) == fingerprint(preview['evidence_provenance_receipt'])):
             break
     else:
         raise RunConflict('Archive the matching successful evidence_preflight response')
 
-    packet = payload['key_variable_review_packet']
-    for doc in documents('variables_preflight'):
-        if fingerprint(doc) == fingerprint(packet):
-            return  # The server also revalidates the full packet in the dry run.
-        response = doc.get('response')
-        if (fingerprint(doc.get('request', doc.get('payload'))) == fingerprint(packet)
-                and isinstance(response, dict) and response.get('status') == 'ready_for_analyst_review'
-                and response.get('ok', True) is True and response.get('symbol', run['symbol']) == run['symbol']
-                and fingerprint(response.get('base_version_id', run['base_version_id'])) ==
-                    fingerprint(run['base_version_id'])):
-            return
-    raise RunConflict('Archive the matching variables_preflight packet and preserve its result')
+    if not any(fingerprint(packet) == fingerprint(payload['key_variable_review_packet'])
+               for packet in _variable_packets(run, archive)):
+        raise RunConflict('Archive the matching variables_preflight packet and preserve its result')
 
 
 def verify_authors(run, archive, payload):

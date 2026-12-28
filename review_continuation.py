@@ -265,7 +265,10 @@ def transition(store, run, event, now, stages):
         return
     if action == 'resolve_blocker':
         blocker = run.get('blockers', {}).get(event.get('blocker_id'))
-        if not blocker or blocker['status'] not in {'open','amendment_started'}: raise ValueError('Open blocker required')
+        if not blocker or blocker['status'] not in {'open','amendment_started','recovery_started'}:
+            raise ValueError('Open blocker required')
+        if blocker['status'] == 'recovery_started':
+            check_host_certainty(run, {blocker['stage']})
         from review_correction import current
         correction = current(run)
         if correction and blocker['id'] == correction['blocker_id'] and correction['status'] != 'superseded':

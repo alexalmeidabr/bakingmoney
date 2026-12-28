@@ -152,7 +152,7 @@ def validate_archive_event(archive, run, event):
         m=archive.get(run['symbol'],run['id'])
         from economic_review import METHOD_FILES
         if run.get('supervisor_version'):
-            from work_supervisor import AUTHOR_STAGES, check_author_contract, check_peer_dependencies
+            from work_supervisor import AUTHOR_STAGES, SCENARIOS, check_author_contract, check_peer_dependencies
             if not aid and stage in AUTHOR_STAGES:
                 check_author_contract(archive, run, stage, c)
                 check_peer_dependencies(archive, run, stage, c['dependencies'], m['files'])
@@ -186,7 +186,12 @@ def validate_archive_event(archive, run, event):
         for p in c['dependencies']:
             raw=check_file(archive,run,p)
             if p['path'].lower().endswith('.json'):
-                if canonical_hash(_json(raw))==s['input_hash']: input_found=True
+                document = _json(raw)
+                if not input_found and canonical_hash(document) == s['input_hash']:
+                    input_found = True
+                    if run.get('supervisor_version') and not aid and stage in SCENARIOS:
+                        from review_proposal import verify_scenario_inputs
+                        verify_scenario_inputs(run, archive, document)
         if not input_found: raise ValueError('Archive the complete JSON role input matching the invocation input hash')
     else:
         pin=event.get('manifest') if event['action']=='output_bundle' else s['output_bundle']['manifest']
@@ -235,6 +240,17 @@ def record_output(archive, run, event, now):
         old=s.get('output_bundle')
         if old and old['manifest']!=pin: raise ValueError('Bundle checkpoint is immutable')
         s.setdefault('output_bundle',dict(manifest=pin,files=b['files'],verified_at=now))
+
+
+def validation_guidance(run, stage, default):
+    """Keep instructions tied to this exact lease and its host acknowledgement."""
+    dispatches = run.get('recovery_dispatches')
+    if not dispatches or run['stages'][stage]['status'] != 'running':
+        return default
+    from review_continuation import dispatch_identity
+    record = dispatches.get(dispatch_identity(binding(run, stage)), {})
+    return {'committed': 'reconcile_delivery', 'accepted': 'await_validation',
+            'rejected': 'inspect_recovery'}.get(record.get('state'), default)
 
 
 def recovery_plan(archive, run):
@@ -291,6 +307,8 @@ def recovery_plan(archive, run):
                     p.update(output_state='bundle_verified',next_action='retain_completed' if s['status']=='completed' else 'resume_validation')
                 except (KeyError,OSError,ValueError) as exc:
                     p.update(output_state='unverifiable',next_action='reconcile_artifacts',error=str(exc))
+            if not aid and p['next_action'] == 'resume_validation':
+                p['next_action'] = validation_guidance(run, stage, p['next_action'])
             if p['invalid_files']: p.update(output_state='unverifiable',next_action='reconcile_artifacts')
             if s.get('failure',{}).get('kind')=='analytical_validation': p['next_action']='resolve_analytical_failure'
         if run.get('supervisor_version') and s.get('reservation', {}).get('phase') == 'reserved':

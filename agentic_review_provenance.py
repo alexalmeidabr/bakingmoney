@@ -42,6 +42,20 @@ def _matching_hash(provided, value):
     return provided == canonical_hash(value) or provided == _legacy_hash(value)
 
 
+def matches_reviewed_variable(submitted, reviewed):
+    """Match the submission and preflight field names without equating booleans to numbers."""
+    if not isinstance(submitted, dict) or not isinstance(reviewed, dict):
+        return False
+    fields = (("variable_text", "variable"), ("variable_type", "type"),
+              ("driver_category", "driver_category"), ("confidence", "confidence"),
+              ("importance", "importance"))
+    sources = reviewed.get("source_variable_ids", [reviewed["source_variable_id"]]
+                           if reviewed.get("source_variable_id") is not None else [])
+    actual = [submitted.get(a, submitted.get(b)) for a, b in fields]
+    expected = [reviewed.get(b, reviewed.get(a)) for a, b in fields]
+    return canonical_hash(actual + [submitted.get("source_variable_ids", [])]) == canonical_hash(expected + [sources])
+
+
 def blind_reviewer_input(symbol, base_version_id, evidence_pack, base_case, saved_rows):
     """Construct the exact score-blind input the three reviewers must share."""
     return {

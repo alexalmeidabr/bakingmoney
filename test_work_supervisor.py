@@ -145,6 +145,76 @@ class WorkSupervisorTests(unittest.TestCase):
                 read_bundle(self.archive, run, self.stage, pin)
         self.apply('checkpoint_assignment', files=files, lease_id=identity['lease_id'])
 
+    def test_damaged_preview_binding_cannot_hide_approved_commit_from_cancellation(self):
+        run = self.approve_and_start(self.setup_proposal())
+        result = self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
+        version = result['version_id']
+        raw = self.conn.execute('SELECT agent_submission_preview_json FROM analysis_versions WHERE id=?',
+                                (version,)).fetchone()[0]
+        update = 'UPDATE analysis_versions SET agent_submission_preview_json=? WHERE id=?'
+        self.conn.execute(update, (json.dumps(dict(json.loads(raw), work_review_run_id='other')), version))
+        self.conn.commit()
+        with self.assertRaisesRegex(RunConflict, 'Committed Work'):
+            self.apply('cancel', reason='Lost save response')
+        self.assertEqual(self.get()['revision'], run['revision'])
+        self.conn.execute(update, (raw, version))
+        self.conn.commit()
+        saved = self.apply('reconcile_save', lease_id=run['stages']['save']['lease_id'],
+                           saved_version_id=version, submission_hash=result['submission_hash'],
+                           artifacts=[self.put('commit.json', json.dumps(result).encode())])
+        self.assertEqual(saved['supervision']['ready'], ['readback'])
+
+    def test_scenario_inputs_checked_before_consuming_attempts(self):
+        update = self.store.update
+        def checked(key, event):
+            if event['action'] == 'prepare_assignment' and event['stage'] == 'scenario_a':
+                common = json.loads(self.archive.read('TEST', 'run', 'common.json')[0])
+                changed = deepcopy(common)
+                changed['key_variables'][0]['confidence'] = 8.125
+                different_lead = deepcopy(common)
+                different_lead['key_variables'][0]['justification'] = 'Changed after adjudication'
+                for i, bad in enumerate([{'a': 1}, changed, different_lead, dict(common, base_case={'old': True}),
+                                         dict(common, core_evidence_pack={'old': True}),
+                                         dict(common, removed_variables=[{'id': 42}])]):
+                    pin = self.put(f'bad-common-{i}.json', json.dumps(bad).encode())
+                    with self.subTest(case=i), self.assertRaises(RunConflict):
+                        update(key, dict(event, role_input=pin))
+                self.assertEqual(self.get()['revision'], event['expected_revision'])
+                self.assertEqual(self.get()['stages']['scenario_a']['attempt'], 0)
+            if event['action'] == 'activate' and event['stage'] == 'scenario_a':
+                pin = self.archive.path('TEST', 'run', 'lead.json')
+                original = pin.read_bytes()
+                try:
+                    pin.write_bytes(b'{}')
+                    with self.assertRaises(ValueError):
+                        update(key, event)
+                    self.assertEqual(self.get()['revision'], event['expected_revision'])
+                finally:
+                    pin.write_bytes(original)
+            return update(key, event)
+        self.store.update = checked
+        self.setup_proposal()
+
+    def test_recovered_operational_blocker_can_be_resolved_with_proof_after_restart(self):
+        import review_continuation as continuation
+        self.apply('adopt_recovery_policy', policy_version=continuation.VERSION,
+                   document=self.put('policy.md', continuation.policy_document()), reason='Adopt')
+        lease = self.active()['lease_id']
+        files = [self.put('answer.json', b'{"a":1}'), self.put('handoff.json', b'{}')]
+        self.apply('checkpoint_assignment', files=files, lease_id=lease)
+        self.apply('classify_blocker', lease_id=lease, blocker=dict(id='offline',
+            category='infrastructure_interruption', owner='coordinator', reason='Lost connection',
+            remediation='Read originals', completion_criteria='Outputs validated', evidence=[self.inp]))
+        self.apply('recover_output', lease_id=lease, worker_stopped=True, reason='Confirmed stopped')
+        self.apply('complete', lease_id=lease, artifacts=files)
+        self.restart()
+        self.assertEqual(self.get()['blockers']['offline']['status'], 'recovery_started')
+        args = dict(blocker_id='offline', reason='Validated recovered originals', evidence=files)
+        result = self.apply('resolve_blocker', **args)
+        self.assertEqual(result['blockers']['offline']['status'], 'resolved')
+        with self.assertRaises(ValueError):
+            self.apply('resolve_blocker', **args)
+
     def test_saved_author_inputs_and_outputs_must_survive_readback_and_replay(self):
         start = self.approve_and_start(self.setup_proposal())
         final = dict(self.payload, dry_run=False)
@@ -157,6 +227,9 @@ class WorkSupervisorTests(unittest.TestCase):
         run = self.apply('start', agent_id='reader', input_hash='3'*64)
         event = self.event('complete', lease_id=run['stages']['readback']['lease_id'], **receipt)
         for table, field, altered in [
+                ('analysis_versions', 'company_name', 'Different company'),
+                ('analysis_versions', 'business_model_text', 'Different business model'),
+                ('analysis_versions', 'business_summary_text', 'Different summary'),
                 ('analysis_versions', 'core_evidence_pack_json', '{}'),
                 ('analysis_versions', 'raw_ai_response', '{}'),
                 ('analysis_version_key_variables', 'confidence', 8.125),
@@ -282,7 +355,9 @@ class WorkSupervisorTests(unittest.TestCase):
         lease = state['lease_id']
         files = [self.put('answer.json', b'{"a":1}'), self.put('handoff.json', b'{}')]
         self.apply('checkpoint_assignment', files=files, lease_id=lease)
-        self.apply('block', lease_id=lease, failure_kind='infrastructure_interruption', message='Lost response')
+        self.apply('classify_blocker', lease_id=lease, blocker=dict(id='lost',
+            category='infrastructure_interruption', owner='lead', reason='Lost response',
+            remediation='Check host', completion_criteria='Confirmed', evidence=files))
         identity = binding(self.get(), self.stage)
         dispatch = continuation.dispatch_identity(identity)
         stop = dict(receipt_source='host_controller', binding=identity, host_agent_id=identity['agent_id'],
@@ -292,6 +367,16 @@ class WorkSupervisorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'terminal host'):
             self.apply('recovery_dispatch', host_receipt=invalid, **args)
         self.apply('recovery_dispatch', host_receipt=self.put('stop.json', json.dumps(stop).encode()), **args)
+        def assert_guidance(expected):
+            from review_recovery import recovery_plan
+            run = self.get()
+            task = next(t for t in run['supervision']['assignments'] if t['stage'] == self.stage)
+            plan = recovery_plan(self.archive, run)['stages'][self.stage]
+            self.assertEqual(task['next'], expected)
+            self.assertEqual(plan['next_action'], expected)
+        assert_guidance('reconcile_delivery')
+        with self.assertRaisesRegex(RunConflict, 'Reconcile committed'):
+            self.apply('resolve_blocker', blocker_id='lost', reason='Premature', evidence=files)
         ack = dict(receipt_source='host_controller', binding=identity, validator_host_id='reader',
                    dispatch_id=dispatch, status='accepted', host_event_id='ack')
         wrong = self.put('wrong.json', json.dumps(dict(ack, binding=dict(identity, base_version_id=True))).encode())
@@ -299,6 +384,7 @@ class WorkSupervisorTests(unittest.TestCase):
             self.apply('recovery_dispatch_receipt', host_receipt=wrong, **args)
         self.assertEqual(self.get()['recovery_dispatches'][dispatch]['state'], 'committed')
         self.apply('recovery_dispatch_receipt', host_receipt=self.put('ack.json', json.dumps(ack).encode()), **args)
+        assert_guidance('await_validation')
 
     def test_prepare_is_atomic_and_replay_does_not_activate(self):
         event = self.prepare()

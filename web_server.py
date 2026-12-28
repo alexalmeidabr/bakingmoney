@@ -453,6 +453,15 @@ def validate_supervised_preview(run, payload):
         return _submit_agent_scenarios(conn, run['symbol'], payload, tracked_run=run)
 
 
+def _work_business_description(symbol, base, payload):
+    return validate_step1_business_model({
+        "symbol": symbol,
+        "company_name": base["company_name"],
+        "business_model": payload.get("business_model", base["business_model_text"]),
+        "business_summary": payload.get("business_summary", base["business_summary_text"]),
+    })
+
+
 def _verify_saved_work_inputs(conn, run, version_id, preview, proposal):
     """Compare persisted analysis rows with the approved request, without repricing it."""
     from review_preparation import _json
@@ -466,8 +475,18 @@ def _verify_saved_work_inputs(conn, run, version_id, preview, proposal):
     request = _json(check_file(evaluation_archive(), run, proposal['request']))
     if _agent_submission_hash(request) != preview['submission_hash']:
         raise RunConflict('Archived request differs from the approved submission')
-    version = conn.execute('''SELECT core_evidence_pack_json, raw_ai_response, score_methodology
+    base = conn.execute('''SELECT company_name, business_model_text, business_summary_text
+                           FROM analysis_versions WHERE id=?''', (run['base_version_id'],)).fetchone()
+    if not base:
+        raise RunConflict('Cannot verify the original Base business description')
+    business = _work_business_description(run['symbol'], base, request)
+    version = conn.execute('''SELECT core_evidence_pack_json, raw_ai_response, score_methodology,
+                                     company_name, business_model_text, business_summary_text
                               FROM analysis_versions WHERE id=?''', (version_id,)).fetchone()
+    if (version['company_name'] != base['company_name']
+            or version['business_model_text'] != business['business_model']
+            or version['business_summary_text'] != business['business_summary']):
+        raise RunConflict('Saved business description differs from the approved submission')
     if (version['score_methodology'] != preview['score_methodology']
             or not matches(version['core_evidence_pack_json'], request['core_evidence_pack'])
             or not matches(version['raw_ai_response'], _work_submission_record(request, preview))):
@@ -10749,14 +10768,9 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
                 raise AnalysisValidationError(str(exc)) from exc
             if review["status"] != "ready_for_analyst_review":
                 raise AnalysisValidationError("Key-variable preflight has blocking issues")
+            from agentic_review_provenance import matches_reviewed_variable
             for index, (submitted, reviewed) in enumerate(zip(supplied_variables, packet["key_variables"])):
-                if any((submitted.get(a, submitted.get(b)) != reviewed.get(b, reviewed.get(a)))
-                       for a, b in (("variable_text", "variable"), ("variable_type", "type"),
-                                    ("driver_category", "driver_category"), ("confidence", "confidence"),
-                                    ("importance", "importance"))) or (
-                        submitted.get("source_variable_ids", []) != reviewed.get(
-                            "source_variable_ids", [reviewed["source_variable_id"]]
-                            if reviewed.get("source_variable_id") is not None else [])):
+                if not matches_reviewed_variable(submitted, reviewed):
                     raise AnalysisValidationError(f"key_variables[{index}] differs from the preflight packet")
             if len(packet["key_variables"]) != len(supplied_variables) or packet.get("removed_variables", []) != payload.get("removed_variables", []):
                 raise AnalysisValidationError("Submitted variables/removals must match the preflight packet")
@@ -10927,14 +10941,7 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
         if parsed_timestamp.tzinfo is None:
             raise AnalysisValidationError("core_evidence_generated_at must be an ISO 8601 timestamp with a timezone")
     if mode == "new_version":
-        business_model = payload.get("business_model", base["business_model_text"])
-        business_summary = payload.get("business_summary", base["business_summary_text"])
-        validated_business = validate_step1_business_model({
-            "symbol": symbol,
-            "company_name": base["company_name"],
-            "business_model": business_model,
-            "business_summary": business_summary,
-        })
+        validated_business = _work_business_description(symbol, base, payload)
         business_model = validated_business["business_model"]
         business_summary = validated_business["business_summary"]
         _reject_corrupted_analysis_text({

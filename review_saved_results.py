@@ -26,7 +26,10 @@ def require_unsaved(conn, run):
             return stamp.timestamp() if stamp.tzinfo is not None else None
         except (ValueError,TypeError,AttributeError):
             return None
-    versions = conn.execute("""SELECT v.id,v.created_at,v.agent_submission_preview_json,v.raw_ai_response
+    proposal = run.get('stages', {}).get('scenario_validation', {}).get('proposal', {})
+    approved = (proposal.get('submission_hash') if run.get('supervisor_version')
+                and proposal.get('decision', {}).get('outcome') == 'approve' else None)
+    versions = conn.execute("""SELECT v.id,v.created_at,v.agent_submission_hash,v.agent_submission_preview_json,v.raw_ai_response
         FROM analysis_versions v JOIN analysis_roots r ON r.id=v.analysis_root_id
         WHERE r.symbol=? AND v.agent_submission_hash IS NOT NULL""", (run['symbol'],)).fetchall()
     overlays = conn.execute("""SELECT e.id,e.created_at,e.analysis_version_id,e.agent_submission_preview_json
@@ -35,6 +38,10 @@ def require_unsaved(conn, run):
         WHERE r.symbol=? AND e.agent_submission_hash IS NOT NULL""", (run['symbol'],)).fetchall()
     for kind,rows in [('version',versions),('external set',overlays)]:
         for row in rows:
+            # The approved request hash includes the run ID. A damaged preview
+            # must never override this independent evidence of a committed save.
+            if kind == 'version' and approved and row['agent_submission_hash'] == approved:
+                raise RunConflict(f'Committed Work version {row["id"]} matches the approved submission. Reconcile it first')
             preview = obj(row['agent_submission_preview_json'])
             raw = obj(row['raw_ai_response']) if kind=='version' else {}
             binding = preview.get('work_review_run_id',raw.get('work_review_run_id'))

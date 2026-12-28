@@ -83,6 +83,10 @@ def runtime_accounting(run, now, end, origin, events):
                 excluded += at - cursor
             cursor = at
         key = 'activity:' + event['activity_id'] if event['activity_id'] else 'stage:' + str(stage)
+        correction_records = [*run.get('evidence_correction', {}).get('cycles', []),
+                              run.get('evidence_correction', {}).get('escalation', {})]
+        if any(c.get('trigger_event_id') == event['event_id'] for c in correction_records):
+            active.discard('stage:evidence_verifier'); held.add('stage:evidence_verifier'); inactive_latch = True
         if action in {'start', 'activate', 'recover_output', 'recover_legacy_output'}:
             if event.get('activity_target'):
                 key = 'activity:' + event['activity_target']
@@ -118,10 +122,11 @@ def runtime_accounting(run, now, end, origin, events):
             # records a coordinator execution interval. Only explicit running
             # work, activation or verified output recovery can resume that clock.
             pass
-        elif action in {'retry', 'invalidate', 'evidence_amendment'}:
+        elif action in {'retry', 'invalidate', 'evidence_amendment', 'correction_candidate'}:
             from review_continuation import descendants
             from review_runs import STAGES
-            affected = (set(STAGES) if stage in (None, 'all') else
+            affected = (descendants('evidence_verifier', STAGES) if action == 'correction_candidate' else
+                        set(STAGES) if stage in (None, 'all') else
                         {stage} if action == 'retry' else descendants(stage, STAGES))
             if approval and 'scenario_validation' in affected:
                 # The previous validated candidate no longer awaits approval.

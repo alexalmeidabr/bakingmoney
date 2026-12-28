@@ -1,5 +1,13 @@
 # BakingMoney Project Source adoption
 
+Optional bounded evidence correction: deploy `review_evidence_correction_v1`, add
+`evidence-correction.md` and replace this supporting document. The ten canonical
+hashes and original `review-continuation.md` bytes remain unchanged. Archive/read
+the exact supplemental policy and explicitly adopt it per run; no source update
+migrates an active review or adds author executions. A configured trusted host
+adapter is required for automatic handoffs; no ChatGPT host adapter is installed
+by deployment. Preserve all ordinary independent evidence and economic gates.
+
 Explicit abandonment adoption: deploy matching app/MCP/UI with optional
 `review_replacement_version: review_replacement_v1`, add `review-replacement.md`
 and replace this supporting document and `work-review-recovery.md`. Ten canonical

@@ -274,7 +274,7 @@ class ReviewRunStore:
             now = self.clock()
             if type(event.get('expected_revision')) is not int or event['expected_revision'] != r['revision']:
                 raise RunConflict('Revision changed; refresh before updating')
-            if r['status'] in TERMINAL and event.get('action') not in {'activity', 'measurement', 'recovery_dispatch_receipt'}:
+            if r['status'] in TERMINAL and event.get('action') not in {'activity', 'measurement', 'recovery_dispatch_receipt', 'correction_dispatch_receipt'}:
                 raise RunConflict('Review is closed')
             self._transition(r, event, now)
             r['revision'] += 1
@@ -297,11 +297,20 @@ class ReviewRunStore:
                 raise ValueError('Restore reconciliation needs verified artifacts, stopped workers and a reason')
             r['restore_reconciliation_required'] = False
             return
-        if r.get('restore_reconciliation_required') and action not in {'cancel', 'recovery_dispatch_receipt'}:
+        if r.get('restore_reconciliation_required') and action not in {'cancel', 'recovery_dispatch_receipt', 'correction_dispatch_receipt'}:
             raise RunConflict('Reconcile restored run and artifacts before continuing')
+        from review_correction import ACTIONS as CORRECTION_ACTIONS, transition as correct_evidence, check_gate as correction_gate
+        if action in CORRECTION_ACTIONS:
+            correct_evidence(self, r, e, now, STAGES)
+            return
+        if action in {'start', 'reserve', 'activate', 'complete', 'retry', 'invalidate', 'evidence_amendment'}:
+            correction_gate(r, stage, action, e)
         from review_continuation import ACTIONS as CONTINUATION_ACTIONS, transition as continue_review, check_gate, check_budget
         if action in CONTINUATION_ACTIONS:
             continue_review(self, r, e, now, STAGES)
+            if action in {'resolve_blocker', 'recovery_dispatch_receipt'}:
+                from review_correction import resume_reconciled_hold
+                resume_reconciled_hold(self, r, e, now)
             return
         if action in {'start', 'reserve', 'activate', 'complete'}:
             check_gate(r, stage, STAGES)
@@ -325,6 +334,9 @@ class ReviewRunStore:
         from review_recovery import ACTIONS, record_output
         if action in ACTIONS:
             record_output(self.archive, r, e, now)
+            if action == 'output_bundle' and not e.get('activity_id'):
+                from review_correction import observe_bundle
+                observe_bundle(self, r, stage, now, STAGES, e)
             if action == 'recover_output' and r.get('continuation') and not e.get('activity_id'):
                 from review_continuation import mark_recovery_started
                 mark_recovery_started(r, stage)
@@ -437,6 +449,9 @@ class ReviewRunStore:
                 record_failure(s,e,now,r)
                 s.update(status='failed' if action == 'fail' else 'blocked', message=message, finished_at=now)
             elif action == 'complete':
+                if stage == 'evidence_preflight' and r.get('evidence_correction'):
+                    from review_correction import validate_preflight
+                    validate_preflight(self, r, e.get('artifacts'))
                 if stage == 'save' and (type(e.get('saved_version_id')) is not int or not valid_hash(e.get('submission_hash'))):
                     raise ValueError('Save completion requires its version ID and exact submission hash')
                 artifacts = e.get('artifacts')

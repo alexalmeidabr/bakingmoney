@@ -30,6 +30,11 @@ def compact_status(run):
                   scope='Status only; retrieve full detail for contracts, recovery and analytical validation.')
     from review_continuation import summary
     result['continuation'] = summary(run)
+    from review_correction import current
+    correction = current(run)
+    if correction:
+        result['evidence_correction'] = {key: deepcopy(correction[key]) for key in (
+            'id', 'status', 'reason', 'finding_id', 'path', 'verification_outcome') if key in correction}
     for group in ('stages', 'activities'):
         result[group] = {name: {k: deepcopy(node[k]) for k in NODE_FIELDS if k in node}
                          for name, node in (activities if group == 'activities' else run.get(group, {})).items()}

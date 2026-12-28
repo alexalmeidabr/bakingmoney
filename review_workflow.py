@@ -107,6 +107,10 @@ def workflow(run, stages):
     for node in nodes:
         node['execution_measurements'] = copy.deepcopy(run.get('execution_measurements', {}).get(node['id'], {}))
         node['execution_timings'] = execution_timings(node['execution_measurements'])
+    from review_correction import graph_nodes
+    correction_nodes, correction_edges = graph_nodes(run)
+    nodes.extend(correction_nodes)
+    edges.extend(correction_edges)
     timings = {}
     for phase in VALIDATION_PHASES:
         measured = [node for node in nodes if node.get('phase') == phase and not node.get('historical')]

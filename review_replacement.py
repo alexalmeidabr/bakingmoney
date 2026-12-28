@@ -55,6 +55,8 @@ def replace(store, run_id, body, validate_new=None, validate_old=None):
             raise RunConflict('Review changed; refresh before abandoning it')
         if old['status'] in TERMINAL or old['stages']['save'].get('status') == 'completed':
             raise RunConflict('Only an unfinished unsaved review can be abandoned and replaced')
+        from review_correction import check_dispatch_certainty
+        check_dispatch_certainty(old)
         spec = body['replacement']
         if (not isinstance(spec,dict) or set(spec) != {'run_id','symbol','base_version_id','input_hashes','review_kind','save_required'}
                 or spec.get('symbol') != old['symbol'] or spec.get('save_required') is not False

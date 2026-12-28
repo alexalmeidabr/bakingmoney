@@ -87,16 +87,23 @@ def descendants(stage, stages):
 def check_gate(run, stage, stages):
     from review_runs import RunConflict
     for blocker in run.get('blockers', {}).values():
+        from review_correction import current
+        correction = current(run)
+        if (correction and blocker['id'] == correction['blocker_id']
+                and correction['status'] == 'verifying' and stage == 'evidence_verifier'):
+            continue
         barrier = 'lead' if blocker['status'] == 'amendment_started' else blocker['stage']
         if blocker['status'] in {'open', 'amendment_started'} and stage in descendants(barrier, stages):
             raise RunConflict('Resolve material blocker before proceeding: ' + blocker['id'])
 
 
 def required_dependencies(run):
+    from review_correction import dependencies
+    correction_refs = dependencies(run)
     amendments = run.get('continuation', {}).get('amendments', [])
-    if not amendments: return []
+    if not amendments: return correction_refs
     a = amendments[-1]
-    refs = [a['manifest'], a['prior_pack'], a['proposed_pack']]
+    refs = [*correction_refs, a['manifest'], a['prior_pack'], a['proposed_pack']]
     refs.extend(pin for change in a['changes'] for pin in change['sources'])
     return list({pin['path']: pin for pin in refs}.values())
 
@@ -140,13 +147,22 @@ def _amendment(store, run, event, now, stages):
     pin = receipt(event.get('manifest'))
     record = _json(check_file(store.archive, run, pin))
     keys = {'version', 'run_id', 'base_version_id', 'input_hashes', 'prior_pack', 'proposed_pack', 'changes'}
-    if (not isinstance(record, dict) or set(record) not in (keys, keys | {'blocker_ids'})
+    if (not isinstance(record, dict) or not keys <= set(record)
+            or set(record) - keys - {'blocker_ids', 'supersedes_correction'}
             or record['version'] != 'review_evidence_amendment_v1'
             or any(record[k] != run[k] for k in ('base_version_id', 'input_hashes')) or record['run_id'] != run['id']):
         raise ValueError('Complete amendment manifest bound to original run and pins required')
     if ('blocker_ids' in event and 'blocker_ids' not in record) or (
             'blocker_ids' in record and record['blocker_ids'] != blocker_ids):
         raise ValueError('Archive the exact covered blocker ID list in the amendment manifest')
+    from review_correction import amendment_supersession
+    supersession = amendment_supersession(run, record, blocker_ids)
+    if supersession:
+        from review_correction import verify_recovery_validators_stopped
+        stops = event.get('host_stops', {})
+        if not isinstance(stops, dict):
+            raise ValueError('Exact recovery-validator stop receipt map required')
+        verify_recovery_validators_stopped(store, run, stages, stops)
     prior = _json(check_file(store.archive, run, record['prior_pack']))
     proposed = _json(check_file(store.archive, run, record['proposed_pack']))
     if (not isinstance(prior, dict) or not isinstance(proposed, dict)
@@ -185,7 +201,19 @@ def _amendment(store, run, event, now, stages):
     amendment = dict(id=event['event_id'], at=now, reason=_text(event.get('reason')),
                      manifest=pin, prior_pack=receipt(record['prior_pack']), proposed_pack=receipt(record['proposed_pack']),
                      blocker_ids=copy.deepcopy(blocker_ids), execution_baselines=baselines, changes=copy.deepcopy(changes))
+    if supersession:
+        amendment['correction_supersession'] = copy.deepcopy(supersession)
     policy['amendments'].append(amendment)
+    from review_correction import current
+    correction = current(run)
+    if supersession:
+        correction.update(status='superseded', supersession=dict(supersession,
+            amendment_id=event['event_id'], at=now, manifest=pin))
+        if supersession['prior_status'] == 'held':
+            # The finding remains unresolved until the full fresh independent
+            # preflight. This is a generation handoff, not analytical approval.
+            run['blockers'][correction['blocker_id']].update(status='amendment_started',
+                amendment_id=event['event_id'], updated_at=now)
     for blocker in blockers:
         blocker.update(status='amendment_started', amendment_id=event['event_id'], updated_at=now)
     # It holds its original stage (usually lead) until explicit disposition after
@@ -238,15 +266,23 @@ def transition(store, run, event, now, stages):
     if action == 'resolve_blocker':
         blocker = run.get('blockers', {}).get(event.get('blocker_id'))
         if not blocker or blocker['status'] not in {'open','amendment_started'}: raise ValueError('Open blocker required')
-        if blocker['category'] == 'evidence_amendment':
+        from review_correction import current
+        correction = current(run)
+        if correction and blocker['id'] == correction['blocker_id'] and correction['status'] != 'superseded':
+            raise RunConflict('Only independent correction assessment can resolve this finding')
+        amendment_required = blocker['category'] == 'evidence_amendment' or blocker['status'] == 'amendment_started'
+        if amendment_required:
             if blocker['status'] != 'amendment_started' or run['stages']['evidence_preflight']['status'] != 'completed':
                 raise RunConflict('Complete fresh independent evidence review/preflight before resolving amendment')
             amendment = next((a for a in policy['amendments'] if a['id'] == blocker.get('amendment_id')), None)
-            if not amendment or ('blocker_ids' in amendment and blocker['id'] not in amendment['blocker_ids']):
+            covered = set(amendment.get('blocker_ids', [])) if amendment else set()
+            if amendment and amendment.get('correction_supersession'):
+                covered.add(amendment['correction_supersession']['blocker_id'])
+            if not amendment or ('blocker_ids' in amendment and blocker['id'] not in covered):
                 raise RunConflict('The finding must be explicitly bound to its recorded amendment')
         resolution = dict(reason=_text(event.get('reason')),
                           evidence=_evidence(store.archive, run, event.get('evidence')))
-        if blocker['category'] == 'evidence_amendment':
+        if amendment_required:
             resolution.update(amendment_id=amendment['id'], evidence_revision=policy['amendments'][-1]['id'],
                 evidence_preflight={k: copy.deepcopy(run['stages']['evidence_preflight'][k])
                                     for k in ('lease_id', 'input_hash', 'artifacts')
@@ -334,6 +370,8 @@ def _dispatch(store, run, event, now, stages):
 
 def check_host_certainty(run, affected=None):
     from review_runs import RunConflict
+    from review_correction import check_dispatch_certainty
+    check_dispatch_certainty(run)
     for dispatch in run.get('recovery_dispatches', {}).values():
         if dispatch['state'] == 'committed' and (affected is None or dispatch['binding']['stage'] in affected):
             raise RunConflict('Reconcile committed host dispatch before retiring its binding')

@@ -187,13 +187,15 @@ class WorkSupervisorTests(unittest.TestCase):
             self.inp = pin(name + '-input', data)
             request = self.prepare()
             request['dependencies'].append(source)
-            outputs = [dict(path=name+'-'+kind+'.json', kind=kind) for kind in ('output', 'handoff')]
+            outputs = [dict(path=name+'-output.JSON', kind='output'),
+                       dict(path=name+'-handoff.json', kind='handoff')]
             result = self.store.update('run', dict(request, agent_id=agent, outputs=outputs))
             lease = result['stages'][self.stage]['lease_id']
             return binding(self.apply('activate', lease_id=lease, activation_id=name), self.stage)
 
         def checkpoint(name, identity, report):
-            files = [pin(name+'-output', report), pin(name+'-handoff', dict(name=name))]
+            files = [self.put(name+'-output.JSON', json.dumps(report).encode()),
+                     pin(name+'-handoff', dict(name=name))]
             self.apply('checkpoint_assignment', files=files, lease_id=identity['lease_id'])
             return files
 
@@ -455,6 +457,120 @@ class WorkSupervisorTests(unittest.TestCase):
                 damage(name, publish, self.web.AnalysisConflictError)
         self.assertEqual(publish()['version_id'], 2)
 
+    def test_correction_observer_ignores_handoff_requests(self):
+        from review_correction import observe_bundle
+        run = self.get()
+        run['evidence_correction'] = dict(cycles=[])
+        stage = 'evidence_verifier'
+        handoff = self.put('handoff.json', b'{"correction_requests":["prior finding"]}')
+        report = self.put('result.json', b'{"checks":[],"findings":[]}')
+        run['stages'][stage].update(
+            output_bundle=dict(files=[handoff, report]),
+            output_contract=dict(outputs=[dict(path=report['path'], kind='output'),
+                                          dict(path=handoff['path'], kind='handoff')]))
+        observe_bundle(self.store, run, stage, self.clock, run['stages'], {})
+        self.assertEqual(run['evidence_correction']['cycles'], [])
+
+    def test_approved_preview_must_match_persisted_result(self):
+        run = self.approve_and_start(self.setup_proposal())
+        result = self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
+        version = result['version_id']
+        receipt = dict(saved_version_id=version, submission_hash=result['submission_hash'],
+                       artifacts=[self.put('commit.json', json.dumps(result).encode())])
+        raw = self.conn.execute('SELECT agent_submission_preview_json FROM analysis_versions WHERE id=?',
+                                (version,)).fetchone()[0]
+        def store_preview(value):
+            self.conn.execute('UPDATE analysis_versions SET agent_submission_preview_json=? WHERE id=?',
+                              (value, version))
+            self.conn.commit()
+        for stage in ('save', 'readback'):
+            self.stage = stage
+            if stage == 'readback':
+                run = self.apply('start', agent_id='reader', input_hash='3'*64)
+            event = self.event('complete', lease_id=run['stages'][stage]['lease_id'], **receipt)
+            altered = json.loads(raw)
+            altered['scenarios'][0]['price_mid'] += 10
+            store_preview(json.dumps(altered))
+            with self.assertRaisesRegex(RunConflict, 'approved preview'):
+                self.store.update('run', event)
+            self.assertEqual(self.get()['revision'], run['revision'])
+            with self.assertRaisesRegex(self.web.AnalysisConflictError, 'approved preview'):
+                self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
+            store_preview(raw)
+            self.conn.execute("UPDATE analysis_version_scenarios SET probability=probability+1 "
+                              "WHERE analysis_version_id=? AND scenario_name='Bear'", (version,))
+            self.conn.commit()
+            with self.assertRaisesRegex(RunConflict, 'saved scenarios'):
+                self.store.update('run', event)
+            self.assertEqual(self.get()['revision'], run['revision'])
+            bear = next(s for s in json.loads(raw)['scenarios'] if s['scenario_name'] == 'Bear')
+            self.conn.execute("UPDATE analysis_version_scenarios SET probability=? "
+                              "WHERE analysis_version_id=? AND scenario_name='Bear'", (bear['probability'], version))
+            self.web.recalculate_version_dynamic_price_metrics(self.conn, version, 17.50)
+            self.conn.commit()
+            run = self.store.update('run', event)
+        self.assertEqual(run['status'], 'completed')
+        replay = self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
+        self.assertTrue(replay['already_saved'])
+        self.assertEqual(replay['version_id'], version)
+
+    def test_ambiguous_raw_scenario_response_blocks_proposal(self):
+        put = self.put
+        def ambiguous(name, raw):
+            if name == 'scenario_a-output.json':
+                agent = self.payload['review_provenance']['scenario_agents'][0]
+                agent['raw_response'] = '{"symbol":"OTHER",' + agent['raw_response'][1:]
+            return put(name, raw)
+        self.put = ambiguous
+        with self.assertRaisesRegex(RunConflict, 'raw scenario'):
+            self.setup_proposal()
+
+    def test_boolean_model_value_cannot_match_numeric_original(self):
+        put = self.put
+        def mismatch(name, raw):
+            if name == 'scenario_a-companion.json':
+                data = json.loads(raw)
+                self.assertEqual(data['opening']['preferred'], 0)
+                data['opening']['preferred'] = False
+                raw = json.dumps(data).encode()
+            return put(name, raw)
+        self.put = mismatch
+        with self.assertRaisesRegex(RunConflict, 'economic model originals'):
+            self.setup_proposal()
+
+    def test_lead_lineage_compatibility_and_conflicting_records(self):
+        from review_proposal import verify_lead
+        run = self.get()
+        lead = dict(final_set_hash='1'*64, unresolved_issue_count=0, decisions=[dict(reasoning='Confirmed')])
+        payload = dict(review_provenance=dict(lead=lead), key_variables=[dict(id=1)])
+        lineage = dict(final_set_hash=lead['final_set_hash'], key_variables=payload['key_variables'],
+                       removed_variables=[])
+        artifacts = [self.put('lineage.json', json.dumps(lineage).encode())]
+        run['stages']['lead']['artifacts'] = artifacts
+        with self.assertRaises(RunConflict):
+            verify_lead(run, self.archive, payload)
+        run['economic_contract'] = dict(event_id='adoption')
+        verify_lead(run, self.archive, payload)
+        artifacts.append(self.put('proof.json', json.dumps(payload).encode()))
+        verify_lead(run, self.archive, payload)
+        adverse = dict(lead, unresolved_issue_count=1)
+        artifacts.append(self.put('original.json', json.dumps(adverse).encode()))
+        with self.assertRaises(RunConflict):
+            verify_lead(run, self.archive, payload)
+
+    def test_lead_cannot_replace_archived_unresolved_decisions(self):
+        put = self.put
+        def unresolved(name, raw):
+            if name == 'lead.json':
+                data = json.loads(raw)
+                data['unresolved_issue_count'] = 1
+                data['decisions'][0]['reasoning'] = 'Outstanding material objection'
+                raw = json.dumps(data).encode()
+            return put(name, raw)
+        self.put = unresolved
+        with self.assertRaisesRegex(RunConflict, 'lead adjudication'):
+            self.setup_proposal()
+
     def test_supervised_correction_through_publication_and_readback(self):
         r = self.approve_and_start(self.setup_proposal(correction=True))
         result = self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
@@ -467,7 +583,7 @@ class WorkSupervisorTests(unittest.TestCase):
         self.assertEqual(r['status'], 'completed')
         self.assertEqual(r['stages']['evidence_verifier']['execution_attempts'], 2)
         self.assertEqual(len(r['evidence_correction']['cycles']), 1)
-        self.assertNotIn('findings', json.loads(self.archive.read('TEST','run','corrected-output.json')[0]))
+        self.assertNotIn('findings', json.loads(self.archive.read('TEST','run','corrected-output.JSON')[0]))
         self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0], 2)
 
     def test_approval_scope_and_exact_publication(self):

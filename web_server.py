@@ -453,6 +453,38 @@ def validate_supervised_preview(run, payload):
         return _submit_agent_scenarios(conn, run['symbol'], payload, tracked_run=run)
 
 
+def _verified_supervised_result(conn, run, row):
+    """Compare the immutable approved preview and the actual stored scenario inputs."""
+    from review_preparation import _json
+    from review_proposal import fingerprint
+    from review_runs import RunConflict
+    proposal = run['stages']['scenario_validation'].get('proposal', {})
+    raw = row['agent_submission_preview_json'] if row else None
+    try:
+        preview = _json(raw.encode('utf-8')) if isinstance(raw, str) else None
+        matches = (isinstance(preview, dict) and 'dry_run' not in preview
+                   and proposal.get('decision', {}).get('outcome') == 'approve'
+                   and row['agent_submission_hash'] == proposal.get('submission_hash')
+                   and fingerprint(dict(preview, dry_run=True)) == proposal.get('result_hash'))
+    except ValueError as exc:
+        raise RunConflict('Cannot verify the approved preview in the saved result') from exc
+    if not matches:
+        raise RunConflict('Saved result differs from the approved preview')
+    # Market-price refreshes can change CAGR without changing the saved forecasts.
+    stored = conn.execute('''SELECT scenario_name, price_low, price_mid, price_high, probability
+                             FROM analysis_version_scenarios WHERE analysis_version_id=?''',
+                          (row['id'],)).fetchall()
+    expected = {s['scenario_name']: s for s in preview['scenarios']}
+    version = conn.execute('SELECT expected_price, assumptions_text FROM analysis_versions WHERE id=?',
+                           (row['id'],)).fetchone()
+    if (not version or version['expected_price'] != preview['scenario_set_expected_price']
+            or version['assumptions_text'] != preview['assumptions']
+            or len(stored) != len(expected) or {s['scenario_name'] for s in stored} != set(expected)
+            or any(s[k] != expected[s['scenario_name']][k] for s in stored for k in s.keys())):
+        raise RunConflict('The saved scenarios differ from the approved preview')
+    return preview
+
+
 def validate_review_readback(run, saved_version_id):
     save = run['stages']['save']
     if save.get('status') != 'completed' or save.get('saved_version_id') != saved_version_id:
@@ -462,7 +494,10 @@ def validate_review_readback(run, saved_version_id):
         row = conn.execute("""SELECT v.id, v.agent_submission_hash, v.agent_submission_preview_json FROM analysis_versions v
             JOIN analysis_roots r ON r.id=v.analysis_root_id
             WHERE r.symbol=? AND v.id=?""", (run['symbol'], saved_version_id)).fetchone()
-        preview = json.loads(row['agent_submission_preview_json'] or '{}') if row else {}
+        if run.get('supervisor_version'):
+            preview = _verified_supervised_result(conn, run, row)
+        else:
+            preview = json.loads(row['agent_submission_preview_json'] or '{}') if row else {}
         if (not row or row['id'] == run['base_version_id']
                 or row['agent_submission_hash'] != save.get('submission_hash')
                 or preview.get('base_version_id') != run['base_version_id']):
@@ -10302,10 +10337,16 @@ def _agent_submission_hash(payload):
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
-def _saved_agent_submission_result(conn, symbol, base_version_id, row):
+def _saved_agent_submission_result(conn, symbol, base_version_id, row, tracked_run=None):
+    if tracked_run and tracked_run.get('supervisor_version'):
+        try:
+            preview = _verified_supervised_result(conn, tracked_run, row)
+        except ValueError as exc:
+            raise AnalysisConflictError(str(exc)) from exc
+    else:
+        preview = json.loads(row["agent_submission_preview_json"] or "null")
     analysis = get_analysis_detail(conn, symbol, version_id=row["id"])
     version = analysis["version"]
-    preview = json.loads(row["agent_submission_preview_json"] or "null")
     if not isinstance(preview, dict):
         # Versions saved before the preview column was added still return their
         # stored calculation rather than a preview made with today's settings.
@@ -10556,7 +10597,7 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
                 "SELECT * FROM analysis_versions WHERE analysis_root_id = ? AND agent_submission_hash = ?",
                 (root["id"], submission_hash),
             ).fetchone()
-            result = _saved_agent_submission_result(conn, symbol, base_version_id, existing) if existing else None
+            result = _saved_agent_submission_result(conn, symbol, base_version_id, existing, tracked_run) if existing else None
             conn.commit()
         except Exception:
             conn.rollback()
@@ -10850,7 +10891,7 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
                 (root["id"], submission_hash),
             ).fetchone()
             if existing:
-                result = _saved_agent_submission_result(conn, symbol, base_version_id, existing)
+                result = _saved_agent_submission_result(conn, symbol, base_version_id, existing, tracked_run)
                 conn.commit()
                 return result
             latest = conn.execute(

@@ -50,6 +50,14 @@ def _read(store, run, pin):
     return _json(check_file(store.archive, run, pin))
 
 
+def _declared_verdict(state):
+    declared = [o['path'] for o in state['output_contract']['outputs']
+                if o['kind'] == 'output' and o['path'].lower().endswith('.json')]
+    if len(declared) != 1:
+        raise ValueError('Correction requires the sole declared verifier JSON output')
+    return declared[0]
+
+
 def _bundle_report(store, run, pin):
     state = run['stages']['evidence_verifier']
     if not state.get('output_bundle'):
@@ -57,11 +65,8 @@ def _bundle_report(store, run, pin):
     bundle = read_bundle(store.archive, run, 'evidence_verifier', state['output_bundle']['manifest'])
     if pin not in bundle['files']:
         raise ValueError('Report must be an original in the current verifier bundle')
-    if run.get('supervisor_version'):
-        declared = [o['path'] for o in state['output_contract']['outputs']
-                    if o['kind'] == 'output' and o['path'].lower().endswith('.json')]
-        if declared != [pin['path']]:
-            raise ValueError('Correction requires the sole declared verifier JSON output')
+    if run.get('supervisor_version') and _declared_verdict(state) != pin['path']:
+        raise ValueError('Correction requires the sole declared verifier JSON output')
     report = _read(store, run, pin)
     if not isinstance(report, dict):
         raise ValueError('Verifier report must be an object')
@@ -650,8 +655,12 @@ def observe_bundle(store, run, stage, now, stages, event):
     if c and c['status'] in LIVE:
         return
     state = run['stages'][stage]
+    verdict = _declared_verdict(state) if run.get('supervisor_version') else None
     for pin in state.get('output_bundle', {}).get('files', []):
-        if not pin['path'].endswith('.json'):
+        if verdict is not None:
+            if pin['path'] != verdict:
+                continue
+        elif not pin['path'].endswith('.json'):
             continue
         report = _read(store, run, pin)
         if not isinstance(report, dict) or not report.get('correction_requests'):

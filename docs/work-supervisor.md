@@ -81,7 +81,16 @@ exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
   and each scenario author's separate raw response and economic model as JSON.
   The common scenario input includes `core_evidence_pack`, `key_variables`,
   `removed_variables` and `base_case`. Additional adopted contracts still apply.
-  Preserve normal lead, preflight and independent challenge records.
+  Preserve normal lead, preflight and independent challenge records. Archive
+  the complete `review_provenance.lead` object as JSON at the lead stage,
+  either directly or inside the provenance record. When using an output
+  contract, declare that record as an `output`. The existing economic v2
+  lineage format remains supported on runs that explicitly adopted it.
+  Submitted decisions must agree with the archived lead decisions.
+
+  Each scenario agent’s `raw_response` must be unambiguous JSON with unique
+  keys. It must match the archived response. Numeric fields in frozen inputs
+  and financial models cannot be replaced with JSON booleans.
 
 ## Interruptions and corrections
 
@@ -98,7 +107,10 @@ After explicit policy adoption, a verifier bundle containing a supported
 correction request enters the existing bounded correction workflow. Its limits,
 amendment scope, independence, preflight and host reconciliation rules remain
 in force. The existing corrector includes current economic and amendment
-dependencies. Without a trusted adapter, continue under supervision.
+dependencies. Only the declared verifier JSON output can start a supervised
+correction. The filename extension is case-insensitive. Handoff summaries and
+attachments do not initiate corrections. Without a trusted adapter, continue
+under supervision.
 
 If an activated author has failed or blocked without a complete bundle, only
 use `observe_terminal` after independently confirming a genuine host stop.
@@ -162,6 +174,11 @@ Start the save stage explicitly and submit the approved request changing only
 submission lock. Reconcile any uncertain commit before retrying. Complete save
 and readback with explicit `saved_version_id` and `submission_hash` fields.
 Both events must identify the same approved submission and committed version.
+Save confirmation, readback and repeat submissions check the stored preview,
+forecast ranges, probabilities, assumptions and expected price against the
+approval. A market-price refresh may still change CAGR. Reconcile a mismatch
+against the original commit before proceeding. Never issue another valuation
+to repair a receipt.
 
 ### Publication and recovery checks
 

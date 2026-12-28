@@ -2,6 +2,7 @@
 import hashlib
 import json
 
+from agentic_review_provenance import canonical_hash
 from review_continuation import check_host_certainty
 from review_preparation import _json
 from review_recovery import check_file, read_bundle, binding, same_binding
@@ -97,6 +98,43 @@ def verify_verdict(run, state, original, author):
         raise RunConflict('Verifier output differs from archived original')
 
 
+def verify_lead(run, archive, payload):
+    """Check the recorded adjudication, including unresolved objections, before approval."""
+    state = run['stages']['lead']
+    declared = {p['path'] for p in state.get('output_contract', {}).get('outputs', [])
+                if p['kind'] == 'output' and p['path'].lower().endswith('.json')}
+    expected = payload['review_provenance']['lead']
+    lineage = dict(final_set_hash=expected['final_set_hash'], key_variables=payload['key_variables'],
+                   removed_variables=payload.get('removed_variables', []))
+    found = False
+    for pin in state['artifacts']:
+        if not pin['path'].lower().endswith('.json') or (declared and pin['path'] not in declared):
+            continue
+        doc = _json(check_file(archive, run, pin))
+        if not isinstance(doc, dict):
+            continue
+        proof = doc.get('review_provenance', doc)
+        if not isinstance(proof, dict):
+            continue
+        lead = proof.get('lead', proof)
+        if not isinstance(lead, dict):
+            continue
+        # The adopted economic v2 contract also supports a separate lineage record.
+        if lineage.keys() <= lead.keys():
+            if canonical_hash({k: lead[k] for k in lineage}) != canonical_hash(lineage):
+                raise RunConflict('Archived lead adjudication differs from frozen variables')
+            if run.get('economic_contract'):
+                found = True
+            lead = {k: v for k, v in lead.items() if k not in ('key_variables', 'removed_variables')}
+        if not {'decisions', 'unresolved_issue_count', 'base_reconciliation', 'source_review_notes'} & lead.keys():
+            continue
+        if canonical_hash(lead) != canonical_hash(expected):
+            raise RunConflict('Submitted lead adjudication differs from archived decisions')
+        found = True
+    if not found:
+        raise RunConflict('Archive the complete lead adjudication before validation')
+
+
 def verify_authors(run, archive, payload):
     from work_supervisor import SCENARIOS, check_author_contract, current_economic_challenge
     roles = dict(assembler='evidence_assembler', omission_auditor='omission_auditor',
@@ -114,6 +152,7 @@ def verify_authors(run, archive, payload):
                 raise RunConflict('Reviewer output differs from archived original')
         elif fingerprint(original) != fingerprint(author):
             raise RunConflict('Reviewer output differs from archived original')
+    verify_lead(run, archive, payload)
     authors = payload['review_provenance']['scenario_agents']
     models = payload['economic_review']['scenario_models']
     if len(authors) != 5 or len(models) != 5:
@@ -126,11 +165,17 @@ def verify_authors(run, archive, payload):
         state = run['stages'][stage]
         common = _json(check_file(archive, run, state['package']['input']))
         if (authors[i]['run_id'] != state['agent_id']
-                or any(common.get(k) != v for k, v in expected.items())):
+                or any(canonical_hash(common.get(k)) != canonical_hash(v) for k, v in expected.items())):
             raise RunConflict('Submitted author or frozen scenario input changed')
         response = original_document(run, archive, state, 'output')
         model = original_document(run, archive, state, 'companion')
-        if payload['scenario_runs'][i] != response or models[i] != model:
+        try:
+            raw = _json(authors[i]['raw_response'].encode('utf-8'))
+        except ValueError as exc:
+            raise RunConflict('Require unambiguous raw scenario JSON') from exc
+        if (canonical_hash(payload['scenario_runs'][i]) != canonical_hash(response)
+                or canonical_hash(raw) != canonical_hash(response)
+                or canonical_hash(models[i]) != canonical_hash(model)):
             raise RunConflict('Require exact declared scenario and economic model originals')
     challenge = payload['economic_review']['challenge']
     reviewer = current_economic_challenge(run)

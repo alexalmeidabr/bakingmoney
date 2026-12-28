@@ -60,6 +60,12 @@ def check_submission(c, symbol, payload):
     # historical system observations and must never select a superseded review.
     rows = c.execute('SELECT data FROM work_review_runs WHERE symbol=? ORDER BY rowid DESC', (symbol,)).fetchall()
     runs = {r['id']:r for r in (json.loads(row[0]) for row in rows)}
+    from review_infrastructure import ACTIVE
+    held = [r for r in runs.values() if not r.get('abandonment') and
+            r['status'] not in {'cancelled', 'completed'} and
+            r.get('infrastructure_recovery', {}).get('state') in ACTIVE]
+    if held:
+        raise RunConflict('Infrastructure recovery hold: reconcile original host before Work submission')
     supplied = payload.get('work_review_run_id')
     fenced = any(r.get('abandonment') for r in runs.values())
     # Match the financial endpoint's accepted Base conversion before deciding

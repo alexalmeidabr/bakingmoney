@@ -6,6 +6,12 @@ route, DAY/session flags, `transmit=True` and `whatIf=False` are recorded before
 entering `placeOrder`. A successful local return is an attempted dispatch, not
 proof of broker acceptance. What-if checks remain separate.
 
+After the journal write, recheck permission and control cancellation before the
+final, nonblocking check of quote freshness (including stricter configured ages),
+marketability and the verified regular/extended session boundaries. A failure at
+this point is proven not submitted; the original dispatch-intent evidence remains
+recorded but no socket call or automatic replay occurs.
+
 The dedicated broker observes correlated error, status and raw openOrder
 callbacks for the lifetime of the connection, including messages arriving after
 submit returns. Raw warningText is captured before it can be lost by the SDK's
@@ -34,6 +40,12 @@ Old orders have no invented historical submission evidence.
   identity, quantity, price, trading-session and fill reconciliation checks.
 - **Outcome unknown**: missing broker history, a socket exception, a what-if
   response in place of execution evidence, or an unconfirmed local terminal state.
+
+An independently validated, deduplicated full execution total can establish
+Filled even when only a cached terminal status remains and the completed-order
+query omits the order. The cached filled/cumQty fields alone cannot establish
+that proof, and a what-if response remains invalid. Existing holdings/baseline,
+execution identity and mismatch/settling checks still gate all further dispatch.
 
 Untransmitted, rejection-pending and unknown orders remain active reservations,
 retain their unique contract/cycle claims and pause further dispatch. They are

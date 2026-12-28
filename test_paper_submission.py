@@ -1,11 +1,14 @@
 """Submission diagnostics never turn missing acknowledgements into safe replays."""
 import json
+import os
+from datetime import timedelta
 from pathlib import Path
 import tempfile
 from unittest import TestCase
 from unittest.mock import patch
 
 from ib_insync import IB as NativeIB, OrderState, TradeLogEntry
+import paper_broker
 from paper_execution import PaperEngine, PaperStore, TradingBlocked, OrderNotSubmitted, submission_state
 import test_paper_broker as fixtures
 from test_paper_execution import FakeBroker, NOW, row
@@ -15,14 +18,86 @@ class SubmissionBoundaryTests(fixtures.BrokerFixture):
     prepared = fixtures.DispatchTests.prepared
     session = fixtures.DispatchTests.session
 
-    def recorded_broker(self):
+    def recorded_broker(self, journal='journal.db'):
         broker = self.prepared()
-        self.store = PaperStore(Path(self.tmp.name) / 'journal.db')
+        self.store = PaperStore(Path(self.tmp.name) / journal)
         self.store.change(lambda c: c.update(state='manual'))
         cycle_id = self.store.new_cycle({'rows': [{'symbol': 'ABC'}]}, 'manual:test', False)
         intent = self.store.claim(self.store.cycle(cycle_id), self.intent(), NOW)
         broker.set_submission_recorder(self.store.order_evidence, self.store.orders())
         return broker, intent
+
+    def test_quote_expiring_during_dispatch_write_is_not_submitted(self):
+        broker, intent = self.recorded_broker()
+        clock = [paper_broker.utcnow()]
+        broker._quote_evidence[123]['observed_at'] = clock[0].isoformat()
+        persist = broker._submission_sink
+        def delayed(ref, kind, data):
+            persist(ref, kind, data)
+            if kind == 'dispatch': clock[0] += timedelta(seconds=11)
+        broker._submission_sink = delayed
+        with patch('paper_broker.utcnow', side_effect=lambda: clock[0]), self.session():
+            with self.assertRaisesRegex(OrderNotSubmitted, 'expired'): broker.submit(intent)
+        self.assertFalse(any(c[0] == 'place' for c in self.ib.calls))
+        self.assertNotIn(intent['ref'], broker._sent_refs)
+        self.assertEqual(self.store.orders()[0]['submission'][0]['kind'], 'dispatch')
+
+    def test_session_closing_during_dispatch_write_is_not_submitted(self):
+        for session in ('regular', 'extended'):
+            with self.subTest(session=session):
+                broker, intent = self.recorded_broker(f'session-{session}.db')
+                intent['trading_session'] = session
+                clock = [paper_broker.utcnow()]
+                broker._quote_evidence[123].update(observed_at=clock[0].isoformat(),
+                    trading_session=session, regular_hours=session == 'regular', session_allowed=True,
+                    session_start=(clock[0] - timedelta(minutes=1)).isoformat(),
+                    session_end=(clock[0] + timedelta(seconds=1)).isoformat())
+                persist = broker._submission_sink
+                def delayed(ref, kind, data):
+                    persist(ref, kind, data)
+                    if kind == 'dispatch': clock[0] += timedelta(seconds=2)
+                broker._submission_sink = delayed
+                with patch('paper_broker.utcnow', side_effect=lambda: clock[0]), self.session():
+                    with self.assertRaisesRegex(OrderNotSubmitted, 'closed'): broker.submit(intent)
+                self.assertFalse(any(c[0] == 'place' for c in self.ib.calls))
+                self.assertNotIn(intent['ref'], broker._sent_refs)
+
+    def test_permission_revoked_during_dispatch_write_is_not_submitted(self):
+        broker, intent = self.recorded_broker()
+        persist = broker._submission_sink
+        def revoked(ref, kind, data):
+            persist(ref, kind, data)
+            if kind == 'dispatch': os.environ['IB_PAPER_TRADING_ALLOWED'] = 'false'
+        broker._submission_sink = revoked
+        with self.session(), self.assertRaisesRegex(OrderNotSubmitted, 'disabled'): broker.submit(intent)
+        self.assertFalse(any(c[0] == 'place' for c in self.ib.calls))
+        self.assertNotIn(intent['ref'], broker._sent_refs)
+
+    def test_stricter_configured_quote_age_is_checked_after_the_write(self):
+        broker, intent = self.recorded_broker()
+        broker._quote_age_limit = 1
+        clock = [paper_broker.utcnow()]
+        broker._quote_evidence[123]['observed_at'] = clock[0].isoformat()
+        persist = broker._submission_sink
+        def delayed(ref, kind, data):
+            persist(ref, kind, data)
+            if kind == 'dispatch': clock[0] += timedelta(seconds=2)
+        broker._submission_sink = delayed
+        with patch('paper_broker.utcnow', side_effect=lambda: clock[0]), self.session():
+            with self.assertRaisesRegex(OrderNotSubmitted, 'expired'): broker.submit(intent)
+        self.assertFalse(any(c[0] == 'place' for c in self.ib.calls))
+
+    def test_halt_or_unmarketable_quote_after_dispatch_write_is_not_submitted(self):
+        for label, change in [('halted', {'halted': True}), ('unmarketable', {'ask': 101})]:
+            with self.subTest(label=label):
+                broker, intent = self.recorded_broker(f'quote-{label}.db')
+                persist = broker._submission_sink
+                def changed(ref, kind, data):
+                    persist(ref, kind, data)
+                    if kind == 'dispatch': broker._quote_evidence[123].update(change)
+                broker._submission_sink = changed
+                with self.session(), self.assertRaises(OrderNotSubmitted): broker.submit(intent)
+                self.assertFalse(any(c[0] == 'place' for c in self.ib.calls))
 
     def test_exact_dispatch_flags_are_durable_before_the_socket_call(self):
         broker, intent = self.recorded_broker()
@@ -192,6 +267,76 @@ class SubmissionRecoveryTests(TestCase):
         remote = self.broker.data['orders'][0]
         remote.update(patches)
         return remote
+
+    def witnessed_cached_fill(self, *, fraction=1, positions_match=True):
+        qty = self.intent['quantity'] * fraction
+        self.remote(status='Filled', filled=self.intent['quantity'], identity_source='local_cache',
+                    broker_details={'transmit': True, 'what_if': False, 'log': []})
+        self.broker.data['fills'] = [dict(exec_id='verified-fill', ref=self.intent['ref'],
+            account=self.intent['account'], client_id=self.intent['client_id'], perm_id=self.intent['perm_id'],
+            conid=self.intent['conid'], quantity=qty, cum_qty=qty, price=self.intent['limit_price'],
+            commission=1, time=NOW.isoformat())]
+        self.broker.data['positions'] = {str(self.intent['conid']): dict(symbol=self.intent['symbol'],
+            conid=self.intent['conid'], quantity=qty if positions_match else 0, sec_type='STK', currency='USD')}
+
+    def test_full_execution_proof_resolves_cached_fill_without_completed_receipt(self):
+        self.witnessed_cached_fill()
+        self.engine.reconcile()
+        self.engine.reconcile()
+        saved = self.store.orders()[0]
+        self.assertEqual((saved['state'], saved['filled'], saved['reason']), ('FILLED', self.intent['quantity'], None))
+        self.assertEqual(self.store.execution_totals(), {str(self.intent['conid']): self.intent['quantity']})
+        self.assertEqual(self.store.buy_commitments(self.broker.account), 0)
+        self.assertEqual(len(self.broker.sent), 1)
+
+    def test_cached_fill_recovery_survives_restart_without_a_new_execution_callback(self):
+        self.witnessed_cached_fill()
+        self.engine.reconcile()
+        self.broker.data['fills'] = []  # The independently validated original is durable.
+        reloaded = PaperStore(self.store.path)
+        engine = PaperEngine(reloaded, self.broker, clock=lambda: NOW)
+        engine.startup(); engine.reconcile()
+        self.assertEqual(reloaded.orders()[0]['state'], 'FILLED')
+        self.assertEqual(len(self.broker.sent), 1)
+
+    def test_incomplete_execution_proof_cannot_release_cached_fill_reservation(self):
+        self.witnessed_cached_fill(fraction=.5)
+        self.engine.reconcile(strict=False)
+        self.assertEqual(self.store.orders()[0]['state'], 'UNCERTAIN')
+        self.assertEqual(self.store.control()['state'], 'paused')
+        self.assertGreater(self.store.buy_commitments(self.broker.account), 0)
+        self.assertEqual(len(self.broker.sent), 1)
+
+    def test_duplicate_partial_reports_with_full_cumqty_do_not_prove_a_full_fill(self):
+        self.witnessed_cached_fill(fraction=.5)
+        self.broker.data['fills'][0]['cum_qty'] = self.intent['quantity']
+        self.broker.data['fills'] *= 2
+        self.engine.reconcile(strict=False)
+        self.assertEqual(self.store.orders()[0]['state'], 'UNCERTAIN')
+        self.assertEqual(self.store.execution_totals(), {str(self.intent['conid']): self.intent['quantity'] / 2})
+        self.assertEqual(self.store.control()['state'], 'paused')
+
+    def test_full_execution_proof_does_not_accept_a_whatif_as_an_order_receipt(self):
+        self.witnessed_cached_fill()
+        self.broker.data['orders'][0]['broker_details']['what_if'] = True
+        self.engine.reconcile(strict=False)
+        self.assertEqual(self.store.orders()[0]['state'], 'UNCERTAIN')
+        self.assertEqual(self.store.control()['state'], 'paused')
+
+    def test_full_execution_does_not_bypass_a_holdings_mismatch(self):
+        self.witnessed_cached_fill(positions_match=False)
+        self.store.pause('Test paused before reconciliation')
+        self.engine.reconcile(strict=False)
+        self.assertEqual(self.store.control()['state'], 'paused')
+        self.assertIn('holdings changed outside verified executions', self.store.control()['reason'])
+        self.assertEqual(len(self.broker.sent), 1)
+
+    def test_execution_identity_conflict_is_still_rejected_before_fill_recovery(self):
+        self.witnessed_cached_fill()
+        self.broker.data['fills'][0]['client_id'] = 999
+        with self.assertRaisesRegex(TradingBlocked, 'Execution account/client/contract mismatch'):
+            self.engine.reconcile()
+        self.assertNotEqual(self.store.orders()[0]['state'], 'FILLED')
 
     def test_untransmitted_retains_cash_and_blocks_rearm_after_restart(self):
         reserved = self.store.buy_commitments(self.broker.account)

@@ -519,10 +519,14 @@ def native_state(status, filled, quantity):
             'PendingSubmit': 'SUBMITTING', 'ApiPending': 'SUBMITTING', 'PendingCancel': 'CANCEL_REQUESTED'}.get(status, 'UNCERTAIN')
 
 
-def submission_state(remote, filled, quantity):
+def submission_state(remote, filled, quantity, *, verified_filled=0):
     details = remote.get('broker_details') or {}
     if details.get('what_if') is True:
         return 'UNCERTAIN', 'TWS returned a what-if result, not an execution confirmation. Reconcile before retrying; it will not be resent.'
+    # Only independently validated, deduplicated executions may override a
+    # cache-only outcome. A status.filled/cumQty claim alone is insufficient.
+    if quantity > 0 and verified_filled == quantity and filled == quantity:
+        return 'FILLED', None
     state = native_state(remote.get('status'), filled, quantity)
     cached = remote.get('identity_source') == 'local_cache'
     rejected = remote.get('rejection_reported') or any(entry.get('code') == 201 for entry in details.get('log', []))
@@ -635,6 +639,9 @@ class PaperEngine:
             if cum > local['filled']:
                 local['filled'] = cum
                 self.store.update_order(local['ref'], filled=cum)
+        with self.store.db() as c:
+            witnessed = {r['ref']: number(r['shares']) for r in c.execute(
+                'SELECT ref,SUM(quantity) AS shares FROM paper_fills GROUP BY ref')}
         observed = {}
         for remote in data['orders']:
             if remote.get('account') != self.broker.account: raise TradingBlocked('Foreign account in paper order snapshot.')
@@ -672,7 +679,8 @@ class PaperEngine:
             observed[local['ref']] = remote
             filled = max(local['filled'], number(remote.get('filled')))
             if not 0 <= filled <= local['quantity']: raise TradingBlocked('Invalid broker filled quantity.')
-            state, reason = submission_state(remote, filled, local['quantity'])
+            state, reason = submission_state(remote, filled, local['quantity'],
+                                             verified_filled=witnessed.get(local['ref'], 0))
             if local['state'] in TERMINAL and state not in TERMINAL:
                 state, reason = local['state'], local.get('reason')
             if local['state'] == 'CANCEL_REQUESTED' and state not in TERMINAL | {'UNCERTAIN'}:
@@ -693,9 +701,6 @@ class PaperEngine:
         # A terminal receipt can disappear from the next completed-order query.
         # Keep its filled quantity blocked until durable, deduplicated execution
         # shares prove it; a missing callback must never release the reservation.
-        with self.store.db() as c:
-            witnessed = {r['ref']: number(r['shares']) for r in c.execute(
-                'SELECT ref,SUM(quantity) AS shares FROM paper_fills GROUP BY ref')}
         pending_execution = any(number(o['filled']) > witnessed.get(o['ref'], 0) for o in saved.values())
         execution_wait = 'Broker filled quantity awaits execution evidence; reconcile before enabling.'
         holdings_mismatch = 'Paper holdings changed outside verified executions; review and reconcile before enabling.'

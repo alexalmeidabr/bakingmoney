@@ -1008,6 +1008,27 @@ class PaperBroker:
         response.update(commission_source=source, reserved_commission=commission)
         return {'commission':commission, 'broker_preview':response}
 
+    def _validate_submission_quote(self, intent, c, order):
+        # Pure owner-thread checks: do not introduce blocking IO after the clock
+        # is sampled. Re-read the current evidence, rather than a pre-write copy.
+        evidence = self._quote_evidence.get(c.conId)
+        session = intent.get('trading_session', 'regular')
+        now = utcnow()
+        if (not evidence or not evidence['live'] or evidence['halted']
+                or evidence.get('trading_session', 'regular') != session
+                or not 0 <= (now-datetime.fromisoformat(evidence['observed_at'])).total_seconds() <= min(10, self._quote_age_limit)):
+            raise ValueError('Fresh live session quote expired or changed before submission')
+        if session == 'regular' and not evidence['regular_hours']:
+            raise ValueError('Fresh live regular-session quote expired before submission')
+        if (not evidence.get('session_allowed')
+                or not datetime.fromisoformat(evidence['session_start']) <= now < datetime.fromisoformat(evidence['session_end'])):
+            raise ValueError(f'Broker-reported {session} trading session closed before submission')
+        if ((intent['side'] == 'BUY' and order.lmtPrice < evidence['ask']) or
+                (intent['side'] == 'SELL' and order.lmtPrice > evidence['bid'])):
+            raise ValueError('Limit is no longer marketable against verified quote')
+        if not order.transmit or order.whatIf:
+            raise ValueError('Execution requires transmit=True and whatIf=False')
+
     def submit(self, intent):
         ref = intent.get('ref')
         # A previous invocation may have reached TWS even if this invocation is
@@ -1017,23 +1038,7 @@ class PaperBroker:
         try:
             self._permission()
             c, order = self._intent(intent,submission=True)
-            evidence = self._quote_evidence.get(c.conId)
-            session = intent.get('trading_session', 'regular')
-            if (not evidence or not evidence['live'] or evidence['halted']
-                    or evidence.get('trading_session', 'regular') != session
-                    or not 0 <= (utcnow()-datetime.fromisoformat(evidence['observed_at'])).total_seconds() <= 10):
-                raise ValueError('Fresh live session quote expired or changed before submission')
-            if session == 'extended':
-                if (not evidence.get('session_allowed')
-                        or not datetime.fromisoformat(evidence['session_start']) <= utcnow() < datetime.fromisoformat(evidence['session_end'])):
-                    raise ValueError('Extended trading session closed before submission')
-            elif not evidence['regular_hours']:
-                raise ValueError('Fresh live regular-session quote expired before submission')
-            if ((intent['side'] == 'BUY' and order.lmtPrice < evidence['ask']) or
-                    (intent['side'] == 'SELL' and order.lmtPrice > evidence['bid'])):
-                raise ValueError('Limit is no longer marketable against verified quote')
-            if not order.transmit or order.whatIf:
-                raise ValueError('Execution requires transmit=True and whatIf=False')
+            self._validate_submission_quote(intent, c, order)
             order.orderId = self.ib.client.getReqId()
             self._submission_ids[order.orderId] = intent
             self._record_submission(ref, 'dispatch', dict(account=order.account,
@@ -1042,6 +1047,11 @@ class PaperBroker:
                 limit_price=order.lmtPrice, order_type=order.orderType, tif=order.tif,
                 exchange=c.exchange, transmit=order.transmit, what_if=order.whatIf,
                 outside_rth=order.outsideRth))
+            # The journal/permission checks can wait on SQLite. Finish every
+            # blocking guard before the final clock/session/marketability check.
+            self._permission()
+            self._check_preparation()
+            self._validate_submission_quote(intent, c, order)
         except Exception as exc:
             # This invocation has not entered placeOrder and this reference has
             # never been sent. The journal may release its unsent reservation.

@@ -24,6 +24,49 @@ class Handler:
 
 
 class ApiTests(unittest.TestCase):
+    def test_order_review_requires_local_origin_exact_account_and_typed_binding(self):
+        body=dict(account='DU12345',expected_revision=0,order_ref='bm-paper-old')
+        for invalid,headers,status in [(body,{},403),(dict(body,account='DU999'),{'X-Paper-Token':api.CONTROL_TOKEN},403),
+                (dict(body,expected_revision=True),{'X-Paper-Token':api.CONTROL_TOKEN},400)]:
+            h=Handler('/api/paper-trading/review-order',invalid,headers);api.dispatch(web,h,'POST')
+            self.assertEqual(h.response[0],status)
+        self.service.request.assert_not_called()
+        h=Handler('/api/paper-trading/review-order',body,{'X-Paper-Token':api.CONTROL_TOKEN});api.dispatch(web,h,'POST')
+        self.assertEqual(h.response[0],202);self.service.request.assert_called_once_with('review-order',**body)
+
+    def test_order_resolution_rejects_missing_acknowledgements_and_disabled_permission(self):
+        body=dict(account='DU12345',expected_revision=0,order_ref='bm-paper-old',review_id='a'*32,
+            confirm_not_executed=True,acknowledge_no_broker_receipt=True,reason='Reviewed TWS Orders, Trades and Portfolio.')
+        h=Handler('/api/paper-trading/resolve-order',body,{'X-Paper-Token':api.CONTROL_TOKEN});api.dispatch(web,h,'POST')
+        self.assertEqual(h.response[0],403)
+        with mock.patch.dict('os.environ',{'IB_PAPER_TRADING_ALLOWED':'true'}):
+            for bad in (dict(body,confirm_not_executed=1),dict(body,acknowledge_no_broker_receipt=False),dict(body,reason='short')):
+                h=Handler('/api/paper-trading/resolve-order',bad,{'X-Paper-Token':api.CONTROL_TOKEN});api.dispatch(web,h,'POST')
+                self.assertEqual(h.response[0],400)
+            self.service.request.assert_not_called()
+            h=Handler('/api/paper-trading/resolve-order',body,{'X-Paper-Token':api.CONTROL_TOKEN});api.dispatch(web,h,'POST')
+            self.assertEqual(h.response[0],202)
+            self.service.request.assert_called_once_with('resolve-order',account=body['account'],expected_revision=0,confirmation=body)
+
+    def test_order_resolution_writes_are_not_available_through_agent_mcp_routes(self):
+        import re
+        from bakingmoney_mcp_server import ROUTES
+        for path in ('/api/paper-trading/review-order','/api/paper-trading/resolve-order'):
+            self.assertFalse(any(re.fullmatch(pattern,path) for pattern in ROUTES['POST']))
+
+    def test_lost_confirmation_reply_reconciles_exact_receipt_without_queuing_another_write(self):
+        from paper_execution import PaperStore,digest,encode
+        body=dict(account='DU12345',expected_revision=0,order_ref='bm-paper-old',review_id='a'*32,
+            confirm_not_executed=True,acknowledge_no_broker_receipt=True,reason='Reviewed TWS Orders, Trades and Portfolio.')
+        with PaperStore(web.DB_PATH).db() as c:
+            c.execute('INSERT INTO paper_order_resolutions VALUES (?,?,?,?)',(body['review_id'],body['order_ref'],digest(body),encode({'review_id':body['review_id']})))
+        with mock.patch.dict('os.environ',{'IB_PAPER_TRADING_ALLOWED':'true'}):
+            h=Handler('/api/paper-trading/resolve-order',body,{'X-Paper-Token':api.CONTROL_TOKEN});api.dispatch(web,h,'POST')
+            self.assertEqual(h.response[0],200);self.assertEqual(h.response[1]['resolution']['review_id'],body['review_id'])
+            h=Handler('/api/paper-trading/resolve-order',dict(body,reason='A changed explanation.'),{'X-Paper-Token':api.CONTROL_TOKEN});api.dispatch(web,h,'POST')
+            self.assertEqual(h.response[0],409)
+        self.service.request.assert_not_called()
+
     def test_status_reads_connection_metadata_without_touching_broker(self):
         from paper_execution import PaperService, PaperStore
         def forbidden():raise AssertionError('Status must never connect to TWS')

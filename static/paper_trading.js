@@ -4,7 +4,7 @@
   function createPaperDashboard(env) {
     const doc = env.document, root = doc.getElementById('paper-trading');
     const el = id => doc.getElementById(id);
-    const actions = ['preview', 'arm', 'run', 'reconcile', 'recover', 'pause', 'stop', 'settings'];
+    const actions = ['preview', 'arm', 'run', 'reconcile', 'recover', 'pause', 'stop', 'settings','review-order','resolve-order'];
     const actionLabels = {preview: 'Preview', arm: 'Schedule activation', run: 'Paper execution', reconcile: 'Broker sync', recover:'Baseline recovery', pause: 'Pause', stop: 'Stop and cancel', settings: 'Settings'};
     // key, label, input type, group, min/options, max, explanation
     const fields = [
@@ -30,9 +30,13 @@
     let statusFailed = false, expandedCycles = new Set(), confirmation = null, confirming = false, toastTimer = null, lastSuccessfulRefresh = null;
     let localOperations = {}, connectionReceivedAt = null, ageTimer = null, ageGeneration = 0;
     const expandedReasons = new Set();
-    const terminal = new Set(['FILLED','CANCELLED','REJECTED']);
+    const terminal = new Set(['FILLED','CANCELLED','REJECTED','REVIEWED_NOT_EXECUTED']);
+    const reviewable = new Set(['UNCERTAIN','UNTRANSMITTED','REJECTION_PENDING','SUBMITTING']);
+    let orderReviewKey='';
+    Object.assign(actionLabels,{'review-order':'Order evidence check','resolve-order':'Manual order review'});
     const orderLabels = {SUBMITTING:'Submitting',SUBMITTED:'Submitted',PARTIAL:'Partially filled',FILLED:'Filled',CANCELLED:'Cancelled',REJECTED:'Rejected',UNTRANSMITTED:'Awaiting transmission',REJECTION_PENDING:'Rejected — confirmation pending',CANCEL_REQUESTED:'Cancellation requested',UNCERTAIN:'Outcome unknown'};
-    const orderTone = state => ['UNCERTAIN','REJECTED','UNTRANSMITTED','REJECTION_PENDING'].includes(state) ? 'blocked' : 'submitted';
+    const orderTone = state => state==='REVIEWED_NOT_EXECUTED'?'neutral':['UNCERTAIN','REJECTED','UNTRANSMITTED','REJECTION_PENDING'].includes(state) ? 'blocked' : 'submitted';
+    orderLabels.REVIEWED_NOT_EXECUTED='Manually reviewed — not executed';
     const visible = () => !doc.hidden && root.classList.contains('active');
     const node = (tag, text, parent) => {
       const n = doc.createElement(tag); if (text !== undefined) n.textContent = text;
@@ -139,7 +143,19 @@
     }
     function permitted(action) {
       if (!visible() || !valid || !data?.csrf_token || busy || confirming) return false;
+      if (['review-order','resolve-order'].includes(action)) {
+        const c=data.control,p=c.order_recovery;
+        if(read || dirty.size || !exactAccount() || permission().configured===false || c.state!=='paused'
+            || c.busy || c.command || c.order_resolution_conflict) return false;
+        if(action==='review-order')return (data.open_orders || []).some(o=>reviewable.has(o.state));
+        return permission().allowed && p?.eligible && p.account===permission().account && p.revision===c.revision
+          && p.ref===el('paper-order-select').value && Date.parse(p.expires_at)>(env.now || Date.now)()
+          && el('paper-order-attest').checked && el('paper-order-ack').checked
+          && el('paper-order-reason').value.trim().length>=10 && el('paper-order-reason').value.trim().length<=1000;
+      }
       if (['arm','run'].includes(action) && (read || !permission().allowed || !exactAccount() || permission().configured === false || dirty.size)) return false;
+      if (['arm','run'].includes(action) && data.control.order_resolution_requires_preview) return false;
+      if (['arm','run','preview'].includes(action) && data.control.order_resolution_conflict) return false;
       if (action === 'arm' && data?.control?.settings?.schedule_mode === 'manual') return false;
       if (action === 'reconcile' && (data?.control?.busy || data?.control?.command)) return false;
       if (action === 'recover' && (read || working() || dirty.size || !exactAccount() || data.control.state !== 'paused' || !data.control.baseline_recovery)) return false;
@@ -149,8 +165,11 @@
     }
     function controls() {
       workflowStatus();
+      renderOrderReview();
       actions.forEach(a => { el(`paper-${a}`).disabled = !permitted(a); });
       el('paper-recover').hidden = !data?.control?.baseline_recovery;
+      el('paper-review-order').hidden=!(data?.open_orders || []).some(o=>reviewable.has(o.state));
+      el('paper-check-order').disabled=!permitted('review-order');
       el('paper-open-settings').disabled=busy;
       el('paper-settings-cancel').disabled=busy;
       el('paper-settings-close').disabled=busy;
@@ -212,6 +231,28 @@
       detail.addEventListener('toggle',()=>{if(detail.open)expandedReasons.add(key);else expandedReasons.delete(key);});
       return detail;
     }
+    function renderOrderReview(){
+      if(!data)return;
+      const c=data.control,p=c.order_recovery,ref=el('paper-order-select').value;
+      const key=JSON.stringify([permission().account,c.revision,p?.id,ref]);
+      if(key!==orderReviewKey){
+        orderReviewKey=key;el('paper-order-attest').checked=false;el('paper-order-ack').checked=false;
+      }
+      const parent=el('paper-order-evidence');parent.replaceChildren();
+      if(c.last_order_resolution?.ref===ref && !(data.open_orders || []).some(o=>o.ref===ref)){
+        node('p','Manual resolution recorded. Execution remains paused. Sync broker and run a new preview.',parent);return;
+      }
+      if(!p || p.ref!==ref || p.revision!==c.revision || p.account!==permission().account){
+        node('p',c.busy || c.command?'Checking broker evidence…':'Select the order, then check fresh broker evidence. '+(c.reason || ''),parent);return;
+      }
+      const e=p.evidence,o=e.order;
+      node('p',`${o.symbol} · ${o.side} ${o.quantity} at ${price(o.limit_price)} · ${p.account} · API order ${o.order_id ?? 'unknown'}`,parent);
+      node('p',`Reference: ${o.ref}`,parent);
+      node('p',`Broker checked ${new Date(e.observed_at).toLocaleString()}. Review expires ${new Date(p.expires_at).toLocaleString()}.`,parent);
+      node('p',p.eligible?'Eligible for your explicit review. Broker absence is not a cancellation receipt.':'Cannot resolve this order manually:',parent);
+      for(const reason of e.blockers || [])node('p',reason,parent);
+      table('Verified holdings',[['symbol','Symbol'],['expected','Expected shares'],['actual','Broker shares']],e.holdings || [],parent);
+    }
     function table(title, columns, rows, parent) {
       node('h3', title, parent);
       const wrap = node('div', undefined, parent); wrap.className = 'table-wrap';
@@ -224,11 +265,16 @@
         const cell = node('td',undefined,tr);
         if (key === 'state') {
           const badge = node('span',text,cell); badge.className = `paper-state ${row.tone || 'neutral'}`;
-        } else if (key === 'reason' && (row.check || row.submission?.length)) {
+        } else if (key === 'reason' && (row.check || row.submission?.length || row.resolution)) {
           const check=row.check || {}, broker=check.broker_preview, q=check.quote;
           const detail=reasonDetails(cell,row);
           node('summary',row[key] ? text : row.submission?.length ? 'Submission details / broker messages' : broker?.commission_source==='maximum_range' ? 'Fee range used / check details' : broker?.warningText || broker?.messages?.length ? 'Broker warning / check details' : 'Check details',detail);
           if(row[key])node('p',row[key],detail);
+          if(row.resolution){
+            node('p',`Manual review: ${new Date(row.resolution.resolved_at).toLocaleString()}. No broker cancellation receipt.`,detail);
+            node('p',row.resolution.request.reason,detail);
+            const audit=node('details',undefined,detail);node('summary','Preserved order-review evidence',audit);node('pre',JSON.stringify(row.resolution,null,2),audit);
+          }
           if(q){
             node('p',`Bid ${price(q.bid)} · Ask ${price(q.ask)}`,detail);
             if(q.observed_at)node('p',`Quote received ${new Date(q.observed_at).toLocaleString()}`,detail);
@@ -399,7 +445,7 @@
         if (seq !== generation || request.signal.aborted || !visible()) return;
         if (!payload.control || !payload.permission) throw new Error('Incomplete status response');
         const nextKey = `${payload.control.account}|${payload.permission.account}|${payload.csrf_token || ''}`;
-        if (accountKey && accountKey !== nextKey) { closeConfirmation(); dirty.clear();localOperations={};expandedReasons.clear();if(el('paper-settings-dialog').open)el('paper-settings-dialog').close(); }
+        if (accountKey && accountKey !== nextKey) { closeConfirmation();el('paper-order-dialog').close(); dirty.clear();localOperations={};expandedReasons.clear();if(el('paper-settings-dialog').open)el('paper-settings-dialog').close(); }
         if (confirmation?.action === 'recover' && confirmation.recovery_id !== payload.control.baseline_recovery?.id) closeConfirmation();
         accountKey = nextKey; data = payload; valid = true; failures = 0;
         connectionReceivedAt=(env.now || Date.now)();render();
@@ -452,6 +498,11 @@
         closeConfirmation();
       }
       let body = {};
+      if(action==='review-order')body={account:permission().account,expected_revision:data.control.revision,order_ref:el('paper-order-select').value};
+      if(action==='resolve-order')body={account:permission().account,expected_revision:data.control.revision,
+        order_ref:el('paper-order-select').value,review_id:data.control.order_recovery.id,
+        confirm_not_executed:el('paper-order-attest').checked,acknowledge_no_broker_receipt:el('paper-order-ack').checked,
+        reason:el('paper-order-reason').value.trim()};
       if (['arm', 'run'].includes(action)) body = {account: permission().account, expected_revision: approval.revision};
       if (action === 'recover') body = {account:permission().account,expected_revision:approval.revision,recovery_id:approval.recovery_id};
       if (action === 'settings') {
@@ -511,6 +562,7 @@
           el('paper-settings-dialog').close(); dirty.clear();
         }
         valid = false; closeConfirmation(); active = false; controls();
+        el('paper-order-dialog').close();el('paper-order-attest').checked=false;el('paper-order-ack').checked=false;
       } else if (!active) { active = true; refresh(); }
     }
 
@@ -527,7 +579,18 @@
       else {input.type=type || 'number';input.step=['minutes_after_open','interval_minutes','max_working_orders'].includes(key)?'1':'any';if(min!=null)input.min=min;if(max!=null)input.max=max;}
       const changed=()=>{dirty.add(key);controls();}; input.addEventListener('input',changed);input.addEventListener('change',changed);
     });
-    actions.forEach(action=>el(`paper-${action}`).addEventListener('click',()=>mutate(action)));
+    actions.filter(action=>action!=='review-order').forEach(action=>el(`paper-${action}`).addEventListener('click',()=>mutate(action)));
+    el('paper-review-order').addEventListener('click',()=>{
+      if(!permitted('review-order'))return;
+      const select=el('paper-order-select');select.replaceChildren();
+      const orders=(data.open_orders || []).filter(o=>reviewable.has(o.state));
+      orders.forEach(o=>{const option=node('option',`${o.symbol} · ${o.side} ${o.quantity} · order ${o.order_id ?? 'unknown'}`,select);option.value=o.ref;});
+      select.value=orders[0]?.ref || '';orderReviewKey='';
+      renderOrderReview();el('paper-order-dialog').showModal();controls();
+    });
+    el('paper-check-order').addEventListener('click',()=>mutate('review-order'));
+    el('paper-order-close').addEventListener('click',()=>el('paper-order-dialog').close());
+    for(const id of ['paper-order-select','paper-order-attest','paper-order-ack','paper-order-reason'])el(id).addEventListener('input',controls);
     el('paper-open-settings').addEventListener('click',()=>{
       if(busy)return;
       closeConfirmation();

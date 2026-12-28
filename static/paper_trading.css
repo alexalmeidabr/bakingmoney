@@ -115,3 +115,7 @@
 @media(max-width:650px){#paper-trading .paper-header{flex-direction:column}#paper-trading .paper-account-badge{align-self:stretch}#paper-trading .paper-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}#paper-trading .paper-fields{grid-template-columns:1fr}#paper-trading .paper-card{padding:17px}#paper-trading .paper-help{width:min(300px,70vw)}#paper-trading .paper-kpi strong{font-size:18px}}
 
 #paper-trading #paper-settings-feedback{margin:0 24px 12px}
+
+#paper-trading .paper-order-review{width:min(720px,calc(100vw - 32px));max-height:85vh;overflow:auto;border:1px solid var(--border);border-radius:16px;padding:24px}
+#paper-trading .paper-order-review label{display:block;margin:14px 0 7px;line-height:1.6}
+#paper-trading .paper-order-review textarea,#paper-trading .paper-order-review select{width:100%;padding:9px;border:1px solid var(--border);border-radius:8px}

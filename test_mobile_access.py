@@ -1,5 +1,6 @@
 """Synthetic TLS and fake-backend tests; never connect to the running app."""
-from contextlib import contextmanager, redirect_stderr
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPSConnection, HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -117,6 +118,204 @@ class MobileHTTPTests(unittest.TestCase):
         if result[0] == 303:
             self.cookie = result[1]['Set-Cookie'].split(';')[0]
         return result
+
+    def use_pin(self, pin='0427'):
+        state = self.store.read()
+        state.update(mobile.password_record(pin))
+        self.store.write_pin_failures(state, 0)
+        self.store.write(state)
+        return state
+
+    def restart_gateway(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread2.join()
+        self.store = mobile.StateStore(self.root)
+        self.server = mobile.MobileServer(('127.0.0.1', 0), self.store,
+                                          mobile.tls_context(self.store), self.backend.server_port)
+        state = self.store.read()
+        state['port'] = self.server.server_port
+        self.store.write(state)
+        self.server.identity = state
+        self.thread2 = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread2.start()
+        self.authority = '127.0.0.1:' + str(self.server.server_port)
+        self.cookie = None
+
+    def test_pin_login_numeric_form_cookie_and_readonly_enforcement(self):
+        state = self.use_pin()
+        page = self.request('/')[2]
+        self.assertIn(b'4-digit PIN', page)
+        self.assertIn(b'inputmode="numeric"', page)
+        self.assertIn(b'maxlength="4"', page)
+        self.assertEqual(self.login('427')[0], 401)
+        self.assertEqual(self.login('0427')[0], 303)
+        self.assertEqual(self.store.pin_failures(state), 0)
+        self.assertEqual(self.request('/api/analysis')[0], 200)
+        for path in ('/mcp', '/api/paper-trading', '/api/configuration/general'):
+            self.assertEqual(self.request(path)[0], 403)
+        self.assertEqual(self.request('/api/analysis', 'POST', b'{}')[0], 403)
+        self.assertEqual(self.request('/mobile/logout', 'POST', headers={'Origin': 'https://' + self.authority})[0], 200)
+        self.assertEqual(self.request('/api/analysis')[0], 401)
+        self.assertNotIn('"0427"', (self.root / 'mobile.json').read_text())
+        self.assertNotIn('"0427"', self.store.pin_attempt_file(state).read_text())
+
+    def test_pin_lock_survives_gateway_restart_and_rate_window_reset(self):
+        state = self.use_pin()
+        self.assertEqual([self.login('9999')[0] for _ in range(5)], [401] * 4 + [429])
+        self.assertEqual(self.store.pin_failures(state), 5)
+        self.restart_gateway()
+        with mock.patch.object(mobile, 'check_password', wraps=mobile.check_password) as verify:
+            result = self.login('0427')
+            self.assertEqual(result[0], 429)
+            self.assertIn(b'locked', result[2])
+            verify.assert_not_called()
+        self.assertEqual(FakeBackend.calls, [])
+
+    def test_pin_lock_requires_local_credential_rotation_not_disable_enable(self):
+        state = self.use_pin()
+        self.assertEqual(self.login('0427')[0], 303)
+        for _ in range(5):
+            self.login('9999')
+        # A failed sign-in locks new logins, without invalidating good sessions.
+        self.assertEqual(self.request('/api/analysis')[0], 200)
+        with mock.patch.object(mobile, 'default_store', return_value=self.store), redirect_stdout(StringIO()):
+            mobile.main(['disable'])
+            mobile.main(['enable'])
+            self.assertEqual(self.login('0427')[0], 429)
+            replacement = mobile.password_record('0853')
+            with mock.patch.object(mobile, 'ask_password', return_value=replacement):
+                mobile.main(['revoke'])
+            self.assertFalse(self.store.read()['enabled'])
+            mobile.main(['enable'])
+        self.assertEqual(self.request('/api/analysis')[0], 401)
+        self.assertEqual(self.login('0427')[0], 401)
+        self.assertEqual(self.login('0853')[0], 303)
+        self.assertEqual(self.store.pin_failures(state), 5)
+        self.assertEqual(self.store.pin_failures(self.store.read()), 0)
+
+    def test_concurrent_pin_attempts_share_the_persisted_budget(self):
+        state = self.use_pin()
+        with mock.patch.object(mobile, 'check_password', wraps=mobile.check_password) as verify:
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                statuses = list(pool.map(lambda _: self.login('9999')[0], range(8)))
+            self.assertEqual(statuses.count(401), 4)
+            self.assertEqual(statuses.count(429), 4)
+            self.assertEqual(verify.call_count, 5)
+        self.assertEqual(self.store.pin_failures(state), 5)
+
+    def test_pin_attempt_is_reserved_before_verification_and_storage_fails_closed(self):
+        state = self.use_pin()
+        def interrupted_verification(*_):
+            self.assertEqual(self.store.pin_failures(state), 1)
+            raise OSError('synthetic interruption')
+        with mock.patch.object(mobile, 'check_password', side_effect=interrupted_verification):
+            self.assertEqual(self.login('0427')[0], 403)
+        self.assertEqual(self.store.pin_failures(state), 1)
+        with mock.patch.object(self.store, 'write_pin_failures', side_effect=PermissionError), \
+             mock.patch.object(mobile, 'check_password') as verify:
+            self.assertEqual(self.login('0427')[0], 403)
+            verify.assert_not_called()
+        for value in ('missing', '{}', '{"failures": -1}', '{"failures": true}', 'not-json'):
+            with self.subTest(value=value):
+                path = self.store.pin_attempt_file(state)
+                if value == 'missing':
+                    path.unlink(missing_ok=True)
+                else:
+                    path.write_text(value)
+                self.assertEqual(self.login('0427')[0], 403)
+        self.assertEqual(FakeBackend.calls, [])
+
+    def test_pin_reservation_is_committed_to_disk_before_verification(self):
+        state = self.use_pin()
+        commit, verify = mobile.os.fsync, mobile.check_password
+        events = []
+        def committed(fd):
+            commit(fd)
+            events.append(('commit', self.store.pin_failures(state)))
+        def verified(password, record):
+            events.append(('verify', self.store.pin_failures(state)))
+            return verify(password, record)
+        with mock.patch.object(mobile.os, 'fsync', side_effect=committed), \
+             mock.patch.object(mobile, 'check_password', side_effect=verified):
+            self.assertEqual(self.login('0427')[0], 303)
+        # Reading the record at the commit boundary also checks that Python's
+        # buffered writer was flushed before the OS commit was attempted.
+        self.assertEqual(events, [('commit', 1), ('verify', 1), ('commit', 0)])
+
+    def test_pin_reservation_commit_failure_prevents_verification_and_session(self):
+        self.use_pin()
+        with mock.patch.object(mobile.os, 'fsync', side_effect=OSError('synthetic commit failure')) as commit, \
+             mock.patch.object(mobile, 'check_password') as verify:
+            code, headers, _ = self.login('0427')
+        self.assertEqual(code, 403)
+        commit.assert_called_once()
+        verify.assert_not_called()
+        self.assertNotIn('Set-Cookie', headers)
+        self.assertEqual(self.server.sessions, {})
+        self.assertEqual(FakeBackend.calls, [])
+
+    def test_interrupted_counter_write_fails_closed_until_local_reset(self):
+        self.use_pin()
+        def interrupted_write(value, handle):
+            handle.write('{"failures":')
+            raise OSError('synthetic interrupted write')
+        with mock.patch.object(mobile.json, 'dump', side_effect=interrupted_write), \
+             mock.patch.object(mobile, 'check_password') as verify:
+            self.assertEqual(self.login('0427')[0], 403)
+            verify.assert_not_called()
+        self.assertEqual(self.login('0427')[0], 403)
+        self.assertEqual(self.server.sessions, {})
+        # A partial in-place write is not silently replaced with a fresh budget.
+        with mock.patch.object(mobile, 'default_store', return_value=self.store), \
+             mock.patch.object(mobile, 'ask_password', return_value=mobile.password_record('0853')), \
+             redirect_stdout(StringIO()):
+            mobile.main(['revoke'])
+            mobile.main(['enable'])
+        self.assertEqual(self.login('0853')[0], 303)
+
+    def test_pin_successful_verification_requires_reset_commit_before_session(self):
+        self.use_pin()
+        original_commit = mobile.os.fsync
+        commits = []
+        def reset_failure(fd):
+            commits.append(fd)
+            if len(commits) == 2:
+                raise OSError('synthetic reset commit failure')
+            original_commit(fd)
+        with mock.patch.object(mobile.os, 'fsync', side_effect=reset_failure), \
+             mock.patch.object(mobile, 'check_password', wraps=mobile.check_password) as verify:
+            code, headers, _ = self.login('0427')
+        self.assertEqual(code, 403)
+        self.assertEqual(len(commits), 2)
+        verify.assert_called_once()
+        self.assertNotIn('Set-Cookie', headers)
+        self.assertEqual(self.server.sessions, {})
+
+    def test_local_rotation_during_pin_verification_cannot_restore_old_settings(self):
+        old = self.use_pin()
+        real_verify = mobile.check_password
+        def rotate(password, state):
+            valid = real_verify(password, state)
+            with mock.patch.object(mobile, 'default_store', return_value=self.store), \
+                 mock.patch.object(mobile, 'ask_password', return_value=mobile.password_record('0853')), \
+                 redirect_stdout(StringIO()):
+                mobile.main(['revoke'])
+            return valid
+        with mock.patch.object(mobile, 'check_password', side_effect=rotate):
+            self.assertEqual(self.login('0427')[0], 403)
+        current = self.store.read()
+        self.assertFalse(current['enabled'])
+        self.assertNotEqual(current['salt'], old['salt'])
+        self.assertEqual(self.store.pin_failures(current), 0)
+        self.assertEqual(self.store.pin_failures(old), 1)
+        self.assertEqual(self.server.sessions, {})
+
+    def test_legacy_long_password_configurations_work_without_migration(self):
+        state = self.store.read()
+        state.pop('credential_type')
+        self.store.write(state)
+        self.assertEqual(self.login()[0], 303)
 
     def test_authentication_cookies_logout_and_no_credential_forwarding(self):
         self.assertIn(b'Sign in', self.request('/')[2])
@@ -255,6 +454,53 @@ class MobileHTTPTests(unittest.TestCase):
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_pin_password_formats_and_legacy_verifiers(self):
+        for secret in ('0000', '0427', 'x' * 16, 'x' * 256):
+            with self.subTest(length=len(secret)):
+                record = mobile.password_record(secret)
+                self.assertTrue(mobile.check_password(secret, record))
+                self.assertFalse(mobile.check_password('99999', record))
+                self.assertNotIn(secret, record.values())
+        for invalid in ('', '123', '12345', 'abcd', '12 3', '\u0661\u0662\u0663\u0664', 'x' * 15, 'x' * 257, None):
+            with self.subTest(value=invalid):
+                with self.assertRaises(mobile.CredentialError):
+                    mobile.password_record(invalid)
+        record = mobile.password_record('0427')
+        record.pop('credential_type')
+        self.assertFalse(mobile.check_password('0427', record))
+
+    def test_setup_errors_do_not_echo_entered_secrets(self):
+        for entries in (['four', 'four'], ['synthetic-first-value', 'synthetic-second-value']):
+            with mock.patch.object(mobile.getpass, 'getpass', side_effect=entries):
+                with self.assertRaises(mobile.CredentialError) as error:
+                    mobile.ask_password()
+                for entry in entries:
+                    self.assertNotIn(entry, str(error.exception))
+
+    def test_pin_configuration_initializes_disabled_state_and_attempt_record(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            store = mobile.StateStore(root)
+            cert, key = root / 'source.pem', root / 'source-key.pem'
+            cert.write_bytes(b'synthetic certificate')
+            key.write_bytes(b'synthetic key')
+            decoded = {'subjectAltName': (('IP Address', '192.168.1.40'),),
+                       'notAfter': 'Jan  1 00:00:00 2100 GMT'}
+            with mock.patch.object(mobile, 'default_store', return_value=store), \
+                 mock.patch.object(mobile, 'protect_private_directory'), \
+                 mock.patch.object(mobile.ssl, 'SSLContext'), \
+                 mock.patch.object(mobile.ssl._ssl, '_test_decode_cert', return_value=decoded), \
+                 mock.patch.object(mobile, 'dpapi', return_value=b'protected-test-key'), \
+                 mock.patch.object(mobile.getpass, 'getpass', side_effect=['0427', '0427']), \
+                 redirect_stdout(StringIO()):
+                mobile.main(['configure', '--bind', '192.168.1.40', '--subnet', '192.168.1.0/24',
+                             '--cert', str(cert), '--key', str(key)])
+            state = store.read()
+            self.assertFalse(state['enabled'])
+            self.assertEqual(state['credential_type'], 'pin')
+            self.assertEqual(store.pin_failures(state), 0)
+            self.assertTrue(mobile.check_password('0427', state))
+
     def test_private_bind_only_and_default_disabled(self):
         for value in ('0.0.0.0', '127.0.0.1', '8.8.8.8', '::', '169.254.1.1'):
             with self.assertRaises(ValueError):
@@ -266,3 +512,4 @@ class ConfigurationTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+

@@ -133,6 +133,7 @@ class WindowsRuntimeImageTests(unittest.TestCase):
         self.assertIn('PASS: actual runtime image, interpreter rule conflict rejection', result.stdout)
         self.assertIn('PASS: package-scoped false positives', result.stdout)
         self.assertIn('PASS: unpackaged AppContainer', result.stdout)
+        self.assertIn('PASS: Windows 11 empty-Package/PFN fixture', result.stdout)
 
     def test_windows_powershell_51_package_rule_regressions(self):
         shell = shutil.which('powershell.exe')
@@ -147,6 +148,7 @@ class WindowsRuntimeImageTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('PASS: package-scoped false positives', result.stdout)
         self.assertIn('PASS: unpackaged AppContainer', result.stdout)
+        self.assertIn('PASS: Windows 11 empty-Package/PFN fixture', result.stdout)
 
 
 if __name__ == '__main__':

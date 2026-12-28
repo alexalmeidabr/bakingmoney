@@ -231,6 +231,12 @@
       detail.addEventListener('toggle',()=>{if(detail.open)expandedReasons.add(key);else expandedReasons.delete(key);});
       return detail;
     }
+    function orderOperation(action,ref){
+      const saved=data?.control?.operation_receipts?.[action],local=localOperations[action];
+      if(local && saved?.id && saved.id!==local.baseline && saved.account===local.account && saved.order_ref===local.order_ref)delete localOperations[action];
+      const result=localOperations[action] || saved;
+      return result && result.account===permission().account && result.order_ref===ref?result:null;
+    }
     function renderOrderReview(){
       if(!data)return;
       const c=data.control,p=c.order_recovery,ref=el('paper-order-select').value;
@@ -242,6 +248,17 @@
       if(c.last_order_resolution?.ref===ref && !(data.open_orders || []).some(o=>o.ref===ref)){
         node('p','Manual resolution recorded. Execution remains paused. Sync broker and run a new preview.',parent);return;
       }
+      let pending=false;
+      for(const action of ['review-order','resolve-order']){
+        const job=orderOperation(action,ref);
+        if(!job || action==='resolve-order' && p && job.review_id && job.review_id!==p.id)continue;
+        const label=action==='review-order'?'Evidence check':'Manual finding';
+        const status={sending:'Sending request',queued:'Queued',running:action==='review-order'?'Checking broker evidence':'Recording manual finding',
+          completed:'Completed',failed:'Failed',interrupted:'Interrupted',unknown:'Outcome unknown'}[job.status];
+        if(status)node('p',`${label}: ${status}. ${job.message || ''}`,parent);
+        if(['sending','queued','running'].includes(job.status))pending=true;
+      }
+      if(pending)return;
       if(!p || p.ref!==ref || p.revision!==c.revision || p.account!==permission().account){
         node('p',c.busy || c.command?'Checking broker evidence…':'Select the order, then check fresh broker evidence. '+(c.reason || ''),parent);return;
       }
@@ -525,8 +542,9 @@
         if (!Object.keys(patch).length) { message('No settings changes to save.'); return; }
         body = {settings: patch};
       }
-      const tracked=['reconcile','preview'].includes(action);
-      if(tracked)localOperations[action]={baseline:data?.control?.operation_receipts?.[action]?.id || null,status:'sending'};
+      const tracked=['reconcile','preview','review-order','resolve-order'].includes(action);
+      if(tracked)localOperations[action]={baseline:data?.control?.operation_receipts?.[action]?.id || null,status:'sending',
+        account:body.account,order_ref:body.order_ref,review_id:body.review_id};
       busy = true; pendingAction=action;
       if (timer) env.clearTimeout(timer); timer = null;
       if (read) { read.abort(); read = null; }

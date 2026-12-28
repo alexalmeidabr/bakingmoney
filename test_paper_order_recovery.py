@@ -56,6 +56,43 @@ class OrderRecoveryTests(unittest.TestCase):
         self.assertEqual(self.store.orders()[0]['state'],'UNCERTAIN')
         self.assertGreater(self.store.buy_commitments(self.broker.account),0)
 
+    def test_pending_stop_can_be_reviewed_without_clearing_it_or_releasing_the_intent(self):
+        self.store.change(lambda c:c.update(cancel_requested=True))
+        before=self.store.buy_commitments(self.broker.account)
+        p=self.proposal();self.assertTrue(p['eligible'])
+        self.engine.step(monitor=True)
+        self.assertTrue(self.store.control()['cancel_requested'])
+        self.assertEqual(self.store.buy_commitments(self.broker.account),before)
+        self.assertEqual(self.store.orders()[0]['state'],'UNCERTAIN')
+        resolve(self.engine,self.request(p))
+        self.assertTrue(self.store.control()['cancel_requested'])
+        self.assertEqual(self.store.control()['state'],'paused')
+        self.engine.step(monitor=True)
+        self.assertFalse(self.store.control()['cancel_requested'])
+        self.assertTrue(self.store.control()['order_resolution_requires_preview'])
+        self.assertEqual(len(self.broker.sent),1)
+
+    def test_pending_stop_does_not_allow_review_of_a_working_order(self):
+        self.store.change(lambda c:c.update(cancel_requested=True))
+        self.broker.data['orders']=[dict(self.original,status='Submitted')]
+        p=self.proposal();self.assertFalse(p['eligible'])
+        with self.assertRaises(TradingBlocked):resolve(self.engine,self.request(p))
+        self.assertTrue(self.store.control()['cancel_requested'])
+        self.assertGreater(self.store.buy_commitments(self.broker.account),0)
+
+    def test_new_stop_supersedes_a_pending_stop_review(self):
+        self.store.change(lambda c:c.update(cancel_requested=True))
+        request=self.request();self.engine.command('stop')
+        with self.assertRaises(TradingBlocked):resolve(self.engine,request)
+        self.assertTrue(self.store.control()['cancel_requested'])
+        self.assertEqual(self.store.orders()[0]['state'],'UNCERTAIN')
+
+    def test_stop_during_broker_check_cannot_publish_stale_evidence(self):
+        self.broker.pump=lambda seconds:self.engine.command('stop')
+        with self.assertRaises(TradingBlocked):self.proposal()
+        self.assertTrue(self.store.control()['cancel_requested'])
+        self.assertIsNone(self.store.control().get('order_recovery'))
+
     def test_exact_replay_is_idempotent_but_changed_attestation_conflicts(self):
         request=self.request();original=resolve(self.engine,request);revision=self.store.control()['revision']
         self.assertEqual(resolve(self.engine,request),original);self.assertEqual(self.store.control()['revision'],revision)
@@ -337,6 +374,7 @@ class OrderRecoveryTests(unittest.TestCase):
         original_engine=PaperEngine
         self.broker.connection_state=lambda:True
         service=PaperService(self.store,lambda:self.broker)
+        self.store.change(lambda c:c.update(cancel_requested=True))
         def wait_until(predicate):
             end=time.monotonic()+9
             while time.monotonic()<end:
@@ -349,13 +387,48 @@ class OrderRecoveryTests(unittest.TestCase):
                 wait_until(lambda:'missing from broker history' in self.store.control().get('reason',''))
                 service.request('review-order',account=self.broker.account,
                     expected_revision=self.store.control()['revision'],order_ref=self.ref)
+                queued=self.store.control()['operation_receipts']['review-order']
+                self.assertEqual(queued['order_ref'],self.ref)
                 wait_until(lambda:self.store.control().get('order_recovery') and not self.store.control().get('busy'))
                 p=self.store.control()['order_recovery'];self.assertTrue(p['eligible'])
+                self.assertEqual(self.store.control()['operation_receipts']['review-order']['status'],'completed')
+                self.assertTrue(self.store.control()['cancel_requested'])
                 self.assertEqual(self.store.orders()[0]['state'],'UNCERTAIN')
                 service.request('resolve-order',account=self.broker.account,expected_revision=p['revision'],confirmation=self.request(p))
                 wait_until(lambda:self.store.orders()[0]['state']==RESOLVED)
+                wait_until(lambda:not self.store.control().get('busy'))
+                self.assertEqual(self.store.control()['operation_receipts']['resolve-order']['status'],'completed')
                 self.assertEqual(self.store.control()['state'],'paused')
                 self.assertTrue(self.store.control()['order_resolution_requires_preview'])
                 self.assertEqual(len(self.broker.sent),1)
+            finally:service.close()
+
+    def test_failed_check_receipt_survives_background_missing_order_monitoring(self):
+        from paper_execution import PaperService
+        original_engine=PaperEngine
+        self.broker.connection_state=lambda:True
+        def pump(seconds):
+            if seconds==.25:raise TradingBlocked('Dedicated broker evidence check failed')
+        self.broker.pump=pump
+        service=PaperService(self.store,lambda:self.broker)
+        def wait_until(predicate):
+            end=time.monotonic()+9
+            while time.monotonic()<end:
+                if predicate():return
+                time.sleep(.02)
+            self.fail('Paper owner thread did not publish its check outcome')
+        with patch('paper_execution.PaperEngine',side_effect=lambda store,broker,**kw:original_engine(store,broker,clock=lambda:self.now,**kw)):
+            try:
+                service.start();self.assertTrue(service.ready.wait(2))
+                wait_until(lambda:'missing from broker history' in self.store.control().get('reason',''))
+                service.request('review-order',account=self.broker.account,
+                    expected_revision=self.store.control()['revision'],order_ref=self.ref)
+                wait_until(lambda:(self.store.control().get('operation_receipts',{}).get('review-order') or {}).get('status')=='failed')
+                wait_until(lambda:'missing from broker history' in self.store.control().get('reason',''))
+                result=self.store.control()['operation_receipts']['review-order']
+                self.assertEqual(result['message'],'Dedicated broker evidence check failed')
+                self.assertEqual(result['order_ref'],self.ref)
+                self.assertIsNone(self.store.control().get('order_recovery'))
+                self.assertEqual(self.store.orders()[0]['state'],'UNCERTAIN')
             finally:service.close()
 

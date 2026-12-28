@@ -111,8 +111,11 @@ def _evidence(engine, account, revision, ref):
     with engine.store.db() as c:
         c.execute('BEGIN'); local = _local(c)
     control = local['control']
-    if control['revision'] != revision or control['state'] != 'paused' or local['active'] or control.get('cancel_requested'):
-        raise TradingBlocked('Pause execution and refresh this order review; controls changed or cancellation is pending.')
+    # A previous Stop must remain set, but cannot make absence review impossible:
+    # the missing intent is precisely what prevents cancellation from finishing.
+    # It stays bound in _key and is never cleared by checking or confirming here.
+    if control['revision'] != revision or control['state'] != 'paused' or local['active']:
+        raise TradingBlocked('Pause execution and refresh this order review; controls changed or a cycle is active.')
     if control.get('order_resolution_conflict'):
         raise TradingBlocked('Broker evidence appeared after a manual resolution; investigation is required.')
     if account != engine.broker.account or account != control.get('account'):

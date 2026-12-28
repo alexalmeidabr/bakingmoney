@@ -85,6 +85,42 @@ test('cached local status is disclosed without acting as broker confirmation or 
   assert.doesNotMatch(texts(h.el('paper-order-evidence')),/returned no matching fresh order receipt/);
 });
 
+test('order review progress and failures remain inside the dialog despite background pause messages',async()=>{
+  const order={ref:'bm-paper-old',cycle_id:'old-cycle',state:'UNCERTAIN',symbol:'NU'};
+  const data=status({orders:[order],open_orders:[order]});
+  data.control.cancel_requested=true;
+  data.control.reason='An order is missing from broker history; reconcile before enabling.';
+  data.control.operation_receipts={'review-order':{id:'check1',account:'DU123',order_ref:order.ref,status:'queued'}};
+  const h=harness(()=>response(data));await h.app.refresh();h.el('paper-review-order').events.click();
+  assert.match(texts(h.el('paper-order-evidence')),/Evidence check: Queued/);
+  data.control.operation_receipts['review-order'].status='running';await h.app.refresh();
+  assert.match(texts(h.el('paper-order-evidence')),/Checking broker evidence/);
+  Object.assign(data.control.operation_receipts['review-order'],{status:'failed',message:'Dedicated broker evidence check failed'});
+  data.control.revision++;await h.app.refresh();
+  assert.match(texts(h.el('paper-order-evidence')),/Evidence check: Failed.*Dedicated broker evidence check failed/);
+  assert.equal(h.el('paper-resolve-order').disabled,true);
+  data.control.operation_receipts['review-order'].order_ref='bm-paper-other';await h.app.refresh();
+  assert.doesNotMatch(texts(h.el('paper-order-evidence')),/Dedicated broker evidence check failed/);
+});
+
+test('rejected or network-uncertain evidence requests show their outcome inside the modal',async()=>{
+  for(const rejected of [true,false]){
+    const order={ref:'bm-paper-old',cycle_id:'old-cycle',state:'UNCERTAIN',symbol:'NU'};
+    const data=status({orders:[order],open_orders:[order]});
+    const h=harness((url,opts)=>{
+      if(opts.method==='POST'){
+        if(rejected)return {ok:false,status:409,json:async()=>({error:'Check refused: newer control revision'})};
+        throw new Error('Connection lost during evidence request');
+      }
+      return response(data);
+    });
+    await h.app.refresh();h.el('paper-review-order').events.click();await h.app.mutate('review-order');
+    assert.match(texts(h.el('paper-order-evidence')),rejected?/Evidence check: Failed.*newer control revision/:/Evidence check: Outcome unknown.*Connection lost/);
+    assert.equal(h.el('paper-resolve-order').disabled,true);
+    assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,1);
+  }
+});
+
 test('submission outcomes and delayed broker messages remain visible without preview checks',async()=>{
   const order={id:'nu-order',cycle_id:'latest',row_index:0,symbol:'AAA',side:'BUY',quantity:600,filled:0,
     limit_price:13.24,state:'UNTRANSMITTED',reason:'TWS reports this order as untransmitted.',

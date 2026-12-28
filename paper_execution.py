@@ -21,6 +21,7 @@ from paper_preparation import Preparation, PreparationCancelled
 from paper_sessions import broker_trade_date
 
 TERMINAL = {'FILLED', 'CANCELLED', 'REJECTED', 'REVIEWED_NOT_EXECUTED'}
+TRACKED_OPERATIONS = {'reconcile','preview','review-order','resolve-order'}
 EXECUTING = {'running', 'manual'}
 DEFAULTS = dict(schedule_mode='daily', minutes_after_open=30, interval_minutes=30,
                 trading_session='auto',
@@ -273,22 +274,28 @@ class PaperStore:
     @staticmethod
     def _record_operation(value, command, status, message=None, cycle_id=None):
         name = command.get('name')
-        if name not in {'reconcile', 'preview'}: return
+        if name not in TRACKED_OPERATIONS: return
         receipts = value.setdefault('operation_receipts', {})
         if status == 'queued':
             receipts[name] = dict(id=command['request_id'], status=status, requested_at=stamp(),
-                                  started_at=None, finished_at=None, message=None, cycle_id=None)
+                                  started_at=None, finished_at=None, message=None, cycle_id=None,
+                                  account=command.get('account'),order_ref=command.get('order_ref'),revision=command['revision'],
+                                  review_id=(command.get('confirmation') or {}).get('review_id'))
             return
         receipt = receipts.get(name)
         if not receipt or receipt['id'] != command['request_id'] or receipt['status'] not in {'queued', 'running'}: return
-        if status == 'completed' and command['revision'] != value['revision']:
+        resolution=value.get('last_order_resolution') or {}
+        committed=(name=='resolve-order' and bool(resolution.get('review_id'))
+            and resolution.get('review_id')==(command.get('confirmation') or {}).get('review_id')
+            and resolution.get('ref')==command.get('order_ref') and command.get('account')==value.get('account'))
+        if status == 'completed' and command['revision'] != value['revision'] and not committed:
             status, message = 'interrupted', value.get('reason')
         receipt.update(status=status, message=message)
         if status == 'running': receipt['started_at'] = stamp()
         else: receipt.update(finished_at=stamp(), cycle_id=cycle_id)
 
     def record_operation(self, command, status, message=None, cycle_id=None):
-        if command.get('name') not in {'reconcile', 'preview'}: return
+        if command.get('name') not in TRACKED_OPERATIONS: return
         return self.change(lambda v:self._record_operation(v, command, status, message, cycle_id))
 
     def pause(self, reason, force=False, failure=False):
@@ -1226,10 +1233,14 @@ class PaperService:
                         or (value.get('baseline_recovery') or {}).get('id') != recovery_id):
                     raise TradingBlocked('This baseline review is stale. Sync broker and review again.')
                 value['command'] = dict(name=name, account=account, revision=value['revision'], request_id=uuid.uuid4().hex)
-                self.store._record_operation(value, value['command'], 'queued')
                 if name == 'recover': value['command']['recovery_id'] = recovery_id
-                if name == 'review-order': value['command']['order_ref'] = order_ref
-                if name == 'resolve-order': value['command']['confirmation'] = confirmation
+                if name == 'review-order':
+                    value['command']['order_ref'] = order_ref
+                    value['order_recovery']=None
+                if name == 'resolve-order':
+                    value['command']['confirmation'] = confirmation
+                    value['command']['order_ref'] = confirmation.get('order_ref')
+                self.store._record_operation(value, value['command'], 'queued')
             self.store.change(enqueue)
             self.monitor_parent = (sm.current_id(), time.perf_counter())
     @contextmanager
@@ -1303,7 +1314,9 @@ class PaperService:
                                             if command['name'] == 'resolve-order': arguments['confirmation'] = command['confirmation']
                                             result = engine.command(command['name'], **arguments)
                                             self.store.record_operation(command, 'completed',
-                                                'Broker sync complete.' if command['name'] == 'reconcile' else 'Preview ready.',
+                                                {'reconcile':'Broker sync complete.','preview':'Preview ready.',
+                                                 'review-order':'Broker evidence check completed.',
+                                                 'resolve-order':'Manual order finding recorded; execution remains paused.'}.get(command['name']),
                                                 result if command['name'] == 'preview' else None)
                                             self._observe_connection(broker,
                                                 sync_id=command['request_id'] if command['name'] == 'reconcile' else None,
@@ -1333,6 +1346,10 @@ class PaperService:
                         current = self.store.control()
                         # The command may already have paused itself, or a newer
                         # user control may have won while its broker IO failed.
+                        if command:
+                            superseded=current['state']=='paused' and current['revision']!=command['revision']
+                            self.store.record_operation(command,'interrupted' if superseded else 'failed',
+                                current.get('reason') if superseded else str(exc))
                         if not (command and current['state'] == 'paused' and current['revision'] != command['revision']):
                             self.store.pause(str(exc), failure=True)
                     if broker:

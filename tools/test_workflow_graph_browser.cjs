@@ -110,7 +110,8 @@ async function main(){
      });
      return {direction,siblings,geometry,edges:paths.length,overflow:document.documentElement.scrollWidth<=innerWidth+1};
     })()`);
-    const value=await eventually(async()=>{const v=await check();return v.direction&&v.geometry&&v;},id+' layout at '+width);
+    // Hidden graphs redraw asynchronously; every() also accepts an empty arrow set.
+    const value=await eventually(async()=>{const v=await check();return v.edges===edges.length&&v.direction&&v.geometry&&v;},id+' layout at '+width);
     assert(value.siblings,JSON.stringify(value));assert.equal(value.edges,edges.length);assert(value.overflow,JSON.stringify(value));
     // Coordinator collapse, visibility projection and expanded mode keep working.
     for(const text of ['Collapse coordinator tasks','Expand coordinator tasks','Hide coordinator & system steps','Show coordinator & system steps','Expand graph','Exit expanded view']){

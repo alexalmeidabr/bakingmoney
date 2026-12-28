@@ -134,9 +134,13 @@ def validate_archive_event(archive, run, event):
         c=contract(run,stage,event.get('dependencies'),event.get('outputs'),aid)
         m=archive.get(run['symbol'],run['id'])
         from economic_review import METHOD_FILES
-        if run.get('supervisor_version') and not aid:
-            from work_supervisor import check_peer_dependencies
-            check_peer_dependencies(run, stage, c['dependencies'], m['files'])
+        if run.get('supervisor_version'):
+            from work_supervisor import AUTHOR_STAGES, check_author_contract, check_peer_dependencies
+            if not aid and stage in AUTHOR_STAGES:
+                check_author_contract(archive, run, stage, c)
+                check_peer_dependencies(archive, run, stage, c['dependencies'], m['files'])
+            elif aid and s.get('kind') == 'agent' and s.get('phase') == 'economic_challenge':
+                check_author_contract(archive, run, 'economic_challenger', c)
         if (m['symbol']!=run['symbol'] or m['run_id']!=run['id'] or m['base_version_id']!=run['base_version_id']):
             raise ValueError('Managed archive run/baseline identity differs')
         archive_pins=m['methodology_hashes']; invocation_pins=run['input_hashes']

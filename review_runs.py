@@ -87,13 +87,14 @@ class ReviewRunStore:
         if type(supervised) is not bool:
             raise ValueError('supervised must be boolean')
         if supervised:
-            from work_supervisor import VERSION
+            from work_supervisor import VERSION, supporting_hashes
             from work_review_preflight import capabilities
             if any(input_hashes.get(k) != h for k,h in capabilities()['methodology_hashes'].items()):
                 raise RunConflict('Supervised admission requires all ten deployed methodology pins')
             if review_kind == 'challenge' and save_required:
                 raise ValueError('Challenge proposals require read-only review')
             r['supervisor_version'] = VERSION
+            r['supporting_hashes'] = supporting_hashes()
         run_id = r['id']; now = r['created_at']
         with self.connect() as c:
             old = c.execute('SELECT data FROM work_review_runs WHERE id=?', (run_id,)).fetchone()
@@ -527,6 +528,17 @@ class ReviewRunStore:
                     b=verify(self.archive,r,stage,pin)
                     if any(p not in artifacts for p in b['files']+[pin]):
                         raise ValueError('Legacy completion must retain every original, companion and manifest')
+                if stage in {'save', 'readback'} and r.get('supervisor_version'):
+                    # Direct journal calls and reconciliations need the same live readback
+                    # under the archive lock as ordinary HTTP completions.
+                    from review_recovery import check_file
+                    if not self.archive:
+                        raise RunConflict('Managed archive required for supervised completion')
+                    try:
+                        for pin in artifacts:
+                            check_file(self.archive, r, pin)
+                    except (KeyError, OSError) as exc:
+                        raise RunConflict('Restore missing supervised completion artifacts first') from exc
                 if stage == 'scenario_validation' and r.get('supervisor_version'):
                     from review_proposal import capture
                     s['proposal'] = capture(self, r, e)

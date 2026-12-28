@@ -6,12 +6,12 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from evaluation_archive import token
-from review_preparation import _json, _read, dispatch_report, handoff_report, write_once
+from review_preparation import DISPATCH_ROLES, _json, _read, dispatch_report, handoff_report, write_once
 from review_recovery import binding, pins, validate_upload
 from tools.evaluation_transfer import preserve_files
 from tools.review_recovery import get_file
 from tools.review_run import HTTPStore
-from work_supervisor import VERSION
+from work_supervisor import VERSION, check_supporting_document
 
 
 def transfer(root, spec, client):
@@ -35,6 +35,11 @@ def transfer(root, spec, client):
                 or plan['run_id'] != run['id'] or not spec['agent_id'].strip()):
             raise ValueError('Require eligible stage, exact dispatch plan and waiting author')
         report = dispatch_report(root, plan)
+        # Reject invalid instructions before uploading an immutable archive entry.
+        support = next((p for p in plan['contracts'] if p['path'] == DISPATCH_ROLES[stage]), None)
+        if not support:
+            raise ValueError('Use the required supporting contract filename')
+        check_supporting_document(run, stage, _read(root, support))
         if (report['methodology_hashes'] != existing.get('methodology_hashes')
                 or any(run['input_hashes'].get(k) != h for k,h in report['methodology_hashes'].items())):
             raise ValueError('Plan, journal and archive methodology pins must match')

@@ -15,7 +15,7 @@ def fingerprint(value):
 
 
 def clear_for_proposal(run, archive):
-    from work_supervisor import global_hold, check_activities, check_peer_dependencies
+    from work_supervisor import global_hold, check_activities, check_author_contract, check_peer_dependencies
     from review_reservations import AUTHOR_STAGES
     from review_correction import check_gate
     hold = global_hold(run)
@@ -27,22 +27,51 @@ def clear_for_proposal(run, archive):
         raise RunConflict('Resolve material findings first')
     check_activities(run)
     files = archive.get(run['symbol'], run['id'])['files']
+    identities = {}
     for stage in sorted(AUTHOR_STAGES):
         state = run['stages'][stage]
         if state['status'] != 'completed' or not state.get('output_bundle'):
             raise RunConflict('Complete archived author bundle required for ' + stage)
-        check_peer_dependencies(run, stage, state['output_contract']['dependencies'], files)
+        check_author_contract(archive, run, stage, state['output_contract'])
+        check_peer_dependencies(archive, run, stage, state['output_contract']['dependencies'], files, identities)
         read_bundle(archive, run, stage, state['output_bundle']['manifest'])
 
 
-def original_documents(run, archive, state, kinds):
-    declared = {p['path'] for p in state['output_contract']['outputs'] if p['kind'] in kinds}
-    return [_json(check_file(archive, run, pin)) for pin in state['output_bundle']['files']
-            if pin['path'] in declared and pin['path'].lower().endswith('.json')]
+def original_document(run, archive, state, kind):
+    declared = {p['path'] for p in state['output_contract']['outputs']
+                if p['kind'] == kind and p['path'].lower().endswith('.json')}
+    pins = [pin for pin in state['output_bundle']['files'] if pin['path'] in declared]
+    if len(declared) != 1 or len(pins) != 1:
+        raise RunConflict(f'Require exactly one JSON {kind} original')
+    return _json(check_file(archive, run, pins[0]))
+
+
+def verify_verdict(run, state, original, author):
+    """Only invocation metadata and accepted correction metadata may be omitted."""
+    from review_correction import current
+    report = original['output'] if original == author else original
+    if not isinstance(report, dict):
+        raise RunConflict('Invalid archived verifier original')
+    if report.get('correction_requests') or report.get('outcome') in ('rejected', 'broader_review'):
+        raise RunConflict('Unresolved verifier verdict in archived original')
+    output = author['output']
+    metadata = {'binding'}
+    if report.get('version') == 'review_evidence_correction_assessment_v1':
+        cycle = current(run)
+        if (not cycle or cycle['status'] != 'accepted' or report.get('outcome') != 'accepted'
+                or cycle['assessment'] not in state['output_bundle']['files']
+                or cycle['assessment']['path'] not in {p['path'] for p in state['output_contract']['outputs']
+                                                       if p['kind'] == 'output'}):
+            raise RunConflict('Require the accepted independent correction assessment')
+        metadata.update({'version', 'correction_id', 'input_hash', 'outcome', 'material_change',
+                         'contrary_evidence_removed', 'remaining_evidence_sufficient',
+                         'affected_conclusions_supported', 'rationale'})
+    if set(report) - set(output) - metadata or any(k not in report or report[k] != v for k, v in output.items()):
+        raise RunConflict('Verifier output differs from archived original')
 
 
 def verify_authors(run, archive, payload):
-    from work_supervisor import SCENARIOS
+    from work_supervisor import SCENARIOS, check_author_contract
     roles = dict(assembler='evidence_assembler', omission_auditor='omission_auditor',
                  claim_verifier='evidence_verifier', evidence='variable_evidence',
                  challenger='variable_challenger', financial_impact='variable_impact')
@@ -50,11 +79,11 @@ def verify_authors(run, archive, payload):
         state = run['stages'][roles[author['role']]]
         if author['run_id'] != state['agent_id'] or author['input_hash'] != state['input_hash']:
             raise RunConflict('Reviewer proof differs from current assignment')
-        docs = original_documents(run, archive, state, {'output'})
+        original = original_document(run, archive, state, 'output')
         output = author.get('output', author)
-        if not any(d == author or d == output or (
-                author['role'] == 'claim_verifier' and isinstance(d, dict)
-                and all(d.get(k) == v for k, v in output.items())) for d in docs):
+        if author['role'] == 'claim_verifier':
+            verify_verdict(run, state, original, author)
+        elif original != author and original != output:
             raise RunConflict('Reviewer output differs from archived original')
     authors = payload['review_provenance']['scenario_agents']
     models = payload['economic_review']['scenario_models']
@@ -70,9 +99,9 @@ def verify_authors(run, archive, payload):
         if (authors[i]['run_id'] != state['agent_id']
                 or any(common.get(k) != v for k, v in expected.items())):
             raise RunConflict('Submitted author or frozen scenario input changed')
-        responses = original_documents(run, archive, state, {'output'})
-        models_on_disk = original_documents(run, archive, state, {'companion'})
-        if (payload['scenario_runs'][i] not in responses or models[i] not in models_on_disk):
+        response = original_document(run, archive, state, 'output')
+        model = original_document(run, archive, state, 'companion')
+        if payload['scenario_runs'][i] != response or models[i] != model:
             raise RunConflict('Require exact declared scenario and economic model originals')
     challenge = payload['economic_review']['challenge']
     matching = [a for a in run.get('activities', {}).values() if not a.get('historical')
@@ -83,8 +112,9 @@ def verify_authors(run, archive, payload):
         raise RunConflict('Complete the matching independent economic challenge with its original bundle')
     reviewer = matching[0]
     read_bundle(archive, run, 'scenario_validation', reviewer['output_bundle']['manifest'], reviewer['id'])
-    originals = original_documents(run, archive, reviewer, {'output'})
-    if len(originals) != 1 or fingerprint(originals[0]) != fingerprint(challenge):
+    check_author_contract(archive, run, 'economic_challenger', reviewer['output_contract'])
+    original = original_document(run, archive, reviewer, 'output')
+    if fingerprint(original) != fingerprint(challenge):
         raise RunConflict('The economic challenge must match its sole declared JSON output')
 
 

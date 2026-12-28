@@ -57,6 +57,11 @@ def _bundle_report(store, run, pin):
     bundle = read_bundle(store.archive, run, 'evidence_verifier', state['output_bundle']['manifest'])
     if pin not in bundle['files']:
         raise ValueError('Report must be an original in the current verifier bundle')
+    if run.get('supervisor_version'):
+        declared = [o['path'] for o in state['output_contract']['outputs']
+                    if o['kind'] == 'output' and o['path'].lower().endswith('.json')]
+        if declared != [pin['path']]:
+            raise ValueError('Correction requires the sole declared verifier JSON output')
     report = _read(store, run, pin)
     if not isinstance(report, dict):
         raise ValueError('Verifier report must be an object')
@@ -530,7 +535,7 @@ def assignment_record(run, task):
     # volatile. Every complete contract, pin, original and finding is retained.
     keys = ('id', 'symbol', 'base_version_id', 'input_hashes', 'save_required', 'revision',
             'review_kind', 'parent_run_id', 'stages', 'activities', 'stage_history',
-            'continuation', 'evidence_correction', 'economic_contract', 'supervisor_version',
+            'continuation', 'evidence_correction', 'economic_contract', 'supervisor_version', 'supporting_hashes',
             'blockers', 'execution_measurements',
             'recovery_dispatches', 'reservation_reconciliations', 'challenge_decisions',
             'challenge_decision', 'replaces_run_id', 'restore_reconciliation_required', 'recovery_validator_stops')

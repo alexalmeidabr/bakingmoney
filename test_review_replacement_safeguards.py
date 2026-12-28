@@ -1,5 +1,6 @@
 """Review regressions: temporary HTTP server/databases; no real workers or models."""
 import copy
+from contextlib import closing
 import json
 import unittest
 
@@ -52,6 +53,26 @@ class ReplacementSafeguardTests(unittest.TestCase):
         self.assertEqual(self.request(route)[1]['story']['revision'],2)
         self.assertEqual(self.request(unrelated,self.news(1,event_id='unrelated-followup'))[0],200)
 
+    def test_supervised_replacement_can_update_its_news_but_cannot_save(self):
+        pins = capabilities()['methodology_hashes']
+        old = dict(symbol='NVDA', base_version_id=1, input_hashes=pins, run_id='old',
+                   save_required=False, review_kind='full')
+        self.assertEqual(self.request('/api/review-runs', dict(old, supervised=True))[0], 201)
+        route = '/api/company-news/NVDA/stories/event'
+        self.assertEqual(self.request(route, self.news(review_run_id='old', event_id='first'))[0], 200)
+        body = dict(event_id='replace', expected_revision=0, reason='New review',
+                    acknowledge_unverified_workers=True, replacement=dict(old, run_id='new'))
+        self.assertEqual(self.request('/api/review-runs/old/replace', body)[0], 201)
+        for changes in ({}, dict(review_run_id='old'), dict(review_run_id='new', base_version_id=2)):
+            stale = dict(self.news(1, event_id='stale'), **changes)
+            self.assertEqual(self.request(route, stale)[0], 400)
+        fresh = self.news(1, review_run_id='new', event_id='fresh')
+        code, result = self.request(route, fresh)
+        self.assertEqual(code, 200, result)
+        self.assertEqual(result['revision'], 2)
+        payload = dict(mode='new_version', base_version_id=1, work_review_run_id='new', dry_run=False)
+        self.assertEqual(self.request('/api/analysis/NVDA/agent-scenarios', payload)[0], 409)
+
     def test_news_fence_retains_lineage_dropped_before_abandonment(self):
         self.prepare();route='/api/company-news/NVDA/stories/event'
         self.assertEqual(self.request(route,self.news(review_run_id='old',event_id='linked'))[0],200)
@@ -61,7 +82,7 @@ class ReplacementSafeguardTests(unittest.TestCase):
 
     def saved_work(self, mode='new_version', bound=True):
         # Build a real synthetic baseline accepted by the ordinary validator.
-        with web.get_db_connection() as c:
+        with closing(web.get_db_connection()) as c:
             base=web._insert_analysis_version(c,1,'NVDA','Fixture Co',25,'Model','Summary','Prior assumptions',
                 [{'scenario_name':n,'price_low':lo,'price_high':hi,'probability':p}
                  for n,lo,hi,p in [('Bear',10,20,.25),('Base',30,40,.5),('Bull',60,80,.25)]],
@@ -94,7 +115,7 @@ class ReplacementSafeguardTests(unittest.TestCase):
         self.assertEqual(code,200,replay);self.assertEqual(replay['version_id'],saved['version_id'])
         self.assertEqual(self.request('/api/review-runs?symbol=NVDA')[1]['runs'][0]['id'],'old')
         # The actual saved binding must be durable in the same valuation commit.
-        with web.get_db_connection() as c:
+        with closing(web.get_db_connection()) as c:
             p=json.loads(c.execute('SELECT agent_submission_preview_json FROM analysis_versions WHERE id=?',(saved['version_id'],)).fetchone()[0])
             self.assertEqual(p['work_review_run_id'],'old')
             self.assertEqual(c.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0],3)
@@ -113,7 +134,7 @@ class ReplacementSafeguardTests(unittest.TestCase):
         code,replay=self.request('/api/analysis/NVDA/agent-scenarios',payload)
         self.assertEqual(code,200,replay)
         self.assertEqual(replay['external_scenario']['id'],saved['external_scenario']['id'])
-        with web.get_db_connection() as c:
+        with closing(web.get_db_connection()) as c:
             p=json.loads(c.execute('SELECT agent_submission_preview_json FROM analysis_external_scenarios WHERE id=?',(saved['external_scenario']['id'],)).fetchone()[0])
             self.assertEqual(p['work_review_run_id'],'old')
 

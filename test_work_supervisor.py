@@ -248,6 +248,7 @@ class WorkSupervisorTests(unittest.TestCase):
         challenge_input = {k:v for k,v in payload['economic_review'].items() if k != 'challenge'}
         refs = [dict(path=n, sha256=h, bytes=self.archive.get('TEST','run')['files'][n]['bytes'])
                 for n,h in self.pins.items()]
+        refs.append(self.contracts['economic-review.md'])
         refs.append(self.put('challenge-input.json',json.dumps(challenge_input).encode()))
         self.apply('output_contract', activity_id=aid, lease_id=aid, dependencies=refs,
                    outputs=[dict(path='economic-challenge.json',kind='output'),
@@ -366,6 +367,99 @@ class WorkSupervisorTests(unittest.TestCase):
             self.store.update('run', request)
         self.assertEqual(self.get()['stages'][self.stage]['status'], 'pending')
 
+    def test_ambiguous_verifier_outputs_rejected_before_dispatch(self):
+        update = self.store.update
+        def second_verdict(run_id, event):
+            if event['action'] == 'prepare_assignment' and event['stage'] == 'evidence_verifier':
+                event['outputs'].append(dict(path='second-verdict.json', kind='output'))
+            return update(run_id, event)
+        self.store.update = second_verdict
+        with self.assertRaisesRegex(RunConflict, 'one JSON output'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['evidence_verifier']['attempt'], 0)
+
+    def test_preexisting_bundle_cannot_select_favorable_verdict(self):
+        from review_proposal import verify_authors
+        self.setup_proposal()
+        # Emulate an older contract containing two declared original reports.
+        run = self.get()
+        state = run['stages']['evidence_verifier']
+        raw = self.archive.read('TEST', 'run', 'evidence_verifier-output.json')[0]
+        adverse = json.loads(raw)
+        adverse['checks'][0].update(status='unsupported', detail='No matching source')
+        pin = self.put('adverse.json', json.dumps(adverse).encode())
+        state['output_contract']['outputs'].append(dict(path=pin['path'], kind='output'))
+        state['output_bundle']['files'].append(pin)
+        with self.assertRaisesRegex(RunConflict, 'one JSON output'):
+            verify_authors(run, self.archive, self.payload)
+
+    def test_verifier_proof_cannot_drop_rejection_from_sole_original(self):
+        put = self.put
+        def adverse(name, raw):
+            if name == 'evidence_verifier-output.json':
+                raw = json.dumps(dict(json.loads(raw), outcome='rejected')).encode()
+            return put(name, raw)
+        self.put = adverse
+        with self.assertRaisesRegex(RunConflict, 'Unresolved verifier verdict'):
+            self.setup_proposal()
+
+    def test_accepted_verifier_metadata_requires_the_matching_assessment(self):
+        from review_proposal import verify_verdict
+        pin = self.put('assessment.json', b'{}')
+        state = dict(output_bundle=dict(files=[pin]),
+                     output_contract=dict(outputs=[dict(path=pin['path'], kind='output')]))
+        cycle = dict(status='accepted', assessment=pin)
+        run = dict(evidence_correction=dict(cycles=[cycle]))
+        proof = dict(output=dict(checks=[dict(path='/a', status='supported')], findings=[]))
+        report = dict(proof['output'], version='review_evidence_correction_assessment_v1',
+                      outcome='accepted', rationale='Matched current source')
+        verify_verdict(run, state, report, proof)
+        with self.assertRaises(RunConflict):
+            verify_verdict(run, state, dict(report, findings=[dict(id='new')]), proof)
+        cycle['assessment'] = dict(pin, path='other.json')
+        with self.assertRaises(RunConflict):
+            verify_verdict(run, state, report, proof)
+
+    def test_supporting_pins_allow_only_line_ending_differences(self):
+        from work_supervisor import check_supporting_document
+        run = self.get()
+        self.assertEqual(len(run['supporting_hashes']), 3)
+        self.assertEqual(run['input_hashes'], self.args['input_hashes'])
+        raw = self.archive.read('TEST', 'run', 'work-review-preflight.md')[0]
+        lf = raw.replace(b'\r\n', b'\n')
+        check_supporting_document(run, self.stage, lf)
+        check_supporting_document(run, self.stage, lf.replace(b'\n', b'\r\n'))
+        with self.assertRaises(RunConflict):
+            check_supporting_document(run, self.stage, lf + b'Extra instructions')
+
+    def test_reformatted_scenario_peer_response_rejected(self):
+        prepare = self.prepare
+        def include_peer():
+            event = prepare()
+            if self.stage == 'scenario_b':
+                raw = self.archive.read('TEST', 'run', 'scenario_a-output.json')[0]
+                copy = json.dumps(json.loads(raw), sort_keys=True, indent=2).encode()
+                self.assertNotEqual(raw, copy)
+                event['dependencies'].append(self.put('notes.txt', copy))
+            return event
+        self.prepare = include_peer
+        with self.assertRaisesRegex(RunConflict, 'peer'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['scenario_b']['attempt'], 0)
+
+    def test_truncated_supporting_document_rejected(self):
+        from unittest.mock import patch
+        fixture = WorkSupervisorTests()
+        put = fixture.put
+        def truncated(name, raw):
+            return put(name, b'?' if name == 'work-review-preflight.md' else raw)
+        with patch.object(fixture, 'put', side_effect=truncated):
+            fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        with self.assertRaisesRegex(RunConflict, 'supporting contract'):
+            fixture.active()
+        self.assertEqual(fixture.get()['revision'], 0)
+
     def test_scenario_peer_response_rejected_before_reservation(self):
         with self.assertRaisesRegex(RunConflict,'peer'):
             self.setup_proposal(peer_dependency=True)
@@ -427,6 +521,15 @@ class WorkSupervisorTests(unittest.TestCase):
         client = self.http_client()
         with self.assertRaises(ValueError):
             client.update('run', dict(e, artifacts=[dict(self.inp, sha256='0'*64)]))
+        from unittest.mock import patch
+        missing = EvaluationArchive(self.root / 'missing')
+        with patch.object(self.web, 'evaluation_archive', return_value=missing):
+            with self.assertRaises(ValueError):
+                client.update('run', dict(e, artifacts=[dict(self.inp, path='absent.json')]))
+        with patch.object(self.store, 'archive', missing):
+            with self.assertRaises(ValueError):
+                self.store.update('run', e)
+        self.assertEqual(self.get()['revision'], e['expected_revision'])
         r = client.update('run', e)
         self.assertEqual(r['status'],'completed')
         self.assertEqual(r['workflow']['coordinator']['status'], 'completed')
@@ -655,6 +758,11 @@ class ControlHTTPTests(unittest.TestCase):
         spec = dict(action='prepare_assignment', run_id=run_id, stage=stage, event_id='request-1',
                     expected_revision=0, report='dispatch.json', agent_id='test', dispatch=files.plan,
                     additional=[], kinds={'a.json':'output','h.json':'handoff'})
+        files.plan['contracts'] = [files.raw_file(contract, b'?')]
+        with self.assertRaisesRegex(RunConflict, 'supporting contract'):
+            transfer(files.root, spec, client)
+        self.assertNotIn(contract, client.request('/api/evaluations/NVDA/'+run_id)['evaluation']['files'])
+        files.plan['contracts'] = [files.raw_file(contract, (files.repo/'docs'/contract).read_bytes())]
         result = transfer(files.root, spec, client)
         b = result['contract']['binding']
         with self.assertRaises(ValueError):

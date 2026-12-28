@@ -53,13 +53,30 @@ def require_unsaved(conn, run):
             raise RunConflict(f'Unattributed committed Work {kind} {row["id"]} may belong to this review; reconcile it before changing review inputs or abandoning it')
 
 
-def check_submission(c, symbol, payload):
-    """Called while holding the operations transaction until submission finishes."""
-    from review_runs import RunConflict
+def company_reviews(c, symbol):
     # Journal insertion order is stable. updated_at also changes for legitimate
     # historical system observations and must never select a superseded review.
     rows = c.execute('SELECT data FROM work_review_runs WHERE symbol=? ORDER BY rowid DESC', (symbol,)).fetchall()
-    runs = {r['id']:r for r in (json.loads(row[0]) for row in rows)}
+    return {r['id']:r for r in (json.loads(row[0]) for row in rows)}
+
+
+def require_current_review(runs, supplied, base_version_id):
+    """Validate journal identity independently of permission to write a valuation."""
+    from review_runs import RunConflict
+    run = runs.get(supplied) if isinstance(supplied,str) else None
+    active = [r for r in runs.values() if r['status'] not in {'cancelled','completed'}]
+    current = active[0] if active else next(iter(runs.values()),None)
+    if (not run or current is None or run['id'] != current['id'] or run.get('abandonment')
+            or run['status'] == 'cancelled' or run.get('restore_reconciliation_required')
+            or run['base_version_id'] != base_version_id):
+        raise RunConflict('Work submission requires the current unfinished review ID and matching Base; abandoned work cannot publish')
+    return run
+
+
+def check_submission(c, symbol, payload):
+    """Called while holding the operations transaction until submission finishes."""
+    from review_runs import RunConflict
+    runs = company_reviews(c, symbol)
     supplied = payload.get('work_review_run_id')
     fenced = any(r.get('abandonment') for r in runs.values())
     # Match the financial endpoint's accepted Base conversion before deciding
@@ -80,13 +97,7 @@ def check_submission(c, symbol, payload):
                      for r in runs.values())
     if supplied is None and not fenced and not correction_tracked and not economic_tracked and not supervised:
         return  # Existing unbound Work submissions remain compatible elsewhere.
-    run = runs.get(supplied) if isinstance(supplied,str) else None
-    active = [r for r in runs.values() if r['status'] not in {'cancelled','completed'}]
-    current = active[0] if active else next(iter(runs.values()),None)
-    if (not run or current is None or run['id'] != current['id'] or run.get('abandonment')
-            or run['status'] == 'cancelled' or run.get('restore_reconciliation_required')
-            or run['base_version_id'] != payload.get('base_version_id')):
-        raise RunConflict('Work submission requires the current unfinished review ID and matching Base; abandoned work cannot publish')
+    run = require_current_review(runs, supplied, payload.get('base_version_id'))
     # A new journal ID cannot downgrade the approval requirements for this Base.
     # Include cancelled and abandoned runs, even after a replacement is created.
     protected = any(r.get('supervisor_version') and r['base_version_id'] == requested_base

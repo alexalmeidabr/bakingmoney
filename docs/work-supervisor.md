@@ -19,6 +19,12 @@ wake a disconnected chat. A trusted host or the user must resume Work.
 3. Create the normal managed evaluation archive with the same symbol, run ID,
    latest Base and canonical hashes. Follow the separate explicit adoption
    procedures for continuation, evidence correction and economic review v2.
+   The server records separate `supporting_hashes` for the deployed
+   `work-review-preflight.md`, `agentic-review-provenance.md` and
+   `economic-review.md`. These checks accept LF and CRLF line endings.
+   The original archive receipts still bind the exact bytes. Older supervised
+   journals without those pins use the deployed supporting documents for
+   validation. This leaves the ten canonical hashes and existing records intact.
    No policy is implicitly adopted. An active supervised run requires bound
    Work submissions. A completed supervised run also fences unbound submissions
    targeting its Base. Start a distinct authorized review for new work.
@@ -150,11 +156,14 @@ for the original Base. Removing the review ID or switching to an unsupervised
 review cannot publish a rejected full proposal. A new full review that supplies
 key variables on this Base must use supervision and obtain its own approval.
 A read-only review on this Base can still preview proposals. Scenario-only
-work remains available through the existing save-enabled workflow.
+work remains available through the existing save-enabled workflow. A read-only
+replacement can update its News Monitor story using the current review ID
+and matching Base. Abandoned IDs remain ineligible.
 
 Record the independent economic challenge as a completed agent activity in the
 `economic_challenge` phase with its actual reviewer ID and input hash. Register
-an activity output contract with one JSON `output` and the required handoff.
+an activity output contract with the pinned `economic-review.md` dependency,
+one JSON `output` and the required handoff.
 Use the activity ID for both `activity_id` and `lease_id` when checkpointing
 the bundle. Complete the activity with every original. Extra attachments
 cannot replace the declared response. Unfinished independent reviews and
@@ -162,15 +171,23 @@ unresolved analytical findings, including coordinator and system findings,
 hold approval and publication. Preserve failed attempts in history through
 the existing authorized invalidation and recovery procedures.
 
-For author contracts, declare reviewer and raw scenario JSON as output.
-Declare each scenario economic model JSON as companion. Other archive files
-cannot replace these declared originals. Existing dependency files are downloaded
-and checked against both their receipts and local bytes before preparation.
+Declare exactly one authoritative JSON `output` per author. For a verifier,
+use this output for the verdict, including any correction assessment. For
+each scenario, declare the raw response as `output` and exactly one JSON
+economic model as `companion`. Preserve all supporting files under their proper
+kinds. Ambiguous contracts block dispatch and proposal approval. Existing
+dependencies are downloaded and checked against receipts and local bytes.
 Keep peer outputs out of independent assignment inputs. The server checks
-paths and file hashes against current and historical peers in each research,
-variable review and scenario group. A downstream verifier can still receive
-the preceding research outputs. Check for paraphrases or embedded answers
+paths, file hashes and canonical JSON objects and arrays against current and
+historical peers in each research, variable review and scenario group. Reformatting
+a JSON response or changing its filename still triggers this check. A downstream
+verifier can still receive the preceding research outputs. Check for paraphrases or embedded answers
 manually because file identity alone cannot detect those.
+
+Supervised save and readback completion require a readable managed archive
+and verified artifact receipts. If the archive is unavailable, restore it
+and retry the same event after checking the journal revision. The legacy
+exception for reviews that predate archiving applies only to unsupervised runs.
 
 If a save commits but its acknowledgement is lost, inspect the actual saved
 version first. Use the existing journal event endpoint with action reconcile_save,

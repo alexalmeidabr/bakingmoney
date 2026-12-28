@@ -535,7 +535,10 @@ def validate_archived_artifacts(run, event):
     archive = evaluation_archive()
     try:
         archive.get(run['symbol'], run['id'])
-    except KeyError:
+    except KeyError as exc:
+        if run.get('supervisor_version'):
+            from review_runs import RunConflict
+            raise RunConflict('Restore the supervised review archive before recording artifacts') from exc
         return  # Pre-archive runs remain recoverable under their original protocol.
     for item in event.get('artifacts', []):
         _, receipt = archive.read(run['symbol'], run['id'], item['path'])

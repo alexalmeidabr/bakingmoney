@@ -1,5 +1,6 @@
 import base64
 import copy
+from contextlib import closing
 import hashlib
 import json
 import unittest
@@ -46,7 +47,7 @@ class ReplacementHTTPTests(unittest.TestCase):
         # A current binding reaches the ordinary validator; it does not skip it.
         code,data=self.request('/api/analysis/NVDA/agent-scenarios',dict(mode='new_version',base_version_id=1,dry_run=True,work_review_run_id='new'))
         self.assertEqual(code,400,data)
-        with web.get_db_connection() as c:self.assertEqual(c.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0],1)
+        with closing(web.get_db_connection()) as c, c:self.assertEqual(c.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0],1)
         self.assertEqual(self.request('/api/review-runs/new?summary=1')[1]['run']['replaces_run_id'],'old')
 
     def test_new_hashes_and_baseline_must_be_current_but_replay_survives_later_change(self):
@@ -56,7 +57,7 @@ class ReplacementHTTPTests(unittest.TestCase):
         self.assertEqual(self.request('/api/review-runs/old/replace',bad)[0],409)
         self.assertEqual(self.request('/api/review-runs/old')[1]['run']['revision'],0)
         self.assertEqual(self.request('/api/review-runs/old/replace',self.body)[0],201)
-        with web.get_db_connection() as c:
+        with closing(web.get_db_connection()) as c, c:
             c.execute("INSERT INTO analysis_versions(id,analysis_root_id,version_number,symbol,expected_price,created_at) VALUES(2,1,2,'NVDA',120,'test')")
         self.assertEqual(self.request('/api/review-runs/old/replace',self.body)[0],201)
 
@@ -101,7 +102,7 @@ class ReplacementHTTPTests(unittest.TestCase):
             return {'dry_run':True}
         def submit():
             try:
-                with web.get_db_connection() as c:web.submit_agent_scenarios(c,'NVDA',dict(base_version_id=1,dry_run=True))
+                with closing(web.get_db_connection()) as c, c:web.submit_agent_scenarios(c,'NVDA',dict(base_version_id=1,dry_run=True))
             except Exception as e:errors.append(e)
         store=ReviewRunStore(web.operational_db_path())
         def replace_now():

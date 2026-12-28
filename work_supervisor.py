@@ -6,6 +6,7 @@ Rebuild the queue from the same revision after restart, never from a UI timer.
 import base64
 import hashlib
 import json
+from pathlib import Path
 
 from agentic_review_provenance import canonical_hash
 from economic_contract_compatibility import required_dependencies as economic_dependencies
@@ -204,7 +205,42 @@ def before(store, run, e):
         raise RunConflict('Supervised runs retain their original release pins')
 
 
-def check_peer_dependencies(run, stage, dependencies, files):
+def supporting_digest(raw):
+    # Supporting documents can be checked out with LF or CRLF. The archive
+    # still verifies and preserves the exact original bytes independently.
+    return hashlib.sha256(raw.replace(b'\r\n', b'\n')).hexdigest()
+
+
+def supporting_hashes():
+    docs = Path(__file__).resolve().parent / 'docs'
+    return {name: supporting_digest((docs / name).read_bytes())
+            for name in sorted(set(DISPATCH_ROLES.values()))}
+
+
+def check_supporting_document(run, role, raw):
+    name = DISPATCH_ROLES[role]
+    approved = run.get('supporting_hashes')
+    if approved is None:  # Older supervised journals have no separate supporting pins.
+        approved = supporting_hashes()
+    if not raw.strip() or supporting_digest(raw) != approved.get(name):
+        raise RunConflict('Require the complete approved supporting contract for ' + role)
+
+
+def check_author_contract(archive, run, role, contract):
+    name = DISPATCH_ROLES[role]
+    pin = next((p for p in contract['dependencies'] if p['path'] == name), None)
+    if not pin:
+        raise RunConflict('Missing supporting contract for ' + role)
+    check_supporting_document(run, role, check_file(archive, run, pin))
+    kinds = ('output', 'companion') if role in SCENARIOS else ('output',)
+    for kind in kinds:
+        names = [p['path'] for p in contract['outputs']
+                 if p['kind'] == kind and p['path'].lower().endswith('.json')]
+        if len(names) != 1:
+            raise RunConflict(f'{role} requires exactly one JSON {kind} original')
+
+
+def check_peer_dependencies(archive, run, stage, dependencies, files, cache=None):
     group = next((g for g in (SEARCH, VARIABLES, SCENARIOS) if stage in g), ())
     if not group:
         return
@@ -213,7 +249,25 @@ def check_peer_dependencies(run, stage, dependencies, files):
     states.extend(h['state'] for h in run.get('stage_history', []) if h['stage'] in peers)
     states.extend(a for a in run.get('activities', {}).values()
                   if a.get('kind') == 'agent' and a.get('stage') in peers)
-    paths, digests = set(), set()
+    # Cache only within one locked check. Do not retain potentially large
+    # originals or reuse previous observations after the archive lock is released.
+    if cache is None:
+        cache = {}
+
+    def json_identity(pin):
+        key = (pin['path'], pin['sha256'], pin['bytes'])
+        if key not in cache:
+            raw = check_file(archive, run, pin)
+            try:
+                value = _json(raw)
+            except ValueError:
+                if pin['path'].lower().endswith('.json'):
+                    raise
+                value = None  # Text and binary documents still use the raw digest.
+            cache[key] = canonical_hash(value) if isinstance(value, (dict, list)) else None
+        return cache[key]
+
+    paths, digests, identities = set(), set(), set()
     for state in states:
         # Include originals already uploaded before the peer seals its bundle.
         bundle = state.get('output_bundle', {})
@@ -223,10 +277,14 @@ def check_peer_dependencies(run, stage, dependencies, files):
             outputs.append(bundle['manifest'])
         for pin in outputs:
             paths.add(pin['path'].casefold())
-            digest = pin.get('sha256') or files.get(pin['path'], {}).get('sha256')
-            if digest:
-                digests.add(digest)
-    if any(p['path'].casefold() in paths or p['sha256'] in digests for p in dependencies):
+            archived = pin if 'sha256' in pin else files.get(pin['path'])
+            if archived:
+                digests.add(archived['sha256'])
+                identity = json_identity({k: archived[k] for k in ('path', 'sha256', 'bytes')})
+                if identity:
+                    identities.add(identity)
+    if any(p['path'].casefold() in paths or p['sha256'] in digests
+           or (identities and json_identity(p) in identities) for p in dependencies):
         raise RunConflict('Independent author dependencies cannot include peer outputs or copies')
 
 
@@ -275,9 +333,6 @@ def prepare(store, run, event, now):
         p = receipt(p)
         if refs.setdefault(p['path'], p) != p:
             raise ValueError('Conflicting dependency pins')
-    supporting = refs.get(DISPATCH_ROLES[stage])
-    if not supporting or not check_file(store.archive, run, supporting).strip():
-        raise ValueError('Include the complete role output contract before reserving an author')
     reserve = dict(action='reserve', stage=stage, event_id=event['event_id'],
                    input_hash=digest, agent_id=event.get('agent_id'))
     store._transition(run, reserve, now)

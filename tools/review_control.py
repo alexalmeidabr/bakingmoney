@@ -15,7 +15,7 @@ from tools.review_recovery import get_file
 from tools.review_run import HTTPStore
 from work_supervisor import (AUTHOR_STAGES, SEARCH, VERSION, assignment_dependencies,
                              check_assignment, check_author_outputs, check_research_input,
-                             check_supporting_document)
+                             check_peer_files, check_supporting_document, peer_states)
 
 
 def transfer(root, spec, client):
@@ -31,7 +31,14 @@ def transfer(root, spec, client):
     existing = client.request(prefix)['evaluation']
     check_archive_identity(run, existing)
     event = {k: spec[k] for k in ('action', 'stage', 'expected_revision', 'event_id')}
+    archived = {path.casefold(): path for path in existing['files']}
+
+    def check_spelling(path):
+        if archived.get(path.casefold(), path) != path:
+            raise ValueError('Use the exact case of the existing archive filename: ' + path)
+
     name = upload_name(spec['report'])
+    check_spelling(name)
     identity = None
     if spec['action'] == 'prepare_assignment':
         plan = spec['dispatch']
@@ -69,11 +76,27 @@ def transfer(root, spec, client):
         # A new reservation has no binding yet. Include every protected
         # destination, even when its owner has not uploaded any bytes.
         check_ownership(run, None, outputs)
-        archived = {path.casefold() for path in existing['files']}
         if any(o['path'].casefold() in archived for o in outputs):
             raise ValueError('Use fresh output names for this assignment')
-        for pin in spec['additional']:
-            _read(root, pin)
+        for pin in expanded:
+            check_spelling(pin['path'])
+        additional = {p['path'] for p in spec['additional']}
+        for pin in inputs:
+            if pin['path'].lower().endswith('.json'):
+                _json(_read(root, pin))
+            elif pin['path'] in additional:
+                _read(root, pin)
+
+        # Compare against the coordinator's archive snapshot. Do not put
+        # peer originals into the assignment folder or the dispatch report.
+        local = {pin['path']: pin for pin in inputs}
+
+        def read_pin(pin):
+            if local.get(pin['path']) == pin:
+                return _read(root, pin)
+            return get_file(prefix, pin, client.request)
+
+        check_peer_files(read_pin, expanded, existing['files'], peer_states(run, stage))
         files = pins(inputs + [write_once(root, name, report)])
         event.update(role_input=plan['input'], dependencies=files,
                      agent_id=spec['agent_id'], outputs=outputs)
@@ -104,6 +127,7 @@ def transfer(root, spec, client):
         raise ValueError('Expected prepare_assignment or checkpoint_assignment')
     uploads = []
     for pin in files:
+        check_spelling(pin['path'])
         old = existing['files'].get(pin['path'])
         if identity is not None:
             validate_upload(run, pin['path'], identity)

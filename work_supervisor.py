@@ -16,7 +16,7 @@ from review_continuation import check_budget, check_gate, check_host_certainty, 
 from review_correction import check_gate as correction_gate, current
 from review_preparation import _json, DISPATCH_ROLES
 from review_recovery import RECOVERABLE_FAILURES, binding, check_file, pins, validate_upload
-from review_reservations import AUTHOR_STAGES, used
+from review_reservations import AUTHOR_STAGES, activation_evidence, used
 from review_runs import RunConflict, STAGES
 from review_workflow import execution_timings, receipt, stage_node_id
 
@@ -76,8 +76,6 @@ def check_challenge_decision(store, run, reviewers, artifacts, decision):
             if reviewer.get('output_contract'):
                 read_bundle(store.archive, run, reviewer.get('stage'),
                             reviewer['output_bundle']['manifest'], reviewer['id'])
-            for pin in reviewer['artifacts']:
-                check_file(store.archive, run, pin)
         for pin in artifacts:
             check_file(store.archive, run, pin)
     except RunConflict:
@@ -88,15 +86,28 @@ def check_challenge_decision(store, run, reviewers, artifacts, decision):
 
 def check_impact_independence(archive, run, reviewers, files):
     """Reject recorded sharing of first passes without inferring who read them."""
-    cache = {}
+    def read_pin(pin):
+        return check_file(archive, run, pin)
+
+    cache, owners, reports = {}, {}, {}
+    for reviewer in reviewers:
+        contract = reviewer.get('output_contract')
+        declared = {p['path'] for p in contract['outputs'] if p['kind'] == 'output'} if contract else None
+        reports[reviewer['id']] = set()
+        for pin in reviewer['artifacts']:
+            raw = read_pin(pin)
+            if not raw.strip():
+                continue
+            key = (pin['path'], pin['sha256'], pin['bytes'])
+            cache[key] = json_digest(raw, pin)
+            identity = cache[key] or pin['sha256']
+            owners.setdefault(identity, set()).add(reviewer['id'])
+            if declared is None or pin['path'] in declared:
+                reports[reviewer['id']].add(identity)
     for reviewer in reviewers:
         peers = [other for other in reviewers if other['id'] != reviewer['id']]
-        peer_paths = {pin['path'] for other in peers for pin in other['artifacts']}
         contract = reviewer.get('output_contract')
-        reports = {pin['path'] for pin in reviewer['artifacts'] if pin['bytes']}
-        if contract:
-            reports &= {p['path'] for p in contract['outputs'] if p['kind'] == 'output'}
-        if not reports - peer_paths:
+        if not any(len(owners[key]) == 1 for key in reports[reviewer['id']]):
             raise RunConflict('Each independent challenge reviewer needs a separate nonempty report')
         inputs = reviewer.get('inputs', [])
         if any(ref['node_id'] == peer['id'] for ref in inputs for peer in peers):
@@ -105,7 +116,7 @@ def check_impact_independence(archive, run, reviewers, files):
         if contract:
             dependencies.extend(contract['dependencies'])
         if dependencies:
-            check_peer_files(archive, run, dependencies, files, [(peer, False) for peer in peers], cache)
+            check_peer_files(read_pin, dependencies, files, [(peer, False) for peer in peers], cache)
 
 
 def check_economic_reviewer(run, reviewer):
@@ -165,6 +176,8 @@ def assignment(run, stage, state, now):
     times = execution_timings(markers)
     if state.get('failure', {}).get('kind') == 'analytical_validation':
         action = 'resolve_finding'
+    elif state.get('reservation', {}).get('phase') == 'reserved' and activation_evidence(run, stage, state):
+        action = 'reconcile_delivery'
     elif state.get('reservation', {}).get('release_approved'):
         action = 'cancel_reservation'
     elif stage == 'save':
@@ -429,38 +442,44 @@ def check_author_outputs(role, outputs):
 
 
 def check_peer_dependencies(archive, run, stage, dependencies, files, cache=None):
+    check_peer_files(lambda pin: check_file(archive, run, pin), dependencies, files, peer_states(run, stage), cache)
+
+
+def peer_states(run, stage):
     group = next((g for g in (SEARCH, VARIABLES, SCENARIOS) if stage in g), ())
     if not group:
-        return
+        return []
     peers = set(group) - {stage}
     states = [(run['stages'][name], False) for name in peers]
     states.extend((h['state'], True) for h in run.get('stage_history', []) if h['stage'] in peers)
     states.extend((a, False) for a in run.get('activities', {}).values()
                   if a.get('kind') == 'agent' and a.get('stage') in peers)
-    check_peer_files(archive, run, dependencies, files, states, cache)
+    return states
 
 
-def check_peer_files(archive, run, dependencies, files, states, cache):
-    # Cache only within one locked check. Do not retain potentially large
-    # originals or reuse previous observations after the archive lock is released.
+def json_digest(raw, pin, interrupted=False):
+    try:
+        value = _json(raw)
+    except ValueError as exc:
+        # A retired worker can leave a truncated original. Keep its path
+        # and byte digest blocked without requiring valid JSON.
+        if interrupted and isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError)):
+            return None
+        if pin['path'].lower().endswith('.json'):
+            raise
+        return None  # Text and binary documents still use the raw digest.
+    return canonical_hash(value) if isinstance(value, (dict, list)) else None
+
+
+def check_peer_files(read_pin, dependencies, files, states, cache=None):
+    # Keep only digests, scoped to one preflight or locked archive check.
     if cache is None:
         cache = {}
 
     def json_identity(pin, *, interrupted=False):
         key = (pin['path'], pin['sha256'], pin['bytes'])
         if key not in cache:
-            raw = check_file(archive, run, pin)
-            try:
-                value = _json(raw)
-            except ValueError as exc:
-                # A retired worker can leave a truncated original. Keep its path
-                # and byte digest blocked, without caching a valid JSON identity.
-                if interrupted and isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError)):
-                    return None
-                if pin['path'].lower().endswith('.json'):
-                    raise
-                value = None  # Text and binary documents still use the raw digest.
-            cache[key] = canonical_hash(value) if isinstance(value, (dict, list)) else None
+            cache[key] = json_digest(read_pin(pin), pin, interrupted)
         return cache[key]
 
     paths, digests, identities = set(), set(), set()

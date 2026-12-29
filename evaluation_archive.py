@@ -132,6 +132,10 @@ class EvaluationArchive:
             raise ValueError('Chunk exceeds declared bounds')
         with LOCK:
             m = self.get(symbol, run_id)
+            # A case-insensitive folder lookup must refer to the exact journal
+            # whose output ownership was checked before the upload.
+            if m['run_id'] != run_id or m['symbol'] != symbol.upper():
+                raise ArchiveConflict('Use the exact archived symbol and run ID')
             target = self.path(symbol.upper(), run_id, path)
             receipt = {'path': path, 'sha256': sha256, 'bytes': total_bytes, 'role': role}
             if path in m['files']:

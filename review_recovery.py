@@ -401,7 +401,10 @@ def recovery_plan(archive, run):
             if p['preserved_files'] or p['invalid_files']:
                 p['next_action'] = 'reconcile_artifacts'
             elif s.get('failure', {}).get('kind') != 'analytical_validation':
-                if s['reservation'].get('release_approved'):
+                from review_reservations import activation_evidence
+                if activation_evidence(run, stage, s):
+                    p['next_action'] = 'reconcile_delivery'
+                elif s['reservation'].get('release_approved'):
                     p['next_action'] = 'cancel_reservation'
                 elif waiting_package_issue(run, stage, s):
                     p['next_action'] = 'verify_never_activated'

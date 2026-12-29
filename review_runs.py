@@ -445,6 +445,21 @@ class ReviewRunStore:
             return
         if action == 'measurement':
             record_measurement(r, e, now, STAGES)
+            if r.get('supervisor_version') and e.get('artifacts'):
+                # Store callers also include local tools outside the HTTP validator.
+                from review_recovery import check_archive_identity, check_file
+                if not self.archive:
+                    raise RunConflict('Managed archive required for measurement evidence')
+                try:
+                    check_archive_identity(r, self.archive.get(r['symbol'], r['id']))
+                    nonempty = False
+                    for pin in e['artifacts']:
+                        if check_file(self.archive, r, pin).strip():
+                            nonempty = True
+                    if e['source'] != 'coordinator_observation' and not nonempty:
+                        raise ValueError('Empty measurement receipt')
+                except (KeyError, OSError, ValueError) as exc:
+                    raise RunConflict('Restore the original measurement evidence before recording it') from exc
             return
         if action == 'challenge_decision':
             if r.get('review_kind') != 'challenge':

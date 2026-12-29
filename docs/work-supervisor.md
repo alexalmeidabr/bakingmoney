@@ -43,7 +43,10 @@ A supervised challenge records its disposition once. Before accepting it,
 the server verifies the current Base and the archive's run and methodology
 pins, checks for a committed save and reads the three reviewers' archived
 outputs and the disposition artifacts again. Each reviewer must record a
-separate nonempty report. Contracted reports must be declared outputs.
+separate nonblank report. Renaming a copy or reformatting an identical JSON
+object or array does not establish a separate review. Reviewers may agree on
+the disposition. Retain each original assessment and its reasoning.
+Contracted reports must be declared outputs.
 A recorded handoff from another selected reviewer or a dependency containing
 a peer answer invalidates the first pass. For contracted reviewers, the server
 also reads the complete bundle manifest and original dependencies. Reviewers
@@ -88,9 +91,12 @@ exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
   of other pinned role dependencies and a `kinds` map from each planned
   filename to its archive contract kind. Include at least an output and a
   handoff. Plan every mandatory companion. The helper validates the files,
-  checks output kinds, filename collisions, pinned input hashes and peer
-  assignments before uploading, generates
-  the dispatch report, transfers the originals and checks a separate download. The server verifies the role input and expands common
+  checks output kinds, exact archive spelling, JSON dependencies, pinned input
+  hashes and peer assignments before uploading. It compares dependencies with
+  peer originals in memory on the coordinator computer. Keep those originals
+  out of each author's folder. The helper generates the dispatch report,
+  transfers the originals and checks a separate download. The server repeats
+  the peer check under lock, verifies the role input and expands common
   and adopted dependencies, then commits the reservation and output contract
   in one journal revision. Direct journal callers supply `role_input`, full
   `dependencies` including the named role contract and `outputs` with path
@@ -174,6 +180,11 @@ stale heartbeat. Recover an intact bundle for validation before considering
 another execution. The queue is advisory and does not attest to host state.
 It displays current execution counts, pinned bytes and receipt-backed timings.
 Missing measurements stay unknown. Keep recording real invocation milestones.
+Host and tool times need readable, nonempty archived evidence. Coordinator
+observations still use server time. If execution evidence arrives for a
+waiting reservation, follow `reconcile_delivery` even after local stop approval.
+Check the original host and journal before proceeding. Do not activate,
+resend or release the reservation on conflicting evidence.
 
 For a material evidence amendment, follow the explicitly adopted
 `review-continuation.md` policy. Use the original integer Base ID in the

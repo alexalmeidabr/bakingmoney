@@ -448,6 +448,95 @@ class WorkSupervisorTests(unittest.TestCase):
         self.assertEqual(restored['output_state'], 'bundle_verified')
         self.assertEqual(restored['next_action'], 'retain_completed')
 
+    def test_challenge_requires_distinct_nonblank_review_originals(self):
+        ids = self.challenge_reviewers()
+        for name, raw in [('blank', b' \t\n'), ('copy', b'{"reviewer": "one"}'),
+                          ('reformatted', b'{ "reviewer":"one" }')]:
+            report = self.put(name+'.txt', raw)
+            self.apply('activity', activity=dict(id=name, label='Impact', kind='agent', agent_id=name,
+                       input_hash='3'*64, status='completed', artifacts=[report]))
+            revision = self.get()['revision']
+            with self.subTest(case=name), self.assertRaisesRegex(RunConflict, 'independent'):
+                self.apply('challenge_decision', decision='no_change', reviewers=ids[:2]+[name],
+                           reason='No change', artifacts=[self.inp])
+            self.assertEqual(self.get()['revision'], revision)
+        self.apply('challenge_decision', decision='no_change', reviewers=ids,
+                   reason='No change', artifacts=[self.inp])
+
+    def test_host_receipt_conflicts_with_waiting_activation(self):
+        self.store.update('run', self.prepare())
+        self.check_waiting_receipt()
+
+    def test_host_receipt_conflicts_with_approved_release(self):
+        from review_reservations import approve_stop
+        release = self.waiting_release()
+        approve_stop(self.store, 'run', self.stage, release, 'fixture')
+        self.check_waiting_receipt()
+        release.update(expected_revision=self.get()['revision'], event_id='late-release')
+        with self.assertRaises(RunConflict):
+            self.store.update('run', release)
+
+    def check_waiting_receipt(self):
+        from review_recovery import recovery_plan
+        from review_workflow import stage_node_id
+        state = self.get()['stages'][self.stage]
+        event = self.event('measurement', node_id=stage_node_id(self.stage, state),
+                           milestone='host_started', source='host_receipt', occurred_at=self.clock,
+                           artifacts=[self.put('start.json', b'{"start":1000}')])
+        event.pop('stage')
+        self.store.update('run', event)
+        self.restart()
+        run = self.get()
+        with self.assertRaises(RunConflict):
+            self.apply('activate', lease_id=state['lease_id'], activation_id='late')
+        self.assertEqual(run['supervision']['author_executions'], 0)
+        self.assertEqual(run['supervision']['assignments'][0]['next'], 'reconcile_delivery')
+        self.assertEqual(recovery_plan(self.archive, run)['stages'][self.stage]['next_action'], 'reconcile_delivery')
+
+    def test_empty_file_does_not_establish_host_delivery(self):
+        from review_workflow import stage_node_id
+        state = self.active()
+        event = self.event('measurement', node_id=stage_node_id(self.stage, state),
+                           milestone='host_started', source='host_receipt', occurred_at=self.clock,
+                           artifacts=[self.put('empty.txt', b'')])
+        event.pop('stage')
+        with self.assertRaisesRegex(RunConflict, 'measurement'):
+            self.store.update('run', event)
+        self.assertEqual(self.get()['supervision']['assignments'][0]['next'], 'reconcile_delivery')
+        event.update(source='coordinator_observation', artifacts=[], milestone='dependencies_ready')
+        event.pop('occurred_at')
+        self.store.update('run', event)
+
+    def test_supervised_measurement_requires_readable_archived_receipt(self):
+        from review_workflow import stage_node_id
+        state = self.active()
+        pin = self.put('start.json', b'{"start":1000}')
+        event = self.event('measurement', node_id=stage_node_id(self.stage, state),
+                           milestone='host_started', source='host_receipt', occurred_at=self.clock,
+                           artifacts=[pin])
+        event.pop('stage')
+        path = self.archive.path('TEST', 'run', pin['path'])
+        path.write_bytes(b'{}')
+        with self.assertRaisesRegex(RunConflict, 'measurement'):
+            self.store.update('run', event)
+        self.assertEqual(self.get()['revision'], event['expected_revision'])
+        path.write_bytes(b'{"start":1000}')
+        run = self.store.update('run', event)
+        self.assertEqual(run['supervision']['assignments'][0]['next'], 'await_originals')
+
+    def test_upload_requires_exact_run_even_on_case_insensitive_storage(self):
+        from unittest.mock import patch
+        self.store.update('run', self.prepare())
+        # Emulate the same directory being found under two spellings on any OS.
+        path = self.archive.path
+        def resolve(symbol, run_id, *parts):
+            return path(symbol, run_id.lower(), *parts)
+        raw = b'{}'
+        with patch.object(self.archive, 'path', resolve), self.assertRaisesRegex(ValueError, 'run'):
+            self.archive.upload('TEST', 'RUN', 'answer.json', hashlib.sha256(raw).hexdigest(),
+                                len(raw), 0, base64.b64encode(raw).decode())
+        self.assertNotIn('answer.json', self.archive.get('TEST', 'run')['files'])
+
     def test_challenge_requires_independently_recorded_first_passes(self):
         ids = self.challenge_reviewers()
         first = self.get()['activities']['one']['artifacts'][0]
@@ -3413,6 +3502,53 @@ class ControlHTTPTests(unittest.TestCase):
         self.assertFalse((files.root/'a.json').exists())
         self.assertEqual(client.request(prefix)['evaluation']['files'], before)
         self.assertEqual(client.get(run_id)['revision'], 2)
+
+    def test_transfer_rejects_case_collision_before_writing_any_dependency(self):
+        from tools.review_control import transfer
+        from tools.review_recovery import put_file
+        files, client, spec = self.transfer_fixture()
+        prefix = '/api/evaluations/NVDA/'+spec['run_id']
+        pin = files.raw_file('EXTRA.txt', b'original')
+        put_file(prefix, pin, b'original', client.request)
+        before = client.request(prefix)['evaluation']['files']
+        with self.assertRaisesRegex(ValueError, 'case'):
+            transfer(files.root, dict(spec, additional=[files.raw_file('extra.txt', b'original')]), client)
+        self.assertEqual(client.request(prefix)['evaluation']['files'], before)
+        self.assertFalse((files.root/'dispatch.json').exists())
+
+    def test_transfer_rejects_malformed_json_dependency_before_upload(self):
+        from tools.review_control import transfer
+        files, client, spec = self.transfer_fixture()
+        bad = files.raw_file('extra.JSON', b'{"incomplete":')
+        with self.assertRaises(ValueError):
+            transfer(files.root, dict(spec, additional=[bad]), client)
+        self.assertEqual(client.request('/api/evaluations/NVDA/'+spec['run_id'])['evaluation']['files'], {})
+        self.assertFalse((files.root/'dispatch.json').exists())
+
+    def test_transfer_rejects_peer_originals_before_upload(self):
+        from tools.review_control import transfer
+        files, client, spec = self.transfer_fixture()
+        run_id = spec['run_id']
+        result = transfer(files.root, spec, client)
+        binding = result['contract']['binding']
+        client.update(run_id, dict(action='activate', stage=spec['stage'], lease_id=binding['lease_id'],
+                      activation_id='abc', expected_revision=1, event_id='activate-test'))
+        handoff = dict(version='review_handoff_v1', dispatch=result['dispatch'],
+                       outputs=[files.file('a.json', {'result':1}), files.file('h.json', {'id':'test'})])
+        transfer(files.root, dict(action='checkpoint_assignment', run_id=run_id, stage=spec['stage'],
+                 event_id='request-2', expected_revision=2, report='audit.json', binding=binding, handoff=handoff), client)
+        prefix = '/api/evaluations/NVDA/'+run_id
+        before = client.request(prefix)['evaluation']['files']
+        plan = dict(files.plan, role='omission_auditor',
+                    outputs=[dict(path=x, format='json') for x in ('b.json','b-handoff.json')])
+        other = dict(spec, stage=plan['role'], dispatch=plan, agent_id='peer', expected_revision=3,
+                     event_id='peer', report='peer.json', kinds={'b.json':'output','b-handoff.json':'handoff'})
+        copy = files.raw_file('context.txt', b'{ "result": 1 }')
+        with self.assertRaisesRegex(RunConflict, 'peer outputs'):
+            transfer(files.root, dict(other, additional=[copy]), client)
+        self.assertEqual(client.request(prefix)['evaluation']['files'], before)
+        self.assertFalse((files.root/'peer.json').exists())
+        self.assertIn('contract', transfer(files.root, other, client))
 
     def test_transfer_accepts_uppercase_json_role_input(self):
         from tools.review_control import transfer

@@ -12,14 +12,19 @@ import sys
 sys.path.insert(0,str(Path(__file__).resolve().parent.parent))
 from evaluation_archive import CHUNK_BYTES, token, ROLES
 from review_preparation import _read, _pin, _json, write_bytes_once
-from review_recovery import binding, pins, target, check_ownership
+from review_recovery import binding, pins, target, check_ownership, same_binding
 from tools.review_run import HTTPStore
+
+
+def matches_invocation(run, expected, actual):
+    return same_binding(expected, actual) if run.get('supervisor_version') else expected == actual
 
 
 def get_run(plan,request):
     b=plan['binding']; token(b['run_id'])
     run=request('/api/review-runs/'+b['run_id'])['run']
-    if binding(run,b['stage'],b.get('activity_id'))!=b: raise ValueError('Run/attempt/input pins changed; do not dispatch or publish')
+    if not matches_invocation(run, binding(run, b['stage'], b.get('activity_id')), b):
+        raise ValueError('Run/attempt/input pins changed; do not dispatch or publish')
     return run
 
 
@@ -139,7 +144,11 @@ def restore(run_id,stage,root,request,activity_id=None):
     raw=get_file(prefix,p['manifest'],request); manifest=_json(raw)
     root=Path(root).resolve();root.mkdir(parents=True,exist_ok=True)
     extra=[manifest['host_receipt']] if p['output_state']=='legacy_originals_verified' else []
-    files=pins([*p['dependencies'],*manifest['files'],*extra,p['manifest']])
+    # Contracts and bundles each have their own receipt limit. Check all
+    # destination names together before writing any recovered originals.
+    files = pins(p['dependencies']) + pins(manifest['files']) + pins(extra + [p['manifest']])
+    if len({pin['path'].casefold() for pin in files}) != len(files):
+        raise ValueError('Duplicate archive filename across restore groups')
     for pin in files:
         data=get_file(prefix,pin,request)
         path=root/token(pin['path'])
@@ -148,9 +157,25 @@ def restore(run_id,stage,root,request,activity_id=None):
         write_bytes_once(root,pin['path'],data)
     # Recheck the journal identity after retrieval; an input change cannot authorize resume.
     run=request('/api/review-runs/'+run_id)['run']
-    if binding(run,stage,activity_id)!=p['binding']: raise ValueError('Inputs changed during retrieval; retain files as historical')
-    return dict(status='restored_for_validation',binding=p['binding'],files=files,
-                scope='No agent dispatched, analytical stage completed or valuation saved')
+    if not matches_invocation(run, binding(run, stage, activity_id), p['binding']):
+        raise ValueError('Inputs changed during retrieval; retain files as historical')
+    result = dict(status='restored_for_validation', binding=p['binding'], files=files,
+                  scope='No agent dispatched, analytical stage completed or valuation saved')
+    if run.get('supervisor_version'):
+        # A stop, cancellation or delivery receipt can change the safe next step
+        # without changing the lease or the bundle. Only refresh a stale plan.
+        if run['revision'] != plan.get('revision'):
+            latest = request('/api/review-runs/'+run_id+'/recovery')['recovery']
+            current = latest['activities'].get(activity_id) if activity_id else latest['stages'].get(stage)
+            if (not current or current.get('output_state') != 'bundle_verified'
+                    or not same_binding(current.get('binding'), p['binding'])
+                    or current.get('manifest') != p['manifest']):
+                raise ValueError('Recovery changed during retrieval; retain files as historical')
+            p = current
+        result['next_action'] = p.get('next_action', 'inspect_recovery')
+        if result['next_action'] != 'resume_validation':
+            result['status'] = 'restored_for_inspection'
+    return result
 
 
 def main():

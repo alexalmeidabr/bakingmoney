@@ -13,11 +13,25 @@ def lifecycle_events(connection, run):
         activity_id='activity.id', activity_status='activity.status', activity_stage='activity.stage',
         blocker_id='blocker.id', category='blocker.category', decision='decision',
         resolved_id='blocker_id', activity_target='activity_id')
+    if run.get('supervisor_version'):
+        fields.update(dispatch_id='dispatch_id', correction_id='correction_id')
     columns = ','.join("json_extract(data,'$." + path + "')" for path in fields.values())
     rows = connection.execute('SELECT revision,' + columns +
         ' FROM work_review_events WHERE run_id=? AND revision<=? ORDER BY revision',
         (run['id'], run['revision'])).fetchall()
-    return [dict(revision=row[0], **dict(zip(fields, row[1:]))) for row in rows]
+    events = [dict(revision=row[0], **dict(zip(fields, row[1:]))) for row in rows]
+    # Both reconciliation events complete an existing lease. Preserve the
+    # distinct journal actions but project completion for runtime and closure.
+    for event in events:
+        # Only an activity update owns the nested activity ID. Some clients
+        # echo unrelated metadata on stage events, including older journals.
+        if event['action'] != 'activity':
+            event['activity_id'] = None
+        if event['action'] != 'recover_output':
+            event['activity_target'] = None
+        if event['action'] in {'reconcile_save', 'reconcile_readback'}:
+            event['action'] = 'complete'
+    return events
 
 
 def runtime_accounting(run, now, end, origin, events):
@@ -65,6 +79,12 @@ def runtime_accounting(run, now, end, origin, events):
             execution_time_quality='unavailable', execution_time_note='Historical lifecycle events are incomplete; execution runtime is unavailable.',
             execution_excluded_seconds=None, execution_clock_running=False)
     active, held = set(), set()
+    pending_recoveries = {}
+    cycles = run.get('evidence_correction', {}).get('cycles', [])
+    held_assessments = {
+        cycle['id'] for cycle in cycles if cycle.get('assessment') and (
+            cycle['status'] == 'held' or cycle.get('supersession', {}).get('prior_status') == 'held')
+    }
     inactive_latch = False
     infrastructure_hold = False
     approval = False
@@ -84,6 +104,20 @@ def runtime_accounting(run, now, end, origin, events):
                 excluded += at - cursor
             cursor = at
         key = 'activity:' + event['activity_id'] if event['activity_id'] else 'stage:' + str(stage)
+        if run.get('supervisor_version'):
+            # A dispatch claim alone proves no delivery. A late receipt after
+            # another interruption must not restart the superseded interval.
+            if action == 'recovery_dispatch':
+                pending_recoveries[stage] = event['dispatch_id']
+            elif action == 'recovery_dispatch_receipt':
+                dispatch = pending_recoveries.pop(stage, None)
+                if (dispatch and dispatch == event['dispatch_id']
+                        and run.get('recovery_dispatches', {}).get(dispatch, {}).get('state') == 'accepted'):
+                    action = 'recover_output'
+            elif action == 'correction_verification' and event['correction_id'] in held_assessments:
+                action, stage, key = 'block', 'evidence_verifier', 'stage:evidence_verifier'
+            if action in {'block', 'fail', 'classify_blocker', 'complete'}:
+                pending_recoveries.pop(stage, None)
         if action == 'infrastructure_pause':
             infrastructure_hold = True
         elif action == 'infrastructure_resolve':
@@ -91,6 +125,7 @@ def runtime_accounting(run, now, end, origin, events):
         correction_records = [*run.get('evidence_correction', {}).get('cycles', []),
                               run.get('evidence_correction', {}).get('escalation', {})]
         if any(c.get('trigger_event_id') == event['event_id'] for c in correction_records):
+            pending_recoveries.pop('evidence_verifier', None)
             active.discard('stage:evidence_verifier'); held.add('stage:evidence_verifier'); inactive_latch = True
         if action in {'start', 'activate', 'recover_output', 'recover_legacy_output'}:
             if event.get('activity_target'):
@@ -99,7 +134,8 @@ def runtime_accounting(run, now, end, origin, events):
             held.discard(key)
             inactive_latch = False
             failed_at = None
-            if stage in {'save', 'readback'}:
+            # Recovering a related graph activity does not start the actual save.
+            if stage in {'save', 'readback'} and not (run.get('supervisor_version') and event.get('activity_target')):
                 approval = False
         elif action == 'activity':
             state = event['activity_status']
@@ -112,6 +148,12 @@ def runtime_accounting(run, now, end, origin, events):
                 if state in {'blocked', 'failed'}:
                     held.add(key); inactive_latch = True
                     if state == 'failed' and not active: failed_at = at
+                elif run.get('supervisor_version'):
+                    # Explicitly closing an operational interruption retires
+                    # its hold. A real work start still has to clear the latch.
+                    activity = run['activities'][event['activity_id']]
+                    if activity.get('failure', {}).get('kind') != 'analytical_validation':
+                        held.discard(key)
         elif action in {'block', 'fail', 'classify_blocker'}:
             active.discard(key); held.add(key); inactive_latch = True
             if event['category'] == 'infrastructure_interruption' or event['failure_kind'] == 'infrastructure_interruption':
@@ -127,12 +169,16 @@ def runtime_accounting(run, now, end, origin, events):
             # records a coordinator execution interval. Only explicit running
             # work, activation or verified output recovery can resume that clock.
             pass
-        elif action in {'retry', 'invalidate', 'evidence_amendment', 'correction_candidate'}:
+        elif (action in {'retry', 'invalidate', 'evidence_amendment', 'correction_candidate'}
+              or run.get('supervisor_version') and action == 'cancel_reservation'):
             from review_continuation import descendants
             from review_runs import STAGES
+            # A material amendment retires every stage, even when a client
+            # includes the coordinator's stage on the journal event.
+            reset_all = stage in (None, 'all') or (run.get('supervisor_version') and action == 'evidence_amendment')
             affected = (descendants('evidence_verifier', STAGES) if action == 'correction_candidate' else
-                        set(STAGES) if stage in (None, 'all') else
-                        {stage} if action == 'retry' else descendants(stage, STAGES))
+                        set(STAGES) if reset_all else
+                        {stage} if action in {'retry', 'cancel_reservation'} else descendants(stage, STAGES))
             if approval and 'scenario_validation' in affected:
                 # The previous validated candidate no longer awaits approval.
                 # Retain the pause until actual execution resumes; subsequent
@@ -199,7 +245,7 @@ def execution_state(run, now, end, stage_names, closed_activity_updates=None):
             # Older running activity records may predate the update history.
             records.append((node.get('started_at') if not updates else None, True))
         elif (status in {'completed', 'failed', 'blocked'}
-              and (node.get('kind') == 'agent' or node.get('stage') in stage_names)):
+              and (node.get('kind') == 'agent' or (isinstance(node.get('stage'), str) and node['stage'] in stage_names))):
             records.append((None, True))  # Work recorded; original start unknown.
         # A never-running pending/cancelled activity and standalone administrative
         # completion are not execution, even if the producer assigned started_at.
@@ -234,7 +280,7 @@ def closed_activity_updates(connection, run):
     closed = connection.execute("""SELECT revision FROM work_review_events
         WHERE run_id=? AND revision<=? AND (
             json_extract(data,'$.action') IN ('cancel','abandon_and_replace') OR
-            (json_extract(data,'$.action')='complete' AND json_extract(data,'$.stage')=?) OR
+            (json_extract(data,'$.action') IN ('complete','reconcile_readback') AND json_extract(data,'$.stage')=?) OR
             (json_extract(data,'$.action')='challenge_decision' AND
              json_extract(data,'$.decision') IN ('no_change','supplement_only')))
         ORDER BY revision DESC LIMIT 1""", (run['id'], run['revision'], final)).fetchone()

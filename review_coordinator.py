@@ -10,6 +10,10 @@ from review_presentation import finite, node_presentation, represents_failure
 
 OPERATIONS = {
     'reserve': 'reserved', 'activate': 'activation committed',
+    'prepare_assignment': 'assignment reserved with output contract',
+    'checkpoint_assignment': 'original bundle recorded',
+    'cancel_reservation': 'waiting reservation released',
+    'observe_terminal': 'host stop recorded',
     'output_contract': 'output contract registered', 'output_bundle': 'original bundle recorded',
     'retry': 'retry recorded', 'invalidate': 'invalidation recorded',
     'classify_blocker': 'blocker classified', 'resolve_blocker': 'blocker resolution recorded',
@@ -54,7 +58,10 @@ def coordinator_summary(run, events, now):
             update = next((u for u in reversed(node.get('updates', [])) if u.get('at') == at), {})
             latest = dict(label=node['label'], message=update.get('message', ''), node_id=key)
         elif action in OPERATIONS:
+            # Older run-level events could carry a non-text optional stage.
             stage = event.get('stage')
+            if not isinstance(stage, str):
+                stage = None
             label = ((stage.replace('_', ' ').capitalize() + ': ') if stage else '') + OPERATIONS[action]
             latest = dict(label=label, message='')
         else:

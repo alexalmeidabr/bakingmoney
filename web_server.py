@@ -37,7 +37,7 @@ from agentic_review_provenance import (
     AgenticProvenanceError,
     validate_full_review_provenance,
 )
-from evidence_provenance import validate_evidence_provenance, validate_evidence_candidate
+from evidence_provenance import validate_evidence_provenance, validate_evidence_candidate, validate_pack_structure
 from work_review_preflight import capabilities as work_review_capabilities
 from economic_review import EconomicReviewError, review_context, validate_economic_review
 from legacy_economic_review import verify_original_checkpoint
@@ -422,15 +422,32 @@ def get_job_manager():
         return _job_managers[key]
 
 
-def validate_review_base(symbol, base_version_id):
+def _blind_review_rows(conn, base_version_id):
+    return conn.execute("""SELECT id, variable_text, variable_type, driver_category
+                           FROM analysis_version_key_variables
+                           WHERE analysis_version_id = ? ORDER BY id""", (base_version_id,)).fetchall()
+
+
+def validate_review_base(symbol, base_version_id, *, blind_input=None):
+    from review_runs import RunConflict
     conn = get_db_connection()
     try:
+        if blind_input is not None:
+            conn.execute('BEGIN')  # Read the latest ID and its predecessor rows in the same snapshot.
         row = conn.execute("""SELECT v.id FROM analysis_versions v
             JOIN analysis_roots r ON r.id=v.analysis_root_id
             WHERE r.symbol=? ORDER BY v.version_number DESC LIMIT 1""", (normalize_symbol(symbol),)).fetchone()
         if not row or row['id'] != base_version_id:
-            from review_runs import RunConflict
             raise RunConflict('Pinned review Base is no longer the latest saved version')
+        if blind_input is not None:
+            from agentic_review_provenance import blind_reviewer_input, canonical_hash
+            rows = _blind_review_rows(conn, base_version_id)
+            base = blind_input.get('base_case')
+            expected = blind_reviewer_input(symbol, base_version_id, blind_input.get('core_evidence_pack'), base, rows)
+            if (not isinstance(base, dict) or not base
+                    or type(blind_input.get('base_version_id')) is not int
+                    or canonical_hash(blind_input) != canonical_hash(expected)):
+                raise RunConflict('Require the complete score-blind input for the pinned Base')
     finally:
         conn.close()
 
@@ -442,16 +459,183 @@ def validate_review_unsaved(run):
         require_unsaved(conn, run)
 
 
+def validate_supervised_preview(run, payload):
+    """Called under the journal writer lock. Re-run only the dry validator."""
+    if payload.get('dry_run') is not True:
+        raise ValueError('Dry run required')
+    if run.get('evidence_correction', {}).get('cycles'):
+        from review_correction import check_submission
+        check_submission(run, payload, evaluation_archive())
+    with closing(get_db_connection()) as conn:
+        return _submit_agent_scenarios(conn, run['symbol'], payload, tracked_run=run)
+
+
+def _work_business_description(symbol, base, payload):
+    return validate_step1_business_model({
+        "symbol": symbol,
+        "company_name": base["company_name"],
+        "business_model": payload.get("business_model", base["business_model_text"]),
+        "business_summary": payload.get("business_summary", base["business_summary_text"]),
+    })
+
+
+def _verify_saved_work_inputs(conn, run, version_id, preview, proposal):
+    """Compare persisted analysis rows with the approved request, without repricing it."""
+    from review_preparation import _json
+    from review_proposal import fingerprint
+    from review_recovery import check_archive_identity, check_file
+    from review_runs import RunConflict
+
+    def matches(raw, expected):
+        return isinstance(raw, str) and fingerprint(_json(raw.encode('utf-8'))) == fingerprint(expected)
+
+    archive = evaluation_archive()
+    check_archive_identity(run, archive.get(run['symbol'], run['id']))
+    request = _json(check_file(archive, run, proposal['request']))
+    if _agent_submission_hash(request) != preview['submission_hash']:
+        raise RunConflict('Archived request differs from the approved submission')
+    business = preview.get('business_description')
+    if business is None:
+        # Already committed previews from before description binding.
+        base = conn.execute('''SELECT company_name, business_model_text, business_summary_text
+                               FROM analysis_versions WHERE id=?''', (run['base_version_id'],)).fetchone()
+        if not base:
+            raise RunConflict('Cannot verify the original Base business description')
+        business = _work_business_description(run['symbol'], base, request)
+        business['company_name'] = base['company_name']
+    version = conn.execute('''SELECT core_evidence_pack_json, raw_ai_response, score_methodology,
+                                     symbol, source_trigger, core_evidence_generated_at,
+                                     company_name, business_model_text, business_summary_text
+                              FROM analysis_versions WHERE id=?''', (version_id,)).fetchone()
+    generated = request.get('core_evidence_generated_at')
+    if (version['symbol'] != run['symbol'] or version['source_trigger'] != 'work_agents_full_analysis'
+            or version['core_evidence_generated_at'] != (generated.strip() if generated else None)):
+        raise RunConflict('Saved company, analysis source or evidence timestamp differs from the approved submission')
+    if (version['company_name'] != business['company_name']
+            or version['business_model_text'] != business['business_model']
+            or version['business_summary_text'] != business['business_summary']):
+        raise RunConflict('Saved business description differs from the approved submission')
+    if (version['score_methodology'] != preview['score_methodology']
+            or not matches(version['core_evidence_pack_json'], request['core_evidence_pack'])
+            or not matches(version['raw_ai_response'], _work_submission_record(request, preview))):
+        raise RunConflict('Saved evidence or author records differ from the approved submission')
+
+    variables = _normalize_manual_key_variables(request['key_variables'])
+    # A later edit to the old Base must not rewrite the history of a saved
+    # removal or reclassify a justified change as an unchanged variable.
+    changes = preview.get('variable_change_review')
+    if changes is None:
+        # Previously committed previews predate the immutable change record.
+        removed = validate_variable_change_review(conn, run['base_version_id'], variables,
+                                                  request.get('removed_variables'))
+    else:
+        removed = changes['removed_variables']
+        for item, reason in zip(variables, changes['justifications'], strict=True):
+            item['justification'] = reason
+    saved = conn.execute('''SELECT variable_text, variable_type, driver_category, confidence, importance,
+                                   justification, source_variable_ids_json, reviewed_new_variable
+                            FROM analysis_version_key_variables WHERE analysis_version_id=? ORDER BY id''',
+                         (version_id,)).fetchall()
+    fields = ('variable_text', 'variable_type', 'driver_category', 'confidence', 'importance')
+    if len(saved) != len(variables):
+        raise RunConflict('Saved key variable count differs from the approved submission')
+    for row, item in zip(saved, variables):
+        sources = item['source_variable_ids']
+        if (any(row[k] != item[k] for k in fields)
+                or row['justification'] != (item['justification'] or None)
+                or row['reviewed_new_variable'] != (None if sources else 1)
+                or not matches(row['source_variable_ids_json'], sources)):
+            raise RunConflict('Saved key variables differ from the approved submission')
+    retired = conn.execute('''SELECT source_variable_id, variable_text, variable_type, driver_category,
+                                     confidence, importance, justification
+                              FROM analysis_version_removed_variables WHERE analysis_version_id=? ORDER BY id''',
+                           (version_id,)).fetchall()
+    if len(retired) != len(removed) or any(row[k] != item[k] for row, item in zip(retired, removed)
+                                           for k in row.keys()):
+        raise RunConflict('Saved variable removals differ from the approved submission')
+
+    passes = conn.execute('''SELECT pass_index, raw_response_text, parsed_json, is_outlier,
+                                    validation_status, rejection_reason, quality_score
+                             FROM analysis_version_scenario_passes WHERE analysis_version_id=? ORDER BY pass_index''',
+                          (version_id,)).fetchall()
+    if len(passes) != len(request['scenario_runs']):
+        raise RunConflict('Saved scenario pass count differs from the approved submission')
+    if ('scenario_pass_quality_scores' in preview
+            and [row['quality_score'] for row in passes] != preview['scenario_pass_quality_scores']):
+        raise RunConflict('Saved scenario pass quality differs from the approved submission')
+    for i, (row, original) in enumerate(zip(passes, request['scenario_runs']), 1):
+        outlier = i in preview['outlier_pass_indices']
+        if (row['pass_index'] != i or row['is_outlier'] != int(outlier)
+                or row['validation_status'] != 'valid' or row['rejection_reason'] != ('outlier' if outlier else None)
+                or not matches(row['raw_response_text'], original) or not matches(row['parsed_json'], original)):
+            raise RunConflict('Saved scenario pass differs from the approved submission')
+
+
+def _work_submission_record(payload, preview):
+    return dict(source='work_agents', base_version_id=preview['base_version_id'],
+                probability_meta=preview['probability_meta'], runs=payload['scenario_runs'],
+                evidence_provenance=payload.get('evidence_provenance') if preview.get('evidence_provenance_receipt') else None,
+                evidence_provenance_receipt=preview.get('evidence_provenance_receipt'),
+                review_provenance=payload.get('review_provenance'),
+                review_provenance_receipt=preview.get('review_provenance_receipt'),
+                economic_contract_adoption=payload.get('economic_contract_adoption'),
+                economic_review=payload.get('economic_review'),
+                economic_review_receipt=preview.get('economic_review_receipt'))
+
+
+def _verified_supervised_result(conn, run, row):
+    """Compare the immutable approved preview and the actual stored scenario inputs."""
+    from review_preparation import _json
+    from review_proposal import fingerprint
+    from review_runs import RunConflict
+    proposal = run['stages']['scenario_validation'].get('proposal', {})
+    raw = row['agent_submission_preview_json'] if row else None
+    try:
+        preview = _json(raw.encode('utf-8')) if isinstance(raw, str) else None
+        matches = (isinstance(preview, dict) and 'dry_run' not in preview
+                   and proposal.get('decision', {}).get('outcome') == 'approve'
+                   and row['agent_submission_hash'] == proposal.get('submission_hash')
+                   and fingerprint(dict(preview, dry_run=True)) == proposal.get('result_hash'))
+    except ValueError as exc:
+        raise RunConflict('Cannot verify the approved preview in the saved result') from exc
+    if not matches:
+        raise RunConflict('Saved result differs from the approved preview')
+    # Market-price refreshes can change CAGR without changing the saved forecasts.
+    stored = conn.execute('''SELECT scenario_name, price_low, price_mid, price_high, probability
+                             FROM analysis_version_scenarios WHERE analysis_version_id=?''',
+                          (row['id'],)).fetchall()
+    expected = {s['scenario_name']: s for s in preview['scenarios']}
+    version = conn.execute('SELECT expected_price, assumptions_text FROM analysis_versions WHERE id=?',
+                           (row['id'],)).fetchone()
+    if (not version or version['expected_price'] != preview['scenario_set_expected_price']
+            or version['assumptions_text'] != preview['assumptions']
+            or len(stored) != len(expected) or {s['scenario_name'] for s in stored} != set(expected)
+            or any(s[k] != expected[s['scenario_name']][k] for s in stored for k in s.keys())):
+        raise RunConflict('The saved scenarios differ from the approved preview')
+    try:
+        _verify_saved_work_inputs(conn, run, row['id'], preview, proposal)
+    except RunConflict:
+        raise
+    except (KeyError, OSError, ValueError, AnalysisValidationError) as exc:
+        raise RunConflict('Cannot verify saved Work inputs against the approved request') from exc
+    return preview
+
+
 def validate_review_readback(run, saved_version_id):
     save = run['stages']['save']
     if save.get('status') != 'completed' or save.get('saved_version_id') != saved_version_id:
         raise ValueError('Readback must match the recorded save receipt')
     conn = get_db_connection()
     try:
+        if run.get('supervisor_version'):
+            conn.execute('BEGIN')  # Read all parts of the same committed version in one snapshot.
         row = conn.execute("""SELECT v.id, v.agent_submission_hash, v.agent_submission_preview_json FROM analysis_versions v
             JOIN analysis_roots r ON r.id=v.analysis_root_id
             WHERE r.symbol=? AND v.id=?""", (run['symbol'], saved_version_id)).fetchone()
-        preview = json.loads(row['agent_submission_preview_json'] or '{}') if row else {}
+        if run.get('supervisor_version'):
+            preview = _verified_supervised_result(conn, run, row)
+        else:
+            preview = json.loads(row['agent_submission_preview_json'] or '{}') if row else {}
         if (not row or row['id'] == run['base_version_id']
                 or row['agent_submission_hash'] != save.get('submission_hash')
                 or preview.get('base_version_id') != run['base_version_id']):
@@ -460,8 +644,24 @@ def validate_review_readback(run, saved_version_id):
         conn.close()
 
 
+def validate_new_review_archive(pins):
+    """An incompatible first manifest would permanently strand a supervised run."""
+    from review_recovery import check_archive_identity
+    if not operational_db_path().exists():
+        return
+    with ReviewRunStore(operational_db_path()).connect() as operations:
+        # Prefer the exact journal for older installations with case aliases.
+        row = operations.execute("""SELECT data FROM work_review_runs
+            WHERE symbol=? AND id=? COLLATE NOCASE
+              AND json_extract(data, '$.supervisor_version') IS NOT NULL
+            ORDER BY id=? DESC LIMIT 1""",
+            (pins['symbol'], pins['run_id'], pins['run_id'])).fetchone()
+        if row:
+            check_archive_identity(json.loads(row[0]), pins)
+
+
 def evaluation_archive():
-    return EvaluationArchive(Path(DB_PATH).parent / 'Evaluations')
+    return EvaluationArchive(Path(DB_PATH).parent / 'Evaluations', validate_create=validate_new_review_archive)
 
 
 def evaluation_latest_version(symbol):
@@ -492,15 +692,72 @@ def evaluation_version_context(symbol):
         conn.close()
 
 
+def _archive_trace_files(manifest):
+    from review_workflow import receipt
+    files = []
+    for name, item in manifest['files'].items():
+        if item['path'] != name:
+            raise ValueError('Archive filename differs from receipt: ' + name)
+        files.append(receipt({k: item[k] for k in ('path', 'sha256', 'bytes')}))
+    return files
+
+
+def _verify_supervised_archive(store, conn, manifest, run, row, preview):
+    """Check the reviewed version before its one accepted archive becomes immutable."""
+    owner = preview.get('work_review_run_id')
+    if not run.get('supervisor_version'):
+        # A second folder may have no journal. Check the approved hash as well
+        # as the preview in case the saved run ID was lost or changed.
+        with store.connect() as operations:
+            claimed = operations.execute("""
+                SELECT 1 FROM work_review_runs WHERE symbol=?
+                AND json_extract(data, '$.supervisor_version') IS NOT NULL
+                AND (id=? OR json_extract(data, '$.stages.scenario_validation.proposal.submission_hash')=?
+                     OR json_extract(data, '$.stages.save.saved_version_id')=?) LIMIT 1""",
+                (manifest['symbol'], owner if isinstance(owner, str) else None,
+                 row['agent_submission_hash'], row['id'])).fetchone()
+        if claimed:
+            raise ValueError('The saved version belongs to a different supervised review')
+        return
+
+    from review_recovery import check_archive_identity
+    check_archive_identity(run, manifest)
+    if owner != run['id']:
+        raise ValueError('The saved version must identify this supervised review')
+    if (run['status'] != 'completed' or run.get('restore_reconciliation_required')
+            or any(state.get('status') != 'completed' or state.get('saved_version_id') != row['id']
+                   or state.get('submission_hash') != row['agent_submission_hash']
+                   for state in (run['stages']['save'], run['stages']['readback']))):
+        raise ValueError('Complete the supervised save and readback before accepting its archive')
+    _verified_supervised_result(conn, run, row)
+    from review_proposal import verify_archive_originals
+    # The trace includes every registered file, including supplementary
+    # uploads without journal references. Check them before freezing the folder.
+    archive = evaluation_archive()
+    if manifest['status'] != 'accepted':
+        from work_supervisor import has_record_content
+        for role, ref in manifest['components'].items():
+            if ref['run_id'] != run['id']:
+                reason = ref.get('continued_validity')
+                if not isinstance(reason, str) or not reason.strip():
+                    raise ValueError('Reuse requires a continued-validity explanation in text')
+            raw, _ = archive.read(run['symbol'], ref['run_id'], ref['path'])
+            if not has_record_content(raw):
+                raise ValueError('Nonempty accepted component required for ' + role)
+    verify_archive_originals(run, archive, store=store, trace_files=_archive_trace_files(manifest))
+
+
 def verify_archive_version(manifest, version_id, submission_hash, require_latest=True):
+    store = ReviewRunStore(operational_db_path())
     try:
-        run = ReviewRunStore(operational_db_path()).get(manifest['run_id'])
+        run = store.get(manifest['run_id'])
     except KeyError:
         run = {}
     if run.get('abandonment'):
         raise ValueError('An abandoned review cannot accept an archive')
     conn = get_db_connection()
     try:
+        conn.execute('BEGIN')
         row = conn.execute("""SELECT v.id,v.agent_submission_hash,v.agent_submission_preview_json
             FROM analysis_versions v JOIN analysis_roots r ON r.id=v.analysis_root_id
             WHERE r.symbol=? AND v.id=?""", (manifest['symbol'], version_id)).fetchone()
@@ -514,6 +771,7 @@ def verify_archive_version(manifest, version_id, submission_hash, require_latest
         if (not submission_hash or row['agent_submission_hash'] != submission_hash
                 or preview.get('base_version_id') != manifest['base_version_id']):
             raise ValueError('Archive must match saved submission hash and starting version')
+        _verify_supervised_archive(store, conn, manifest, run, row, preview)
         if require_latest and version_id != evaluation_latest_version(manifest['symbol']):
             raise ValueError('Reconcile the latest saved version before accepting archive')
     finally:
@@ -523,8 +781,14 @@ def verify_archive_version(manifest, version_id, submission_hash, require_latest
 def validate_archived_artifacts(run, event):
     archive = evaluation_archive()
     try:
-        archive.get(run['symbol'], run['id'])
-    except KeyError:
+        manifest = archive.get(run['symbol'], run['id'])
+        if run.get('supervisor_version'):
+            from review_recovery import check_archive_identity
+            check_archive_identity(run, manifest)
+    except KeyError as exc:
+        if run.get('supervisor_version'):
+            from review_runs import RunConflict
+            raise RunConflict('Restore the supervised review archive before recording artifacts') from exc
         return  # Pre-archive runs remain recoverable under their original protocol.
     for item in event.get('artifacts', []):
         _, receipt = archive.read(run['symbol'], run['id'], item['path'])
@@ -543,16 +807,24 @@ def validate_review_output_upload(symbol, run_id, body, identity):
     if run.get('abandonment'):
         raise ValueError('Abandoned review archive is historical and read-only; late outputs cannot publish')
     # Exact immutable replay does not write new bytes or change ownership.
-    existing=evaluation_archive().get(symbol,run_id)['files'].get(body.get('path'))
+    manifest = evaluation_archive().get(symbol, run_id)
+    if run.get('supervisor_version'):
+        from review_recovery import check_archive_identity
+        check_archive_identity(run, manifest)
+    existing = manifest['files'].get(body.get('path'))
     if existing and existing['sha256']==body.get('sha256') and existing['bytes']==body.get('total_bytes'):
         return
     from review_recovery import validate_upload
     validate_upload(run,body.get('path'),identity)
+    if run.get('supervisor_version'):
+        from work_supervisor import reserved_document_check
+        return reserved_document_check(run, body['path'], body.get('sha256'))
 
 
 def record_archive_acceptance(manifest):
     """Record an observed system operation without reopening analytical stages."""
-    store = ReviewRunStore(operational_db_path())
+    from review_recovery import MAX_FILES
+    store = ReviewRunStore(operational_db_path(), archive=evaluation_archive())
     try:
         run = store.get(manifest['run_id'])
     except KeyError:
@@ -561,16 +833,53 @@ def record_archive_acceptance(manifest):
             or run['stages']['save'].get('saved_version_id') != manifest['saved_version_id']
             or run['stages']['save'].get('submission_hash') != manifest['submission_hash']):
         raise ValueError('Archive trace does not match the recorded saved version')
-    if 'archive-acceptance' in run.get('activities', {}):
+    supervised = bool(run.get('supervisor_version'))
+    if not supervised and 'archive-acceptance' in run.get('activities', {}):
         return
-    store.update(run['id'], dict(expected_revision=run['revision'], action='activity',
-        event_id='archive-acceptance-' + manifest['submission_hash'], activity=dict(
-            id='archive-acceptance', label='Archive acceptance', kind='system', status='completed',
-            depends_on=[n['id'] for n in run['workflow']['nodes'] if n.get('stage') == 'readback'
-                        and n.get('lease_id') and not n.get('historical')],
-            task='Bind verified evaluation documents to the independently read-back saved version.',
-            message='Accepted version ID ' + str(manifest['saved_version_id']),
-            artifacts=[{k: f[k] for k in ('path', 'sha256', 'bytes')} for f in manifest['files'].values()])))
+    event_ids = set()
+    if supervised:
+        with store.connect() as conn:
+            event_ids = {row[0] for row in conn.execute(
+                "SELECT event_id FROM work_review_events WHERE run_id=? AND event_id LIKE 'archive-acceptance%'",
+                (run['id'],))}
+    # A run can contain multiple full bundles. Record bounded parts first so
+    # replay can resume after interruption without claiming a complete trace.
+    files = _archive_trace_files(manifest)
+    if len(files) > MAX_FILES:
+        files.sort(key=lambda pin: pin['path'])
+    parents = [n['id'] for n in run['workflow']['nodes'] if n.get('stage') == 'readback'
+               and n.get('lease_id') and not n.get('historical')]
+    for offset in range(0, max(1, len(files)), MAX_FILES):
+        final = offset + MAX_FILES >= len(files)
+        name = 'archive-acceptance' if final else 'archive-acceptance-' + str(offset // MAX_FILES + 1)
+        part = files[offset:offset + MAX_FILES]
+        activity = dict(label='Archive acceptance' if final else 'Archive documents',
+                        kind='system', status='completed', depends_on=parents,
+                        task='Bind verified evaluation documents to the independently read-back saved version.',
+                        message='Accepted version ID ' + str(manifest['saved_version_id']), artifacts=part)
+        # Activity IDs and event IDs share their namespaces with user work.
+        # Reuse only a matching trace. Keep unrelated entries unchanged.
+        base_name, suffix = name, 0
+        while True:
+            event_id = name + '-' + manifest['submission_hash']
+            prior = run.get('activities', {}).get(name)
+            if not supervised:
+                if prior and (prior['kind'] != 'system' or prior['status'] != 'completed' or prior['artifacts'] != part):
+                    raise ValueError('Archive trace conflicts with a recorded activity')
+                break
+            if (prior and not prior.get('historical')
+                    and all(prior.get(k) == v for k, v in activity.items() if k != 'artifacts')
+                    and sorted(prior['artifacts'], key=lambda pin: pin['path'])
+                    == sorted(part, key=lambda pin: pin['path'])):
+                break
+            if not prior and event_id not in event_ids:
+                break
+            suffix += 1
+            name = f'{base_name}-r{suffix}'
+        if not prior:
+            run = store.update(run['id'], dict(expected_revision=run['revision'], action='activity',
+                event_id=event_id, activity=dict(activity, id=name)))
+        parents = [name]
 
 
 _session_received_quotes = {}
@@ -7047,86 +7356,8 @@ def build_core_evidence_schema():
     }
 
 
-def _require_string(value, field_name):
-    if not isinstance(value, str):
-        raise AnalysisValidationError(f"Core Evidence Pack field {field_name} must be a string")
-    return value
-
-
-def _require_string_list(value, field_name):
-    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
-        raise AnalysisValidationError(f"Core Evidence Pack field {field_name} must be an array of strings")
-    return list(value)
-
-
-def _reject_unexpected_keys(value, allowed_keys, field_name):
-    extras = sorted(set(value.keys()) - set(allowed_keys))
-    if extras:
-        raise AnalysisValidationError(f"Core Evidence Pack field {field_name} has unexpected key(s): {', '.join(extras)}")
-
-
 def validate_core_evidence_pack(payload, symbol):
-    if not isinstance(payload, dict):
-        raise AnalysisValidationError("Core Evidence Pack must be a JSON object")
-    _reject_unexpected_keys(
-        payload,
-        {
-            "symbol",
-            "as_of",
-            "reporting_context",
-            "guidance_and_outlook",
-            "segment_and_operating_facts",
-            "cash_flow_and_balance_sheet",
-            "capital_structure_and_dilution",
-            "material_recent_developments",
-            "valuation_context",
-            "sources",
-        },
-        "root",
-    )
-    normalized = {
-        "symbol": _require_string(payload.get("symbol"), "symbol"),
-        "as_of": _require_string(payload.get("as_of"), "as_of"),
-    }
-    if normalize_symbol(normalized["symbol"]) != normalize_symbol(symbol):
-        raise AnalysisValidationError("Core Evidence Pack symbol does not match requested symbol")
-    reporting = payload.get("reporting_context")
-    if not isinstance(reporting, dict):
-        raise AnalysisValidationError("Core Evidence Pack reporting_context must be an object")
-    _reject_unexpected_keys(
-        reporting,
-        {"latest_reporting_period", "latest_release_date", "material_facts"},
-        "reporting_context",
-    )
-    normalized["reporting_context"] = {
-        "latest_reporting_period": _require_string(reporting.get("latest_reporting_period"), "reporting_context.latest_reporting_period"),
-        "latest_release_date": _require_string(reporting.get("latest_release_date"), "reporting_context.latest_release_date"),
-        "material_facts": _require_string_list(reporting.get("material_facts"), "reporting_context.material_facts"),
-    }
-    normalized["guidance_and_outlook"] = _require_string_list(payload.get("guidance_and_outlook"), "guidance_and_outlook")
-    normalized["segment_and_operating_facts"] = _require_string_list(payload.get("segment_and_operating_facts"), "segment_and_operating_facts")
-    normalized["cash_flow_and_balance_sheet"] = _require_string_list(payload.get("cash_flow_and_balance_sheet"), "cash_flow_and_balance_sheet")
-    normalized["capital_structure_and_dilution"] = _require_string_list(payload.get("capital_structure_and_dilution"), "capital_structure_and_dilution")
-    normalized["material_recent_developments"] = _require_string_list(payload.get("material_recent_developments"), "material_recent_developments")
-    normalized["valuation_context"] = _require_string_list(payload.get("valuation_context"), "valuation_context")
-    sources = payload.get("sources")
-    if not isinstance(sources, list):
-        raise AnalysisValidationError("Core Evidence Pack sources must be an array")
-    normalized_sources = []
-    for idx, source in enumerate(sources):
-        if not isinstance(source, dict):
-            raise AnalysisValidationError(f"Core Evidence Pack sources[{idx}] must be an object")
-        _reject_unexpected_keys(source, {"title", "date", "source_type", "url"}, f"sources[{idx}]")
-        normalized_sources.append(
-            {
-                "title": _require_string(source.get("title"), f"sources[{idx}].title"),
-                "date": _require_string(source.get("date"), f"sources[{idx}].date"),
-                "source_type": _require_string(source.get("source_type"), f"sources[{idx}].source_type"),
-                "url": _require_string(source.get("url"), f"sources[{idx}].url"),
-            }
-        )
-    normalized["sources"] = normalized_sources
-    return normalized
+    return validate_pack_structure(payload, symbol, normalize_symbol=normalize_symbol)
 
 
 def build_core_evidence_prompt(symbol, current_price=None, template=None, company_name="", business_model="", business_summary=""):
@@ -10288,10 +10519,16 @@ def _agent_submission_hash(payload):
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
-def _saved_agent_submission_result(conn, symbol, base_version_id, row):
+def _saved_agent_submission_result(conn, symbol, base_version_id, row, tracked_run=None):
+    if tracked_run and tracked_run.get('supervisor_version'):
+        try:
+            preview = _verified_supervised_result(conn, tracked_run, row)
+        except ValueError as exc:
+            raise AnalysisConflictError(str(exc)) from exc
+    else:
+        preview = json.loads(row["agent_submission_preview_json"] or "null")
     analysis = get_analysis_detail(conn, symbol, version_id=row["id"])
     version = analysis["version"]
-    preview = json.loads(row["agent_submission_preview_json"] or "null")
     if not isinstance(preview, dict):
         # Versions saved before the preview column was added still return their
         # stored calculation rather than a preview made with today's settings.
@@ -10469,7 +10706,7 @@ def submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=False
     from evaluation_archive import LOCK
     from contextlib import ExitStack
     from review_saved_results import check_submission
-    tracked_run = None
+    tracked_run = store = None
     with LOCK, ExitStack() as stack:
         if operational_db_path().exists():
             store = ReviewRunStore(operational_db_path())
@@ -10477,21 +10714,20 @@ def submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=False
             c.execute('BEGIN IMMEDIATE')
             if isinstance(payload,dict):
                 try:
-                    tracked_run = check_submission(c,symbol,payload)
+                    checked_payload = {**payload, 'dry_run': True} if economic_context_only else payload
+                    tracked_run = check_submission(c, symbol, checked_payload)
                     if tracked_run and tracked_run.get('evidence_correction', {}).get('cycles'):
                         from review_correction import check_submission as check_correction_submission
-                        check_correction_submission(tracked_run,
-                            {**payload, 'dry_run': True} if economic_context_only else payload,
-                            evaluation_archive())
+                        check_correction_submission(tracked_run, checked_payload, evaluation_archive())
                 except ValueError as exc:
                     raise AnalysisConflictError(str(exc)) from exc
         elif isinstance(payload,dict) and payload.get('work_review_run_id'):
             raise AnalysisConflictError('Work review journal is unavailable')
         return _submit_agent_scenarios(conn,symbol,payload,economic_context_only=economic_context_only,
-                                      tracked_run=tracked_run)
+                                      tracked_run=tracked_run, review_store=store)
 
 
-def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=False, tracked_run=None):
+def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=False, tracked_run=None, review_store=None):
     """Import Work-agent passes using the existing scenario and probability calculations."""
     if not isinstance(payload, dict):
         raise ValueError("JSON object is required")
@@ -10543,7 +10779,7 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
                 "SELECT * FROM analysis_versions WHERE analysis_root_id = ? AND agent_submission_hash = ?",
                 (root["id"], submission_hash),
             ).fetchone()
-            result = _saved_agent_submission_result(conn, symbol, base_version_id, existing) if existing else None
+            result = _saved_agent_submission_result(conn, symbol, base_version_id, existing, tracked_run) if existing else None
             conn.commit()
         except Exception:
             conn.rollback()
@@ -10567,6 +10803,8 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
         if result:
             return result
 
+    if tracked_run and tracked_run.get('supervisor_version') and mode != 'new_version':
+        raise AnalysisConflictError('Supervised full reviews require new_version')
     from economic_contract_compatibility import check_submission as check_economic_contract
     try:
         check_economic_contract(tracked_run, payload, evaluation_archive(), context_only=economic_context_only)
@@ -10614,14 +10852,9 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
                 raise AnalysisValidationError(str(exc)) from exc
             if review["status"] != "ready_for_analyst_review":
                 raise AnalysisValidationError("Key-variable preflight has blocking issues")
+            from agentic_review_provenance import matches_reviewed_variable
             for index, (submitted, reviewed) in enumerate(zip(supplied_variables, packet["key_variables"])):
-                if any((submitted.get(a, submitted.get(b)) != reviewed.get(b, reviewed.get(a)))
-                       for a, b in (("variable_text", "variable"), ("variable_type", "type"),
-                                    ("driver_category", "driver_category"), ("confidence", "confidence"),
-                                    ("importance", "importance"))) or (
-                        submitted.get("source_variable_ids", []) != reviewed.get(
-                            "source_variable_ids", [reviewed["source_variable_id"]]
-                            if reviewed.get("source_variable_id") is not None else [])):
+                if not matches_reviewed_variable(submitted, reviewed):
                     raise AnalysisValidationError(f"key_variables[{index}] differs from the preflight packet")
             if len(packet["key_variables"]) != len(supplied_variables) or packet.get("removed_variables", []) != payload.get("removed_variables", []):
                 raise AnalysisValidationError("Submitted variables/removals must match the preflight packet")
@@ -10743,12 +10976,7 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
     provenance_receipt = None
     economic_receipt = None
     if supplied_variables is not None and score_methodology == FIVE_YEAR_OUTCOME_V2:
-        saved_rows = conn.execute(
-            """SELECT id, variable_text, variable_type, driver_category
-               FROM analysis_version_key_variables
-               WHERE analysis_version_id = ? ORDER BY id""",
-            (base_version_id,),
-        ).fetchall()
+        saved_rows = _blind_review_rows(conn, base_version_id)
         try:
             provenance_receipt = validate_full_review_provenance(
                 payload, symbol, base_version_id, saved_rows,
@@ -10792,16 +11020,25 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
         if parsed_timestamp.tzinfo is None:
             raise AnalysisValidationError("core_evidence_generated_at must be an ISO 8601 timestamp with a timezone")
     if mode == "new_version":
-        business_model = payload.get("business_model", base["business_model_text"])
-        business_summary = payload.get("business_summary", base["business_summary_text"])
-        validated_business = validate_step1_business_model({
-            "symbol": symbol,
-            "company_name": base["company_name"],
-            "business_model": business_model,
-            "business_summary": business_summary,
-        })
+        validated_business = _work_business_description(symbol, base, payload)
         business_model = validated_business["business_model"]
         business_summary = validated_business["business_summary"]
+        if tracked_run and tracked_run.get('supervisor_version'):
+            # Include the effective values even when the request inherits
+            # them from the Base. The operator approves this exact preview.
+            preview["business_description"] = dict(company_name=base["company_name"],
+                                                   business_model=business_model,
+                                                   business_summary=business_summary)
+            preview['scenario_pass_quality_scores'] = [r['quality_score'] for r in runs]
+            if supplied_variables is not None:
+                # Only the final preview sees the predecessor score binding.
+                # Independent reviewers continue to receive the blind packet.
+                from review_proposal import fingerprint
+                preview['variable_change_review'] = dict(
+                    base_rows_hash=fingerprint(_base_variable_rows(conn, base_version_id)),
+                    justifications=[v['justification'] for v in variables],
+                    removed_variables=removed_variables,
+                )
         _reject_corrupted_analysis_text({
             "company_name": base["company_name"], "business_model": business_model,
             "business_summary": business_summary, "key_variables": variables,
@@ -10820,6 +11057,12 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
         preview["external_total_weight_after"] = prior_weight + normalized_weight
     if payload.get("dry_run") is True:
         return {"dry_run": True, **preview}
+    if tracked_run and tracked_run.get('supervisor_version'):
+        from review_proposal import check_publication
+        try:
+            check_publication(tracked_run, payload, preview, evaluation_archive(), review_store)
+        except ValueError as exc:
+            raise AnalysisConflictError(str(exc)) from exc
 
     if mode == "new_version":
         conn.execute("BEGIN IMMEDIATE")
@@ -10829,7 +11072,7 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
                 (root["id"], submission_hash),
             ).fetchone()
             if existing:
-                result = _saved_agent_submission_result(conn, symbol, base_version_id, existing)
+                result = _saved_agent_submission_result(conn, symbol, base_version_id, existing, tracked_run)
                 conn.commit()
                 return result
             latest = conn.execute(
@@ -10846,6 +11089,14 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
             ).fetchone()
             if locked_root["manual_price"] != root["manual_price"] or locked_base["current_price"] != base["current_price"]:
                 raise AnalysisConflictError("The analysis price changed; rerun the dry run before saving")
+            if tracked_run and tracked_run.get('supervisor_version'):
+                # The operations lock protects the review, not edits to the analysis DB.
+                # Recompute with this writer's snapshot before the first mutation.
+                from review_proposal import fingerprint
+                locked_preview = _submit_agent_scenarios(
+                    conn, symbol, dict(payload, dry_run=True), tracked_run=tracked_run)
+                if fingerprint(locked_preview) != fingerprint(dict(preview, dry_run=True)):
+                    raise AnalysisConflictError("The approved preview changed before publication")
             if (is_valid_market_price(root["manual_price"]) and "current_price" in payload
                     and current_price != root["manual_price"]):
                 now = utc_now_iso()
@@ -10857,15 +11108,7 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
                 conn, root["id"], symbol, base["company_name"], current_price,
                 business_model, business_summary, aggregated["assumptions"],
                 final_scenarios, variables,
-                json.dumps({"source": "work_agents", "base_version_id": base_version_id,
-                            "probability_meta": probability_meta, "runs": raw_runs,
-                            "evidence_provenance": evidence_proof if evidence_receipt else None,
-                            "evidence_provenance_receipt": evidence_receipt,
-                            "review_provenance": payload.get("review_provenance"),
-                            "review_provenance_receipt": provenance_receipt,
-                            "economic_contract_adoption": payload.get("economic_contract_adoption"),
-                            "economic_review": payload.get("economic_review"),
-                            "economic_review_receipt": economic_receipt}, ensure_ascii=False),
+                json.dumps(_work_submission_record(payload, preview), ensure_ascii=False),
                 "work_agents_full_analysis" if supplied_variables is not None else "work_agents_scenarios",
                 scenario_passes=runs, core_evidence_pack=evidence,
                 core_evidence_generated_at=evidence_generated_at,
@@ -17130,7 +17373,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
                              'History is local diagnostics and is excluded from portfolio backups. No data exists before monitoring was installed.']
             return self._send_json(sm.bound_response(data))
         if dispatch_operational_request(self, 'GET', path, query,
-                lambda: ReviewRunStore(operational_db_path(), archive=evaluation_archive(), unsaved_validator=validate_review_unsaved), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts, validate_review_unsaved):
+                lambda: ReviewRunStore(operational_db_path(), archive=evaluation_archive(), unsaved_validator=validate_review_unsaved, base_validator=validate_review_base, preview_validator=validate_supervised_preview, readback_validator=validate_review_readback), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts, validate_review_unsaved):
             return
         if dispatch_evaluation_request(self, 'GET', path, query, evaluation_archive(),
                 validate_review_base, verify_archive_version, evaluation_version_context,
@@ -17260,7 +17503,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
         if path == '/api/ib-connections/refresh':
             return self.handle_ib_connections_refresh()
         if dispatch_operational_request(self, 'POST', path, parse_qs(urlparse(self.path).query),
-                lambda: ReviewRunStore(operational_db_path(), archive=evaluation_archive(), unsaved_validator=validate_review_unsaved), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts, validate_review_unsaved):
+                lambda: ReviewRunStore(operational_db_path(), archive=evaluation_archive(), unsaved_validator=validate_review_unsaved, base_validator=validate_review_base, preview_validator=validate_supervised_preview, readback_validator=validate_review_readback), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts, validate_review_unsaved):
             return
         if dispatch_evaluation_request(self, 'POST', path, parse_qs(urlparse(self.path).query),
                 evaluation_archive(), validate_review_base, verify_archive_version, evaluation_version_context,

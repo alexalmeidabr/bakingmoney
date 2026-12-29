@@ -4,7 +4,9 @@ import json
 import re
 
 from evaluation_archive import LOCK
-from review_saved_results import check_submission
+from review_saved_results import company_reviews, require_current_review
+# Preserve the existing import path for callers validating Work submissions.
+from review_saved_results import check_submission as check_submission
 
 VERSION = 'review_replacement_v1'
 
@@ -25,7 +27,7 @@ def check_news_publication(c, symbol, story_id, body):
             WHERE n.symbol=? AND n.story_id=? AND json_extract(r.data,'$.abandonment') IS NOT NULL
             LIMIT 1""", (symbol,story_id)).fetchone()
         if abandoned_history:
-            check_submission(c,symbol,dict(work_review_run_id=run_id,base_version_id=body.get('base_version_id')))
+            require_current_review(company_reviews(c, symbol), run_id, body.get('base_version_id'))
 
 
 def replace(store, run_id, body, validate_new=None, validate_old=None):
@@ -67,6 +69,7 @@ def replace(store, run_id, body, validate_new=None, validate_old=None):
         new = store._prepare_run(**spec, parent_run_id=run_id)
         if c.execute('SELECT 1 FROM work_review_runs WHERE id=?', (new['id'],)).fetchone():
             raise RunConflict('Replacement ID already exists; choose a fresh ID')
+        store.check_archive_slot(c, new, replacing_supervised=bool(old.get('supervisor_version')))
         if validate_old:
             validate_old(old)
         if validate_new:

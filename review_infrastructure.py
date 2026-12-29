@@ -8,7 +8,7 @@ import copy
 import json
 
 from agentic_review_provenance import canonical_hash
-from review_recovery import check_file, pins
+from review_recovery import check_archive_identity, check_file, pins
 
 VERSION = 'review_infrastructure_recovery_v1'
 INTERVALS = (300, 600, 1200, 2400, 3600)
@@ -68,20 +68,54 @@ def notify(task, code, message, now):
         task['notifications'].append(dict(code=code, message=message, at=now))
 
 
+def verify_evidence(store, run, values):
+    evidence = pins(values)
+    if run.get('supervisor_version'):
+        from work_supervisor import check_record
+        check_archive_identity(run, store.archive.get(run['symbol'], run['id']))
+        check_record(store.archive, run, evidence, 'infrastructure evidence')
+    else:
+        for pin in evidence:
+            check_file(store.archive, run, pin)
+    return evidence
+
+
 def verify_completed(store, run, task):
     from review_runs import RunConflict
     from review_recovery import read_bundle
+    if run.get('supervisor_version'):
+        # No completed bundle may exist yet. Verify the original interruption
+        # at both local approval and the subsequent journal transition.
+        check_archive_identity(run, store.archive.get(run['symbol'], run['id']))
+    checked = []
     nodes = [('stages', name, old) for name, old in task['checkpoint']['completed'].items()]
     nodes += [('activities', name, old) for name, old in task['checkpoint']['activities'].items()
               if old.get('status') == 'completed' and not old.get('historical')]
+    if run.get('supervisor_version'):
+        # Existing authors can finish during the pause. Preserve every original
+        # checkpoint comparison and also read back late deliveries on both checks.
+        recorded = {(group, name) for group, name, _ in nodes}
+        for group in ('stages', 'activities'):
+            for name, state in run.get(group, {}).items():
+                if ((group, name) not in recorded and not state.get('historical')
+                        and (state['status'] == 'completed' or state.get('output_bundle'))):
+                    nodes.append((group, name, state))
     for group, name, old in nodes:
         if run.get(group, {}).get(name) != old:
             raise RunConflict('Completed checkpoint changed; independent manual reconciliation required')
-        for pin in old.get('artifacts', []) + old.get('output_contract', {}).get('dependencies', []):
-            check_file(store.archive, run, pin)
+        if not run.get('supervisor_version'):
+            for pin in old.get('artifacts', []) + old.get('output_contract', {}).get('dependencies', []):
+                check_file(store.archive, run, pin)
         if old.get('output_bundle'):
-            read_bundle(store.archive, run, old.get('stage') if group == 'activities' else name,
-                        old['output_bundle']['manifest'], name if group == 'activities' else None)
+            manifest = old['output_bundle']['manifest']
+            bundle = read_bundle(store.archive, run, old.get('stage') if group == 'activities' else name,
+                                 manifest, name if group == 'activities' else None)
+            checked.extend([manifest, *bundle['files'], *bundle['contract']['dependencies']])
+    if run.get('supervisor_version'):
+        # Recheck the interruption, readiness receipts and outstanding role inputs,
+        # including partial activities without a sealed bundle.
+        from review_proposal import verify_archive_originals
+        verify_archive_originals(run, store.archive, store=store, checked_bundles=checked)
 
 
 def transition(store, run, event, now):
@@ -101,7 +135,11 @@ def transition(store, run, event, now):
         pin = pins([observation['receipt']])[0]
         if store.archive is None:
             raise ValueError('Managed archive access required for executor observations')
-        record = json.loads(check_file(store.archive, run, pin))
+        if run.get('supervisor_version'):
+            check_archive_identity(run, store.archive.get(run['symbol'], run['id']))
+        from review_preparation import _json
+        raw = check_file(store.archive, run, pin)
+        record = _json(raw) if run.get('supervisor_version') else json.loads(raw)
         if (not isinstance(record, dict) or record.get('source') != 'work_tool_error'
                 or record.get('code') not in {'environment_offline', 'exec_server_disconnected'}
                 or not isinstance(record.get('environment_id'), str) or not record['environment_id'].strip()
@@ -135,9 +173,7 @@ def transition(store, run, event, now):
             raise RunConflict('Original run/Base/input pins changed')
         from review_continuation import check_host_certainty
         check_host_certainty(run)
-        evidence = pins(event.get('evidence'))
-        for pin in evidence:
-            check_file(store.archive, run, pin)
+        evidence = verify_evidence(store, run, event.get('evidence'))
         # Uploading evidence or an operator name through MCP cannot approve itself.
         # The local administrator independently checks actual host provenance.
         with store.connect() as c:
@@ -168,9 +204,7 @@ def transition(store, run, event, now):
             raise ValueError('Unsupported infrastructure check outcome')
         if outcome not in {'adapter_unavailable', 'checkpoint_changed'} and not event.get('evidence'):
             raise ValueError('Non-default readiness observations require archived original evidence')
-        evidence = pins(event['evidence']) if event.get('evidence') else []
-        for pin in evidence:
-            check_file(store.archive, run, pin)
+        evidence = verify_evidence(store, run, event['evidence']) if event.get('evidence') else []
         task['attempts'] += 1
         task['checks'].append(dict(at=now, attempt=task['attempts'], outcome=outcome,
                                    reason=reason, evidence=evidence))
@@ -278,8 +312,7 @@ def approve_resolution(store, run_id, event):
         text(event.get('operator')); text(event.get('reason'))
         if not all(event.get(k) is True for k in ('manual_reconciliation','writes_reconciled','assignments_reconciled')):
             raise ValueError('All manual reconciliation confirmations required')
-        for pin in pins(event.get('evidence')):
-            check_file(store.archive, run, pin)
+        verify_evidence(store, run, event.get('evidence'))
         from review_continuation import check_host_certainty
         check_host_certainty(run)
         verify_completed(store, run, task)

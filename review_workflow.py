@@ -13,6 +13,18 @@ MILESTONES = {'dependencies_ready', 'dispatch_requested', 'host_started', 'host_
               'output_written', 'local_validated', 'archive_verified', 'delivered'}
 
 
+HOST_MILESTONES = {'host_started', 'host_finished'}
+
+
+def timing_markers(run, node_id):
+    """Keep old observations in the journal without deriving supervised host time from them."""
+    markers = run.get('execution_measurements', {}).get(node_id, {})
+    if not run.get('supervisor_version'):
+        return markers
+    return {key: marker for key, marker in markers.items()
+            if key not in HOST_MILESTONES or marker.get('host_event_id')}
+
+
 def execution_timings(markers):
     result = {}
     for name, first, last in (
@@ -61,6 +73,7 @@ def record_measurement(run, event, now, stages):
     if name in markers:
         raise ValueError('Measurement is immutable; reconcile exact event replay instead')
     markers[name] = dict(occurred_at=occurred, observed_at=now, source=source, artifacts=artifacts)
+    return target
 
 
 def stage_node_id(name, stage):
@@ -106,7 +119,7 @@ def workflow(run, stages):
             edges.append(dict(source=activity['id'], target=current[activity['stage']]['id'], kind='dependency', artifacts=[]))
     for node in nodes:
         node['execution_measurements'] = copy.deepcopy(run.get('execution_measurements', {}).get(node['id'], {}))
-        node['execution_timings'] = execution_timings(node['execution_measurements'])
+        node['execution_timings'] = execution_timings(timing_markers(run, node['id']))
     from review_correction import graph_nodes
     correction_nodes, correction_edges = graph_nodes(run)
     nodes.extend(correction_nodes)
@@ -144,6 +157,9 @@ def record_activity(run, event, now, stages):
         raise ValueError('Activity requires label, kind and status')
     if node['kind'] != 'system' and (not node.get('agent_id') or not re.fullmatch('[a-f0-9]{64}', node.get('input_hash', ''))):
         raise ValueError('Agent/coordinator activity requires real agent_id and input_hash')
+    stage = body.get('stage')
+    if run.get('supervisor_version') and stage is not None and (not isinstance(stage, str) or stage not in stages):
+        raise ValueError('Use a known stage or omit it for an unassigned activity')
     if node.get('stage') and node['stage'] not in stages:
         raise ValueError('Unknown activity stage')
     if 'phase' in node and (node['phase'] not in VALIDATION_PHASES or node.get('stage') != 'scenario_validation'):
@@ -208,22 +224,37 @@ def record_activity(run, event, now, stages):
         done |= ready
 
 
-def preserve_attempts(run, names, now, retire_all=False):
+def dependent_activities(run, names, *, retire_all=False):
+    """Use the same closure for disposition checks, resolution and retirement."""
+    activities = run.get('activities', {})
+    pending = [stage_node_id(name, run['stages'][name]) for name in names]
+    children = {}
+    for node in activities.values():
+        if retire_all or (isinstance(node.get('stage'), str) and node['stage'] in names):
+            pending.append(node['id'])
+        for parent in node.get('depends_on', []):
+            children.setdefault(parent, []).append(node['id'])
+        for handoff in node.get('inputs', []):
+            children.setdefault(handoff['node_id'], []).append(node['id'])
+    seen = set()
+    while pending:
+        key = pending.pop()
+        if key not in seen:
+            seen.add(key)
+            pending.extend(children.get(key, ()))
+    return [a for a in activities.values() if a['id'] in seen and not a.get('historical')]
+
+
+def preserve_attempts(run, names, now, retire_all=False, *, require_inactive_agents=False):
     history = run.setdefault('stage_history', [])
-    retired = {stage_node_id(name, run['stages'][name]) for name in names}
     for name in names:
         state = run['stages'][name]
         if state.get('lease_id') and not any(x['state'].get('lease_id') == state['lease_id'] for x in history):
             history.append(dict(stage=name, state=copy.deepcopy(state), retired_at=now))
-    while True:
-        additions = set()
-        for node in run.get('activities', {}).values():
-            sources = set(node.get('depends_on', [])) | {x['node_id'] for x in node.get('inputs', [])}
-            if retire_all or node.get('stage') in names or sources & retired:
-                if not node.get('historical'):
-                    node['historical'] = True
-                    node['retired_at'] = now
-                additions.add(node['id'])
-        if additions <= retired:
-            break
-        retired |= additions
+    for node in dependent_activities(run, names, retire_all=retire_all):
+        if (require_inactive_agents and run.get('supervisor_version')
+                and node['kind'] == 'agent' and node['status'] == 'running'):
+            from review_runs import RunConflict
+            raise RunConflict('Reconcile the running dependent agent before retiring ' + node['id'])
+        node['historical'] = True
+        node['retired_at'] = now

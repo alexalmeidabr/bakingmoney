@@ -1,9 +1,10 @@
 """Administrative durability only. Never dispatches, validates analysis or saves."""
 import copy
 import json
-from evaluation_archive import token, ArchiveConflict
+from evaluation_archive import token, upload_name, ArchiveConflict
 from review_workflow import receipt
 
+MAX_FILES = 500
 ACTIONS = {'output_contract', 'output_bundle', 'recover_output'}
 FAILURES = {'infrastructure_interruption', 'missing_artifacts', 'analytical_validation', 'stall'}
 RECOVERABLE_FAILURES = {'infrastructure_interruption', 'missing_artifacts', 'stall'}
@@ -25,9 +26,27 @@ def binding(run, stage, activity_id=None):
     return result
 
 
+def same_binding(actual, expected):
+    """Compare all invocation fields without treating booleans as integer IDs."""
+    return json.dumps(actual, sort_keys=True, allow_nan=False) == json.dumps(
+        expected, sort_keys=True, allow_nan=False)
+
+
+def check_evidence_identity(record, role, expected):
+    """A flat report may omit author metadata but cannot contradict the assignment."""
+    from review_runs import RunConflict
+    fields = dict(role=role, run_id=expected['agent_id'], input_hash=expected['input_hash'],
+                  binding=expected)
+    if role in ('assembler', 'omission_auditor'):
+        fields['independent_first_pass'] = True
+    for name, value in fields.items():
+        if name in record and not same_binding(record[name], value):
+            raise RunConflict(f'{role} {name} conflicts with the current invocation')
+
+
 def pins(values):
-    if not isinstance(values, list) or not values or len(values)>500:
-        raise ValueError('Nonempty complete file receipt list required (maximum 500)')
+    if not isinstance(values, list) or not values or len(values)>MAX_FILES:
+        raise ValueError(f'Nonempty complete file receipt list required (maximum {MAX_FILES})')
     result = [receipt(p) for p in values]
     for p in result: token(p['path'])
     if len({p['path'].casefold() for p in result}) != len(result):
@@ -43,28 +62,44 @@ def check_file(archive, run, pin):
     return raw
 
 
-def contract(run, stage, dependencies, outputs, activity_id=None):
-    deps = pins(dependencies)
-    if not isinstance(outputs,list) or not 1<=len(outputs)<=500:
+def validate_destinations(deps, outputs):
+    if not isinstance(outputs,list) or not 1<=len(outputs)<=MAX_FILES:
         raise ValueError('Declare every required original and companion before dispatch')
     for out in outputs:
         if not isinstance(out,dict) or set(out)!={'path','kind'} or out['kind'] not in {
                 'output','companion','source_receipt','handoff','manifest'}:
             raise ValueError('Output requires portable path and declared kind')
-        token(out['path'])
+        upload_name(out['path'])
     names = [p['path'].casefold() for p in deps+outputs]
     if len(set(names))!=len(names) or not {'output','handoff'}<={p['kind'] for p in outputs}:
         raise ValueError('Distinct complete output and handoff names required')
+
+
+def contract(run, stage, dependencies, outputs, activity_id=None):
+    deps = pins(dependencies)
+    validate_destinations(deps, outputs)
     identity=binding(run,stage,activity_id)
     check_ownership(run,identity,outputs,new_destinations=not bool(target(run,stage,activity_id).get('output_contract')))
     return dict(version='review_output_contract_v1',binding=identity,
                 dependencies=deps,outputs=copy.deepcopy(outputs))
 
 
+def check_output_names(run, paths):
+    # Some role contracts are first uploaded much later in the review.
+    if run.get('supervisor_version'):
+        from review_preparation import DISPATCH_ROLES
+        from economic_review import METHOD_FILES
+        reserved = {name.casefold() for name in (*METHOD_FILES, *DISPATCH_ROLES.values())}
+        if any(path.casefold() in reserved for path in paths):
+            raise ValueError('Output filename is reserved for a mandatory review document')
+
+
 def check_ownership(run, identity, outputs, new_destinations=True):
     states=[*run['stages'].values(),*run.get('activities',{}).values(),
             *[h['state'] for h in run.get('stage_history',[])]]
     names={p['path'].casefold() for p in outputs}
+    if new_destinations:
+        check_output_names(run, names)
     for state in states:
         legacy=state.get('legacy_output_recovery')
         if legacy and legacy['binding']!=identity:
@@ -81,12 +116,14 @@ def check_ownership(run, identity, outputs, new_destinations=True):
 
 def validate_upload(run, path, identity):
     """Called under the archive lock shared with contract transactions."""
-    token(path)
+    upload_name(path)
     if identity is not None:
         if not isinstance(identity,dict): raise ValueError('Exact output invocation binding required')
         stage=identity.get('stage');aid=identity.get('activity_id')
         state=target(run,stage,aid)
-        if binding(run,stage,aid)!=identity or not state.get('output_contract'):
+        expected = binding(run, stage, aid)
+        matches = same_binding(expected, identity) if run.get('supervisor_version') else expected == identity
+        if not matches or not state.get('output_contract'):
             raise ValueError('Output upload invocation binding differs from the current contract')
         if state.get('reservation',{}).get('phase')=='reserved':
             raise ValueError('Waiting reservations cannot publish analytical output before activation')
@@ -95,6 +132,11 @@ def validate_upload(run, path, identity):
             raise ValueError('Output upload requires an active or recoverable invocation')
         if path.casefold() in {p['path'].casefold() for p in state['output_contract']['dependencies']}:
             raise ValueError('Output collides with protected input')
+        # The archive reserves names ignoring case, but bundle receipts are exact.
+        if any(p['path'] != path and p['path'].casefold() == path.casefold()
+               for p in state['output_contract']['outputs']):
+            raise ValueError('Use the exact spelling of the reserved output filename')
+        check_output_names(run, [path])
         check_ownership(run,identity,[{'path':path}],new_destinations=False)
     else:
         states=[*run['stages'].values(),*run.get('activities',{}).values(),
@@ -105,6 +147,8 @@ def validate_upload(run, path, identity):
 
 
 def read_bundle(archive, run, stage, manifest, activity_id=None):
+    if run.get('supervisor_version'):
+        check_archive_identity(run, archive.get(run['symbol'], run['id']))
     s=target(run,stage,activity_id); c=s['output_contract']
     if c['binding']!=binding(run,stage,activity_id):
         raise ValueError('Output belongs to changed inputs or another attempt')
@@ -115,9 +159,17 @@ def read_bundle(archive, run, stage, manifest, activity_id=None):
     b=_json(raw)
     if not isinstance(b,dict) or set(b)!={'version','binding','contract','files'} or b['version']!='review_output_bundle_v1':
         raise ValueError('Invalid output bundle manifest')
-    if b['binding']!=binding(run,stage,activity_id) or b['contract']!=c:
+    expected = binding(run, stage, activity_id)
+    if run.get('supervisor_version'):
+        matches = same_binding(b['binding'], expected) and same_binding(b['contract'], c)
+    else:
+        matches = b['binding'] == expected and b['contract'] == c
+    if not matches:
         raise ValueError('Bundle does not match exact registered contract')
     files=pins(b['files'])
+    # Direct bundle registration must enforce the same reserved names
+    # as checkpoint_assignment, including supplementary attachments.
+    check_output_names(run, [manifest['path'], *(p['path'] for p in files)])
     check_ownership(run,b['binding'],files,new_destinations=False)
     if not {x['path'] for x in c['outputs']} <= {x['path'] for x in files}:
         raise ValueError('Missing mandatory output companions')
@@ -128,21 +180,48 @@ def read_bundle(archive, run, stage, manifest, activity_id=None):
     return b
 
 
+def check_archive_identity(run, manifest):
+    from economic_review import METHOD_FILES
+    if (manifest['symbol'] != run['symbol'] or manifest['run_id'] != run['id']
+            or manifest['base_version_id'] != run['base_version_id']
+            or run.get('supervisor_version') and (manifest.get('historical')
+                                                   or type(manifest['base_version_id']) is not int)):
+        raise ValueError('Managed archive run/baseline identity differs')
+    archived, pinned = manifest['methodology_hashes'], run['input_hashes']
+    if any(name not in archived or name not in pinned or archived[name] != pinned[name] for name in METHOD_FILES):
+        raise ValueError('Managed archive canonical methodology pins differ or are missing')
+    # Contextual pins remain in the wire binding, outside the canonical ten.
+    if any(pinned.get(name) != value for name, value in archived.items() if name not in METHOD_FILES):
+        raise ValueError('Managed archive additional dependency pins differ')
+
+
 def validate_archive_event(archive, run, event):
-    stage=event['stage']; aid=event.get('activity_id'); s=target(run,stage,aid)
+    stage=event.get('stage'); aid=event.get('activity_id'); s=target(run,stage,aid)
     if event['action']=='output_contract':
         c=contract(run,stage,event.get('dependencies'),event.get('outputs'),aid)
         m=archive.get(run['symbol'],run['id'])
         from economic_review import METHOD_FILES
-        if (m['symbol']!=run['symbol'] or m['run_id']!=run['id'] or m['base_version_id']!=run['base_version_id']):
-            raise ValueError('Managed archive run/baseline identity differs')
-        archive_pins=m['methodology_hashes']; invocation_pins=run['input_hashes']
-        if any(name not in archive_pins or name not in invocation_pins or archive_pins[name]!=invocation_pins[name] for name in METHOD_FILES):
-            raise ValueError('Managed archive canonical methodology pins differ or are missing')
-        # Canonical scope is exactly ten documents; contextual pins remain in the
-        # unchanged wire binding and must never be dropped or silently replaced.
-        if any(invocation_pins.get(name)!=value for name,value in archive_pins.items() if name not in METHOD_FILES):
-            raise ValueError('Managed archive additional dependency pins differ')
+        if run.get('supervisor_version'):
+            from work_supervisor import AUTHOR_STAGES, SCENARIOS, check_author_contract, check_peer_dependencies
+            if not aid and stage in AUTHOR_STAGES:
+                check_author_contract(archive, run, stage, c)
+                check_peer_dependencies(archive, run, stage, c['dependencies'], m['files'])
+            elif aid and stage in AUTHOR_STAGES and s.get('kind') == 'agent':
+                check_peer_dependencies(archive, run, stage, c['dependencies'], m['files'], agent=s['agent_id'])
+            elif not aid and stage == 'scenario_validation' and run.get('economic_contract'):
+                records = [p for p in c['outputs'] if p['kind'] in {'output', 'companion'}
+                           and p['path'].lower().endswith('.json')]
+                if len(records) < 2:
+                    raise ValueError('Declare both JSON request and preview for compatible validation')
+            elif not aid and stage in {'lead', 'evidence_preflight', 'variables_preflight'}:
+                if not any(p['kind'] == 'output' and p['path'].lower().endswith('.json') for p in c['outputs']):
+                    raise ValueError('Declare a JSON output for the supervised ' + stage + ' record')
+            elif aid and s.get('kind') == 'agent' and s.get('phase') == 'economic_challenge':
+                from work_supervisor import check_economic_reviewer
+                check_economic_reviewer(run, s)
+                check_author_contract(archive, run, 'economic_challenger', c)
+        check_archive_identity(run, m)
+        invocation_pins = run['input_hashes']
         if 'input_hashes' in event and event['input_hashes']!=invocation_pins:
             raise ValueError('Complete invocation dependency pins differ')
         if not s.get('output_contract') and any(p['path'].casefold() in {
@@ -162,7 +241,12 @@ def validate_archive_event(archive, run, event):
         for p in c['dependencies']:
             raw=check_file(archive,run,p)
             if p['path'].lower().endswith('.json'):
-                if canonical_hash(_json(raw))==s['input_hash']: input_found=True
+                document = _json(raw)
+                if not input_found and canonical_hash(document) == s['input_hash']:
+                    input_found = True
+                    if run.get('supervisor_version') and not aid and stage in SCENARIOS:
+                        from review_proposal import verify_scenario_inputs
+                        verify_scenario_inputs(run, archive, document)
         if not input_found: raise ValueError('Archive the complete JSON role input matching the invocation input hash')
     else:
         pin=event.get('manifest') if event['action']=='output_bundle' else s['output_bundle']['manifest']
@@ -213,6 +297,98 @@ def record_output(archive, run, event, now):
         s.setdefault('output_bundle',dict(manifest=pin,files=b['files'],verified_at=now))
 
 
+def check_preflight_request(record):
+    """An explicit request must be an object, even when a standalone receipt is allowed."""
+    from review_runs import RunConflict
+    if any(k in record and not isinstance(record[k], dict) for k in ('request', 'payload')):
+        raise RunConflict('Invalid archived preflight request')
+    if 'request' in record and 'payload' in record and not same_binding(record['request'], record['payload']):
+        raise RunConflict('Conflicting preflight request and payload')
+    request = record.get('request', record.get('payload', {}))
+    for key in ('symbol', 'base_version_id', 'methodology_version', 'core_evidence_pack',
+                'evidence_provenance', 'base_case', 'key_variables', 'removed_variables'):
+        if key in record and key in request and not same_binding(record[key], request[key]):
+            raise RunConflict('Conflicting preflight request field: ' + key)
+    response = record.get('response')
+    if isinstance(response, dict):
+        for key in ('ok', 'status', 'symbol', 'base_version_id', 'core_evidence_pack',
+                    'evidence_provenance_receipt', 'methodology_version', 'issues', 'support_preview'):
+            if key in record and key in response and not same_binding(record[key], response[key]):
+                raise RunConflict('Conflicting preflight response field: ' + key)
+
+
+def stage_json_records(state, files):
+    """Contracted gate decisions must come from declared outputs, never handoffs."""
+    contract = state.get('output_contract')
+    declared = {p['path'] for p in contract['outputs'] if p['kind'] == 'output'} if contract else None
+    for pin in files:
+        if (isinstance(pin, dict) and str(pin.get('path', '')).lower().endswith('.json')
+                and (declared is None or pin['path'] in declared)):
+            yield pin
+
+
+def operational_hold(run):
+    """Shared holds before activating a reservation or resuming validation."""
+    if run.get('supervisor_version'):
+        if run.get('restore_reconciliation_required'):
+            return 'reconcile_restore'
+        from review_infrastructure import ACTIVE
+        task = run.get('infrastructure_recovery')
+        if task and task.get('state') in ACTIVE:
+            return 'reconcile_infrastructure'
+        from review_continuation import check_host_certainty
+        from review_runs import RunConflict
+        try:
+            check_host_certainty(run)
+        except RunConflict:
+            return 'reconcile_delivery'
+    return None
+
+
+def validation_hold(run, stage, *, activity_id=None):
+    """A verified bundle survives a pause, but cannot authorize a restart."""
+    hold = operational_hold(run)
+    if hold:
+        return hold
+    if run.get('supervisor_version') and run.get('continuation'):
+        from review_continuation import check_recovery_gate
+        from review_runs import RunConflict, STAGES
+        try:
+            check_recovery_gate(run, stage, STAGES, activity_id=activity_id)
+        except RunConflict:
+            return 'resolve_blocker'
+    return None
+
+
+def validation_guidance(run, stage, default):
+    """Keep instructions tied to this exact lease and its host acknowledgement."""
+    dispatches = run.get('recovery_dispatches')
+    status = run['stages'][stage]['status']
+    interrupted = run.get('supervisor_version') and status in {'failed', 'blocked'}
+    if run.get('supervisor_version') and stage == 'readback' and any(
+            b['status'] == 'recovery_started' for b in run.get('blockers', {}).values()):
+        # Delivery must be known before resolution. Once acknowledged, the
+        # blocker still prevents closure even while a validator is running.
+        return validation_hold(run, stage) or 'resolve_blocker'
+    if interrupted and not run['stages'][stage].get('failure', {}).get('kind'):
+        default = 'classify_failure'
+    else:
+        default = validation_hold(run, stage) or default
+    if not dispatches or (status != 'running' and not interrupted):
+        return default
+    from review_continuation import dispatch_identity
+    key = dispatch_identity(binding(run, stage))
+    record = dispatches.get(key, {})
+    if run.get('supervisor_version') and key in run.get('recovery_validator_stops', {}):
+        return default
+    if interrupted and record.get('state') == 'accepted':
+        return 'verify_validator_stop'
+    if interrupted and record.get('state') == 'rejected':
+        return default
+    return {'committed': 'reconcile_delivery', 'accepted': 'await_validation',
+            'rejected': 'inspect_recovery'}.get(record.get('state'), default)
+
+
 def recovery_plan(archive, run):
     result=dict(version='review_recovery_v1',run_id=run['id'],symbol=run['symbol'],
         revision=run['revision'],base_version_id=run['base_version_id'],input_hashes=run['input_hashes'],
@@ -220,8 +396,16 @@ def recovery_plan(archive, run):
         scope='Archive integrity only; no analytical approval, dispatch, repinning or valuation save')
     result.update(status=run['status'], abandonment=copy.deepcopy(run.get('abandonment')),
                   parent_run_id=run.get('parent_run_id'), replaces_run_id=run.get('replaces_run_id'))
+    if 'supervision' in run:
+        result['supervision'] = copy.deepcopy(run['supervision'])
+    archive_error = None
+    if run.get('supervisor_version'):
+        try:
+            check_archive_identity(run, archive.get(run['symbol'], run['id']))
+        except (KeyError, OSError, ValueError) as exc:
+            archive_error = str(exc)
     invocations=[(stage,None,s) for stage,s in run['stages'].items()]
-    invocations += [(s['stage'],aid,s) for aid,s in run.get('activities',{}).items()
+    invocations += [(s.get('stage'),aid,s) for aid,s in run.get('activities',{}).items()
                     if s.get('output_contract') and not s.get('historical')]
     for stage,aid,s in invocations:
         from review_reservations import used
@@ -247,6 +431,10 @@ def recovery_plan(archive, run):
             except (KeyError,OSError,ValueError): m={'files':{}}
             expected={x['path']:x for x in c['outputs']}
             refs={x['path']:x for x in s.get('output_bundle',{}).get('files',[])}
+            if run.get('supervisor_version') and s.get('reservation', {}).get('phase') == 'reserved':
+                reserved = {name.casefold() for name in expected}
+                p['invalid_files'].extend(name for name in m['files']
+                                          if name.casefold() in reserved and name not in expected)
             for name in expected.keys()|refs.keys():
                 pin=refs.get(name) or m['files'].get(name)
                 if pin is None: p['missing_files'].append(name);continue
@@ -265,11 +453,40 @@ def recovery_plan(archive, run):
                     p.update(output_state='bundle_verified',next_action='retain_completed' if s['status']=='completed' else 'resume_validation')
                 except (KeyError,OSError,ValueError) as exc:
                     p.update(output_state='unverifiable',next_action='reconcile_artifacts',error=str(exc))
+            if p['next_action'] == 'resume_validation':
+                if not aid:
+                    p['next_action'] = validation_guidance(run, stage, p['next_action'])
+                elif (run.get('supervisor_version') and s['status'] in {'blocked', 'failed'}
+                      and not s.get('failure', {}).get('kind')):
+                    p['next_action'] = 'classify_failure' if s['status'] == 'blocked' else 'inspect_recovery'
+                elif aid:
+                    p['next_action'] = validation_hold(run, stage, activity_id=aid) or p['next_action']
             if p['invalid_files']: p.update(output_state='unverifiable',next_action='reconcile_artifacts')
             if s.get('failure',{}).get('kind')=='analytical_validation': p['next_action']='resolve_analytical_failure'
-        if run.get('abandonment'):
-            # Preserve integrity findings, originals and budgets, while making
-            # every invocation explicitly non-actionable after abandonment.
+        if run.get('supervisor_version') and s.get('reservation', {}).get('phase') == 'reserved':
+            from work_supervisor import waiting_package_issue
+            # Outputs are expected only after activation. Keep any contradictory
+            # originals or broken dependencies visible for reconciliation.
+            p['missing_files'] = []
+            if p['preserved_files'] or p['invalid_files']:
+                p['next_action'] = 'reconcile_artifacts'
+            elif s.get('failure', {}).get('kind') != 'analytical_validation':
+                from review_reservations import activation_evidence
+                if activation_evidence(run, stage, s):
+                    p['next_action'] = 'reconcile_delivery'
+                elif s['reservation'].get('release_approved'):
+                    p['next_action'] = 'cancel_reservation'
+                elif waiting_package_issue(run, stage, s):
+                    p['next_action'] = 'verify_never_activated'
+                else:
+                    p['next_action'] = ((operational_hold(run) or 'check_activation')
+                                        if s['status'] == 'reserved' else 'verify_never_activated')
+        if archive_error is not None and (c or s.get('legacy_output_recovery')):
+            p.update(output_state='unverifiable', next_action='reconcile_artifacts', error=archive_error)
+        if run.get('abandonment') or (run.get('supervisor_version') and (
+                run.get('status') == 'cancelled' or s['status'] == 'cancelled'
+                or (run.get('status') in {'completed', 'historical'} and s['status'] != 'completed'))):
+            # Keep integrity findings and budgets visible without suggesting a restart.
             p['next_action'] = 'historical_only'
         for key in ('missing_files','invalid_files'): p[key].sort()
         p['preserved_files'].sort(key=lambda x:x['path'])

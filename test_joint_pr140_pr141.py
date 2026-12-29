@@ -206,7 +206,13 @@ class JointHTTPMCPTests(unittest.TestCase):
 
     def test_capabilities_compact_recovery_and_fresh_replacement_are_independent(self):
         self.setup_dispatch();caps=self.tool('get_work_review_capabilities')['data']
-        self.assertEqual(len(caps['features']),7);self.assertIn('review_continuation_v1',caps['features'])
+        self.assertCountEqual(caps['features'], [
+            'challenge_reviews_v1', 'company_review_history_v1', 'review_preparation_v1',
+            'review_measurements_v1', 'review_recovery_v1', 'review_reservations_v1',
+            'review_continuation_v1', 'review_evidence_correction_v1', 'economic_contract_coverage_v1'])
+        self.assertEqual(caps['work_supervisor'], dict(
+            version='work_supervisor_v1', opt_in='supervised', host='external_work',
+            automatic_dispatch=False, automatic_publication=False))
         self.assertEqual(len(caps['methodology_hashes']),10)
         self.assertEqual(caps['review_replacement_version'],'review_replacement_v1')
         names={t['name'] for t in self.tools}

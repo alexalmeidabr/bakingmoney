@@ -2,7 +2,7 @@
 from copy import deepcopy
 
 VERSION = 'review_status_v1'
-RUN_FIELDS = ('id', 'symbol', 'base_version_id', 'input_hashes', 'save_required', 'revision',
+RUN_FIELDS = ('supervisor_version', 'supervision', 'id', 'symbol', 'base_version_id', 'input_hashes', 'save_required', 'revision',
               'review_kind', 'parent_run_id', 'status', 'review_outcome', 'created_at',
               'updated_at', 'finished_at', 'elapsed_seconds', 'execution_status',
               'execution_started_at', 'execution_elapsed_seconds', 'warning_seconds',

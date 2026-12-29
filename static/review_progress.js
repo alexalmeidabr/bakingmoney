@@ -170,6 +170,9 @@
     const reviewStatus = run && (win.WorkReviewGraph?.reviewStatus(run) || run.presentation_label ||
      (run.execution_status==='prepared'?'Prepared – awaiting start':run.status));
     if (summary) summary.textContent = run ? `Work review: ${reviewStatus}` : 'Work review status';
+    if (summary && run?.supervision && mode === 'company') {
+     summary.textContent += ' · ' + run.supervision.summary;
+    }
     if (graph) graph.render(run, {mode,versionId,runs,selectedRunId});
     else panel.textContent = '';
     if (run && !graph) {

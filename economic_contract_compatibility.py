@@ -37,6 +37,16 @@ def marker(run):
                 contract_version=adoption['contract_version'])
 
 
+def needs_revalidation(run, stage):
+    adoption = run.get('economic_contract')
+    if not adoption or stage not in REVALIDATE:
+        return False
+    state = run['stages'][stage]
+    return (state.get('economic_contract_adoption_id') != adoption['event_id']
+            or state.get('economic_contract_registered_id') != adoption['event_id']
+            or not state.get('output_bundle'))
+
+
 def required_dependencies(run):
     a = run.get('economic_contract')
     return [copy.deepcopy(a[k]) for k in ('document', 'manifest')] if a else []
@@ -129,9 +139,12 @@ def _documents(archive, run, stage):
     if not contract or any(p not in contract['dependencies'] for p in required_dependencies(run)):
         raise RunConflict('Complete compatible output contract required for ' + stage)
     bundle = read_bundle(archive, run, stage, state.get('output_bundle', {}).get('manifest'))
+    if run.get('supervisor_version') and stage in {'lead', 'variables_preflight'}:
+        from review_recovery import stage_json_records
+        return [_json(check_file(archive, run, pin)) for pin in stage_json_records(state, bundle['files'])]
     docs = []
     for pin in bundle['files']:
-        if pin['path'].endswith('.json'):
+        if (pin['path'].lower() if run.get('supervisor_version') else pin['path']).endswith('.json'):
             docs.append(_json(check_file(archive, run, pin)))
     return docs
 
@@ -139,7 +152,7 @@ def _documents(archive, run, stage):
 def _input(archive, run, stage):
     state = run['stages'][stage]
     for pin in state['output_contract']['dependencies']:
-        if pin['path'].endswith('.json'):
+        if (pin['path'].lower() if run.get('supervisor_version') else pin['path']).endswith('.json'):
             data = _json(check_file(archive, run, pin))
             if canonical_hash(data) == state['input_hash']:
                 return data
@@ -209,6 +222,10 @@ def check_submission(run, payload, archive, *, context_only=False):
                 raise RunConflict('Fresh compatible final-validation invocation required')
             continue
         docs = _documents(archive, run, stage)
+        if stage == 'lead' and run.get('supervisor_version'):
+            from review_proposal import lead_records
+            docs = list(lead_records(docs, dict(key_variables=payload.get('key_variables'),
+                                                removed_variables=payload.get('removed_variables', []))))
         if stage in roles.values():
             reviewer = next((r for r in proof.get('reviewers', []) if roles.get(r.get('role')) == stage), None)
             if reviewer is None or not any(canonical_hash(d) == canonical_hash(reviewer) for d in docs):

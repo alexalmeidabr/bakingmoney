@@ -15,8 +15,8 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from evaluation_archive import token
 from review_continuation import VERSION, dispatch_identity, host_stop
-from review_recovery import binding
-from tools.review_recovery import get_file, put_file
+from review_recovery import binding, RECOVERABLE_FAILURES, validation_hold
+from tools.review_recovery import get_file, matches_invocation, put_file
 from tools.review_run import HTTPStore
 
 
@@ -60,16 +60,27 @@ def orchestrate(run_id, request, host=None, max_dispatches=3):
             # Refresh full state before using a binding; no summary supplies inputs.
             run = request(route)['run']
             identity = binding(run, stage)
-            if inventory.get('binding') != identity:
+            if run.get('supervisor_version'):
+                current = run['stages'][stage]
+                hold = validation_hold(run, stage)
+                if hold:
+                    raise ValueError(hold)
+                if (run.get('abandonment') or run['status'] in {'cancelled', 'completed', 'historical'}
+                        or current['status'] not in {'blocked', 'failed'}
+                        or current.get('failure', {}).get('kind') not in RECOVERABLE_FAILURES
+                        or current.get('output_bundle', {}).get('manifest') != inventory.get('manifest')):
+                    raise ValueError('Recovery eligibility changed; inspect the current journal')
+            if not matches_invocation(run, inventory.get('binding'), identity):
                 raise ValueError('Recovery inventory changed; inspect current full inputs')
-            from review_continuation import check_recovery_gate
-            from review_runs import STAGES
-            check_recovery_gate(run, stage, STAGES)
+            if not run.get('supervisor_version'):
+                from review_continuation import check_recovery_gate
+                from review_runs import STAGES
+                check_recovery_gate(run, stage, STAGES)
             dispatch_id = dispatch_identity(identity)
             if dispatch_id in run.get('recovery_dispatches', {}):
                 raise ValueError('This original lease already has a recovery dispatch; reconcile')
             stopped = host.status(copy.deepcopy(identity))
-            host_stop(stopped, identity)
+            host_stop(stopped, identity, run)
             prefix = '/api/evaluations/' + run['symbol'] + '/' + run_id
             contract = run['stages'][stage]['output_contract']
             bundle = run['stages'][stage]['output_bundle']

@@ -8,7 +8,7 @@ import json
 import re
 import uuid
 from review_workflow import preserve_attempts, stage_node_id
-from review_recovery import binding, check_file, validate_archive_event
+from review_recovery import binding, check_file, same_binding, validate_archive_event
 from review_preparation import _json
 
 ACTIONS={'reserve','activate','cancel_reservation','reconcile_reservation'}
@@ -28,11 +28,33 @@ def requires_stop(state):
         and bool(state.get('reservation',{}).get('activation')))
 
 
+def matching_author_activity(activity, stage, agent, input_hash):
+    """Stage labels are additional evidence, never a veto on an exact assignment match."""
+    if activity.get('kind') != 'agent' or str(activity.get('agent_id', '')).strip() != agent:
+        return False
+    return (activity.get('stage') == stage or
+            (input_hash is not None and activity.get('input_hash') == input_hash))
+
+
 def activation_evidence(run, stage, state):
     if state.get('reservation',{}).get('activation') or state.get('artifacts') or state.get('output_bundle'):
         return True
-    markers=run.get('execution_measurements',{}).get(stage_node_id(stage,state),{})
-    if set(markers)&{'dispatch_requested','host_started','host_finished','output_written','local_validated','delivered'}:
+    measurements = run.get('execution_measurements', {})
+    signals = {'dispatch_requested', 'host_started', 'host_finished', 'output_written', 'local_validated', 'delivered'}
+    if run.get('supervisor_version'):
+        signals.add('archive_verified')
+        # The same author can report through the graph before a stage receipt
+        # arrives. Neither duplicate dispatch nor never-activation is safe then.
+        for activity in run.get('activities', {}).values():
+            if (activity.get('historical') or activity.get('input_hash') != state.get('input_hash')
+                    or not matching_author_activity(activity, stage, state.get('agent_id'), state.get('input_hash'))):
+                continue
+            if (activity.get('artifacts') or activity.get('output_bundle')
+                    or signals.intersection(measurements.get(activity['id'], {}))
+                    or any(u['status'] in {'running', 'completed', 'blocked', 'failed'}
+                           for u in activity.get('updates', [activity]))):
+                return True
+    if signals.intersection(measurements.get(stage_node_id(stage, state), {})):
         return True
     if not state.get('reservation'):
         if state.get('progress_at')!=state.get('started_at'): return True
@@ -40,19 +62,41 @@ def activation_evidence(run, stage, state):
     return False
 
 
+def approved_stops(connection, run_id):
+    return {row[0] for row in connection.execute(
+        'SELECT lease_id FROM work_review_stop_approvals WHERE run_id=?', (run_id,))}
+
+
+def check_waiting_outputs(state, manifest):
+    # An archive restored ahead of the journal may already contain author
+    # work. Neither activation nor a never-activated release is safe then.
+    archived = {name.casefold() for name in manifest['files']}
+    if any(item['path'].casefold() in archived for item in state['output_contract']['outputs']):
+        from review_runs import RunConflict
+        raise RunConflict('Reserved output already exists. Reconcile the archive and original host first.')
+
+
 def stop_proof(archive, run, stage, state, event):
     if not archive or event.get('worker_stopped') is not True or not str(event.get('reason','')).strip():
         raise ValueError('Confirmed host stop, a reason and archived never-activation proof required')
+    if run.get('supervisor_version'):
+        from review_recovery import check_archive_identity
+        manifest = archive.get(run['symbol'], run['id'])
+        check_archive_identity(run, manifest)
+        if state.get('reservation', {}).get('phase') == 'reserved' and state.get('output_contract'):
+            check_waiting_outputs(state, manifest)
     proof=event.get('proof')
     record=_json(check_file(archive,run,proof))
     identity=binding(run,stage)
+    def matches(value):
+        return same_binding(value, identity) if run.get('supervisor_version') else value == identity
     if (not isinstance(record,dict) or record.get('version')!='review_reservation_stop_v1'
-            or record.get('binding')!=identity or record.get('host_stopped') is not True
+            or not matches(record.get('binding')) or record.get('host_stopped') is not True
             or record.get('activation_state')!='never_activated'):
         raise ValueError('Stop proof must positively bind never-activation to this exact invocation')
     host=_json(check_file(archive,run,record.get('host_receipt')))
     if (not isinstance(host,dict) or host.get('receipt_source')!='host_controller'
-            or host.get('binding')!=identity or host.get('host_agent_id')!=state['agent_id']
+            or not matches(host.get('binding')) or host.get('host_agent_id')!=state['agent_id']
             or host.get('state')!='stopped' or host.get('activation_state')!='never_activated'
             or not isinstance(host.get('host_event_id'),str) or not host['host_event_id'].strip()):
         raise ValueError('Original bound host-control stop receipt is missing, uncertain or contradictory')
@@ -130,6 +174,12 @@ def transition(store, run, event, now, stages):
         if not state.get('output_contract') or not store.archive:
             raise ValueError('Register and verify the complete durable output contract before activation')
         c=state['output_contract']
+        if run.get('supervisor_version'):
+            check_waiting_outputs(state, store.archive.get(run['symbol'], run['id']))
+            from work_supervisor import waiting_package_issue
+            issue = waiting_package_issue(run, stage, state)
+            if issue:
+                raise RunConflict(issue)
         if c['binding']!=binding(run,stage):
             raise RunConflict('Reservation dependencies changed after registration; do not activate')
         validate_archive_event(store.archive,run,dict(action='output_contract',stage=stage,dependencies=c['dependencies'],
@@ -165,7 +215,8 @@ def transition(store, run, event, now, stages):
         approval=approval,reason=event['reason'],prior_attempt=state['attempt'],execution_attempts=count)
     # Preserve the entire original state first. The immutable event and disposition
     # explain its reclassification; no original counter or timestamp is rewritten.
-    preserve_attempts(run,[stage],now)
+    # The local approval only establishes that the reserved worker never ran.
+    preserve_attempts(run, [stage], now, require_inactive_agents=True)
     run.setdefault('reservation_reconciliations',[]).append(record)
     run['stages'][stage]=dict(status='pending',attempt=state['attempt'],execution_attempts=count,
         required_input_hash=state['input_hash'])

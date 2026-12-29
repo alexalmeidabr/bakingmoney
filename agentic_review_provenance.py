@@ -42,6 +42,25 @@ def _matching_hash(provided, value):
     return provided == canonical_hash(value) or provided == _legacy_hash(value)
 
 
+def matches_reviewed_variable(submitted, reviewed):
+    """Match the submission and preflight field names without equating booleans to numbers."""
+    if not isinstance(submitted, dict) or not isinstance(reviewed, dict):
+        return False
+    fields = (("variable_text", "variable"), ("variable_type", "type"),
+              ("driver_category", "driver_category"), ("confidence", "confidence"),
+              ("importance", "importance"))
+    sources = reviewed.get("source_variable_ids", [reviewed["source_variable_id"]]
+                           if reviewed.get("source_variable_id") is not None else [])
+    # Preflight reads long names first. Never let a second spelling attest
+    # to a different claim or direction than the one actually reviewed.
+    if any(a in item and b in item and item[a] != item[b]
+           for item in (submitted, reviewed) for a, b in fields[:2]):
+        return False
+    actual = [submitted.get(a, submitted.get(b)) for a, b in fields]
+    expected = [reviewed.get(b, reviewed.get(a)) for a, b in fields]
+    return canonical_hash(actual + [submitted.get("source_variable_ids", [])]) == canonical_hash(expected + [sources])
+
+
 def blind_reviewer_input(symbol, base_version_id, evidence_pack, base_case, saved_rows):
     """Construct the exact score-blind input the three reviewers must share."""
     return {
@@ -80,33 +99,19 @@ def _ids(records, label, expected):
              and set(ids) == expected, f"{label} must cover every saved predecessor ID once")
 
 
-def validate_full_review_provenance(payload, symbol, base_version_id, saved_rows):
-    """Validate a complete v2 full-review trail and return its compact receipt."""
-    proof = payload.get("review_provenance")
-    _require(isinstance(proof, dict), "A full v2 review requires review_provenance")
-    packet = payload["key_variable_review_packet"]
-    pack = payload["core_evidence_pack"]
-    blind_input = blind_reviewer_input(symbol, base_version_id, pack,
-                                      packet["base_case"], saved_rows)
-    input_hash = canonical_hash(blind_input)
-    pack_hash = canonical_hash(pack)
-    final_set_hash = canonical_hash({
-        "key_variables": payload["key_variables"],
-        "removed_variables": payload.get("removed_variables", []),
-    })
-    _require(_matching_hash(proof.get("input_hash"), blind_input),
-             "Reviewer input hash differs from the score-blind saved Base and evidence")
-    _require(_matching_hash(proof.get("pack_hash"), pack),
-             "Reviewer evidence-pack hash differs from the submitted pack")
-    final_set = {"key_variables": payload["key_variables"],
-                 "removed_variables": payload.get("removed_variables", [])}
-    _require(_matching_hash(proof.get("final_set_hash"), final_set),
-             "Lead final-set hash differs from the submitted variables")
-    input_hash = proof["input_hash"]
-    pack_hash = proof["pack_hash"]
-    final_set_hash = proof["final_set_hash"]
-    expected = {row["id"] for row in saved_rows}
-    reviewers = proof.get("reviewers")
+def validate_lead_adjudication(lead, final_set_hash, expected):
+    _require(isinstance(lead, dict) and lead.get("unresolved_issue_count") == 0
+             and lead.get("final_set_hash") == final_set_hash
+             and _text(lead.get("base_reconciliation"))
+             and _text(lead.get("source_review_notes")),
+             "Lead must resolve issues and attest to the frozen set, Base and source checks")
+    _ids(lead.get("decisions"), "Lead decisions", expected)
+    _require(all(_text(item.get("reasoning")) for item in lead["decisions"]),
+             "Lead decisions need per-ID reasoning")
+
+
+def validate_variable_reviewers(reviewers, input_hash, expected):
+    """Apply the same first-pass requirements before dispatch and at submission."""
     _require(isinstance(reviewers, list) and len(reviewers) == 3,
              "Three independent reviewer artifacts are required")
     roles = [r.get("role") if isinstance(r, dict) else None for r in reviewers]
@@ -133,15 +138,38 @@ def validate_full_review_provenance(payload, symbol, base_version_id, saved_rows
                          and isinstance(record.get("evidence_for"), list)
                          and isinstance(record.get("evidence_against"), list),
                          f"{role} reviewer needs confidence and evidence for/against")
+    return run_ids
+
+
+def validate_full_review_provenance(payload, symbol, base_version_id, saved_rows):
+    """Validate a complete v2 full-review trail and return its compact receipt."""
+    proof = payload.get("review_provenance")
+    _require(isinstance(proof, dict), "A full v2 review requires review_provenance")
+    packet = payload["key_variable_review_packet"]
+    pack = payload["core_evidence_pack"]
+    blind_input = blind_reviewer_input(symbol, base_version_id, pack,
+                                      packet["base_case"], saved_rows)
+    input_hash = canonical_hash(blind_input)
+    pack_hash = canonical_hash(pack)
+    final_set_hash = canonical_hash({
+        "key_variables": payload["key_variables"],
+        "removed_variables": payload.get("removed_variables", []),
+    })
+    _require(_matching_hash(proof.get("input_hash"), blind_input),
+             "Reviewer input hash differs from the score-blind saved Base and evidence")
+    _require(_matching_hash(proof.get("pack_hash"), pack),
+             "Reviewer evidence-pack hash differs from the submitted pack")
+    final_set = {"key_variables": payload["key_variables"],
+                 "removed_variables": payload.get("removed_variables", [])}
+    _require(_matching_hash(proof.get("final_set_hash"), final_set),
+             "Lead final-set hash differs from the submitted variables")
+    input_hash = proof["input_hash"]
+    pack_hash = proof["pack_hash"]
+    final_set_hash = proof["final_set_hash"]
+    expected = {row["id"] for row in saved_rows}
+    run_ids = validate_variable_reviewers(proof.get("reviewers"), input_hash, expected)
     lead = proof.get("lead")
-    _require(isinstance(lead, dict) and lead.get("unresolved_issue_count") == 0
-             and lead.get("final_set_hash") == final_set_hash
-             and _text(lead.get("base_reconciliation"))
-             and _text(lead.get("source_review_notes")),
-             "Lead must resolve issues and attest to the frozen set, Base and source checks")
-    _ids(lead.get("decisions"), "Lead decisions", expected)
-    _require(all(_text(item.get("reasoning")) for item in lead["decisions"]),
-             "Lead decisions need per-ID reasoning")
+    validate_lead_adjudication(lead, final_set_hash, expected)
     scenario_agents = proof.get("scenario_agents")
     scenario_runs = payload["scenario_runs"]
     _require(isinstance(scenario_agents, list)

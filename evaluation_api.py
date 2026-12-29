@@ -78,9 +78,10 @@ def dispatch(handler, method, path, query, archive, validate_base, verify_versio
             elif run and action == 'files' and not filename:
                 identity=body.pop('output_binding',None)
                 with LOCK:
-                    if validate_upload: validate_upload(symbol,run,body,identity)
+                    check_original = None
+                    if validate_upload: check_original = validate_upload(symbol,run,body,identity)
                     elif identity is not None: raise ValueError('Output binding validation is unavailable')
-                    result=archive.upload(symbol, run, **body)
+                    result=archive.upload(symbol, run, check_original=check_original, **body)
                 handler._send_json(result)
             elif run and action == 'accept' and not filename:
                 accepted = archive.accept(symbol, run, verify_version=verify_version, verify_source=verify_source, **body)

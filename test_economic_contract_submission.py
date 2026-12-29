@@ -111,6 +111,39 @@ class CompatibleSubmissionTests(unittest.TestCase):
         self.finish('scenario_validation',{'final-request.json':self.p,'dry-run-receipt.json':result,'validation-handoff.json':{'complete':True}})
         return result
 
+    def test_supervised_v2_context_accepts_the_same_nested_lineage_as_scenario_dispatch(self):
+        from economic_contract_compatibility import check_submission
+        from work_supervisor import VERSION
+        finish = self.finish
+        def nested(stage, outputs):
+            if stage == 'lead':
+                outputs['lead-output.json'] = dict(review_provenance=dict(lead=outputs['lead-output.json']))
+            return finish(stage, outputs)
+        self.finish = nested
+        self.ready_models()
+        run = self.store.get('compatible')
+        check_submission(dict(run, supervisor_version=VERSION), self.p, self.archive, context_only=True)
+        # The legacy contract still requires its original unwrapped format.
+        with self.assertRaisesRegex(ValueError, 'lineage'):
+            check_submission(run, self.p, self.archive, context_only=True)
+
+    def test_supervised_v2_validation_requires_space_for_both_originals(self):
+        from review_recovery import validate_archive_event
+        from work_supervisor import VERSION
+        self.ready_models()
+        stage = 'scenario_validation'
+        run = self.event('start', stage=stage, input_hash=canonical_hash(self.p), agent_id='fixture-validator')
+        request = self.upload('validation-input.json', self.p)
+        event = dict(action='output_contract', stage=stage, dependencies=[*self.refs, self.document,
+                     self.manifest, request], outputs=[dict(path='receipt.json', kind='output'),
+                     dict(path='handoff.json', kind='handoff')])
+        validate_archive_event(self.archive, run, event)
+        run['supervisor_version'] = VERSION
+        with self.assertRaisesRegex(ValueError, 'request and preview'):
+            validate_archive_event(self.archive, run, event)
+        event['outputs'].append(dict(path='request.json', kind='companion'))
+        validate_archive_event(self.archive, run, event)
+
     def test_real_v2_context_dry_run_save_readback_and_exact_retry(self):
         preview=self.final_dry_run()
         self.assertEqual(preview['economic_review_receipt']['version'],'economic_review_v2')

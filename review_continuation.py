@@ -33,15 +33,27 @@ def _id(value):
     return value
 
 
-def _evidence(archive, run, values):
+def _evidence(archive, run, values, *, excluded_json=None):
     result = pins(values)
-    for pin in result: check_file(archive, run, pin)
+    if run.get('supervisor_version') and excluded_json is None:
+        from work_supervisor import check_record
+        check_record(archive, run, result, 'blocker evidence')
+        return result
+    for pin in result:
+        raw = check_file(archive, run, pin)
+        if excluded_json is not None:
+            from work_supervisor import check_source_bytes
+            check_source_bytes(run, pin, raw, excluded_json)
     return result
 
 
 def _archive(store, run):
     if not store.archive: raise ValueError('Managed archive required')
     archive = store.archive.get(run['symbol'], run['id'])
+    if run.get('supervisor_version'):
+        from review_recovery import check_archive_identity
+        check_archive_identity(run, archive)
+        return
     if (archive['symbol'] != run['symbol'] or archive['run_id'] != run['id']
             or archive['base_version_id'] != run['base_version_id']
             or any(run['input_hashes'].get(k) != v for k,v in archive['methodology_hashes'].items())):
@@ -150,6 +162,7 @@ def _amendment(store, run, event, now, stages):
     if (not isinstance(record, dict) or not keys <= set(record)
             or set(record) - keys - {'blocker_ids', 'supersedes_correction'}
             or record['version'] != 'review_evidence_amendment_v1'
+            or (run.get('supervisor_version') and type(record['base_version_id']) is not int)
             or any(record[k] != run[k] for k in ('base_version_id', 'input_hashes')) or record['run_id'] != run['id']):
         raise ValueError('Complete amendment manifest bound to original run and pins required')
     if ('blocker_ids' in event and 'blocker_ids' not in record) or (
@@ -180,20 +193,44 @@ def _amendment(store, run, event, now, stages):
                 anchored = True
     if not anchored:
         raise ValueError('Prior pack must match current verifier archived input; historical or unrelated packs cannot refill budgets')
+    if run.get('supervisor_version'):
+        # pack_claims indexes arbitrary arrays. Only fields in the submission
+        # schema may establish a factual change and renew the stage allowance.
+        from evidence_provenance import validate_supervised_pack
+        validate_supervised_pack(proposed, run['symbol'])
     old, new = pack_claims(prior), pack_claims(proposed)
     changed = {p for p in old.keys() | new.keys() if old.get(p) != new.get(p)}
+    if run.get('supervisor_version') and changed:
+        # Reordering or repeating a claim in its section changes the ledger
+        # positions but supplies no new fact to justify another execution.
+        def facts(claims):
+            return {(re.sub(r'/[0-9]+$', '', path), tuple(text.split())) for path, text in claims.items()}
+        if facts(old) == facts(new):
+            raise ValueError('Whitespace, ordering or duplication alone cannot establish a factual claim change')
     changes = record['changes']
     if (not changed or not isinstance(changes, list) or not changes or len(changes) > 500
             or any(not isinstance(c, dict) or set(c) != {'path','prior','new','reason','sources'} for c in changes)
             or len({c['path'] for c in changes}) != len(changes) or {c['path'] for c in changes} != changed):
         raise ValueError('Actual changed factual claims required; hash-only changes cannot grant an allowance')
+    excluded_json = None
+    if run.get('supervisor_version'):
+        from work_supervisor import prior_evidence_inputs
+        excluded_json = prior_evidence_inputs(store.archive, run)
+        excluded_json.update((verifier['input_hash'], canonical_hash(prior), canonical_hash(proposed)))
     for change in changes:
         p = change['path']
         if change['prior'] != old.get(p) or change['new'] != new.get(p):
             raise ValueError('Amendment claim text differs from archived packs')
-        _text(change['reason']); _evidence(store.archive, run, change['sources'])
+        _text(change['reason'])
+        _evidence(store.archive, run, change['sources'], excluded_json=excluded_json)
     if sum(_used(run['stages'][s]) for s in AUTHOR_STAGES) >= MAX_EXECUTIONS:
         raise RunConflict('Run author execution budget exhausted')
+    if run.get('supervisor_version'):
+        # Retiring this generation grants a new per-stage allowance. Verify the
+        # existing receipts while their original bindings are still current.
+        from review_proposal import verify_archive_originals
+        check_file(store.archive, run, policy['document'])
+        verify_archive_originals(run, store.archive, store=store)
     baselines = {s: _used(state) for s,state in run['stages'].items()}
     preserve_attempts(run, stages, now)
     for name,state in list(run['stages'].items()):
@@ -258,14 +295,29 @@ def transition(store, run, event, now, stages):
         run.setdefault('blockers', {})[b['id']] = dict(copy.deepcopy(b), evidence=evidence,
             stage=stage, lease_id=state['lease_id'], status='open', created_at=now)
         from review_recovery import FAILURES, record_failure
+        prior = state.get('failure', {})
+        if (run.get('supervisor_version') and stage == 'readback' and b['category'] == 'analytical_validation'
+                and prior.get('kind') == b['category'] and not prior.get('blocker_id')
+                and prior['reason'] != b['reason']):
+            raise RunConflict('Classify the existing analytical finding before adding another')
         if b['category'] in FAILURES and (state.get('failure', {}).get('kind') != 'analytical_validation'
                                           or b['category'] == 'analytical_validation'):
             record_failure(state, dict(failure_kind=b['category'], message=b['reason']), now, run)
+            if run.get('supervisor_version') and stage == 'readback' and b['category'] == 'analytical_validation':
+                state['failure']['blocker_id'] = b['id']
+                from review_workflow import dependent_activities
+                for activity in dependent_activities(run, {stage}):
+                    failure = activity.get('failure', {})
+                    if failure.get('kind') == b['category'] and failure['reason'] == b['reason']:
+                        failure['blocker_id'] = b['id']
         state.update(status='blocked', finished_at=now, message=b['reason'])
         return
     if action == 'resolve_blocker':
         blocker = run.get('blockers', {}).get(event.get('blocker_id'))
-        if not blocker or blocker['status'] not in {'open','amendment_started'}: raise ValueError('Open blocker required')
+        if not blocker or blocker['status'] not in {'open','amendment_started','recovery_started'}:
+            raise ValueError('Open blocker required')
+        if blocker['status'] == 'recovery_started':
+            check_host_certainty(run, {blocker['stage']})
         from review_correction import current
         correction = current(run)
         if correction and blocker['id'] == correction['blocker_id'] and correction['status'] != 'superseded':
@@ -280,6 +332,13 @@ def transition(store, run, event, now, stages):
                 covered.add(amendment['correction_supersession']['blocker_id'])
             if not amendment or ('blocker_ids' in amendment and blocker['id'] not in covered):
                 raise RunConflict('The finding must be explicitly bound to its recorded amendment')
+            if run.get('supervisor_version'):
+                from review_proposal import verify_amendment_preflight
+                verify_amendment_preflight(run, store.archive)
+        if run.get('supervisor_version'):
+            # Resolution cannot substitute new proof for a lost original.
+            for pin in blocker['evidence']:
+                check_file(store.archive, run, pin)
         resolution = dict(reason=_text(event.get('reason')),
                           evidence=_evidence(store.archive, run, event.get('evidence')))
         if amendment_required:
@@ -304,12 +363,26 @@ def summary(run):
         scope='Operational resolution plan only; no analytical approval or automatic host availability')
 
 
-def check_recovery_gate(run, stage, stages):
+def check_recovery_gate(run, stage, stages, *, activity_id=None):
     from review_runs import RunConflict
+    from review_correction import current
+    cycle = current(run)
+    verifier = run.get('stages', {}).get('evidence_verifier', {})
+    # The original finding requires this fresh verifier. Recovering its own
+    # sealed assessment does not resolve that finding or release downstream work.
+    verifying = (run.get('supervisor_version') and not activity_id and stage == 'evidence_verifier'
+                 and cycle and cycle['status'] == 'verifying' and verifier.get('output_bundle')
+                 and verifier.get('reservation', {}).get('activation')
+                 and verifier['lease_id'] != cycle['original_binding']['lease_id']
+                 and verifier['input_hash'] == cycle['new_input_hash'])
     for blocker in run.get('blockers', {}).values():
         if blocker['status'] not in {'open', 'amendment_started'}: continue
         barrier = 'lead' if blocker['status'] == 'amendment_started' else blocker['stage']
         if stage not in descendants(barrier, stages): continue
+        if (verifying and blocker['id'] == cycle['blocker_id'] and blocker['status'] == 'open'
+                and blocker['stage'] == stage and blocker['category'] == 'analytical_validation'
+                and blocker['lease_id'] == cycle['original_binding']['lease_id']):
+            continue
         if (blocker['stage'] == stage and blocker['lease_id'] == run['stages'][stage].get('lease_id')
                 and blocker['category'] in {'infrastructure_interruption','missing_artifacts','stall'}):
             continue
@@ -320,10 +393,20 @@ def dispatch_identity(identity):
     return 'recovery-' + canonical_hash(identity)
 
 
-def host_stop(record, identity):
-    if (not isinstance(record, dict) or record.get('receipt_source') != 'host_controller'
-            or record.get('binding') != identity or record.get('host_agent_id') != identity['agent_id']
-            or record.get('state') != 'stopped' or not record.get('host_event_id')):
+def host_record_matches(run, record, identity):
+    if not isinstance(record, dict) or record.get('receipt_source') != 'host_controller':
+        return False
+    event_id = record.get('host_event_id')
+    if run.get('supervisor_version'):
+        from review_recovery import same_binding
+        return (isinstance(event_id, str) and bool(event_id.strip())
+                and same_binding(record.get('binding'), identity))
+    return bool(event_id) and record.get('binding') == identity
+
+
+def host_stop(record, identity, run):
+    if (not host_record_matches(run, record, identity)
+            or record.get('host_agent_id') != identity['agent_id'] or record.get('state') != 'stopped'):
         raise ValueError('Genuine exact-invocation terminal host receipt required; uncertain hosts remain held')
 
 
@@ -342,7 +425,7 @@ def _dispatch(store, run, event, now, stages):
         claimant_id = _id(event.get('claimant_id'))
         if existing: raise RunConflict('Dispatch already committed; reconcile host acknowledgement, never resend')
         pin = receipt(event.get('host_receipt'))
-        host_stop(_json(check_file(store.archive, run, pin)), identity)
+        host_stop(_json(check_file(store.archive, run, pin)), identity, run)
         # Same exact output recovery gate; no retry budget, analytical completion,
         # replacement author or assumption changes are introduced here.
         record_output(store.archive, run, dict(action='recover_output', stage=stage,
@@ -359,9 +442,8 @@ def _dispatch(store, run, event, now, stages):
     # commitment can block each other's only supported continuation paths.
     pin = receipt(event.get('host_receipt'))
     record = _json(check_file(store.archive, run, pin))
-    if (not isinstance(record, dict) or record.get('receipt_source') != 'host_controller'
-            or record.get('binding') != identity or record.get('dispatch_id') != dispatch_id
-            or record.get('status') not in {'accepted','rejected'} or not record.get('host_event_id')
+    if (not host_record_matches(run, record, identity) or record.get('dispatch_id') != dispatch_id
+            or record.get('status') not in {'accepted','rejected'}
             or not isinstance(record.get('validator_host_id'),str) or not record['validator_host_id'].strip()):
         raise ValueError('Exact dispatched validation host acknowledgement required')
     existing.update(state=record['status'], acknowledgement=pin, acknowledged_at=now,

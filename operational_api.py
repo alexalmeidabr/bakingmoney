@@ -136,7 +136,7 @@ def dispatch(handler, method, path, query, store_factory, jobs_factory, validate
                 body = handler._read_json_body()
                 if isinstance(body, dict) and body.get('action') == 'complete' and (body.get('stage') == 'readback'):
                     validate_readback(store.get(match[1]), body.get('saved_version_id'))
-                if validate_artifacts and isinstance(body, dict) and body.get('action') == 'complete':
+                if validate_artifacts and isinstance(body, dict) and body.get('action') in {'complete', 'reconcile_save', 'reconcile_readback'}:
                     validate_artifacts(store.get(match[1]), body)
                 if validate_artifacts and isinstance(body, dict) and body.get('action') == 'activity':
                     activity = body.get('activity')

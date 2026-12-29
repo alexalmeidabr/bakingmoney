@@ -1,6 +1,8 @@
 """Read-only activity presentation. Never used to authorize a review transition."""
 import math
 
+from review_workflow import timing_markers
+
 
 LABELS = {
     'prepared': 'Prepared – awaiting start',
@@ -11,6 +13,8 @@ LABELS = {
     'blocked': 'Blocked',
     'paused_infrastructure': 'Paused - infrastructure recovery',
     'awaiting_approval': 'Awaiting approval',
+    'approved': 'Approved for explicit save',
+    'awaiting_readback': 'Saved - awaiting readback',
     'completed': 'Completed', 'failed': 'Failed', 'cancelled': 'Cancelled',
     'abandoned': 'Abandoned', 'historical': 'Historical',
 }
@@ -51,7 +55,7 @@ def represents_failure(blocker, node, events):
 def node_presentation(node, run, now):
     if node.get('historical') or node.get('status') != 'running':
         return node.get('status', 'pending')
-    markers = run.get('execution_measurements', {}).get(node.get('id'), {})
+    markers = timing_markers(run, node.get('id'))
     # A recorded host start is a fresh signal; dispatch/readiness are not.
     host = markers.get('host_started', {}).get('occurred_at')
     progress = node.get('progress_at', node.get('started_at'))
@@ -65,6 +69,7 @@ def node_presentation(node, run, now):
 
 
 def presentation(run, now, stage_names, events=None):
+    from economic_contract_compatibility import needs_revalidation
     from review_continuation import descendants
     unresolved = []
     for blocker in run.get('blockers', {}).values():
@@ -76,7 +81,19 @@ def presentation(run, now, stage_names, events=None):
             if k in blocker}, 'affected_stages': sorted(descendants(barrier, stage_names))})
     nodes = [dict(state, id='stage:' + name + ':' + state.get('lease_id', 'pending'), stage=name)
              for name, state in run.get('stages', {}).items()]
-    nodes.extend(node for node in run.get('activities', {}).values() if not node.get('historical'))
+    for activity in run.get('activities', {}).values():
+        if activity.get('historical'):
+            continue
+        nodes.append(activity)
+        # A status update can finish the task without resolving its recorded
+        # finding. Keep the task status and the publication hold distinct.
+        failure = activity.get('failure', {})
+        if (run.get('supervisor_version') and failure.get('kind') == 'analytical_validation'
+                and activity.get('status') not in {'blocked', 'failed'}):
+            stage = activity.get('stage')
+            unresolved.append(dict(id=activity['id'], stage=stage, status='blocked',
+                category=failure['kind'], reason=failure['reason'],
+                affected_stages=sorted(descendants(stage, stage_names)) if stage else []))
     for node in nodes:
         if node.get('status') not in {'failed', 'blocked'}:
             continue
@@ -99,6 +116,8 @@ def presentation(run, now, stage_names, events=None):
         state = status
     elif run.get('restore_reconciliation_required'):
         state = 'blocked'
+    elif status == 'completed' and run.get('supervisor_version'):
+        state = 'completed'
     elif status == 'completed':
         state = 'awaiting_approval' if run.get('review_outcome') in {'awaiting_approval', 'dry_run_complete'} else 'completed'
     elif active:
@@ -106,22 +125,48 @@ def presentation(run, now, stage_names, events=None):
                  'running_resolving_blockers' if unresolved else 'running')
     elif unresolved or any(n.get('status') in {'blocked', 'failed'} for n in nodes):
         state = 'failed' if any(n.get('status') == 'failed' for n in nodes) else 'blocked'
+    elif run.get('supervisor_version') and run.get('stages', {}).get('save', {}).get('status') == 'completed':
+        state = 'awaiting_readback'
     elif run.get('stages', {}).get('scenario_validation', {}).get('status') == 'completed':
-        state = 'awaiting_approval'
+        if run.get('supervisor_version') and needs_revalidation(run, 'scenario_validation'):
+            state = 'blocked'
+        else:
+            decision = run['stages']['scenario_validation'].get('proposal', {}).get('decision', {})
+            state = {'approve':'approved', 'reject':'blocked'}.get(decision.get('outcome'), 'awaiting_approval')
+            if run.get('supervisor_version') and state != 'blocked':
+                from work_supervisor import check_proposal_reviews, RunConflict
+                try:
+                    check_proposal_reviews(run)
+                except RunConflict as exc:
+                    state = 'blocked'
+                    unresolved.append(dict(id='proposal_reviews', stage='scenario_validation',
+                        status='blocked', category='analytical_validation', reason=str(exc),
+                        affected_stages=['scenario_validation', 'save', 'readback']))
     elif run.get('execution_status') == 'prepared':
         state = 'prepared'
     else:
         state = 'running' if status in {'running', 'blocked'} else status
-    from review_correction import current
+    from review_correction import continuation_already_started, current
     c = current(run)
     if c and state not in {'cancelled', 'abandoned', 'historical', 'completed', 'awaiting_approval'}:
         own_state = 'stage:evidence_verifier:' + c['original_binding']['lease_id']
         unrelated = [b for b in unresolved if b['id'] != c['blocker_id']
                      and not (b['id'] == own_state and c['status'] == 'queued')]
-        uncertain = any(d['state'] in {'committed', 'rejected'} for d in c['dispatches'].values())
-        if c['status'] in {'queued', 'verifying'} and not unrelated and not uncertain and not run.get('restore_reconciliation_required'):
+        # A rejected assignment holds its own task only. The operator can
+        # subsequently supply a candidate or start preflight manually.
+        def dispatch_holds(task, dispatch):
+            if dispatch['state'] != 'rejected':
+                return dispatch['state'] == 'committed'
+            if not run.get('supervisor_version'):
+                return True
+            if task == 'correct':
+                return c['status'] == 'queued'
+            return c['status'] == 'accepted' and not continuation_already_started(run)
+
+        dispatch_hold = any(dispatch_holds(task, d) for task, d in c['dispatches'].items())
+        if c['status'] in {'queued', 'verifying'} and not unrelated and not dispatch_hold and not run.get('restore_reconciliation_required'):
             state = 'running_progress_warning' if warning else 'running_correcting_evidence'
-        elif c['status'] == 'held' or uncertain:
+        elif c['status'] == 'held' or dispatch_hold:
             state = 'blocked'
         if run.get('evidence_correction', {}).get('escalation'):
             state = 'blocked'

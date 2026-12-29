@@ -10,7 +10,7 @@ from database_monitoring import READ_ONLY_REQUEST
 from contextlib import contextmanager, nullcontext
 from evaluation_archive import LOCK as ARCHIVE_LOCK
 from pathlib import Path, PurePosixPath
-from review_workflow import workflow, record_activity, preserve_attempts, stage_node_id, record_measurement
+from review_workflow import HOST_MILESTONES, workflow, record_activity, preserve_attempts, stage_node_id, record_measurement
 STAGES = {'evidence_assembler': [], 'omission_auditor': [], 'evidence_verifier': ['evidence_assembler', 'omission_auditor'], 'evidence_preflight': ['evidence_verifier'], **{k: ['evidence_preflight'] for k in ('variable_evidence', 'variable_challenger', 'variable_impact')}, 'lead': ['variable_evidence', 'variable_challenger', 'variable_impact'], 'variables_preflight': ['lead'], **{'scenario_' + k: ['variables_preflight'] for k in 'abcde'}, 'scenario_validation': ['scenario_' + k for k in 'abcde'], 'save': ['scenario_validation'], 'readback': ['save']}
 TERMINAL = {'completed', 'cancelled'}
 
@@ -30,11 +30,15 @@ def relative_artifact(value):
 
 class ReviewRunStore:
 
-    def __init__(self, db_path, clock=time.time, archive=None, unsaved_validator=None):
+    def __init__(self, db_path, clock=time.time, archive=None, unsaved_validator=None, base_validator=None,
+                 preview_validator=None, readback_validator=None):
         self.db_path = str(db_path)
         self.clock = clock
         self.archive = archive
         self.unsaved_validator = unsaved_validator
+        self.base_validator = base_validator
+        self.preview_validator = preview_validator
+        self.readback_validator = readback_validator
         if READ_ONLY_REQUEST.get():
             return  # The LAN reader never initializes or migrates schemas.
         with self.connect() as c:
@@ -77,19 +81,61 @@ class ReviewRunStore:
         r.update(review_kind=review_kind, parent_run_id=parent_run_id)
         return r
 
+    def check_archive_slot(self, connection, run, *, replacing_supervised=False):
+        """Check archive compatibility before claiming a company or abandoning its journal."""
+        from evaluation_archive import token
+        from review_recovery import check_archive_identity
+        supervised = bool(run.get('supervisor_version'))
+        symbol, run_id = run['symbol'], run['id']
+        if connection.execute("""SELECT 1 FROM work_review_runs
+                WHERE symbol=? AND id=? COLLATE NOCASE
+                  AND (? OR json_extract(data, '$.supervisor_version') IS NOT NULL) LIMIT 1""",
+                (symbol, run_id, supervised or replacing_supervised)).fetchone():
+            raise RunConflict('Choose a distinct archive run ID ignoring case')
+        if not (supervised or replacing_supervised):
+            return
+        token(symbol)
+        token(run_id)
+        if not self.archive:
+            return
+        self.archive.check_run_name(symbol, run_id)
+        try:
+            manifest = self.archive.get(symbol, run_id)
+        except KeyError:
+            return  # The coordinator may create the archive after the journal.
+        check_archive_identity(run, manifest)
+        if manifest['status'] != 'in_progress' or manifest.get('historical'):
+            raise RunConflict('A new review requires a writable archive')
+        if supervised:
+            from work_supervisor import check_existing_documents
+            check_existing_documents(self.archive, run, manifest)
+
     def create(self, symbol, base_version_id, input_hashes, run_id=None, save_required=True, warning_seconds=180, blocked_seconds=300,
-               review_kind='full', parent_run_id=None):
+               review_kind='full', parent_run_id=None, supervised=False):
         r = self._prepare_run(symbol,base_version_id,input_hashes,run_id,save_required,warning_seconds,blocked_seconds,review_kind,parent_run_id)
+        if type(supervised) is not bool:
+            raise ValueError('supervised must be boolean')
+        if supervised:
+            from work_supervisor import VERSION, supporting_hashes
+            from work_review_preflight import capabilities
+            if any(input_hashes.get(k) != h for k,h in capabilities()['methodology_hashes'].items()):
+                raise RunConflict('Supervised admission requires all ten deployed methodology pins')
+            if review_kind == 'challenge' and save_required:
+                raise ValueError('Challenge proposals require read-only review')
+            r['supervisor_version'] = VERSION
+            r['supporting_hashes'] = supporting_hashes()
         run_id = r['id']; now = r['created_at']
-        with self.connect() as c:
+        # Serialize new supervised journals with archive creation in either order.
+        with ARCHIVE_LOCK if supervised else nullcontext(), self.connect() as c:
             old = c.execute('SELECT data FROM work_review_runs WHERE id=?', (run_id,)).fetchone()
             if old:
                 data = json.loads(old[0])
                 if any((data[k] != r[k] for k in ('symbol', 'base_version_id', 'input_hashes', 'save_required', 'warning_seconds', 'blocked_seconds'))):
                     raise RunConflict('Run ID already belongs to a different request')
-                if data.get('review_kind', 'full') != review_kind or data.get('parent_run_id') != parent_run_id:
+                if data.get('supervisor_version') != r.get('supervisor_version') or data.get('review_kind', 'full') != review_kind or data.get('parent_run_id') != parent_run_id:
                     raise RunConflict('Run ID already belongs to a different request')
                 return self.get(run_id)
+            self.check_archive_slot(c, r)
             try:
                 c.execute('INSERT INTO work_review_runs VALUES(?,?,?,?,?)', (run_id, r['symbol'], 0, now, json.dumps(r)))
             except sqlite3.IntegrityError as e:
@@ -126,8 +172,20 @@ class ReviewRunStore:
         from review_execution import lifecycle_events, runtime_accounting
         with self.connect() as connection:
             events = lifecycle_events(connection, r)
+            if r.get('supervisor_version'):
+                waiting = [s for s in r['stages'].values() if s.get('reservation', {}).get('phase') == 'reserved']
+                if waiting:
+                    from review_reservations import approved_stops
+                    approved = approved_stops(connection, r['id'])
+                    for state in waiting:
+                        if state['lease_id'] in approved:
+                            state['reservation']['release_approved'] = True
         r.update(presentation(r, end if end is not None else now, STAGES, events))
         r.update(runtime_accounting(r, now, end, r, events))
+        # Plan from the durable hold before projecting display-only boundary status.
+        if r.get('supervisor_version') and set(STAGES) == set(r['stages']):
+            from work_supervisor import plan
+            r['supervision'] = plan(r, now)
         from review_infrastructure import projection
         r.update(projection(r, end if end is not None else now))
         if include_workflow:
@@ -255,9 +313,17 @@ class ReviewRunStore:
         with ARCHIVE_LOCK if self.archive is not None else nullcontext():
             return self._update(run_id,event)
 
-    def _update(self, run_id, event):
+    def operator_decision(self, run_id, event):
+        # Local administrator command only. Never copy a transport flag here.
+        with ARCHIVE_LOCK:
+            return self._update(run_id, event, local=True)
+
+    def _update(self, run_id, event, *, local=False):
         if not isinstance(event, dict):
             raise ValueError('Event must be an object')
+        local_action = event.get('action') in ('decide_proposal', 'observe_terminal')
+        if local_action != local:
+            raise RunConflict('Operator decisions require the local administration command')
         event_id = event.get('event_id') or str(uuid.uuid4())
         if not isinstance(event_id, str) or len(event_id) > 100:
             raise ValueError('Invalid event ID')
@@ -278,13 +344,58 @@ class ReviewRunStore:
                 raise RunConflict('Revision changed; refresh before updating')
             if r['status'] in TERMINAL and event.get('action') not in {'activity', 'measurement', 'recovery_dispatch_receipt', 'correction_dispatch_receipt'}:
                 raise RunConflict('Review is closed')
-            self._transition(r, event, now)
+            if r.get('supervisor_version'):
+                from work_supervisor import before
+                if event.get('action') == 'activate':
+                    # Local stop approval uses this database without advancing the
+                    # journal revision. Recheck it under the same writer lock.
+                    from review_reservations import approved_stops
+                    lease = event.get('lease_id')
+                    if isinstance(lease, str) and lease in approved_stops(c, run_id):
+                        raise RunConflict('Waiting worker stopped. Complete the approved release before reassignment')
+                before(self, r, event)
+            if local:
+                if not r.get('supervisor_version') or r.get('restore_reconciliation_required'):
+                    raise RunConflict('A current supervised run is required')
+                from review_proposal import local_decision
+                local_decision(self, r, event, now)
+            else:
+                self._transition(r, event, now)
+                if r.get('supervisor_version') and event['action'] in {
+                        'adopt_recovery_policy', 'adopt_evidence_correction', 'adopt_economic_contract',
+                        'evidence_amendment', 'correction_candidate'}:
+                    # Reject unusable shared inputs before committing immutable pins or retiring work.
+                    from work_supervisor import check_mandatory_dependencies
+                    check_mandatory_dependencies(self.archive, r, event['action'])
+            if (r.get('supervisor_version') and event['action'] in {
+                    'recover_output', 'retry', 'invalidate', 'cancel', 'evidence_amendment',
+                    'adopt_economic_contract', 'reconcile_save', 'reconcile_readback'}
+                    and isinstance(event.get('host_stops'), dict)):
+                # The full journal is rechecked at approval, including earlier
+                # validator stops. Never record unrelated, unverified receipts.
+                from review_correction import check_stop_map
+                check_stop_map(r, event['host_stops'])
             r['revision'] += 1
             r['updated_at'] = now
             record = {**event, 'event_id': event_id, 'at': now, 'revision': r['revision']}
             c.execute('INSERT INTO work_review_events VALUES(?,?,?,?,?)', (run_id, event_id, fingerprint, r['revision'], json.dumps(record)))
             c.execute('UPDATE work_review_runs SET data=?,updated=?,terminal=? WHERE id=?', (json.dumps(r), now, int(r['status'] in TERMINAL), run_id))
         return self.get(run_id)
+
+    def _verify_artifacts(self, run, artifacts, verified=()):
+        """Check additional receipts under the same lock as the journal update."""
+        if not run.get('supervisor_version') or not artifacts:
+            return
+        from review_recovery import check_archive_identity, check_file
+        if not self.archive:
+            raise RunConflict('Managed archive required for supervised artifacts')
+        try:
+            check_archive_identity(run, self.archive.get(run['symbol'], run['id']))
+            for pin in artifacts:
+                if pin not in verified:
+                    check_file(self.archive, run, pin)
+        except (KeyError, OSError, ValueError) as exc:
+            raise RunConflict('Restore missing or damaged supervised artifacts first') from exc
 
     def _transition(self, r, e, now):
         action = e.get('action')
@@ -306,6 +417,16 @@ class ReviewRunStore:
             infrastructure_transition(self, r, e, now)
             return
         guard(r, e)
+        if action in {'reconcile_save', 'reconcile_readback'}:
+            from review_proposal import reconcile_commit
+            reconcile_commit(self, r, e, now)
+            return
+        if action in {'prepare_assignment', 'checkpoint_assignment'}:
+            if not r.get('supervisor_version'):
+                raise ValueError('Supervised events require explicit opt-in at creation')
+            from work_supervisor import prepare, checkpoint
+            (prepare if action == 'prepare_assignment' else checkpoint)(self, r, e, now)
+            return
         from review_correction import ACTIONS as CORRECTION_ACTIONS, transition as correct_evidence, check_gate as correction_gate
         if action in CORRECTION_ACTIONS:
             correct_evidence(self, r, e, now, STAGES)
@@ -330,7 +451,7 @@ class ReviewRunStore:
             check_host_certainty(r, None if stage == 'all' or action == 'cancel' else descendants(stage, STAGES))
         if action in {'recover_output','recover_legacy_output'} and r.get('continuation'):
             from review_continuation import check_recovery_gate, check_host_certainty
-            check_recovery_gate(r, stage, STAGES)
+            check_recovery_gate(r, stage, STAGES, activity_id=e.get('activity_id'))
             check_host_certainty(r, {stage})
         if action == 'invalidate' and stage == 'all' and r.get('continuation'):
             raise RunConflict('Explicit continuation cannot silently change global pins')
@@ -357,23 +478,62 @@ class ReviewRunStore:
             old=r.get('activities',{}).get(body.get('id'),{}) if isinstance(body,dict) else {}
             if old.get('output_contract') and old['status'] in {'blocked','failed'} and body.get('status') in {'running','completed'}:
                 raise RunConflict('Use verified output recovery or a new explicit analytical invocation; do not reset blocked work')
-            if isinstance(body,dict) and body.get('status') in {'blocked','failed'}:
+            # A first report may already be blocked. Classify it against the
+            # prior timing data, then attach the finding to the persisted node.
+            failure = None
+            status = body.get('status') if isinstance(body, dict) else None
+            if r.get('supervisor_version') and 'failure_kind' in e:
+                # Activity patches inherit status just as record_activity does.
+                # Never acknowledge a classification that would be discarded.
+                status = body.get('status', old.get('status')) if isinstance(body, dict) else None
+                if status not in {'blocked', 'failed'}:
+                    raise ValueError('Activity failure_kind requires a blocked or failed activity')
+            if status in {'blocked','failed'}:
                 from review_recovery import record_failure
-                record_failure(old,dict(e,message=body.get('message','')),now,r)
+                prior = dict(old)
+                record_failure(prior,dict(e,message=body.get('message','')),now,r)
+                failure = prior.get('failure')
+            verified = ()
             if old.get('output_contract') and body.get('status')=='completed':
                 from review_recovery import read_bundle
                 if not self.archive or not old.get('output_bundle'):
                     raise RunConflict('Complete independently verified activity output bundle required')
-                bundle=read_bundle(self.archive,r,old['stage'],old['output_bundle']['manifest'],old['id'])
+                bundle=read_bundle(self.archive,r,old.get('stage'),old['output_bundle']['manifest'],old['id'])
                 if any(pin not in body.get('artifacts',[]) for pin in bundle['files']):
                     raise ValueError('Activity completion must retain every original bundle artifact')
+                verified = bundle['files']
             record_activity(r, e, now, STAGES)
+            self._verify_artifacts(r, body.get('artifacts'), verified)
+            if failure:
+                r['activities'][body['id']]['failure'] = failure
             if not old:
                 from economic_contract_compatibility import mark_invocation
                 mark_invocation(r, r['activities'][body['id']])
             return
         if action == 'measurement':
-            record_measurement(r, e, now, STAGES)
+            target = record_measurement(r, e, now, STAGES)
+            host_time = e['milestone'] in HOST_MILESTONES
+            if r.get('supervisor_version') and host_time and e['source'] == 'coordinator_observation':
+                raise RunConflict('Host measurement requires an archived execution record')
+            if r.get('supervisor_version') and e.get('artifacts'):
+                # Store callers also include local tools outside the HTTP validator.
+                from review_recovery import check_archive_identity, check_file
+                if not self.archive:
+                    raise RunConflict('Managed archive required for measurement evidence')
+                try:
+                    check_archive_identity(r, self.archive.get(r['symbol'], r['id']))
+                    if host_time:
+                        from work_supervisor import check_host_measurement
+                        marker = r['execution_measurements'][target['id']][e['milestone']]
+                        marker['host_event_id'] = check_host_measurement(self.archive, r, target, e)
+                    elif e['source'] == 'coordinator_observation':
+                        for pin in e['artifacts']:
+                            check_file(self.archive, r, pin)
+                    else:
+                        from work_supervisor import check_record
+                        check_record(self.archive, r, e['artifacts'], 'measurement receipt', exclude_documents=True)
+                except (KeyError, OSError, ValueError) as exc:
+                    raise RunConflict('Restore the original measurement evidence before recording it') from exc
             return
         if action == 'challenge_decision':
             if r.get('review_kind') != 'challenge':
@@ -393,6 +553,9 @@ class ReviewRunStore:
                 if not isinstance(a,dict) or not valid_hash(a.get('sha256')) or type(a.get('bytes')) is not int or a['bytes']<0:
                     raise ValueError('Artifact digest/size required')
                 relative_artifact(a.get('path'))
+            if r.get('supervisor_version'):
+                from work_supervisor import check_challenge_decision
+                check_challenge_decision(self, r, reviewers, artifacts, decision)
             record = dict(decision=decision,reason=reason,reviewers=ids,artifacts=artifacts,at=now)
             r.setdefault('challenge_decisions',[]).append(record)
             r['challenge_decision'] = record
@@ -451,7 +614,8 @@ class ReviewRunStore:
                 raise RunConflict('Stage is not running')
             if not e.get('lease_id') or e['lease_id'] != s.get('lease_id'):
                 raise RunConflict('Worker lease is missing or obsolete; never publish a superseded output')
-            if 'attempt' in e and e['attempt'] != s['attempt']:
+            if 'attempt' in e and (e['attempt'] != s['attempt'] or
+                                   (r.get('supervisor_version') and type(e['attempt']) is not int)):
                 raise RunConflict('Obsolete worker attempt')
             s['heartbeat_at'] = now
             if action == 'progress':
@@ -477,6 +641,7 @@ class ReviewRunStore:
                     if not isinstance(a, dict) or not valid_hash(a.get('sha256')) or type(a.get('bytes')) is not int or (a['bytes'] < 0):
                         raise ValueError('Artifact digest/size required')
                     relative_artifact(a.get('path'))
+                verified = ()
                 if s.get('output_contract'):
                     from review_recovery import read_bundle
                     if not self.archive or not s.get('output_bundle'):
@@ -484,17 +649,64 @@ class ReviewRunStore:
                     b=read_bundle(self.archive,r,stage,s['output_bundle']['manifest'])
                     if any(pin not in artifacts for pin in b['files']):
                         raise ValueError('Completion must retain every original bundle artifact')
+                    verified = b['files']
+                    if r.get('supervisor_version'):
+                        from work_supervisor import AUTHOR_STAGES, check_peer_dependencies
+                        if stage in AUTHOR_STAGES:
+                            files = self.archive.get(r['symbol'], r['id'])['files']
+                            check_peer_dependencies(self.archive, r, stage, s['output_contract']['dependencies'], files)
+                if stage not in {'save', 'readback'}:
+                    self._verify_artifacts(r, artifacts, verified)
                 if s.get('legacy_output_recovery'):
                     from legacy_review_recovery import verify
                     pin=s['legacy_output_recovery']['manifest']
                     b=verify(self.archive,r,stage,pin)
                     if any(p not in artifacts for p in b['files']+[pin]):
                         raise ValueError('Legacy completion must retain every original, companion and manifest')
+                if stage == 'scenario_validation' and r.get('supervisor_version'):
+                    from review_proposal import capture
+                    s['proposal'] = capture(self, r, e)
+                if stage in {'save', 'readback'} and r.get('supervisor_version'):
+                    # Direct journal calls and reconciliations need the same live readback
+                    # under the archive lock as ordinary HTTP completions.
+                    from review_recovery import check_file, read_bundle
+                    if not self.archive:
+                        raise RunConflict('Managed archive required for supervised completion')
+                    try:
+                        proposal = r['stages']['scenario_validation']['proposal']
+                        # The database commit can outlive a partial archive restore.
+                        # Recheck the approved preview and the previous save evidence
+                        # before closing the journal, even on a reconciliation event.
+                        from work_supervisor import check_record
+                        check_record(self.archive, r, artifacts, stage + ' receipt')
+                        required = [proposal['preview']]
+                        if stage == 'readback':
+                            saved = r['stages']['save']
+                            required.extend(saved['artifacts'])
+                            if saved.get('output_bundle'):
+                                read_bundle(self.archive, r, 'save', saved['output_bundle']['manifest'])
+                        for pin in required:
+                            check_file(self.archive, r, pin)
+                    except RunConflict:
+                        raise
+                    except (KeyError, OSError, ValueError) as exc:
+                        raise RunConflict('Restore missing or damaged supervised completion artifacts first') from exc
+                    if e.get('submission_hash') != proposal['submission_hash']:
+                        raise RunConflict('Completion receipt differs from approved submission')
+                    if stage == 'readback':
+                        if (saved['status'] != 'completed' or type(e.get('saved_version_id')) is not int
+                                or e['saved_version_id'] != saved.get('saved_version_id')
+                                or e['submission_hash'] != saved.get('submission_hash')):
+                            raise RunConflict('Readback must match the committed version and submission')
                 s.update(status='completed', artifacts=artifacts, finished_at=now, progress_at=now, message=message)
                 if 'saved_version_id' in e:
                     s['saved_version_id'] = e['saved_version_id']
                 if 'submission_hash' in e:
                     s['submission_hash'] = e['submission_hash']
+                if stage in {'save','readback'} and r.get('supervisor_version'):
+                    if not self.readback_validator:
+                        raise RunConflict('Actual saved-result verification required')
+                    self.readback_validator(r, e.get('saved_version_id'))
         elif action == 'retry':
             if s.get('reservation',{}).get('phase')=='reserved':
                 raise RunConflict('Cancel a proven never-activated reservation explicitly; uncertain dispatch must be held')
@@ -510,9 +722,12 @@ class ReviewRunStore:
             check_budget(r, stage)
             if not e.get('reason'):
                 raise ValueError('Retry reason required')
-            preserve_attempts(r, [stage], now)
+            preserve_attempts(r, [stage], now, require_inactive_agents=e.get('worker_stopped') is not True)
             r['stages'][stage] = {'status': 'pending', 'attempt': s['attempt'],
                 **({'execution_attempts':used(s)} if 'execution_attempts' in s else {})}
+            if r.get('supervisor_version') and s.get('reservation'):
+                # Retry the same frozen assignment. A changed input needs invalidation.
+                r['stages'][stage]['required_input_hash'] = s['input_hash']
         elif action == 'invalidate':
             if not e.get('reason'):
                 raise ValueError('Invalidation reason required')
@@ -533,12 +748,17 @@ class ReviewRunStore:
             if any(requires_stop(r['stages'][k]) for k in affected) and e.get('worker_stopped') is not True:
                 raise RunConflict('Stop affected workers before invalidating')
             self._remember_saved_view(r, now)
-            preserve_attempts(r, affected, now)
+            preserve_attempts(r, affected, now, require_inactive_agents=e.get('worker_stopped') is not True)
             for k in affected:
                 prior=r['stages'][k]
                 from review_reservations import used
                 r['stages'][k] = {'status': 'pending', 'attempt': prior['attempt'], 'execution_attempts':used(prior)}
-            if changed:r['stages'][stage]['required_input_hash'] = changed
+            if changed:
+                r['stages'][stage]['required_input_hash'] = changed
+            elif r.get('supervisor_version'):
+                pinned = s.get('required_input_hash') or (s.get('input_hash') if s.get('reservation') else None)
+                if pinned:
+                    r['stages'][stage]['required_input_hash'] = pinned
         else:
             raise ValueError('Unknown action')
         if action in {'start', 'progress', 'complete', 'fail', 'block'}:

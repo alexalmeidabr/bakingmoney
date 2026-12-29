@@ -10,7 +10,7 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agentic_review_provenance import canonical_hash
 from evaluation_archive import token
-from review_correction import current, dependencies, assignment_record, dispatch_binding
+from review_correction import current, assignment_record, dispatch_binding, continuation_already_started
 from tools.review_orchestrator import _preserve
 from tools.review_recovery import get_file
 from tools.review_run import HTTPStore
@@ -21,6 +21,14 @@ def orchestrate(run_id, request, host=None):
     route = '/api/review-runs/' + run_id
     run = request(route)['run']
     c = current(run)
+    if run.get('supervisor_version'):
+        from review_recovery import operational_hold
+        hold = operational_hold(run)
+        if run.get('abandonment') or run['status'] in {'completed', 'cancelled', 'historical'}:
+            hold = 'Review closed. Inspect the journal only.'
+        if hold:
+            return dict(status='plan_only' if host is None else 'held', task=None,
+                        correction=copy.deepcopy(c), reason=hold)
     if (host is not None and c and c['status'] == 'held'
             and c.get('hold', {}).get('kind') in {'host_uncertainty', 'readiness'}):
         try:
@@ -31,7 +39,20 @@ def orchestrate(run_id, request, host=None):
         except (ValueError, KeyError, OSError, TimeoutError) as exc:
             return dict(status='held', reason=str(exc))
     task = 'correct' if c and c['status'] == 'queued' else 'continue' if c and c['status'] == 'accepted' else None
+    if run.get('supervisor_version') and task and task not in c['dispatches']:
+        from review_correction import check_dispatch_ready
+        try:
+            check_dispatch_ready(run, c, task)
+        except ValueError as exc:
+            return dict(status='plan_only' if host is None else 'held', task=None,
+                        correction=copy.deepcopy(c), reason=str(exc))
+    elif task == 'continue' and continuation_already_started(run):
+        return dict(status='plan_only' if host is None else 'held', task=None, correction=copy.deepcopy(c),
+                    reason='Evidence preflight already started. Resume from the current journal.')
     if host is None:
+        if run.get('supervisor_version') and task and task in c['dispatches']:
+            return dict(status='plan_only', task=None, correction=copy.deepcopy(c),
+                        reason='Phase already assigned. Inspect the recorded delivery before continuing.')
         return dict(status='plan_only', task=task, correction=copy.deepcopy(c),
                     reason='A configured trusted execution host is required; no worker was dispatched')
     if not c:
@@ -56,15 +77,21 @@ def orchestrate(run_id, request, host=None):
         assignment = assignment_record(run, task)
         prefix = '/api/evaluations/' + run['symbol'] + '/' + run_id
         # Full contracts, every mandatory dependency and every preserved original.
-        refs = dependencies(run) + [run['continuation']['document'], *run.get('recovery_validator_stops', {}).values()]
-        states = [*run['stages'].values(), *run.get('activities', {}).values(),
-                  *[entry['state'] for entry in run.get('stage_history', [])]]
-        for state in states:
-            refs += state.get('output_contract', {}).get('dependencies', [])
-            bundle = state.get('output_bundle')
-            if bundle:
-                refs += [bundle['manifest'], *bundle['files']]
-            refs += state.get('artifacts', [])
+        if run.get('supervisor_version'):
+            from review_proposal import journal_originals
+            refs = journal_originals(assignment['run'])
+        else:
+            from economic_contract_compatibility import required_dependencies as economic_dependencies
+            from review_continuation import required_dependencies
+            refs = economic_dependencies(run) + required_dependencies(run) + [run['continuation']['document'], *run.get('recovery_validator_stops', {}).values()]
+            states = [*run['stages'].values(), *run.get('activities', {}).values(),
+                      *[entry['state'] for entry in run.get('stage_history', [])]]
+            for state in states:
+                refs += state.get('output_contract', {}).get('dependencies', [])
+                bundle = state.get('output_bundle')
+                if bundle:
+                    refs += [bundle['manifest'], *bundle['files']]
+                refs += state.get('artifacts', [])
         refs = {pin['path']: pin for pin in refs}
         originals = {path: get_file(prefix, pin, request) for path, pin in refs.items()}
         stopped = host.status(copy.deepcopy(identity))

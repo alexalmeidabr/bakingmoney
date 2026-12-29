@@ -29,6 +29,13 @@ def token(value):
     return value
 
 
+def upload_name(path):
+    token(path)
+    if path.casefold() in {'manifest.json', 'evaluation-index.json'}:
+        raise ValueError('Reserved metadata filename')
+    return path
+
+
 def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
@@ -52,8 +59,9 @@ def now():
 
 
 class EvaluationArchive:
-    def __init__(self, root):
+    def __init__(self, root, *, validate_create=None):
         self.root = Path(root)
+        self.validate_create = validate_create
 
     def path(self, *parts):
         p = self.root
@@ -71,14 +79,16 @@ class EvaluationArchive:
             raise KeyError('Evaluation not found')
         return json.loads(path.read_text(encoding='utf-8'))
 
+    def check_run_name(self, symbol, run_id):
+        company = self.path(symbol)
+        if company.exists() and any(p.name.casefold() == run_id.casefold() and p.name != run_id for p in company.iterdir()):
+            raise ArchiveConflict('Managed archive run IDs must be unique ignoring case')
+
     def create(self, symbol, run_id, base_version_id, research_cutoff, methodology_hashes=None, historical=False):
         symbol = token(symbol.upper())
         token(run_id)
         if run_id.casefold() == 'evaluation-index.json':
             raise ValueError('Run ID conflicts with company metadata')
-        company = self.path(symbol)
-        if company.exists() and any(p.name.casefold() == run_id.casefold() and p.name != run_id for p in company.iterdir()):
-            raise ArchiveConflict('Run IDs must be unique ignoring case')
         if not isinstance(base_version_id, int) or isinstance(base_version_id, bool) or base_version_id < 1:
             raise ValueError('Positive starting version ID required')
         if not isinstance(research_cutoff, str):
@@ -100,6 +110,7 @@ class EvaluationArchive:
         if date_only:
             pins['research_cutoff_precision'] = 'date'
         with LOCK:
+            self.check_run_name(symbol, run_id)
             try:
                 old = self.get(symbol, run_id)
             except KeyError:
@@ -108,14 +119,15 @@ class EvaluationArchive:
                 if any(old.get(k) != v for k, v in pins.items()):
                     raise ArchiveConflict('Evaluation ID already has different pins')
                 return old
+            if self.validate_create:
+                self.validate_create(pins)
             manifest = dict(schema_version=1, **pins, created_at=now(), status='historical' if historical else 'in_progress', files={})
             atomic_json(self.path(symbol, run_id, 'manifest.json'), manifest)
             return manifest
 
-    def upload(self, symbol, run_id, path, sha256, total_bytes, offset, content_base64, role='other'):
-        token(path)
-        if path.casefold() in {'manifest.json', 'evaluation-index.json'} or path.startswith('.'):
-            raise ValueError('Reserved metadata filename')
+    def upload(self, symbol, run_id, path, sha256, total_bytes, offset, content_base64, role='other',
+               *, check_original=None):
+        upload_name(path)
         if role not in ROLES or not re.fullmatch('[0-9a-f]{64}', str(sha256)):
             raise ValueError('Valid role and SHA256 required')
         if type(total_bytes) is not int or not 0 <= total_bytes <= MAX_FILE_BYTES or type(offset) is not int or offset < 0:
@@ -127,6 +139,10 @@ class EvaluationArchive:
             raise ValueError('Chunk exceeds declared bounds')
         with LOCK:
             m = self.get(symbol, run_id)
+            # A case-insensitive folder lookup must refer to the exact journal
+            # whose output ownership was checked before the upload.
+            if m['run_id'] != run_id or m['symbol'] != symbol.upper():
+                raise ArchiveConflict('Use the exact archived symbol and run ID')
             target = self.path(symbol.upper(), run_id, path)
             receipt = {'path': path, 'sha256': sha256, 'bytes': total_bytes, 'role': role}
             if path in m['files']:
@@ -158,9 +174,16 @@ class EvaluationArchive:
                     os.fsync(f.fileno())
                 size += len(raw) - overlap
             if size == total_bytes:
-                if digest(part.read_bytes()) != sha256:
+                original = part.read_bytes()
+                if digest(original) != sha256:
                     part.unlink()
                     raise ValueError('Artifact checksum mismatch; restart upload')
+                if check_original:
+                    try:
+                        check_original(original)
+                    except ValueError:
+                        part.unlink()
+                        raise
                 # Retry can adopt an orphaned final file left before a manifest write.
                 if target.exists() and digest(target.read_bytes()) != sha256:
                     raise ArchiveConflict('Unregistered file has conflicting contents')
@@ -197,7 +220,10 @@ class EvaluationArchive:
                     raise ValueError('Reuse requires an accepted source and continued-validity explanation')
                 if ref['run_id'] != run_id and verify_source:
                     verify_source(source, source['saved_version_id'], source['submission_hash'])
-            verify_version(m, saved_version_id, submission_hash)
+            # Expose proposed references for supervised validation before freezing
+            # the archive. A replay must always verify the original manifest.
+            candidate = m if m['status'] == 'accepted' else dict(m, components=components)
+            verify_version(candidate, saved_version_id, submission_hash)
             accepted = dict(saved_version_id=saved_version_id, submission_hash=submission_hash, components=components)
             if m['status'] == 'accepted':
                 if any(m[k] != v for k, v in accepted.items()):

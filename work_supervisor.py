@@ -462,7 +462,7 @@ def peer_states(run, stage):
     peers = set(group) - {stage}
     states = [(run['stages'][name], False) for name in peers]
     states.extend((h['state'], True) for h in run.get('stage_history', []) if h['stage'] in peers)
-    states.extend((a, False) for a in run.get('activities', {}).values()
+    states.extend((a, bool(a.get('historical'))) for a in run.get('activities', {}).values()
                   if a.get('kind') == 'agent' and isinstance(a.get('stage'), str) and a['stage'] in peers)
     return states
 
@@ -496,7 +496,7 @@ def check_peer_files(read_pin, dependencies, files, states, cache=None):
     for state, retired in states:
         # Sealing proves preservation only. A rejected original can still be
         # truncated. Keep checking every receipt and rejecting byte-for-byte copies.
-        interrupted = (retired and state.get('status') in {'blocked', 'failed'}
+        interrupted = (retired and state.get('status') in {'blocked', 'failed', 'cancelled', 'running'}
                        and (not state.get('output_bundle')
                             or state.get('failure', {}).get('kind') == 'analytical_validation'))
         # Include originals already uploaded before the peer seals its bundle.

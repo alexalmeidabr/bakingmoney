@@ -409,7 +409,7 @@ class ReviewRunStore:
             check_host_certainty(r, None if stage == 'all' or action == 'cancel' else descendants(stage, STAGES))
         if action in {'recover_output','recover_legacy_output'} and r.get('continuation'):
             from review_continuation import check_recovery_gate, check_host_certainty
-            check_recovery_gate(r, stage, STAGES)
+            check_recovery_gate(r, stage, STAGES, activity_id=e.get('activity_id'))
             check_host_certainty(r, {stage})
         if action == 'invalidate' and stage == 'all' and r.get('continuation'):
             raise RunConflict('Explicit continuation cannot silently change global pins')

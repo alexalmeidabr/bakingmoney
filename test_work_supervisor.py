@@ -2109,6 +2109,73 @@ class WorkSupervisorTests(unittest.TestCase):
                    dispatch_id=args['dispatch_id'], status='accepted', host_event_id='ack')
         return dict(args, host_receipt=self.put('ack.json', json.dumps(ack).encode()))
 
+    def test_recover_interrupted_corrected_verifier_without_clearing_finding(self):
+        from review_recovery import binding, recovery_plan
+        apply = self.apply
+        def interrupt(action, **args):
+            if action == 'correction_verification':
+                run = self.get()
+                identity = binding(run, self.stage)
+                cycle = run['evidence_correction']['cycles'][-1]
+                key = cycle['blocker_id']
+                apply('fail', lease_id=identity['lease_id'], message='Lost host after checkpoint',
+                      failure_kind='infrastructure_interruption')
+                plan = recovery_plan(self.archive, self.get())['stages'][self.stage]
+                self.assertEqual(plan['next_action'], 'resume_validation')
+                from review_continuation import check_recovery_gate
+                from review_runs import STAGES
+                with self.assertRaisesRegex(RunConflict, 'Material blocker'):
+                    check_recovery_gate(self.get(), self.stage, STAGES, activity_id='helper')
+                with self.assertRaisesRegex(RunConflict, 'Material blocker'):
+                    check_recovery_gate(self.get(), 'evidence_preflight', STAGES)
+                with self.assertRaisesRegex(RunConflict, 'correction'):
+                    apply('resolve_blocker', blocker_id=key, reason='Bypass', evidence=[args['assessment']])
+                ack = self.dispatch_final_validation(identity)
+                with self.assertRaisesRegex(RunConflict, 'committed host'):
+                    apply(action, **args)
+                resumed = apply('recovery_dispatch_receipt', **ack)
+                self.assertEqual(resumed['blockers'][key]['status'], 'open')
+                self.assertEqual(resumed['stages'][self.stage]['execution_attempts'], 2)
+                with self.assertRaisesRegex(RunConflict, 'correction'):
+                    apply('complete', lease_id=identity['lease_id'],
+                          artifacts=resumed['stages'][self.stage]['output_bundle']['files'])
+            return apply(action, **args)
+        self.apply = interrupt
+        self.setup_proposal(correction=True, evidence_only=True)
+        self.assertEqual(self.get()['stages']['evidence_verifier']['status'], 'completed')
+
+    def test_readback_dispatch_surfaces_blocker_after_acknowledgement(self):
+        from review_recovery import recovery_plan
+        receipt, identity = self.interrupted_final_stage('readback', classify=True)
+        ack = self.dispatch_final_validation(identity)
+        self.assertEqual(self.get()['supervision']['assignments'][0]['next'], 'reconcile_delivery')
+        run = self.apply('recovery_dispatch_receipt', **ack)
+        self.assertEqual(run['supervision']['assignments'][0]['next'], 'resolve_blocker')
+        self.assertEqual(recovery_plan(self.archive, run)['stages']['readback']['next_action'], 'resolve_blocker')
+        with self.assertRaisesRegex(RunConflict, 'blocker'):
+            self.apply('complete', **receipt)
+        run = self.apply('resolve_blocker', blocker_id='offline', reason='Restored', evidence=receipt['artifacts'])
+        self.assertEqual(run['supervision']['assignments'][0]['next'], 'await_validation')
+        self.assertEqual(self.apply('complete', **receipt)['status'], 'completed')
+
+    def test_retired_interrupted_activity_fragment_does_not_block_clean_peer(self):
+        raw = b'{"incomplete":'
+        self.apply('activity', activity=dict(id='support', stage=self.stage, kind='agent', agent_id='helper',
+                   input_hash='a'*64, label='Research', status='failed', message='Disconnected',
+                   artifacts=[self.put('answer.json', raw)]), failure_kind='infrastructure_interruption')
+        run = self.apply('invalidate', reason='Retire interrupted research')
+        self.assertTrue(run['activities']['support']['historical'])
+        self.restart()
+        self.check_clean_peer(raw)
+
+    def test_retired_cancelled_activity_fragment_still_blocks_copies_only(self):
+        raw = b'{"draft":'
+        self.apply('activity', activity=dict(id='support', stage=self.stage, kind='agent', agent_id='helper',
+                   input_hash='a'*64, label='Research', status='running', artifacts=[self.put('answer.json', raw)]))
+        self.apply('activity', activity=dict(id='support', status='cancelled'))
+        self.apply('invalidate', reason='Retire cancelled research')
+        self.check_clean_peer(raw)
+
     def test_recovery_ack_required_before_readback_completion(self):
         receipt, identity = self.interrupted_final_stage('readback')
         ack = self.dispatch_final_validation(identity)

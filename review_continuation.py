@@ -321,12 +321,26 @@ def summary(run):
         scope='Operational resolution plan only; no analytical approval or automatic host availability')
 
 
-def check_recovery_gate(run, stage, stages):
+def check_recovery_gate(run, stage, stages, *, activity_id=None):
     from review_runs import RunConflict
+    from review_correction import current
+    cycle = current(run)
+    verifier = run.get('stages', {}).get('evidence_verifier', {})
+    # The original finding requires this fresh verifier. Recovering its own
+    # sealed assessment does not resolve that finding or release downstream work.
+    verifying = (run.get('supervisor_version') and not activity_id and stage == 'evidence_verifier'
+                 and cycle and cycle['status'] == 'verifying' and verifier.get('output_bundle')
+                 and verifier.get('reservation', {}).get('activation')
+                 and verifier['lease_id'] != cycle['original_binding']['lease_id']
+                 and verifier['input_hash'] == cycle['new_input_hash'])
     for blocker in run.get('blockers', {}).values():
         if blocker['status'] not in {'open', 'amendment_started'}: continue
         barrier = 'lead' if blocker['status'] == 'amendment_started' else blocker['stage']
         if stage not in descendants(barrier, stages): continue
+        if (verifying and blocker['id'] == cycle['blocker_id'] and blocker['status'] == 'open'
+                and blocker['stage'] == stage and blocker['category'] == 'analytical_validation'
+                and blocker['lease_id'] == cycle['original_binding']['lease_id']):
+            continue
         if (blocker['stage'] == stage and blocker['lease_id'] == run['stages'][stage].get('lease_id')
                 and blocker['category'] in {'infrastructure_interruption','missing_artifacts','stall'}):
             continue

@@ -292,6 +292,8 @@ def transition(store, run, event, now, stages):
         state = run['stages']['evidence_verifier']
         if state['status'] not in {'running', 'blocked'} or state.get('input_hash') != c['new_input_hash']:
             raise RunConflict('Current corrected input must have a fresh verifier invocation')
+        if run.get('supervisor_version'):
+            check_host_certainty(run, {'evidence_verifier'})
         check_coordinator(run, c['coordinator_id'])
         banned = {c['coordinator_id'], c['original_binding']['agent_id'],
                   run['stages']['evidence_assembler'].get('agent_id'), run['stages']['omission_auditor'].get('agent_id')}

@@ -272,7 +272,7 @@ def stage_json_records(state, files):
             yield pin
 
 
-def validation_hold(run, stage):
+def validation_hold(run, stage, *, activity_id=None):
     """A verified bundle survives a pause, but cannot authorize a restart."""
     if run.get('supervisor_version'):
         if run.get('restore_reconciliation_required'):
@@ -289,7 +289,7 @@ def validation_hold(run, stage):
             return 'reconcile_delivery'
         if run.get('continuation'):
             try:
-                check_recovery_gate(run, stage, STAGES)
+                check_recovery_gate(run, stage, STAGES, activity_id=activity_id)
             except RunConflict:
                 return 'resolve_blocker'
     return None
@@ -300,13 +300,15 @@ def validation_guidance(run, stage, default):
     dispatches = run.get('recovery_dispatches')
     status = run['stages'][stage]['status']
     interrupted = run.get('supervisor_version') and status in {'failed', 'blocked'}
+    if run.get('supervisor_version') and stage == 'readback' and any(
+            b['status'] == 'recovery_started' for b in run.get('blockers', {}).values()):
+        # Delivery must be known before resolution. Once acknowledged, the
+        # blocker still prevents closure even while a validator is running.
+        return validation_hold(run, stage) or 'resolve_blocker'
     if interrupted and not run['stages'][stage].get('failure', {}).get('kind'):
         default = 'classify_failure'
     else:
         default = validation_hold(run, stage) or default
-    if run.get('supervisor_version') and stage == 'readback' and any(
-            b['status'] == 'recovery_started' for b in run.get('blockers', {}).values()):
-        default = 'resolve_blocker'
     if not dispatches or (status != 'running' and not interrupted):
         return default
     from review_continuation import dispatch_identity
@@ -393,7 +395,7 @@ def recovery_plan(archive, run):
                       and not s.get('failure', {}).get('kind')):
                     p['next_action'] = 'classify_failure' if s['status'] == 'blocked' else 'inspect_recovery'
                 elif aid:
-                    p['next_action'] = validation_hold(run, stage) or p['next_action']
+                    p['next_action'] = validation_hold(run, stage, activity_id=aid) or p['next_action']
             if p['invalid_files']: p.update(output_state='unverifiable',next_action='reconcile_artifacts')
             if s.get('failure',{}).get('kind')=='analytical_validation': p['next_action']='resolve_analytical_failure'
         if run.get('supervisor_version') and s.get('reservation', {}).get('phase') == 'reserved':

@@ -434,6 +434,14 @@ historical peers in each research, variable review and scenario group. Reformatt
 a JSON response or changing its filename still triggers this check. A downstream
 verifier can still receive the preceding research outputs. Check for paraphrases or embedded answers
 manually because file identity alone cannot detect those.
+If an interrupted or cancelled activity leaves a truncated JSON file, retire
+the activity through the normal workflow. The original path and identical
+bytes remain excluded from peer inputs even when parsing is impossible.
+
+If the fresh correction verifier is interrupted after checkpointing, recover
+only that invocation's complete bundle. The original finding remains open
+until the independent assessment passes. Reconcile any outstanding host
+acknowledgement before recording the verdict. No new attempt is granted.
 
 Before restarting analytical validation, the supervisor checks for a committed
 save, verifies that the Base is still current and reopens the original archive
@@ -478,7 +486,9 @@ For a rejected dispatch, inspect the host record before continuing.
 A verified output can still require `reconcile_delivery` for unresolved
 host uncertainty or `resolve_blocker` for a material blocker. Clear the
 recorded hold before resuming validation.
-Resolve each `recovery_started` blocker with `resolve_blocker`, the blocker ID,
+After readback delivery is acknowledged, check for unresolved blockers
+even while the validator is running. Resolve each `recovery_started`
+blocker with `resolve_blocker`, the blocker ID,
 a reason and archived evidence once the interruption has been addressed.
 Reconcile uncertain delivery first. Outstanding recovery blockers hold
 proposal validation, publication and final readback closure.

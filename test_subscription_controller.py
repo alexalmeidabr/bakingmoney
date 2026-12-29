@@ -565,6 +565,49 @@ class Integration(unittest.TestCase):
 
 
 class TransportTests(unittest.TestCase):
+    def test_standard_service_tier_on_new_and_waiting_threads(self):
+        from tools.subscription_host import CodexHost
+        host = CodexHost()
+        self.addCleanup(host.close)
+        idle = dict(id='original', turns=[], ephemeral=False, status=dict(type='idle'))
+        saved = dict(id='original', turns=[], status=dict(type='notLoaded'))
+        ready = dict(sandbox=dict(type='readOnly', networkAccess=False), approvalPolicy='never',
+                     modelProvider='openai', model='synthetic', thread=idle)
+        with patch.object(host, 'default_model', return_value='synthetic'), \
+                patch('tools.subscription_host.profile_home'):
+            for tier in (None, 'default'):
+                with self.subTest(tier=tier):
+                    response = dict(ready, serviceTier=tier)
+                    with patch.object(host, 'send', return_value=response):
+                        self.assertEqual(host.open_thread(), ('original', 'synthetic'))
+                    with patch.object(host, 'send', side_effect=[dict(thread=saved), response]):
+                        host.resume_empty('original', 'synthetic')
+
+    def test_nonstandard_tiers_and_unsafe_threads_remain_held(self):
+        from tools.subscription_host import CodexHost
+        host = CodexHost()
+        self.addCleanup(host.close)
+        idle = dict(id='original', turns=[], ephemeral=False, status=dict(type='idle'))
+        saved = dict(id='original', turns=[], status=dict(type='notLoaded'))
+        ready = dict(sandbox=dict(type='readOnly', networkAccess=False), approvalPolicy='never',
+                     modelProvider='openai', model='synthetic', thread=idle, serviceTier='default')
+        cases = [dict(serviceTier=t) for t in ('priority','fast','flex','',False,0)]
+        cases += [dict(sandbox=dict(type='readOnly',networkAccess=True)),
+                  dict(sandbox=dict(type='workspaceWrite',networkAccess=False)),
+                  dict(modelProvider='custom'), dict(model='other'), dict(approvalPolicy='on-request')]
+        cases += [dict(thread=dict(idle, **change)) for change in (
+                  dict(ephemeral=True), dict(turns=[{}]), dict(parentThreadId='peer'),
+                  dict(forkedFromId='peer'), dict(attachedToThreadId='peer'))]
+        with patch.object(host, 'default_model', return_value='synthetic'), \
+                patch('tools.subscription_host.profile_home'):
+            for change in cases:
+                with self.subTest(change=change):
+                    response = dict(ready, **change)
+                    with patch.object(host, 'send', return_value=response):
+                        self.assertRaises(RuntimeError, host.open_thread)
+                    with patch.object(host, 'send', side_effect=[dict(thread=saved), response]):
+                        self.assertRaises(RuntimeError, host.resume_empty, 'original', 'synthetic')
+
     def test_other_process_interruption_is_not_a_terminal_event(self):
         from tools.subscription_host import CodexHost
         host = CodexHost()

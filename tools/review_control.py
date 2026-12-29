@@ -13,8 +13,9 @@ from economic_review import METHOD_FILES
 from tools.evaluation_transfer import preserve_files
 from tools.review_recovery import get_file
 from tools.review_run import HTTPStore
-from work_supervisor import (AUTHOR_STAGES, SEARCH, VERSION, check_assignment, check_author_outputs,
-                             check_research_input, check_supporting_document)
+from work_supervisor import (AUTHOR_STAGES, SEARCH, VERSION, assignment_dependencies,
+                             check_assignment, check_author_outputs, check_research_input,
+                             check_supporting_document)
 
 
 def transfer(root, spec, client):
@@ -60,9 +61,10 @@ def transfer(root, spec, client):
         inputs = pins(report['files'] + spec['additional'])
         if len(outputs) >= MAX_FILES:
             raise ValueError('Leave one file slot for the handoff report')
-        if len(inputs) >= MAX_FILES:
-            raise ValueError('Leave one file slot for the dispatch report')
-        validate_destinations(inputs + [dict(path=name)], outputs)
+        expanded = assignment_dependencies(run, inputs, [])
+        if len(expanded) >= MAX_FILES:
+            raise ValueError(f'Leave one file slot for the dispatch report within the {MAX_FILES}-file limit')
+        validate_destinations(expanded + [dict(path=name)], outputs)
         check_author_outputs(stage, outputs)
         # A new reservation has no binding yet. Include every protected
         # destination, even when its owner has not uploaded any bytes.
@@ -84,6 +86,13 @@ def transfer(root, spec, client):
         if handoff['dispatch'] not in state['output_contract']['dependencies']:
             raise ValueError('Dispatch receipt is outside this contract')
         report = handoff_report(root, handoff)
+        # A prior dispatch can legitimately be a supporting dependency. Its
+        # filenames cannot redefine what this invocation must deliver.
+        declared = {item['path'] for item in state['output_contract']['outputs']}
+        dispatch = _json(_read(root, handoff['dispatch']))['plan']
+        if ({item['path'] for item in dispatch['outputs']} != declared
+                or not declared <= {item['path'] for item in report['outputs']}):
+            raise ValueError('Require the current dispatch and every contracted producer output')
         if (report['run_id'] != run['id'] or report['role'] != stage
                 or report['input_hash'] != state['input_hash']):
             raise ValueError('Handoff identity changed')

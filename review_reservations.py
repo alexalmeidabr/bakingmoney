@@ -45,12 +45,29 @@ def approved_stops(connection, run_id):
         'SELECT lease_id FROM work_review_stop_approvals WHERE run_id=?', (run_id,))}
 
 
+def missing_continuation_policy(run, state):
+    return bool(run.get('supervisor_version') and run.get('continuation')
+                and run['continuation']['document'] not in state.get('output_contract', {}).get('dependencies', []))
+
+
+def check_waiting_outputs(state, manifest):
+    # An archive restored ahead of the journal may already contain author
+    # work. Neither activation nor a never-activated release is safe then.
+    archived = {name.casefold() for name in manifest['files']}
+    if any(item['path'].casefold() in archived for item in state['output_contract']['outputs']):
+        from review_runs import RunConflict
+        raise RunConflict('Reserved output already exists. Reconcile the archive and original host first.')
+
+
 def stop_proof(archive, run, stage, state, event):
     if not archive or event.get('worker_stopped') is not True or not str(event.get('reason','')).strip():
         raise ValueError('Confirmed host stop, a reason and archived never-activation proof required')
     if run.get('supervisor_version'):
         from review_recovery import check_archive_identity
-        check_archive_identity(run, archive.get(run['symbol'], run['id']))
+        manifest = archive.get(run['symbol'], run['id'])
+        check_archive_identity(run, manifest)
+        if state.get('reservation', {}).get('phase') == 'reserved' and state.get('output_contract'):
+            check_waiting_outputs(state, manifest)
     proof=event.get('proof')
     record=_json(check_file(archive,run,proof))
     identity=binding(run,stage)
@@ -140,6 +157,10 @@ def transition(store, run, event, now, stages):
         if not state.get('output_contract') or not store.archive:
             raise ValueError('Register and verify the complete durable output contract before activation')
         c=state['output_contract']
+        if run.get('supervisor_version'):
+            check_waiting_outputs(state, store.archive.get(run['symbol'], run['id']))
+            if missing_continuation_policy(run, state):
+                raise RunConflict('Release and prepare a fresh assignment with the adopted continuation policy')
         if c['binding']!=binding(run,stage):
             raise RunConflict('Reservation dependencies changed after registration; do not activate')
         validate_archive_event(store.archive,run,dict(action='output_contract',stage=stage,dependencies=c['dependencies'],

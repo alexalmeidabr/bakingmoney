@@ -16,7 +16,7 @@ from review_continuation import check_budget, check_gate, check_host_certainty, 
 from review_correction import check_gate as correction_gate, current
 from review_preparation import _json, DISPATCH_ROLES
 from review_recovery import RECOVERABLE_FAILURES, binding, check_file, pins, validate_upload
-from review_reservations import AUTHOR_STAGES, used
+from review_reservations import AUTHOR_STAGES, used, missing_continuation_policy
 from review_runs import RunConflict, STAGES
 from review_workflow import execution_timings, receipt, stage_node_id
 
@@ -184,6 +184,8 @@ def assignment(run, stage, state, now):
         action = 'await_originals' if 'host_started' in markers else 'reconcile_delivery'
     elif state['status'] == 'reserved':
         action = 'check_activation' if state.get('output_contract') else 'finish_contract'
+        if missing_continuation_policy(run, state):
+            action = 'verify_never_activated'
     else:
         action = 'continue_current_task'
     return dict(stage=stage, status=state['status'], next=action,
@@ -514,6 +516,18 @@ def check_assignment(run, stage, agent, digest):
         raise RunConflict('Independent verifier required')
 
 
+def assignment_dependencies(run, common, supplied):
+    """Apply the same expansion and receipt limit locally and under the journal lock."""
+    adopted = [run['continuation']['document']] if run.get('continuation') else []
+    adopted += required_dependencies(run) + economic_dependencies(run)
+    refs = {}
+    for item in common + adopted + supplied:
+        pin = receipt(item)
+        if refs.setdefault(pin['path'], pin) != pin:
+            raise ValueError('Conflicting dependency pins')
+    return pins(list(refs.values()))
+
+
 def prepare(store, run, event, now):
     """Expand immutable common pins without exposing other authors' work."""
     stage = event.get('stage')
@@ -536,25 +550,18 @@ def prepare(store, run, event, now):
         raise RunConflict('Archive all ten original methodology files first')
     deps = [dict(path=n, sha256=run['input_hashes'][n], bytes=m['files'][n]['bytes'])
             for n in sorted(METHOD_FILES)]
-    if run.get('continuation'):
-        deps.append(run['continuation']['document'])
-    deps += required_dependencies(run) + economic_dependencies(run) + [role]
     extra = event.get('dependencies')
     if not isinstance(extra, list):
         raise ValueError('Include all additional role dependencies explicitly')
-    refs = {}
-    for p in deps + extra:
-        p = receipt(p)
-        if refs.setdefault(p['path'], p) != p:
-            raise ValueError('Conflicting dependency pins')
+    refs = assignment_dependencies(run, deps, [role] + extra)
     reserve = dict(action='reserve', stage=stage, event_id=event['event_id'],
                    input_hash=digest, agent_id=event.get('agent_id'))
     store._transition(run, reserve, now)
     state = run['stages'][stage]
     store._transition(run, dict(action='output_contract', stage=stage, lease_id=state['lease_id'],
-                                dependencies=list(refs.values()), outputs=event.get('outputs')), now)
+                                dependencies=refs, outputs=event.get('outputs')), now)
     state['package'] = dict(input=role, prepared_at=now, dependency_count=len(refs),
-                            dependency_bytes=sum(p['bytes'] for p in refs.values()))
+                            dependency_bytes=sum(p['bytes'] for p in refs))
 
 
 def checkpoint(store, run, event, now):

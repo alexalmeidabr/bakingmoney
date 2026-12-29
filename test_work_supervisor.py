@@ -1490,6 +1490,62 @@ class WorkSupervisorTests(unittest.TestCase):
                           reason='Host confirmed no activation',
                           proof=self.put('release.json', json.dumps(record).encode()))
 
+    def test_restored_output_blocks_waiting_activation_and_release(self):
+        from review_reservations import approve_stop
+        from review_recovery import recovery_plan
+        release = self.waiting_release()
+        # The restored folder has an output newer than the waiting journal.
+        self.put('ANSWER.json', b'{"finished":true}')
+        self.restart()
+        status = recovery_plan(self.archive, self.get())['stages'][self.stage]
+        with self.subTest(boundary='inventory'):
+            self.assertEqual(status['next_action'], 'reconcile_artifacts')
+        with self.subTest(boundary='approval'), self.assertRaisesRegex(RunConflict, 'output'):
+            approve_stop(self.store, 'run', self.stage, release, 'fixture')
+        with self.subTest(boundary='activation'), self.assertRaisesRegex(RunConflict, 'output'):
+            self.apply('activate', lease_id=release['lease_id'], activation_id='delayed')
+        self.assertEqual(self.get()['supervision']['author_executions'], 0)
+
+    def test_output_reappearing_after_stop_approval_blocks_release(self):
+        from review_reservations import approve_stop
+        release = self.waiting_release()
+        approve_stop(self.store, 'run', self.stage, release, 'fixture')
+        self.put('HANDOFF.json', b'{}')
+        with self.assertRaisesRegex(RunConflict, 'output'):
+            self.store.update('run', release)
+        self.assertEqual(self.get()['revision'], release['expected_revision'])
+
+    def test_activation_rechecks_prepared_destinations_after_restore(self):
+        reserved = self.store.update('run', self.prepare())
+        self.put('answer.json', b'{"finished":true}')
+        with self.assertRaisesRegex(RunConflict, 'output'):
+            self.apply('activate', lease_id=reserved['stages'][self.stage]['lease_id'], activation_id='late')
+        self.assertEqual(self.get()['revision'], reserved['revision'])
+
+    def test_adoption_does_not_activate_a_package_missing_the_new_policy(self):
+        import review_continuation as continuation
+        from review_reservations import approve_stop
+        release = self.waiting_release()
+        policy = self.put('policy.md', continuation.policy_document())
+        run = self.apply('adopt_recovery_policy', policy_version=continuation.VERSION,
+                         document=policy, reason='Adopt while waiting')
+        from review_recovery import recovery_plan
+        self.assertEqual(run['supervision']['assignments'][0]['next'], 'verify_never_activated')
+        inventory = recovery_plan(self.archive, run)['stages'][self.stage]
+        self.assertEqual(inventory['next_action'], 'verify_never_activated')
+        with self.assertRaisesRegex(ValueError, 'policy'):
+            self.apply('activate', lease_id=release['lease_id'], activation_id='premature')
+        self.assertEqual(self.get()['revision'], run['revision'])
+        release.update(expected_revision=run['revision'], event_id='release-first')
+        approve_stop(self.store, 'run', self.stage, release, 'fixture')
+        self.store.update('run', release)
+        prepared = self.prepare()
+        prepared['outputs'] = [dict(path='fresh-'+p['path'], kind=p['kind']) for p in prepared['outputs']]
+        state = self.store.update('run', prepared)['stages'][self.stage]
+        self.assertIn(policy, state['output_contract']['dependencies'])
+        run = self.apply('activate', lease_id=state['lease_id'], activation_id='fresh')
+        self.assertEqual(run['supervision']['author_executions'], 1)
+
     def test_delayed_activation_cannot_override_approved_release(self):
         from review_reservations import approve_stop
         from review_recovery import recovery_plan
@@ -3059,6 +3115,48 @@ class ControlHTTPTests(unittest.TestCase):
                     expected_revision=0, report='dispatch.json', agent_id='test', dispatch=files.plan,
                     additional=[], kinds={'a.json':'output','h.json':'handoff'})
         return files, client, spec
+
+    def test_transfer_counts_server_expanded_dependencies_before_upload(self):
+        from tools.review_control import transfer
+        from review_preparation import dispatch_report
+        from unittest.mock import patch
+        from review_recovery import MAX_FILES
+        files, client, spec = self.transfer_fixture()
+        run = client.get(spec['run_id'])
+        run['continuation'] = dict(document=files.file('policy.json', {'policy':1}), amendments=[])
+        count = len(dispatch_report(files.root, files.plan)['files'])
+        spec['additional'] = [files.file(f'item-{i}.json', {'i':i}) for i in range(MAX_FILES-count-1)]
+        with patch.object(client, 'get', return_value=run), patch('tools.review_control.preserve_files') as upload, \
+                patch.object(client, 'update') as update:
+            with self.assertRaisesRegex(ValueError, '500'):
+                transfer(files.root, spec, client)
+            upload.assert_not_called()
+            update.assert_not_called()
+            self.assertFalse((files.root/spec['report']).exists())
+
+    def test_handoff_rejects_a_different_pinned_dispatch_before_upload(self):
+        from tools.review_control import transfer
+        from review_preparation import dispatch_report, write_once
+        files, client, spec = self.transfer_fixture()
+        run_id, stage = spec['run_id'], spec['stage']
+        old = dict(files.plan, outputs=[dict(path='prior.json', format='json')])
+        prior = write_once(files.root, 'prior-dispatch.json', dispatch_report(files.root, old))
+        prepared = transfer(files.root, dict(spec, additional=[prior]), client)
+        b = prepared['contract']['binding']
+        client.update(run_id, dict(action='activate', stage=stage, lease_id=b['lease_id'],
+                      activation_id='abc', expected_revision=1, event_id='activate-test'))
+        handoff = dict(version='review_handoff_v1', dispatch=prior,
+                       outputs=[files.file('prior.json', {'prior':True}), files.file('h.json', {'id':1})])
+        # A generated audit report must never stand in for the author's required output.
+        checkpoint = dict(action='checkpoint_assignment', run_id=run_id, stage=stage, event_id='request-2',
+                          expected_revision=2, report='a.json', binding=b, handoff=handoff)
+        prefix = '/api/evaluations/NVDA/'+run_id
+        before = client.request(prefix)['evaluation']['files']
+        with self.assertRaisesRegex(ValueError, 'dispatch'):
+            transfer(files.root, checkpoint, client)
+        self.assertFalse((files.root/'a.json').exists())
+        self.assertEqual(client.request(prefix)['evaluation']['files'], before)
+        self.assertEqual(client.get(run_id)['revision'], 2)
 
     def test_transfer_accepts_uppercase_json_role_input(self):
         from tools.review_control import transfer

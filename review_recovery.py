@@ -327,7 +327,7 @@ def recovery_plan(archive, run):
     invocations += [(s.get('stage'),aid,s) for aid,s in run.get('activities',{}).items()
                     if s.get('output_contract') and not s.get('historical')]
     for stage,aid,s in invocations:
-        from review_reservations import used
+        from review_reservations import used, missing_continuation_policy
         p=dict(analytical_gate=s['status'],output_state='untracked',next_action='existing_protocol',
             failure=s.get('failure'),last_progress_at=s.get('progress_at'),
             missing_files=[],invalid_files=[],preserved_files=[],execution_budget_used=used(s),
@@ -350,6 +350,10 @@ def recovery_plan(archive, run):
             except (KeyError,OSError,ValueError): m={'files':{}}
             expected={x['path']:x for x in c['outputs']}
             refs={x['path']:x for x in s.get('output_bundle',{}).get('files',[])}
+            if run.get('supervisor_version') and s.get('reservation', {}).get('phase') == 'reserved':
+                reserved = {name.casefold() for name in expected}
+                p['invalid_files'].extend(name for name in m['files']
+                                          if name.casefold() in reserved and name not in expected)
             for name in expected.keys()|refs.keys():
                 pin=refs.get(name) or m['files'].get(name)
                 if pin is None: p['missing_files'].append(name);continue
@@ -387,6 +391,8 @@ def recovery_plan(archive, run):
             elif s.get('failure', {}).get('kind') != 'analytical_validation':
                 if s['reservation'].get('release_approved'):
                     p['next_action'] = 'cancel_reservation'
+                elif missing_continuation_policy(run, s):
+                    p['next_action'] = 'verify_never_activated'
                 else:
                     p['next_action'] = 'check_activation' if s['status'] == 'reserved' else 'verify_never_activated'
         if archive_error is not None and (c or s.get('legacy_output_recovery')):

@@ -73,7 +73,9 @@ All files in one transfer use distinct portable filenames directly inside the
 run folder. Match the exact spelling and case of every reserved output.
 The archive reserves `manifest.json` and `evaluation-index.json` in all
 letter cases. Each local transfer needs a slot for its generated report
-within the 500-file limit. Plan at most 499 outputs including companions.
+within the 500-file limit. Count adopted policies, amendments and economic
+contract files in the dependency limit. Identical pins count once.
+Plan at most 499 outputs including companions.
 The restore helper checks the 500-file dependency and output limits
 separately and rejects name collisions across both groups and the manifest.
 Use a fresh name for each generation. Supply real receipts with
@@ -105,6 +107,8 @@ exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
   `review_handoff_v1`, the dispatch receipt in `dispatch` and all producer
   receipts in `outputs`. The helper rechecks the original report, preserves
   the files with their binding and reads back the server-generated bundle.
+  The dispatch must name the exact contracted outputs. The helper checks that
+  the producer supplied all of them before it writes the audit report.
   Direct events take the exact `lease_id` and `files`. A bundle cannot pass an
   analytical gate. Use the existing independent validation and `complete`
   events with every original, including the handoff report.
@@ -201,6 +205,10 @@ procedure in `work-review-recovery.md` and use `cancel_reservation` only after
 local approval of the original host evidence. This approval immediately
 blocks activation of that lease, even before the journal records the release.
 When the plan shows `cancel_reservation`, submit the approved release event.
+If the archive contains a reserved output before activation, reconcile the
+original worker and archive before either activation or release. A waiting
+assignment that lacks a newly adopted continuation policy needs verified
+release and fresh preparation. Never change its contract in place.
 An activated worker requires the separate stop procedure below. Both
 procedures recheck the archive generation, Base and methodology pins when
 recording the stop and again before retiring the assignment. No

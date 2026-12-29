@@ -676,6 +676,16 @@ def evaluation_version_context(symbol):
         conn.close()
 
 
+def _archive_trace_files(manifest):
+    from review_workflow import receipt
+    files = []
+    for name, item in manifest['files'].items():
+        if item['path'] != name:
+            raise ValueError('Archive filename differs from receipt: ' + name)
+        files.append(receipt({k: item[k] for k in ('path', 'sha256', 'bytes')}))
+    return files
+
+
 def _verify_supervised_archive(store, conn, manifest, run, row, preview):
     """Check the reviewed version before its one accepted archive becomes immutable."""
     owner = preview.get('work_review_run_id')
@@ -705,7 +715,9 @@ def _verify_supervised_archive(store, conn, manifest, run, row, preview):
         raise ValueError('Complete the supervised save and readback before accepting its archive')
     _verified_supervised_result(conn, run, row)
     from review_proposal import verify_archive_originals
-    verify_archive_originals(run, evaluation_archive(), store=store)
+    # The trace includes every registered file, including supplementary
+    # uploads without journal references. Check them before freezing the folder.
+    verify_archive_originals(run, evaluation_archive(), store=store, trace_files=_archive_trace_files(manifest))
 
 
 def verify_archive_version(manifest, version_id, submission_hash, require_latest=True):
@@ -791,11 +803,18 @@ def record_archive_acceptance(manifest):
             or run['stages']['save'].get('saved_version_id') != manifest['saved_version_id']
             or run['stages']['save'].get('submission_hash') != manifest['submission_hash']):
         raise ValueError('Archive trace does not match the recorded saved version')
-    if 'archive-acceptance' in run.get('activities', {}):
+    supervised = bool(run.get('supervisor_version'))
+    if not supervised and 'archive-acceptance' in run.get('activities', {}):
         return
+    event_ids = set()
+    if supervised:
+        with store.connect() as conn:
+            event_ids = {row[0] for row in conn.execute(
+                "SELECT event_id FROM work_review_events WHERE run_id=? AND event_id LIKE 'archive-acceptance%'",
+                (run['id'],))}
     # A run can contain multiple full bundles. Record bounded parts first so
     # replay can resume after interruption without claiming a complete trace.
-    files = [{k: f[k] for k in ('path', 'sha256', 'bytes')} for f in manifest['files'].values()]
+    files = _archive_trace_files(manifest)
     if len(files) > MAX_FILES:
         files.sort(key=lambda pin: pin['path'])
     parents = [n['id'] for n in run['workflow']['nodes'] if n.get('stage') == 'readback'
@@ -804,17 +823,32 @@ def record_archive_acceptance(manifest):
         final = offset + MAX_FILES >= len(files)
         name = 'archive-acceptance' if final else 'archive-acceptance-' + str(offset // MAX_FILES + 1)
         part = files[offset:offset + MAX_FILES]
-        prior = run.get('activities', {}).get(name)
-        if prior:
-            if prior['kind'] != 'system' or prior['status'] != 'completed' or prior['artifacts'] != part:
-                raise ValueError('Archive trace conflicts with a recorded activity')
-        else:
+        activity = dict(label='Archive acceptance' if final else 'Archive documents',
+                        kind='system', status='completed', depends_on=parents,
+                        task='Bind verified evaluation documents to the independently read-back saved version.',
+                        message='Accepted version ID ' + str(manifest['saved_version_id']), artifacts=part)
+        # Activity IDs and event IDs share their namespaces with user work.
+        # Reuse only a matching trace. Keep unrelated entries unchanged.
+        base_name, suffix = name, 0
+        while True:
+            event_id = name + '-' + manifest['submission_hash']
+            prior = run.get('activities', {}).get(name)
+            if not supervised:
+                if prior and (prior['kind'] != 'system' or prior['status'] != 'completed' or prior['artifacts'] != part):
+                    raise ValueError('Archive trace conflicts with a recorded activity')
+                break
+            if (prior and not prior.get('historical')
+                    and all(prior.get(k) == v for k, v in activity.items() if k != 'artifacts')
+                    and sorted(prior['artifacts'], key=lambda pin: pin['path'])
+                    == sorted(part, key=lambda pin: pin['path'])):
+                break
+            if not prior and event_id not in event_ids:
+                break
+            suffix += 1
+            name = f'{base_name}-r{suffix}'
+        if not prior:
             run = store.update(run['id'], dict(expected_revision=run['revision'], action='activity',
-                event_id=name + '-' + manifest['submission_hash'], activity=dict(
-                    id=name, label='Archive acceptance' if final else 'Archive documents',
-                    kind='system', status='completed', depends_on=parents,
-                    task='Bind verified evaluation documents to the independently read-back saved version.',
-                    message='Accepted version ID ' + str(manifest['saved_version_id']), artifacts=part)))
+                event_id=event_id, activity=dict(activity, id=name)))
         parents = [name]
 
 

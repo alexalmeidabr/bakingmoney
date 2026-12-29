@@ -125,7 +125,9 @@ exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
   source IDs. Use the pinned company symbol. Keep additional instructions and
   supporting documents in the assignment dependencies. At reservation and
   activation, the verifier's research input and both first-pass outputs must
-  match the original assignments. The three variable
+  match the original assignments. Preserve the original source metadata in
+  the final manifest, including the boolean primary-source designation.
+  The three variable
   reviewers must receive the score-blind packet for the pinned company and
   version, with the saved predecessor IDs, texts, types and categories and
   the same evidence pack as the verifier and successful evidence preflight.
@@ -144,7 +146,10 @@ exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
   execution. Before variable and scenario work, the server reads the original
   verifier report and checks that every claim is supported. A standalone
   preflight receipt must match the source manifest hash, pack, agents and
-  counts of sources, claims and findings. When the request is archived with
+  counts of sources, claims and findings. The lead must disclose at least as
+  many gaps as the auditor identified across distinct coverage topics.
+  Every recorded verifier finding needs a unique ID and a description,
+  including findings in a correction assessment. When the request is archived with
   the response, the server recalculates the receipt from the proof and
   compares the submitted verifier output with the original. Lead decisions must address the predecessor IDs in the
   original blind review input. A final-set hash alone cannot start scenarios.
@@ -375,6 +380,8 @@ are complete. Acceptance freezes the folder. Use the run ID from the approved
 submission. Before acceptance, the server rechecks the saved analysis,
 archive pins, current and retired stage records, activity artifacts, host
 receipts and bundled originals, including the save and readback records.
+It also verifies supplementary files in the manifest before freezing the
+archive, even if no journal event references them.
 This includes past and current interruption reports, readiness and resolution
 evidence, validator stops, dispatch acknowledgements and adopted policies.
 Restore any missing or damaged originals before retrying
@@ -387,7 +394,9 @@ attachments outside a bundle. The server checks those receipts during
 the journal update. For accepted archives larger than 500 files, the system
 records the receipts in groups of up to 500. Only the final group records
 `archive-acceptance`. Repeating the same acceptance after a lost response
-continues the trace without duplicating completed groups.
+continues the trace without duplicating completed groups. If an unrelated
+activity or event already uses a trace identifier, the system preserves that
+entry and appends a numbered suffix to the trace identifier.
 
 ### Publication and recovery checks
 

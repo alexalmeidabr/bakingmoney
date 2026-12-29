@@ -4,7 +4,7 @@ import sqlite3
 from pathlib import Path
 
 from agentic_review_provenance import canonical_hash
-from evidence_provenance import pack_claims, validate_evidence_candidate
+from evidence_provenance import pack_claims, validate_evidence_candidate, validate_findings
 from review_continuation import (_archive, _policy, _text, _id, check_budget,
                                  check_host_certainty, descendants, host_record_matches, host_stop)
 from review_preparation import _json
@@ -88,6 +88,18 @@ def _unsaved(store, run):
     if run['stages']['save']['status'] == 'completed' or not store.unsaved_validator:
         raise RunConflict('Durable unsaved-result reconciliation required before correction')
     store.unsaved_validator(run)
+
+
+def _assessment_issue(report):
+    if report.get('correction_requests'):
+        return 'Independent assessment still requests correction. Review the archived verdict.'
+    try:
+        # An omitted list is supported by the correction schema. Any recorded
+        # findings must be usable unchanged by ordinary evidence preflight.
+        validate_findings(report.get('findings', []), 'Verifier')
+    except ValueError as exc:
+        return str(exc)
+    return None
 
 
 def check_coordinator(run, coordinator, *, stage=None, agent=None):
@@ -321,11 +333,10 @@ def transition(store, run, event, now, stages):
                   and all(row.get('status') == 'supported' and isinstance(row.get('detail'), str)
                           and row['detail'].strip() for row in checks))
         reason = a['rationale']
-        if run.get('supervisor_version') and passed and a.get('correction_requests'):
-            # Keep the contradictory original as a held assessment. It cannot
-            # close the finding or authorize an automatic continuation.
-            passed = False
-            reason = 'Independent assessment still requests correction. Review the archived verdict.'
+        if run.get('supervisor_version') and passed:
+            issue = _assessment_issue(a)
+            if issue:
+                passed, reason = False, issue
         c.update(status='accepted' if passed else 'held', assessment=pin, assessed_at=now,
                  verification_outcome=a['outcome'], verifier_binding=binding(run, 'evidence_verifier'),
                  reason=reason)
@@ -583,9 +594,11 @@ def dispatch(store, run, event, now):
         from work_supervisor import require_current
         require_current(store, run)
         check_coordinator(run, c['coordinator_id'])
-        # A previously recorded acceptance may predate the contradiction check.
-        if task == 'continue' and _bundle_report(store, run, c['assessment']).get('correction_requests'):
-            raise RunConflict('Independent assessment still requests correction. Review the archived verdict.')
+        # A previously recorded acceptance may predate the assessment checks.
+        if task == 'continue':
+            issue = _assessment_issue(_bundle_report(store, run, c['assessment']))
+            if issue:
+                raise RunConflict(issue)
     # No unrelated analytical or protocol blocker can be dispatched around.
     if any(b['status'] in {'open', 'amendment_started'} and b['id'] != c['blocker_id']
            for b in run.get('blockers', {}).values()):

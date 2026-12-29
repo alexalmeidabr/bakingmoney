@@ -81,7 +81,7 @@ def journal_stop_receipts(store, run):
                     yield receipt(pin)
 
 
-def verify_archive_originals(run, archive, *, store, checked_bundles=()):
+def verify_archive_originals(run, archive, *, store, checked_bundles=(), trace_files=()):
     """Require all originals needed for eventual acceptance, including retired work."""
     # Only reuse bundle reads performed by this caller under the same archive lock.
     verified = {(pin['path'], pin['sha256'], pin['bytes']) for pin in checked_bundles}
@@ -94,6 +94,7 @@ def verify_archive_originals(run, archive, *, store, checked_bundles=()):
     states.extend(run.get('reservation_reconciliations', []))
     states.append(dict(artifacts=list(recovery_originals(run))))
     states.append(dict(artifacts=list(journal_stop_receipts(store, run))))
+    states.append(dict(artifacts=trace_files))
     for state in states:
         bundle = state.get('output_bundle')
         pins = list(state.get('artifacts', []))
@@ -166,8 +167,18 @@ def original_document(run, archive, state, kind):
     return _json(check_file(archive, run, pins[0]))
 
 
+def _check_source_inventory(candidate):
+    # Python equality conflates numbers and booleans. Reconstruct the original
+    # inventory in its pinned order, allowing later research to add sources.
+    final = {row['source_id']: row for row in candidate['source_manifest']}
+    seed = candidate['research_input']['source_manifest']
+    if canonical_hash(seed) != canonical_hash([final.get(row['source_id']) for row in seed]):
+        raise RunConflict('Final source metadata differs from the verified research inventory')
+
+
 def verify_research_inputs(run, archive, candidate):
     """Bind the verifier's candidate to both independent first passes."""
+    _check_source_inventory(candidate)
     for role, stage in (('assembler', 'evidence_assembler'), ('omission_auditor', 'omission_auditor')):
         state = run['stages'][stage]
         if canonical_hash(candidate['research_input']) != state['input_hash']:
@@ -276,7 +287,7 @@ def verify_lead(run, archive, payload):
         raise RunConflict('Archive the complete lead adjudication before validation')
 
 
-def _current_evidence_receipt(run, pack, request, receipt, inventory, original):
+def _current_evidence_receipt(run, pack, request, receipt, inventory, original, minimum_gaps):
     from evidence_provenance import validate_evidence_provenance
     stages = run['stages']
     agents = dict(assembler=stages['evidence_assembler'].get('agent_id'),
@@ -286,8 +297,9 @@ def _current_evidence_receipt(run, pack, request, receipt, inventory, original):
             or receipt.get('pack_hash') != canonical_hash(pack) or receipt.get('agent_run_ids') != agents):
         return False
     if request is None:
-        # Only the lead's gap list is absent from the original worker inputs.
-        return (type(receipt.get('gap_count')) is int and receipt['gap_count'] >= 0
+        # Each distinct audit gap requires a separate lead disclosure.
+        # Standalone receipts can also include additional lead-identified gaps.
+        return (type(receipt.get('gap_count')) is int and receipt['gap_count'] >= minimum_gaps
                 and all(same_binding(receipt.get(k), v) for k, v in inventory.items()))
     try:
         expected = validate_evidence_provenance(pack, request.get('evidence_provenance'))
@@ -304,19 +316,21 @@ def _current_evidence_receipt(run, pack, request, receipt, inventory, original):
 
 
 def _evidence_records(run, archive, pack):
-    from evidence_provenance import _records, pack_claims, validate_verifier_checks
+    from evidence_provenance import pack_claims, validate_findings, validate_verifier_checks
     verifier = run['stages']['evidence_verifier']
     candidate = _json(check_file(archive, run, verifier['package']['input']))
+    _check_source_inventory(candidate)
     if canonical_hash(pack) != canonical_hash(candidate['core_evidence_pack']):
         return
     original = original_document(run, archive, verifier, 'output')
     report = verify_verdict(run, verifier, original, None)
     try:
         validate_verifier_checks(report, pack_claims(pack))
-        findings = _records(report.get('findings'), 'id', 'Verifier findings')
+        findings = validate_findings(report.get('findings'), 'Verifier')
     except ValueError as exc:
         raise RunConflict('Require supported claims and findings in the original verifier report') from exc
     manifest = candidate['source_manifest']
+    minimum_gaps = sum(row['status'] == 'gap' for row in candidate['omission_auditor']['coverage'])
     inventory = dict(source_manifest_hash=canonical_hash(manifest), claim_count=len(candidate['claims']),
                      source_count=sum(s['status'] == 'accessible' for s in manifest),
                      finding_count=len(findings) + len(candidate['assembler']['findings'])
@@ -331,7 +345,7 @@ def _evidence_records(run, archive, pack):
                 and response.get('symbol') == run['symbol']
                 and canonical_hash(response.get('core_evidence_pack')) == canonical_hash(pack)
                 and _current_evidence_receipt(run, pack, request, response.get('evidence_provenance_receipt'),
-                                             inventory, original)):
+                                             inventory, original, minimum_gaps)):
             yield request, response
 
 

@@ -121,6 +121,102 @@ class WorkSupervisorTests(unittest.TestCase):
                     self.store.update('run', dict(self.prepare(), role_input=pin))
                 self.assertEqual(self.get()['revision'], 0)
 
+    def test_research_inventory_cannot_change_a_json_type_before_verification(self):
+        put = self.put
+        def changed(name, raw):
+            if name in ('evidence_assembler-input.json', 'omission_auditor-input.json',
+                        'evidence_verifier-input.json'):
+                data = json.loads(raw)
+                seed = data.get('research_input', data)
+                seed['source_manifest'][0]['primary'] = 1
+                raw = json.dumps(data).encode()
+            return put(name, raw)
+        self.put = changed
+        with self.assertRaisesRegex(RunConflict, 'research inventory'):
+            self.setup_proposal(evidence_only=True)
+        self.assertEqual(self.get()['stages']['evidence_verifier']['attempt'], 0)
+
+    def test_standalone_preflight_cannot_hide_an_empty_verifier_finding(self):
+        put = self.put
+        def changed(name, raw):
+            if name == 'evidence_verifier-output.json':
+                raw = json.dumps(dict(json.loads(raw), findings=[dict(id='F1', detail='  ')])).encode()
+            if name == 'evidence_preflight.json':
+                response = json.loads(raw)['response']
+                response['evidence_provenance_receipt']['finding_count'] += 1
+                raw = json.dumps(response).encode()
+            return put(name, raw)
+        self.put = changed
+        with self.assertRaisesRegex(RunConflict, '(?i)verifier'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['variable_evidence']['attempt'], 0)
+
+    def test_standalone_preflight_cannot_undercount_required_audit_gaps(self):
+        from test_agent_scenario_submission import refresh_evidence_verifier_input
+        put, author = self.put, self.author
+        def add_gaps(stage, agent, data, prefix=''):
+            if stage == 'omission_auditor':
+                proof = self.payload['evidence_provenance']
+                for i, row in enumerate(agent['output']['coverage'][:2]):
+                    row['status'] = 'gap'
+                    proof['lead']['gaps'].append(dict(id='gap' + str(i), topic=row['topic'],
+                        detail='No separate disclosure', modeling_impact='Keep uncertainty explicit'))
+                refresh_evidence_verifier_input(self.payload['core_evidence_pack'], proof)
+            return author(stage, agent, data, prefix)
+        def changed(name, raw):
+            if name == 'evidence_preflight.json':
+                response = json.loads(raw)['response']
+                self.assertEqual(response['evidence_provenance_receipt']['gap_count'], 2)
+                response['evidence_provenance_receipt']['gap_count'] = 1
+                raw = json.dumps(response).encode()
+            return put(name, raw)
+        self.author, self.put = add_gaps, changed
+        with self.assertRaisesRegex(RunConflict, 'evidence_preflight'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['variable_evidence']['attempt'], 0)
+
+    def test_correction_with_incomplete_finding_cannot_resolve_original_blocker(self):
+        run = self.setup_proposal(correction=True, assessment=dict(findings=[dict(id='F2', detail=' ')]))
+        cycle = run['evidence_correction']['cycles'][-1]
+        self.assertEqual(cycle['status'], 'held')
+        self.assertEqual(run['blockers'][cycle['blocker_id']]['status'], 'open')
+        self.assertIn('finding', cycle['reason'])
+        self.assertIn(cycle['assessment'], run['stages']['evidence_verifier']['output_bundle']['files'])
+
+    def test_acceptance_checks_unreferenced_original_before_freezing_archive(self):
+        receipt = self.save_for_archive()
+        self.finish_readback(receipt)
+        refs = self.archive_components('run')
+        extra = self.put('extra-notes.txt', b'Preserved original notes')
+        path = self.archive.path('TEST', 'run', extra['path'])
+        original = path.read_bytes()
+        path.write_bytes(b'corrupt')
+        with self.assertRaisesRegex(ValueError, 'extra-notes'):
+            self.accept_components('run', receipt, refs)
+        self.assertEqual(self.archive.get('TEST', 'run')['status'], 'in_progress')
+        path.write_bytes(original)
+        self.web.record_archive_acceptance(self.accept_components('run', receipt, refs))
+        self.assertIn(extra, self.get()['activities']['archive-acceptance']['artifacts'])
+
+    def test_unrelated_activity_cannot_suppress_or_duplicate_archive_trace(self):
+        receipt = self.save_for_archive()
+        self.finish_readback(receipt)
+        self.apply('activity', activity=dict(id='archive-acceptance', label='Earlier audit',
+                   kind='system', status='completed', artifacts=[self.inp]))
+        # The first alternate event ID can independently belong to another operation.
+        log = self.event('activity', activity=dict(id='earlier', kind='system', label='Log', status='completed'))
+        self.store.update('run', dict(log, event_id='archive-acceptance-r1-' + receipt['submission_hash']))
+        manifest = self.accept_components('run', receipt, self.archive_components('run'))
+        self.web.record_archive_acceptance(manifest)
+        run = self.get()
+        self.assertEqual(run['activities']['archive-acceptance']['label'], 'Earlier audit')
+        traces = [node for node in run['activities'].values() if node['label'] == 'Archive acceptance']
+        self.assertEqual(len(traces), 1)
+        self.assertCountEqual([p['path'] for p in traces[0]['artifacts']], list(manifest['files']))
+        reordered = dict(manifest, files=dict(reversed(list(manifest['files'].items()))))
+        self.web.record_archive_acceptance(reordered)
+        self.assertEqual(run['revision'], self.get()['revision'])
+
     def test_verifier_original_holds_variable_review_before_dispatch(self):
         put = self.put
         def changed(name, raw):

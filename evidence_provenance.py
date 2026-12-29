@@ -200,6 +200,13 @@ def _validate_first_pass_outputs(pack, assembler, auditor, sources):
     return coverage
 
 
+def validate_findings(items, role):
+    findings = _records(items, "id", f"{role} findings")
+    for identifier, finding in findings.items():
+        _require(_text(finding.get("detail")), f"{role} finding {identifier} needs a description")
+    return findings
+
+
 def validate_verifier_checks(report, claim_rows):
     checks = _records(report.get("checks"), "path", "Evidence verifier checks")
     _require(checks.keys() == claim_rows.keys(),
@@ -263,8 +270,7 @@ def validate_evidence_provenance(pack, proof):
              "Evidence lead must attest to the final pack and zero unresolved material errors")
     findings = {}
     for role, output in outputs.items():
-        for identifier, finding in _records(output.get("findings"), "id", f"{role} findings").items():
-            _require(_text(finding.get("detail")), f"{role} finding {identifier} needs a description")
+        for identifier, finding in validate_findings(output.get("findings"), role).items():
             findings[(role, identifier)] = finding
     resolutions = _records(lead.get("resolutions"), "finding_ref", "Evidence lead resolutions")
     _require(set(resolutions) == {f"{role}/{identifier}" for role, identifier in findings},

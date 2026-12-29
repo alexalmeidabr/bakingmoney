@@ -203,12 +203,18 @@ resend or release the reservation on conflicting evidence.
 For a material evidence amendment, follow the explicitly adopted
 `review-continuation.md` policy. Use the original integer Base ID in the
 manifest. The proposed pack must follow the Core Evidence Pack schema.
-Administrative notes cannot establish a factual change. Each cited source
-must have nonblank archived content, both for amendments and for bounded
-corrections. Before retiring a generation, the server rechecks its archived
-originals and the adopted policy. It also checks that the mandatory files
-for downstream authors can fit within the dependency limit. Keep room
-for any additional instructions, supporting files and local transfer reports. The new research inventory must retain
+Every claim needs nonblank text. Administrative notes and changes to whitespace
+alone cannot establish a factual change. Each cited source must have nonblank
+archived content, both for amendments and for bounded corrections. Empty JSON
+records cannot serve as sources. Before retiring a generation, the server
+rechecks its archived originals and the adopted policy. Shared files cannot
+include a peer answer that a new independent author must be isolated from.
+
+At policy adoption and before committing an amendment or correction, the
+server checks that mandatory files fit within the dependency limit and that
+every JSON dependency parses. Use Markdown filenames for policy documents.
+Keep room for additional instructions, supporting files and local transfer
+reports. The new research inventory must retain
 the first prior pack's `as_of` date. Keep any findings open until the fresh
 independent evidence work and preflight succeed. At resolution, the server
 reads the current evidence bundles and checks the preflight response against
@@ -223,7 +229,9 @@ and completed work received after the interruption, alongside the original
 checkpoint.
 A scheduled check cannot dispatch authors or authorize publication. While
 the infrastructure hold is active, new assignments and Work submissions
-remain blocked. After manual reconciliation, the original approval and
+remain blocked. For a waiting reservation, follow the reconciliation step
+in the queue and recovery plan before checking activation. After manual
+reconciliation, the original approval and
 readback requirements still apply.
 The coordinator history records reservations and checkpoints separately from
 analytical completion. Cancelled reviews retain their history and have no

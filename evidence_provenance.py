@@ -166,6 +166,12 @@ def validate_pack_structure(payload, symbol, *, normalize_symbol=None):
     return normalized
 
 
+def validate_supervised_pack(payload, symbol):
+    pack = validate_pack_structure(payload, symbol)
+    for path, text in pack_claims(pack).items():
+        _require(text.strip(), f'Nonblank evidence claim required at {path}')
+
+
 def validate_source_inventory(manifest, as_of):
     """Check immutable source metadata before either first pass is scheduled."""
     sources = _records(manifest, "source_id", "Evidence source manifest")

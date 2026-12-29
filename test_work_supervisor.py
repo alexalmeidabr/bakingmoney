@@ -2709,6 +2709,139 @@ class WorkSupervisorTests(unittest.TestCase):
         self.assertEqual(self.get()['revision'], event['expected_revision'])
         self.assertEqual(self.get()['continuation']['amendments'], [])
 
+    def test_waiting_assignment_guidance_respects_reconciliation_holds(self):
+        from review_recovery import recovery_plan
+        from work_supervisor import plan
+        reserved = self.store.update('run', self.prepare())
+        lease = reserved['stages'][self.stage]['lease_id']
+        receipt = self.put('pause.json', json.dumps(dict(source='work_tool_error',
+            code='environment_offline', environment_id='fixture', tool_call_id='call')).encode())
+        self.apply('infrastructure_pause', reason='Synthetic outage',
+                   observation=dict(kind='executor_unavailable', receipt=receipt))
+        self.restart()
+        paused = self.get()
+        with self.assertRaisesRegex(RunConflict, 'Infrastructure'):
+            self.apply('activate', lease_id=lease, activation_id='blocked')
+        for run, action in [(reserved, 'check_activation'), (paused, 'reconcile_infrastructure'),
+                            (dict(paused, restore_reconciliation_required=True), 'reconcile_restore'),
+                            (dict(reserved, recovery_dispatches={'pending': dict(state='committed',
+                                 binding=dict(stage='omission_auditor'))}), 'reconcile_delivery')]:
+            with self.subTest(action=action):
+                self.assertEqual(plan(run, self.clock)['assignments'][0]['next'], action)
+                self.assertEqual(recovery_plan(self.archive, run)['stages'][self.stage]['next_action'], action)
+        self.assertEqual(self.get()['supervision']['author_executions'], 0)
+
+    def test_policy_adoption_cannot_pin_unusable_json_for_every_author(self):
+        import review_continuation as continuation
+        raw = continuation.policy_document()
+        event = self.event('adopt_recovery_policy', policy_version=continuation.VERSION,
+                           document=self.put('policy.JSON', raw), reason='Adopt')
+        with self.assertRaisesRegex(ValueError, 'JSON'):
+            self.store.update('run', event)
+        self.assertNotIn('continuation', self.get())
+        self.store.update('run', dict(event, document=self.put('policy.md', raw)))
+        self.active()
+
+    def test_economic_adoption_checks_remaining_contract_capacity(self):
+        from unittest.mock import patch
+        event, _, _ = self.amendment_request()
+        previous = self.store.update('run', event)
+        # Fifteen common pins plus role input and supporting document fit.
+        # Adding two more immutable economic pins would strand the new generation.
+        with patch('review_recovery.MAX_FILES', 17), self.assertRaisesRegex(RunConflict, 'dependency limit'):
+            self.adopt_after_proposal()
+        self.assertEqual(self.get()['revision'], previous['revision'])
+        self.assertNotIn('economic_contract', self.get())
+        self.assertIn('economic_contract', self.adopt_after_proposal())
+
+    def test_correction_adoption_checks_remaining_contract_capacity(self):
+        from unittest.mock import patch
+        import review_correction as correction
+        event, _, _ = self.amendment_request()
+        previous = self.store.update('run', event)
+        adoption = self.event('adopt_evidence_correction', policy_version=correction.VERSION,
+            document=self.put('correction.md', correction.policy_document()),
+            reason='Adopt', coordinator_id='coordinator')
+        with patch('review_recovery.MAX_FILES', 17), self.assertRaisesRegex(RunConflict, 'dependency limit'):
+            self.store.update('run', adoption)
+        self.assertEqual(self.get()['revision'], previous['revision'])
+        self.assertNotIn('evidence_correction', self.get())
+        self.assertIn('evidence_correction', self.store.update('run', adoption))
+
+    def check_bad_amendment_source(self, source, message):
+        event, manifest, _ = self.amendment_request()
+        source_pin = source()
+        manifest['changes'][0]['sources'] = [source_pin]
+        pin = self.put('changed-amendment.json', json.dumps(manifest).encode())
+        before = self.get()
+        with self.assertRaisesRegex(ValueError, message):
+            self.store.update('run', dict(event, manifest=pin))
+        self.assertEqual(self.get()['revision'], before['revision'])
+        self.assertEqual(self.get()['stages'], before['stages'])
+        self.assertEqual(self.get()['continuation']['amendments'], [])
+        self.assertEqual(self.store.update('run', event)['supervision']['author_executions'], 3)
+
+    def test_amendment_rejects_malformed_mandatory_json(self):
+        self.check_bad_amendment_source(lambda: self.put('filing.JSON', b'{"v":1,"v":2}'), 'JSON')
+
+    def test_amendment_cannot_make_a_peer_output_mandatory(self):
+        def copied_answer():
+            original = self.get()['stages']['omission_auditor']['artifacts'][0]
+            raw = self.archive.read('TEST', 'run', original['path'])[0]
+            return self.put('renamed.json', json.dumps(json.loads(raw), indent=4).encode())
+        self.check_bad_amendment_source(copied_answer, 'peer')
+
+    def test_amendment_rejects_empty_source_record(self):
+        self.check_bad_amendment_source(lambda: self.put('placeholder.json', b'{ }'), 'source')
+
+    def test_correction_rejects_bom_only_source_before_retirement(self):
+        put = self.put
+        self.put = lambda name, raw: put(name, b'\xef\xbb\xbf \n' if name == 'release.txt' else raw)
+        with self.assertRaisesRegex(ValueError, 'source'):
+            self.setup_proposal(correction=True, evidence_only=True)
+        run = self.get()
+        self.assertEqual(run['evidence_correction']['cycles'][0]['status'], 'queued')
+        self.assertEqual(run['stages']['evidence_verifier']['execution_attempts'], 1)
+
+    def test_whitespace_only_correction_does_not_retire_the_verifier(self):
+        put = self.put
+        def change(name, raw):
+            if name == 'candidate.json':
+                candidate = json.loads(raw)
+                text = '  Revenue grew sequentially.\n'
+                candidate['core_evidence_pack']['reporting_context']['material_facts'][0] = text
+                next(row for row in candidate['claims']
+                     if row['path'] == '/reporting_context/material_facts/0')['text'] = text
+                raw = json.dumps(candidate).encode()
+            return put(name, raw)
+        self.put = change
+        with self.assertRaisesRegex(ValueError, 'wording correction'):
+            self.setup_proposal(correction=True, evidence_only=True)
+        run = self.get()
+        self.assertEqual(run['evidence_correction']['cycles'][0]['status'], 'queued')
+        self.assertEqual(run['stages']['evidence_verifier']['execution_attempts'], 1)
+
+    def test_amendment_requires_a_substantive_claim_change(self):
+        event, manifest, candidate = self.amendment_request()
+        change = manifest['changes'][0]
+        for i, text in enumerate(['   ', '  '+change['prior']+'\n']):
+            proposed = deepcopy(candidate['core_evidence_pack'])
+            proposed['reporting_context']['material_facts'][0] = change['new'] = text
+            manifest['proposed_pack'] = self.put(f'new-{i}.json', json.dumps(proposed).encode())
+            pin = self.put(f'manifest-{i}.json', json.dumps(manifest).encode())
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, 'claim'):
+                self.store.update('run', dict(event, manifest=pin))
+            self.assertEqual(self.get()['revision'], event['expected_revision'])
+        self.assertEqual(self.store.update('run', event)['supervision']['author_executions'], 3)
+
+    def test_verifier_cannot_be_assigned_an_empty_claim_with_matching_ledger(self):
+        from work_supervisor import check_verifier_candidate
+        candidate = self.setup_proposal(evidence_only=True)
+        candidate['core_evidence_pack']['reporting_context']['material_facts'][0] = '  '
+        next(row for row in candidate['claims'] if row['path'] == '/reporting_context/material_facts/0')['text'] = '  '
+        with self.assertRaisesRegex(ValueError, 'claim'):
+            check_verifier_candidate(self.get(), candidate, None)
+
     def test_amendment_requires_nonempty_source_bytes(self):
         event, manifest, _ = self.amendment_request()
         manifest['changes'][0]['sources'] = [self.put('blank.txt', b'  ')]

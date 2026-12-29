@@ -287,8 +287,10 @@ def transition(store, run, event, now, stages):
             if source not in run['stages']['evidence_verifier']['output_contract']['dependencies']:
                 raise ValueError('New evidence requires broader material amendment review')
             raw = check_file(store.archive, run, source)
-            if run.get('supervisor_version') and not raw.strip():
-                raise ValueError('Nonempty archived source bytes required for correction')
+            if run.get('supervisor_version'):
+                from work_supervisor import has_record_content
+                if not has_record_content(raw):
+                    raise ValueError('Nonempty archived source bytes required for correction')
         affected = descendants('evidence_verifier', stages)
         check_host_certainty(run, affected)
         stops = event.get('host_stops', {})
@@ -392,7 +394,9 @@ def validate_change(prior, proposed, path, manifest, *, supervised=False):
     key = int(parts[-1]) if isinstance(container, list) else parts[-1]
     if mode == 'wording':
         text = pack_claims(proposed['core_evidence_pack']).get(path)
-        if not isinstance(text, str) or not text.strip() or text == pack_claims(prior['core_evidence_pack'])[path] or gap is not None:
+        original = pack_claims(prior['core_evidence_pack'])[path]
+        if (not isinstance(text, str) or not text.strip() or text == original or gap is not None
+                or supervised and text.split() == original.split()):
             raise ValueError('Actual exact wording correction required')
         container[key] = text
     else:

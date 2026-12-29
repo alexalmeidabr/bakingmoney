@@ -272,8 +272,8 @@ def stage_json_records(state, files):
             yield pin
 
 
-def validation_hold(run, stage, *, activity_id=None):
-    """A verified bundle survives a pause, but cannot authorize a restart."""
+def operational_hold(run):
+    """Shared holds before activating a reservation or resuming validation."""
     if run.get('supervisor_version'):
         if run.get('restore_reconciliation_required'):
             return 'reconcile_restore'
@@ -281,17 +281,27 @@ def validation_hold(run, stage, *, activity_id=None):
         task = run.get('infrastructure_recovery')
         if task and task.get('state') in ACTIVE:
             return 'reconcile_infrastructure'
-        from review_continuation import check_host_certainty, check_recovery_gate
-        from review_runs import RunConflict, STAGES
+        from review_continuation import check_host_certainty
+        from review_runs import RunConflict
         try:
             check_host_certainty(run)
         except RunConflict:
             return 'reconcile_delivery'
-        if run.get('continuation'):
-            try:
-                check_recovery_gate(run, stage, STAGES, activity_id=activity_id)
-            except RunConflict:
-                return 'resolve_blocker'
+    return None
+
+
+def validation_hold(run, stage, *, activity_id=None):
+    """A verified bundle survives a pause, but cannot authorize a restart."""
+    hold = operational_hold(run)
+    if hold:
+        return hold
+    if run.get('supervisor_version') and run.get('continuation'):
+        from review_continuation import check_recovery_gate
+        from review_runs import RunConflict, STAGES
+        try:
+            check_recovery_gate(run, stage, STAGES, activity_id=activity_id)
+        except RunConflict:
+            return 'resolve_blocker'
     return None
 
 
@@ -414,7 +424,8 @@ def recovery_plan(archive, run):
                 elif waiting_package_issue(run, stage, s):
                     p['next_action'] = 'verify_never_activated'
                 else:
-                    p['next_action'] = 'check_activation' if s['status'] == 'reserved' else 'verify_never_activated'
+                    p['next_action'] = ((operational_hold(run) or 'check_activation')
+                                        if s['status'] == 'reserved' else 'verify_never_activated')
         if archive_error is not None and (c or s.get('legacy_output_recovery')):
             p.update(output_state='unverifiable', next_action='reconcile_artifacts', error=archive_error)
         if run.get('abandonment') or (run.get('supervisor_version') and (

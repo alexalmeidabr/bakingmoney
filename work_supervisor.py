@@ -204,7 +204,7 @@ def eligible(run, stage):
 
 def assignment(run, stage, state, now):
     from review_presentation import node_presentation
-    from review_recovery import validation_guidance
+    from review_recovery import operational_hold, validation_guidance
     node = dict(state, id=stage_node_id(stage, state))
     activation = state.get('reservation', {}).get('activation')
     bundle = state.get('output_bundle')
@@ -230,7 +230,7 @@ def assignment(run, stage, state, now):
     elif activation:
         action = 'await_originals' if 'host_started' in markers else 'reconcile_delivery'
     elif state['status'] == 'reserved':
-        action = 'check_activation' if state.get('output_contract') else 'finish_contract'
+        action = operational_hold(run) or ('check_activation' if state.get('output_contract') else 'finish_contract')
         if waiting_package_issue(run, stage, state):
             action = 'verify_never_activated'
     else:
@@ -339,8 +339,8 @@ def check_research_input(run, obj, read_pin):
 
 
 def check_verifier_candidate(run, obj, read_pin):
-    from evidence_provenance import validate_evidence_candidate, validate_pack_structure
-    validate_pack_structure(obj.get('core_evidence_pack'), run['symbol'])
+    from evidence_provenance import validate_evidence_candidate, validate_supervised_pack
+    validate_supervised_pack(obj.get('core_evidence_pack'), run['symbol'])
     validate_evidence_candidate(obj)
     check_research_input(run, obj['research_input'], read_pin)
 
@@ -502,7 +502,10 @@ def peer_states(run, stage):
     group = next((g for g in (SEARCH, VARIABLES, SCENARIOS) if stage in g), ())
     if not group:
         return []
-    peers = set(group) - {stage}
+    return _author_states(run, set(group) - {stage})
+
+
+def _author_states(run, peers):
     states = [(run['stages'][name], False) for name in peers]
     states.extend((h['state'], True) for h in run.get('stage_history', []) if h['stage'] in peers)
     states.extend((a, bool(a.get('historical'))) for a in run.get('activities', {}).values()
@@ -607,10 +610,11 @@ def adopted_dependencies(run):
     return policies + required_dependencies(run) + economic_dependencies(run)
 
 
-def check_dependency_capacity(run):
+def check_mandatory_dependencies(archive, run, action):
     """Reject a transition that would make a mandatory author contract impossible."""
     from review_recovery import MAX_FILES
-    common = set(METHOD_FILES) | {pin['path'] for pin in adopted_dependencies(run)}
+    dependencies = adopted_dependencies(run)
+    common = set(METHOD_FILES) | {pin['path'] for pin in dependencies}
     cycle = current(run)
     # A fresh verifier's assessment will become a new dependency before
     # variable and scenario work. Allow for the distinct role input as well.
@@ -618,6 +622,26 @@ def check_dependency_capacity(run):
     for role in VARIABLES + SCENARIOS:
         if len(common | {DISPATCH_ROLES[role]}) + assessment + 1 > MAX_FILES:
             raise RunConflict(f'Mandatory {role} files would exceed the {MAX_FILES}-file dependency limit')
+
+    def read_pin(pin):
+        return check_file(archive, run, pin)
+
+    # Contract registration parses every JSON dependency, including policy
+    # documents and source files. Fail while the coordinator can still correct it.
+    for pin in dependencies:
+        if pin['path'].lower().endswith('.json'):
+            try:
+                canonical_hash(_json(read_pin(pin)))
+            except ValueError as exc:
+                raise RunConflict('Invalid mandatory JSON dependency: ' + pin['path']) from exc
+    if action in {'evidence_amendment', 'correction_candidate'}:
+        # Every member of each rebuilt group receives these files. Any peer
+        # answer in that shared set would make at least one assignment impossible.
+        groups = VARIABLES + SCENARIOS
+        if action == 'evidence_amendment':
+            groups += SEARCH
+        files = archive.get(run['symbol'], run['id'])['files']
+        check_peer_files(read_pin, dependencies, files, _author_states(run, set(groups)))
 
 
 def waiting_package_issue(run, stage, state):

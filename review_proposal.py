@@ -315,14 +315,14 @@ def _current_evidence_receipt(run, pack, request, receipt, inventory, original, 
 
 
 def _evidence_records(run, archive, pack):
-    from evidence_provenance import pack_claims, validate_findings, validate_pack_structure, validate_verifier_checks
+    from evidence_provenance import pack_claims, validate_findings, validate_supervised_pack, validate_verifier_checks
     verifier = run['stages']['evidence_verifier']
     candidate = _json(check_file(archive, run, verifier['package']['input']))
     _check_source_inventory(candidate)
     if canonical_hash(pack) != canonical_hash(candidate['core_evidence_pack']):
         return
     # Earlier supervised assignments could predate the full pack check.
-    validate_pack_structure(pack, run['symbol'])
+    validate_supervised_pack(pack, run['symbol'])
     original = original_document(run, archive, verifier, 'output')
     report = verify_verdict(run, verifier, original, None)
     try:

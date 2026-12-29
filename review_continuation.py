@@ -37,8 +37,10 @@ def _evidence(archive, run, values, *, sources=False):
     result = pins(values)
     for pin in result:
         raw = check_file(archive, run, pin)
-        if sources and run.get('supervisor_version') and not raw.strip():
-            raise ValueError('Nonempty archived source bytes required for each factual change')
+        if sources and run.get('supervisor_version'):
+            from work_supervisor import has_record_content
+            if not has_record_content(raw):
+                raise ValueError('Nonempty archived source bytes required for each factual change')
     return result
 
 
@@ -191,10 +193,13 @@ def _amendment(store, run, event, now, stages):
     if run.get('supervisor_version'):
         # pack_claims indexes arbitrary arrays. Only fields in the submission
         # schema may establish a factual change and renew the stage allowance.
-        from evidence_provenance import validate_pack_structure
-        validate_pack_structure(proposed, run['symbol'])
+        from evidence_provenance import validate_supervised_pack
+        validate_supervised_pack(proposed, run['symbol'])
     old, new = pack_claims(prior), pack_claims(proposed)
     changed = {p for p in old.keys() | new.keys() if old.get(p) != new.get(p)}
+    if run.get('supervisor_version') and changed and all(
+            p in old and p in new and old[p].split() == new[p].split() for p in changed):
+        raise ValueError('Whitespace alone cannot establish a factual claim change')
     changes = record['changes']
     if (not changed or not isinstance(changes, list) or not changes or len(changes) > 500
             or any(not isinstance(c, dict) or set(c) != {'path','prior','new','reason','sources'} for c in changes)

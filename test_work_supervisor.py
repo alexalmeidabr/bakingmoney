@@ -326,14 +326,23 @@ class WorkSupervisorTests(unittest.TestCase):
         self.assertEqual(run['recovery_validator_stops'][dispatch], pin)
         self.assertEqual(run['supervision']['author_executions'], 1)
         guidance('validate_originals', 'resume_validation')
+        blocked = self.apply('block', lease_id=lease, failure_kind='infrastructure_interruption',
+                             message='Another interruption')
+        replacement = self.put('other-stop.json', json.dumps(dict(proof, host_event_id='new')).encode())
+        with self.assertRaisesRegex(ValueError, 'original'):
+            self.apply('recover_output', lease_id=lease, worker_stopped=True, reason='Resume',
+                       host_stops={dispatch:replacement})
+        self.assertEqual(self.get()['revision'], blocked['revision'])
+        run = self.apply('recover_output', lease_id=lease, worker_stopped=True, reason='Resume')
+        self.assertEqual(run['recovery_validator_stops'][dispatch], pin)
         from review_proposal import verify_archive_originals
-        verify_archive_originals(run, self.archive)
+        verify_archive_originals(run, self.archive, store=self.store)
         for name in ('policy.md', 'stop.json', 'ack.json', 'reader-stop.json'):
             path = self.archive.path('TEST', 'run', name)
             raw = path.read_bytes()
             path.write_bytes(b'{}')
             with self.subTest(file=name), self.assertRaisesRegex(RunConflict, name):
-                verify_archive_originals(run, self.archive)
+                verify_archive_originals(run, self.archive, store=self.store)
             path.write_bytes(raw)
 
     def test_adopted_contract_holds_old_proposal(self):
@@ -871,10 +880,10 @@ class WorkSupervisorTests(unittest.TestCase):
         self.observe_stop(self.stopped_activation())
         self.apply('retry', worker_stopped=True, reason='Retry the same input')
         run = self.get()
-        verify_archive_originals(run, self.archive)
+        verify_archive_originals(run, self.archive, store=self.store)
         self.archive.path('TEST', 'run', 'stop.json').unlink()
         with self.assertRaisesRegex(RunConflict, 'stop.json'):
-            verify_archive_originals(run, self.archive)
+            verify_archive_originals(run, self.archive, store=self.store)
 
     def test_saved_pass_quality_must_match_approval(self):
         receipt = self.save_for_archive()
@@ -1089,6 +1098,43 @@ class WorkSupervisorTests(unittest.TestCase):
             return update(key, event)
         self.store.update = checked
         self.setup_proposal()
+
+    def test_malformed_stage_cannot_break_supervised_journal_readback(self):
+        event = dict(self.event('cancel', reason='Test closure'), stage=1)
+        with self.assertRaises(ValueError):
+            self.store.update('run', event)
+        self.assertEqual(self.get()['revision'], 0)
+        self.apply('cancel', reason='Test closure')
+        # Old journals can contain the invalid optional label. They must stay readable.
+        with self.store.connect() as conn:
+            conn.execute("UPDATE work_review_events SET data=json_set(data,'$.stage',1) WHERE run_id='run'")
+        self.restart()
+        self.assertEqual(self.get()['status'], 'cancelled')
+
+    def test_recovery_guidance_honors_unresolved_host_and_material_blockers(self):
+        import review_continuation as continuation
+        from review_recovery import recovery_plan
+        self.apply('adopt_recovery_policy', policy_version=continuation.VERSION,
+                   document=self.put('policy.md', continuation.policy_document()), reason='Adopt')
+        lease = self.active()['lease_id']
+        files = [self.put('answer.json', b'{"a":1}'), self.put('handoff.json', b'{}')]
+        self.apply('checkpoint_assignment', files=files, lease_id=lease)
+        self.apply('block', lease_id=lease, failure_kind='infrastructure_interruption', message='Offline')
+        for category, expected in [('host_uncertain', 'reconcile_delivery'),
+                                   ('unsupported_contract', 'resolve_blocker')]:
+            run = self.apply('classify_blocker', lease_id=lease, blocker=dict(id=category,
+                category=category, owner='coordinator', reason='Needs inspection',
+                remediation='Inspect receipt', completion_criteria='Resolved', evidence=[self.inp]))
+            with self.assertRaises(RunConflict):
+                self.apply('recover_output', lease_id=lease, worker_stopped=True, reason='Resume')
+            with self.subTest(category=category):
+                plan = recovery_plan(self.archive, run)['stages'][self.stage]
+                self.assertEqual(plan['next_action'], expected)
+                self.assertEqual(run['supervision']['assignments'][0]['next'], expected)
+            self.apply('resolve_blocker', blocker_id=category, reason='Checked', evidence=files)
+        plan = recovery_plan(self.archive, self.get())['stages'][self.stage]
+        self.assertEqual(plan['next_action'], 'resume_validation')
+        self.apply('recover_output', lease_id=lease, worker_stopped=True, reason='Confirmed stopped')
 
     def test_recovered_operational_blocker_can_be_resolved_with_proof_after_restart(self):
         import review_continuation as continuation
@@ -2441,6 +2487,19 @@ class WorkSupervisorTests(unittest.TestCase):
         self.assertEqual(len(r['evidence_correction']['cycles']), 1)
         self.assertNotIn('findings', json.loads(self.archive.read('TEST','run','corrected-output.JSON')[0]))
         self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0], 2)
+
+        refs = self.archive_components('run')
+        path = self.archive.path('TEST', 'run', 'host-stop.json')
+        raw = path.read_bytes()
+        path.write_bytes(b'{}')
+        with self.assertRaisesRegex(RunConflict, 'host-stop.json'):
+            self.accept_components('run', receipt, refs)
+        self.assertEqual(self.archive.get('TEST', 'run')['status'], 'in_progress')
+        from review_proposal import verify_archive_originals
+        with self.assertRaisesRegex(RunConflict, 'host-stop.json'):
+            verify_archive_originals(dict(r, events=[]), self.archive, store=self.store)
+        path.write_bytes(raw)
+        self.assertEqual(self.accept_components('run', receipt, refs)['status'], 'accepted')
 
     def test_approval_scope_and_exact_publication(self):
         pid = self.setup_proposal()

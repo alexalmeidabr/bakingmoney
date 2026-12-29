@@ -272,7 +272,7 @@ def stage_json_records(state, files):
             yield pin
 
 
-def validation_hold(run):
+def validation_hold(run, stage):
     """A verified bundle survives a pause, but cannot authorize a restart."""
     if run.get('supervisor_version'):
         if run.get('restore_reconciliation_required'):
@@ -281,6 +281,17 @@ def validation_hold(run):
         task = run.get('infrastructure_recovery')
         if task and task.get('state') in ACTIVE:
             return 'reconcile_infrastructure'
+        from review_continuation import check_host_certainty, check_recovery_gate
+        from review_runs import RunConflict, STAGES
+        try:
+            check_host_certainty(run)
+        except RunConflict:
+            return 'reconcile_delivery'
+        if run.get('continuation'):
+            try:
+                check_recovery_gate(run, stage, STAGES)
+            except RunConflict:
+                return 'resolve_blocker'
     return None
 
 
@@ -292,7 +303,7 @@ def validation_guidance(run, stage, default):
     if interrupted and not run['stages'][stage].get('failure', {}).get('kind'):
         default = 'classify_failure'
     else:
-        default = validation_hold(run) or default
+        default = validation_hold(run, stage) or default
     if not dispatches or (status != 'running' and not interrupted):
         return default
     from review_continuation import dispatch_identity
@@ -379,7 +390,7 @@ def recovery_plan(archive, run):
                       and not s.get('failure', {}).get('kind')):
                     p['next_action'] = 'classify_failure' if s['status'] == 'blocked' else 'inspect_recovery'
                 elif aid:
-                    p['next_action'] = validation_hold(run) or p['next_action']
+                    p['next_action'] = validation_hold(run, stage) or p['next_action']
             if p['invalid_files']: p.update(output_state='unverifiable',next_action='reconcile_artifacts')
             if s.get('failure',{}).get('kind')=='analytical_validation': p['next_action']='resolve_analytical_failure'
         if run.get('supervisor_version') and s.get('reservation', {}).get('phase') == 'reserved':

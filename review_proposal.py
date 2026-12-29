@@ -51,7 +51,36 @@ def recovery_originals(run):
                 yield record[field]
 
 
-def verify_archive_originals(run, archive):
+def journal_stop_receipts(store, run):
+    """Read stop evidence from committed events, including older supervised runs.
+
+    Correction stops were recorded only in the candidate event. A validator
+    may also have more than one historical receipt. The public event tail is
+    bounded, so use the full journal up to the revision being verified.
+    """
+    if not (run.get('evidence_correction') or run.get('recovery_validator_stops')):
+        return
+    validators = run.get('recovery_validator_stops', {})
+    # Only stops used to retire actual workers are part of a correction.
+    retired = {(item['retired_at'], item['stage']) for item in run.get('stage_history', [])
+               if item['state']['status'] in {'running', 'blocked', 'failed'}}
+    retired.update((activity['retired_at'], aid) for aid, activity in run.get('activities', {}).items()
+                   if 'retired_at' in activity and activity['status'] == 'running')
+    with store.connect() as conn:
+        rows = conn.execute("""
+            SELECT data FROM work_review_events WHERE run_id=? AND revision<=?
+              AND json_type(data, '$.host_stops')='object'
+              AND json_extract(data, '$.action') IN ('correction_candidate', 'recover_output',
+                  'retry', 'invalidate', 'cancel', 'evidence_amendment', 'adopt_economic_contract')
+        """, (run['id'], run['revision']))
+        for (raw,) in rows:
+            event = json.loads(raw)
+            for name, pin in event['host_stops'].items():
+                if name in validators or (event['action'] == 'correction_candidate' and (event['at'], name) in retired):
+                    yield receipt(pin)
+
+
+def verify_archive_originals(run, archive, *, store):
     """Recheck all journal originals before retiring a generation or freezing its archive."""
     verified = set()
     states = list(run['stages'].values())
@@ -62,6 +91,7 @@ def verify_archive_originals(run, archive):
                   for marker in markers.values())
     states.extend(run.get('reservation_reconciliations', []))
     states.append(dict(artifacts=list(recovery_originals(run))))
+    states.append(dict(artifacts=list(journal_stop_receipts(store, run))))
     for state in states:
         bundle = state.get('output_bundle')
         pins = list(state.get('artifacts', []))

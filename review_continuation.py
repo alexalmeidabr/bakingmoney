@@ -204,7 +204,7 @@ def _amendment(store, run, event, now, stages):
         # existing receipts while their original bindings are still current.
         from review_proposal import verify_archive_originals
         check_file(store.archive, run, policy['document'])
-        verify_archive_originals(run, store.archive)
+        verify_archive_originals(run, store.archive, store=store)
     baselines = {s: _used(state) for s,state in run['stages'].items()}
     preserve_attempts(run, stages, now)
     for name,state in list(run['stages'].items()):

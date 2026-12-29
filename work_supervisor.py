@@ -314,6 +314,8 @@ def check_author_input(store, run, stage, obj):
 
 def before(store, run, e):
     action, stage = e.get('action'), e.get('stage')
+    if stage is not None and not isinstance(stage, str):
+        raise ValueError('Stage must be a string when supplied')
     if not e.get('event_id') or not e['event_id'].strip():
         raise ValueError('Stable event_id required for supervised work')
     if action == 'challenge_decision' and run.get('challenge_decision'):

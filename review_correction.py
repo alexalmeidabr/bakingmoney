@@ -446,7 +446,11 @@ def verify_recovery_validators_stopped(store, run, affected, stops, *, unfinishe
             state = run['stages'][dispatch['binding']['stage']]
             if state['status'] == 'completed' or state.get('lease_id') != dispatch['binding']['lease_id']:
                 continue
-        pin = stops.get(dispatch['id']) or run.get('recovery_validator_stops', {}).get(dispatch['id'])
+        prior = run.get('recovery_validator_stops', {}).get(dispatch['id'])
+        if (run.get('supervisor_version') and prior is not None and dispatch['id'] in stops
+                and receipt(stops[dispatch['id']]) != prior):
+            raise ValueError('Keep the original recovery-validator stop receipt for this dispatch')
+        pin = stops.get(dispatch['id']) or prior
         if pin is None:
             raise ValueError('Exact terminal recovery-validator host receipt required before retiring its binding')
         record = _read(store, run, pin)

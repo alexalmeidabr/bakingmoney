@@ -428,8 +428,14 @@ in `host_stops` keyed by the recovery dispatch ID. The host record must contain
 the original binding and dispatch ID, `receipt_source` set to `host_controller`,
 a nonblank `host_event_id`, `host_agent_id` matching the acknowledged validator
 and `state` set to `stopped`. Preserve the existing lease for validation.
-Never send the dispatch again.
+Never send the dispatch again. On a later interruption of the same lease,
+keep the first verified stop receipt for that dispatch. Archive acceptance
+and evidence amendment recheck the original validator and correction stop
+files, including those outside the recent event list.
 For a rejected dispatch, inspect the host record before continuing.
+A verified output can still require `reconcile_delivery` for unresolved
+host uncertainty or `resolve_blocker` for a material blocker. Clear the
+recorded hold before resuming validation.
 Resolve each `recovery_started` blocker with `resolve_blocker`, the blocker ID,
 a reason and archived evidence once the interruption has been addressed.
 Reconcile uncertain delivery first. Outstanding recovery blockers hold

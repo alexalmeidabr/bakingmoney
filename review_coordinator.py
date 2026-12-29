@@ -58,7 +58,10 @@ def coordinator_summary(run, events, now):
             update = next((u for u in reversed(node.get('updates', [])) if u.get('at') == at), {})
             latest = dict(label=node['label'], message=update.get('message', ''), node_id=key)
         elif action in OPERATIONS:
+            # Older run-level events could carry a non-text optional stage.
             stage = event.get('stage')
+            if not isinstance(stage, str):
+                stage = None
             label = ((stage.replace('_', ' ').capitalize() + ': ') if stage else '') + OPERATIONS[action]
             latest = dict(label=label, message='')
         else:

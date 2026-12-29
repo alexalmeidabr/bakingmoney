@@ -2,12 +2,16 @@
 (function(scope) {
  'use strict';
  const key = id => 'bakingmoney.reviewReplacement.'+id;
+ const supervisorVersion='work_supervisor_v1';
  function promptFor(run) {
+  const boundary=run.supervisor_version===supervisorVersion
+   ? 'Follow work-supervisor.md for this read-only work_supervisor_v1 journal. Verify the supervision queue and use prepare_assignment and checkpoint_assignment with current revisions. Do not save or switch modes.'
+   : 'Stop before saving for approval of the exact proposal.';
   return `Continue the newly prepared BakingMoney ${run.review_kind} review ${run.id} for ${run.symbol}, pinned to saved Base ID ${run.base_version_id}. Do not create another journal.
 The previous review ${run.replaces_run_id} was explicitly abandoned with worker termination unverified. Keep its original archive and history. No old stage, attempt, approval or analytical acceptance transfers automatically.
 First verify the current adopted source bytes, complete input pins, baseline, recovery capabilities and fresh executor access. Confirm the scope with Alex before dispatching if it has not been supplied. Preserve any separate challenge intake; do not silently incorporate or cancel it.
 Use the full current methodology, independent evidence/variable gates, five independent scenario authors when required, economic challenge and final validated read-only dry run. New authors require waiting-host identity, reserve, complete immutable contract and committed activation before a single assignment. Preserve originals and independent readback. Do not use the app AI rerun action.
-Include work_review_run_id: "${run.id}" in every Work-agent submission. Stop before saving for approval of the exact proposal. Opening this journal has dispatched no host and authorized no valuation, trade or settings change.`;
+Include work_review_run_id: "${run.id}" in every Work-agent submission. ${boundary} Opening this journal has dispatched no host and authorized no valuation, trade or settings change.`;
  }
  function pending(win, id) {
   const raw=win.sessionStorage.getItem(key(id));
@@ -24,6 +28,13 @@ Include work_review_run_id: "${run.id}" in every Work-agent submission. Stop bef
   }
   return result;
  }
+ function matchesSupervised(run,old,spec) {
+  const pins=run.input_hashes||{};
+  return run.supervisor_version===supervisorVersion && run.save_required===false &&
+   run.parent_run_id===old.id && run.base_version_id===spec.base_version_id && run.review_kind===spec.review_kind &&
+   Object.keys(pins).length===Object.keys(spec.input_hashes).length &&
+   Object.entries(spec.input_hashes).every(([name,hash])=>pins[name]===hash);
+ }
  async function reconcile(win, old, event) {
   const reply=await win.fetch('/api/review-runs/'+encodeURIComponent(old.id),{signal:AbortSignal.timeout(15000)});
   const data=await reply.json();
@@ -33,7 +44,9 @@ Include work_review_run_id: "${run.id}" in every Work-agent submission. Stop bef
    throw Error('Replacement is not confirmed. No new request was sent. Check again before taking another action.');
   const next=await win.fetch('/api/review-runs/'+encodeURIComponent(a.replacement_run_id),{signal:AbortSignal.timeout(15000)});
   const result=await next.json();
-  if(!next.ok || result.run?.symbol!==old.symbol || result.run?.replaces_run_id!==old.id)
+  const run=result.run,spec=event.replacement;
+  if(!next.ok || run?.symbol!==old.symbol || run.replaces_run_id!==old.id || run.id!==spec.run_id ||
+     (spec.supervised===true ? !matchesSupervised(run,old,spec) : Boolean(run.supervisor_version)))
    throw Error('Replacement record could not be verified. No new request was sent.');
   win.sessionStorage.removeItem(key(old.id));
   return result.run;
@@ -60,6 +73,8 @@ Include work_review_run_id: "${run.id}" in every Work-agent submission. Stop bef
   const label=add('label','Reason for abandoning this review');const reason=add('textarea');reason.rows=3;reason.id='replacement-reason';label.htmlFor=reason.id;reason.maxLength=2000;
   const typeLabel=add('label','New review type');const type=add('select');type.id='replacement-kind';typeLabel.htmlFor=type.id;
   for(const [value,text] of [['full','Full review'],['challenge','Challenge review']]){const n=doc.createElement('option');n.value=value;n.textContent=text;type.append(n);}type.value=run.review_kind||'full';
+  const supervised=add('input');supervised.type='checkbox';supervised.id='replacement-supervised';supervised.disabled=true;
+  const phaseLabel=add('label','Phase 1 supervision unavailable');phaseLabel.htmlFor=supervised.id;
   const acknowledge=add('input');acknowledge.type='checkbox';acknowledge.id='replacement-ack';
   const ackLabel=add('label','I understand this abandons the journal without confirming that external workers stopped.');ackLabel.htmlFor=acknowledge.id;
   const status=add('p','Checking current saved version and methodology…');status.setAttribute('role','status');
@@ -69,7 +84,11 @@ Include work_review_run_id: "${run.id}" in every Work-agent submission. Stop bef
   box.addEventListener('close',()=>box.remove(),{once:true});doc.body.append(box);box.showModal();
   let baseline=null,caps=null,busy=false;
   const current=()=>box.open && isCurrent();
-  function enable(){confirm.disabled=busy||!baseline||!caps||!reason.value?.trim()||!acknowledge.checked;}
+  function enable(){
+   supervised.disabled=busy||caps?.work_supervisor?.version!==supervisorVersion||caps.work_supervisor.read_only_replacement!==true;
+   confirm.disabled=busy||!baseline||!caps||!reason.value?.trim()||!acknowledge.checked||(supervised.checked&&supervised.disabled);
+  }
+  supervised.addEventListener('change',enable);
   reason.addEventListener('input',enable);acknowledge.addEventListener('change',enable);
   function success(next) {
    if(!current())return;
@@ -93,13 +112,21 @@ Include work_review_run_id: "${run.id}" in every Work-agent submission. Stop bef
    busy=true;enable();
    const event={event_id:win.crypto.randomUUID(),expected_revision:run.revision,reason:reason.value.trim(),acknowledge_unverified_workers:true,
     replacement:{run_id:win.crypto.randomUUID(),symbol:run.symbol,base_version_id:baseline,input_hashes:caps.methodology_hashes,review_kind:type.value,save_required:false}};
+   if(supervised.checked)event.replacement.supervised=true;
    try {success(await submitOnce(win,run,event));}
    catch(e) {if(current()){status.textContent=e.message;check.hidden=!pending(win,run.id);}}
-   finally {busy=Boolean(pending(win,run.id));enable();}
+   finally {busy=confirm.hidden||Boolean(pending(win,run.id));enable();}
   });
   (async()=>{
    try {
-    if(pending(win,run.id)){busy=true;check.hidden=false;reason.disabled=true;type.disabled=true;acknowledge.disabled=true;status.textContent='An earlier replacement request is uncertain. Check its status; it will not be resent.';return;}
+    const prior=pending(win,run.id);
+    if(prior){
+     busy=true;check.hidden=false;reason.disabled=true;type.disabled=true;acknowledge.disabled=true;
+     supervised.checked=prior.replacement.supervised===true;
+     phaseLabel.textContent=supervised.checked?'Phase 1 supervision requested':'Phase 1 supervision was not requested';
+     status.textContent='An earlier replacement request is uncertain. Check its status. It will not be resent.';
+     return;
+    }
     const responses=await Promise.all([win.fetch('/api/analysis/'+encodeURIComponent(run.symbol)),win.fetch('/api/work-review/capabilities')]);
     const [analysis,capabilities]=await Promise.all(responses.map(r=>r.json()));
     if(!current())return;
@@ -108,6 +135,7 @@ Include work_review_run_id: "${run.id}" in every Work-agent submission. Stop bef
     baseline=versions.reduce((a,b)=>a.version_number>b.version_number?a:b,{}).id;caps=capabilities;
     if(!baseline)throw Error('Latest saved version unavailable. No review was changed.');
     status.textContent='New review will use the latest saved Base ID '+baseline+'. The old review pins remain in its history.';enable();
+    if(!supervised.disabled)phaseLabel.textContent='Use Phase 1 supervision for the new read-only review.';
    }catch(e){if(current())status.textContent=e.message;}
   })();
   return box;

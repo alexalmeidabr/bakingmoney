@@ -28,6 +28,31 @@ Normal evidence, variable, five-author, economic, dry-run and explicit user save
 approval requirements remain. Preparing the journal authorizes no valuation,
 rating, trade or settings change.
 
+## Optional read-only Phase 1 replacement
+
+Obtain explicit authorization to abandon the named unfinished review and
+prepare a **distinct supervised read-only** review. A request to try Phase 1
+alone does not authorize abandonment. Verify all of the following before
+confirming the replacement.
+
+- The named `replace_work_review_run` tool and `review_replacement_version = review_replacement_v1` are available.
+- `work_supervisor.version = work_supervisor_v1` and `work_supervisor.read_only_replacement = true` are advertised.
+- The latest Base, ten current source hashes, old revision and actual saved
+  results have been checked. Preserve any separate challenge intake.
+
+Select **Use Phase 1 supervision for the new read-only review** in the dialog,
+or add `"supervised": true` inside the `replacement` object below. Keep
+`save_required` false. Omitting `supervised` or setting it to false retains
+the existing workflow. If Phase 1 is unavailable, stop without submitting a
+legacy replacement. Never change the mode on replay.
+
+Only the new journal receives the supervisor version and supporting document
+pins. The server applies the same supervised admission and archive checks as
+a new run before committing either journal. Verify both links, the new Base,
+pins, supervisor version and read-only state on readback. Follow
+[work-supervisor.md](work-supervisor.md) for any separately authorized work.
+This journal cannot publish a valuation, even after a successful dry run.
+
 ## HTTP / MCP
 
 `POST /api/review-runs/{old_run_id}/replace`, exposed by
@@ -108,8 +133,9 @@ It never automatically resends or invents a new replacement after uncertainty.
   journal and matching Base. An unbound or old/cancelled ID is rejected before
   validation/save/exact-save-replay. This prevents a stale old request from
   publishing without an execution binding. Unaffected companies keep existing
-  compatibility. A current completed read-only journal remains usable for the
-  ordinary separately authorized save workflow while no newer review exists.
+  compatibility. The ordinary separately authorized save workflow for a completed legacy
+  read-only journal remains subject to current-review and supervised Base
+  restrictions. A supervised read-only replacement cannot save.
 - Submission and replacement use the same archive-lock/operations-transaction
   order. A submission already committing finishes before abandonment, or the
   abandonment commits first and the stale submission is rejected. This is a
@@ -124,11 +150,9 @@ occurs after restore.
 
 ## Deployment
 
-Deploy app, MCP and static assets together and refresh discovery for the new
-named tool. Optional capabilities report `review_replacement_version:
-review_replacement_v1`. Discover the complete current feature set; combined
-continuation/replacement deployment advertises seven features, including
-`review_continuation_v1`. All ten canonical source hashes remain unchanged.
+Deploy the app, MCP bridge and static assets together. Refresh tool discovery
+and verify the replacement version and Phase 1 capability above. All ten
+canonical source hashes remain unchanged.
 Continuation requires explicit per-run adoption of the exact supported policy. Adopt this supporting document and updated `work-review-recovery.md` and
 `project-sources.md` when using this workflow. No active company, historical
 record or old source attachment is changed by deployment.

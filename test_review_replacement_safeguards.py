@@ -105,6 +105,13 @@ class ReplacementSafeguardTests(unittest.TestCase):
                   replacement=dict(run_id='new',symbol='NVDA',base_version_id=latest,input_hashes=pins,review_kind='full',save_required=False))
         return base,payload,saved,body
 
+    def test_supervised_replacement_requires_reconciliation_of_actual_save(self):
+        _, _, _, body = self.saved_work()
+        body['replacement']['supervised'] = True
+        self.assertEqual(self.request('/api/review-runs/old/replace', body)[0], 409)
+        self.assertNotIn('abandonment', self.request('/api/review-runs/old')[1]['run'])
+        self.assertEqual(self.request('/api/review-runs/new')[0], 404)
+
     def test_committed_save_without_journal_receipt_blocks_abandonment_and_keeps_replay(self):
         base,payload,saved,body=self.saved_work()
         old=self.request('/api/review-runs/old')[1]['run'];self.assertEqual(old['stages']['save']['status'],'pending')

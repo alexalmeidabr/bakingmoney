@@ -5,6 +5,17 @@ independent reviews, lead adjudication, five forecasts and economic challenge.
 This path makes no direct OpenAI API requests. It has no scheduler that can
 wake a disconnected chat. A trusted host or the user must resume Work.
 
+## Replacing an unfinished review
+
+Follow [review-replacement.md](review-replacement.md) only with explicit
+authorization to abandon the old journal and prepare a new supervised
+read-only one. Require `work_supervisor.read_only_replacement = true` in
+addition to the matching supervisor and replacement versions. Use
+`replace_work_review_run` with `replacement.supervised = true` and
+`replacement.save_required = false`. Verify the linked journal and continue
+the startup checks on that ID. Do not call create again. Preparation alone
+does not authorize dispatch. The old review keeps its original mode and pins.
+
 ## Start a new run
 
 1. Deploy the application and bridge together. Verify the capability response

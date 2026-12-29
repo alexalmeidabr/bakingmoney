@@ -55,7 +55,7 @@ class ReviewRunStore:
             c.close()
 
     def _prepare_run(self, symbol, base_version_id, input_hashes, run_id=None, save_required=True, warning_seconds=180, blocked_seconds=300,
-               review_kind='full', parent_run_id=None):
+               review_kind='full', parent_run_id=None, *, supervised=False):
         if not isinstance(symbol, str) or not re.fullmatch('[A-Za-z0-9._-]{1,30}', symbol):
             raise ValueError('Invalid symbol')
         if type(base_version_id) is not int or base_version_id <= 0:
@@ -79,6 +79,17 @@ class ReviewRunStore:
         now = self.clock()
         r = {'id': run_id, 'symbol': symbol.upper(), 'base_version_id': base_version_id, 'input_hashes': input_hashes, 'save_required': save_required, 'revision': 0, 'created_at': now, 'updated_at': now, 'status': 'running', 'warning_seconds': warning_seconds, 'blocked_seconds': blocked_seconds, 'stages': {k: {'status': 'pending', 'attempt': 0} for k in STAGES}}
         r.update(review_kind=review_kind, parent_run_id=parent_run_id)
+        if type(supervised) is not bool:
+            raise ValueError('supervised must be boolean')
+        if supervised:
+            from work_supervisor import VERSION, supporting_hashes
+            from work_review_preflight import capabilities
+            if any(input_hashes.get(k) != h for k,h in capabilities()['methodology_hashes'].items()):
+                raise RunConflict('Supervised admission requires all ten deployed methodology pins')
+            if review_kind == 'challenge' and save_required:
+                raise ValueError('Challenge proposals require read-only review')
+            r['supervisor_version'] = VERSION
+            r['supporting_hashes'] = supporting_hashes()
         return r
 
     def check_archive_slot(self, connection, run, *, replacing_supervised=False):
@@ -112,18 +123,8 @@ class ReviewRunStore:
 
     def create(self, symbol, base_version_id, input_hashes, run_id=None, save_required=True, warning_seconds=180, blocked_seconds=300,
                review_kind='full', parent_run_id=None, supervised=False):
-        r = self._prepare_run(symbol,base_version_id,input_hashes,run_id,save_required,warning_seconds,blocked_seconds,review_kind,parent_run_id)
-        if type(supervised) is not bool:
-            raise ValueError('supervised must be boolean')
-        if supervised:
-            from work_supervisor import VERSION, supporting_hashes
-            from work_review_preflight import capabilities
-            if any(input_hashes.get(k) != h for k,h in capabilities()['methodology_hashes'].items()):
-                raise RunConflict('Supervised admission requires all ten deployed methodology pins')
-            if review_kind == 'challenge' and save_required:
-                raise ValueError('Challenge proposals require read-only review')
-            r['supervisor_version'] = VERSION
-            r['supporting_hashes'] = supporting_hashes()
+        r = self._prepare_run(symbol, base_version_id, input_hashes, run_id, save_required, warning_seconds,
+                              blocked_seconds, review_kind, parent_run_id, supervised=supervised)
         run_id = r['id']; now = r['created_at']
         # Serialize new supervised journals with archive creation in either order.
         with ARCHIVE_LOCK if supervised else nullcontext(), self.connect() as c:

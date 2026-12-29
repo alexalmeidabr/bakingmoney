@@ -24,7 +24,7 @@ def capabilities(root=None):
     return dict(capabilities_version=CAPABILITIES_VERSION, economic_review_version=VERSION,
         supported_economic_review_versions=list(SUPPORTED_VERSIONS), economic_contract_coverage=metadata(),
         work_supervisor=dict(version='work_supervisor_v1', opt_in='supervised', host='external_work',
-                             automatic_dispatch=False, automatic_publication=False),
+                             automatic_dispatch=False, automatic_publication=False, read_only_replacement=True),
         legacy_output_recovery_version='review_legacy_output_v1',
         review_replacement_version='review_replacement_v1',
         infrastructure_recovery=dict(version='review_infrastructure_recovery_v1',

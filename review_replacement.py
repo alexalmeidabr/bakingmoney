@@ -60,7 +60,8 @@ def replace(store, run_id, body, validate_new=None, validate_old=None):
         from review_correction import check_dispatch_certainty
         check_dispatch_certainty(old)
         spec = body['replacement']
-        if (not isinstance(spec,dict) or set(spec) != {'run_id','symbol','base_version_id','input_hashes','review_kind','save_required'}
+        required = {'run_id','symbol','base_version_id','input_hashes','review_kind','save_required'}
+        if (not isinstance(spec,dict) or set(spec) - {'supervised'} != required
                 or spec.get('symbol') != old['symbol'] or spec.get('save_required') is not False
                 or not isinstance(spec.get('run_id'),str)
                 or re.fullmatch(r'[A-Za-z0-9_-]{1,100}',spec['run_id']) is None

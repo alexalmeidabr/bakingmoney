@@ -17,7 +17,8 @@ from zoneinfo import ZoneInfo
 import action_plan_prices
 from broker_logging import quiet_connection_refusals
 from linear_model_v2 import LINEAR_MODEL_V2
-from paper_execution import OrderNotSubmitted, SPREAD_EXPIRED, is_paper_account_id, diagnostic_value
+from paper_execution import (MissingQuote, OrderNotSubmitted, QUOTE_EXPIRED, SPREAD_EXPIRED, is_paper_account_id,
+                             diagnostic_value, quote_binding, quote_exhausted)
 from paper_preparation import Preparation, PreparationCancelled
 from paper_sessions import session_window, automatic_session
 
@@ -163,6 +164,7 @@ class PaperBroker:
         self._submission_rejections = set()
         self._quote_evidence = {}
         self._quote_failures = {}
+        self._pending_quote_misses = {}
         self._quote_age_limit = 10
         self._refresh_cancelled = lambda: False
         self._quote_wave = False
@@ -242,6 +244,7 @@ class PaperBroker:
         old.openOrderEvent -= self._submission_open_order
         # Keep the qualified contract identities and submission journal bindings,
         # including sent refs. No price, fee or account cache crosses connections.
+        # Undelivered misses count against this cycle even after reconnecting.
         self._quote_evidence.clear()
         self._quote_failures.clear()
         self._detail_cache.clear()
@@ -547,7 +550,11 @@ class PaperBroker:
         self._detail_cache, self._rule_cache, self._rule_tasks = {}, {}, {}
         self._quote_evidence.clear()
         self._quote_failures.clear()
+        self._pending_quote_misses.clear()
         self._quote_age_limit = progress.max_quote_age_seconds
+        # Execution follows preparation on this same dedicated owner.
+        if progress.quote_timeout_seconds is not None:
+            self.QUOTE_TIMEOUT_SECONDS = progress.quote_timeout_seconds
         try:
             yield
         finally:
@@ -633,7 +640,7 @@ class PaperBroker:
         updated = asyncio.Event()
         ticker = request_id = None
         def rejected(req_id, code, message, contract):
-            if request_id is not None and req_id == request_id and code in {321, 354, 2186}:
+            if request_id is not None and req_id == request_id and code in {321, 354, 2186, 10089, 10167, 10168, 10189}:
                 failures.append((code, str(message)))
                 updated.set()
         def observe(tickers):
@@ -701,12 +708,17 @@ class PaperBroker:
                     session_allowed=window is not None, session_start=window[0].isoformat() if window else None,
                     session_end=window[1].isoformat() if window else None)
 
-    def _quote_result(self, c, details, stream, tick=None, trading_session='regular'):
+    def _quote_result(self, c, details, stream, tick=None, trading_session='regular', requested=None):
         self._quote_ready(stream)
         if len(stream.sides) != 2 or stream.ticker.marketDataType != 1:
             missing = ','.join(side for side in ('bid', 'ask') if side not in stream.sides) or 'none'
-            raise ValueError('Fresh real-time bid/ask receipt evidence unavailable'
-                             f' (missing sides: {missing}; market data type: {stream.ticker.marketDataType})')
+            message = ('Fresh real-time bid/ask receipt evidence unavailable'
+                       f' (missing sides: {missing}; market data type: {stream.ticker.marketDataType})')
+            if (stream.ticker.marketDataType == 1 and getattr(stream.ticker, 'halted', None) not in (1, 2)
+                    and requested and requested.get('session_allowed')
+                    and requested == self._session_fields(details, trading_session)):
+                raise MissingQuote(message, int(c.conId), requested, failed_at=utcnow())
+            raise ValueError(message)
         if getattr(stream.ticker, 'halted', None) != 0:
             raise ValueError('Halt status unknown or halted')
         bid, ask = stream.sides['bid'][0], stream.sides['ask'][0]
@@ -724,14 +736,21 @@ class PaperBroker:
         return result
 
     @sm.timed('tws.quotes', 'paper-execution')
-    def quote(self, row, snapshot, *, trading_session='regular'):
+    def quote(self, row, snapshot, *, trading_session='regular', fresh=False):
         self._identity()
         c = self._selected_contract(row, snapshot)
         self._check_preparation()
+        key = (c.conId, trading_session)
+        missed = self._pending_quote_misses.pop(key, None)
+        if missed is not None:
+            raise missed
         details = self._details(c)
         fields = self._session_fields(details, trading_session)
+        if fresh:
+            self._quote_failures.pop(key, None)
+            self._quote_evidence.pop(c.conId, None)
         cached = self._quote_evidence.get(c.conId)
-        failure = self._quote_failures.get((c.conId, trading_session))
+        failure = self._quote_failures.get(key)
         if failure and 0 <= time.monotonic() - failure[0] <= self.QUOTE_TIMEOUT_SECONDS:
             raise ValueError(failure[1])
         if (cached and cached['live'] and not cached['halted']
@@ -744,12 +763,12 @@ class PaperBroker:
                 self._quote_evidence[c.conId] = result.copy()
                 return result
         with self._quote_stream(c) as stream:
-            for _ in range(20):
+            for _ in range(math.ceil(self.QUOTE_TIMEOUT_SECONDS * 4)):
                 self._check_preparation()
                 self.ib.sleep(.25)
                 if self._quote_ready(stream): break
             self._check_preparation()
-            return self._quote_result(c, details, stream, trading_session=trading_session)
+            return self._quote_result(c, details, stream, trading_session=trading_session, requested=fields)
 
     def refresh_quotes(self, rows, snapshot, *, trading_session='regular', max_quote_age_seconds=10,
                        cancelled=lambda:False):
@@ -765,6 +784,10 @@ class PaperBroker:
             try:
                 self._check_preparation()
                 c = self._selected_contract(row, snapshot)
+                # The previous wave may have filled the last order slot before
+                # this row was checked. Only the engine can authorise a retry.
+                if (c.conId, trading_session) in self._pending_quote_misses:
+                    return
                 details = self._detail_cache.get(c.conId) if self._preparation is not None else None
                 if details is None:
                     result = await asyncio.wait_for(self.ib.reqContractDetailsAsync(c), 15)
@@ -778,7 +801,11 @@ class PaperBroker:
             except Exception as exc:
                 if c is not None:
                     self._quote_evidence.pop(c.conId, None)
-                    self._quote_failures[(c.conId, trading_session)] = (time.monotonic(), str(exc))
+                    key = (c.conId, trading_session)
+                    if isinstance(exc, MissingQuote):
+                        self._pending_quote_misses[key] = exc.with_traceback(None)
+                    else:
+                        self._quote_failures[key] = (time.monotonic(), str(exc))
         async def run_wave():
             tasks = [asyncio.create_task(collect(r)) for r in rows[:self.PREPARATION_CONCURRENCY]
                      if not r.get('execution_blocked_reason')]
@@ -808,7 +835,7 @@ class PaperBroker:
     async def _quote_async(self, row, snapshot, details, trading_session='regular'):
         self._identity()
         c = self._selected_contract(row, snapshot)
-        self._session_fields(details, trading_session)
+        requested = self._session_fields(details, trading_session)
         with self._quote_stream(c) as stream:
             deadline = asyncio.get_running_loop().time() + self.QUOTE_TIMEOUT_SECONDS
             while not self._quote_ready(stream):
@@ -818,11 +845,40 @@ class PaperBroker:
                 try: await asyncio.wait_for(stream.updated.wait(), remaining)
                 except asyncio.TimeoutError: break
             if len(stream.sides) != 2 or stream.ticker.marketDataType != 1 or stream.ticker.halted != 0:
-                return self._quote_result(c, details, stream, trading_session=trading_session)
+                return self._quote_result(c, details, stream, trading_session=trading_session, requested=requested)
             await self._load_rule_async(details)
             # The quote may change during that await. Select its increment only
             # from the final sides; _tick now uses the completed rule cache.
-            return self._quote_result(c, details, stream, trading_session=trading_session)
+            return self._quote_result(c, details, stream, trading_session=trading_session, requested=requested)
+
+    async def _plan_quote(self, row, snapshot, detail, trading_session, semaphore):
+        """Recover missing inputs before allocation. Backoff never holds a stream slot."""
+        progress, symbol = self._preparation, row['symbol']
+        binding = None
+        try:
+            for attempt in range(progress.quote_retries + 1):
+                try:
+                    async with semaphore:
+                        progress.check()
+                        if binding:
+                            fields = self._session_fields(detail, trading_session)
+                            if not fields['session_allowed'] or quote_binding(dict(fields, conid=detail.contract.conId)) != binding:
+                                raise ValueError('Quote retry session or contract changed during preparation.')
+                        result = await self._quote_async(row, snapshot, detail, trading_session)
+                        if binding and (not result['session_allowed'] or quote_binding(result) != binding):
+                            self._quote_evidence.pop(detail.contract.conId, None)
+                            raise ValueError('Quote retry session or contract changed during preparation.')
+                        return result
+                except MissingQuote as exc:
+                    if binding and exc.binding != binding:
+                        raise ValueError('Quote retry session or contract changed during preparation.') from exc
+                    if attempt >= progress.quote_retries:
+                        raise ValueError(quote_exhausted(exc, attempt)) from exc
+                    binding = exc.binding
+                    progress.waiting(symbol, attempt + 1, str(exc))
+                await asyncio.sleep(progress.quote_retry_seconds)
+        finally:
+            progress.quote_waits.pop(symbol, None)
 
     async def _collect_universe(self, symbols, snapshot, selections, trading_session='regular'):
         progress = self._preparation
@@ -830,39 +886,44 @@ class PaperBroker:
         quotes, contracts, blocked = {}, {}, {}
         semaphore = asyncio.Semaphore(self.PREPARATION_CONCURRENCY)
         from ib_insync import Stock, Contract
-        async def collect(symbol):
+        async def qualify(symbol):
             async with semaphore:
                 progress.check()
-                try:
-                    owned = [p for p in snapshot['positions'].values() if p['symbol'] == symbol and p['quantity'] != 0]
-                    if len(owned) > 1: raise ValueError('Multiple owned contracts for symbol')
-                    if owned:
-                        requested = self._contracts.get(int(owned[0]['conid']))
-                        if requested is None: raise ValueError('Owned contract missing; no symbol fallback')
-                    else:
-                        key = (selections.get(symbol) or {}).get('contract_key', '')
-                        requested = (Contract(conId=int(key.split(':')[1]), exchange='SMART')
-                                     if key.startswith('conid:') else Stock(symbol, 'SMART', 'USD'))
-                    expected = requested.conId
-                    progress.count('contract_detail_requests')
-                    with sm.span('tws.contracts', 'paper-execution'):
-                        details = await asyncio.wait_for(self.ib.reqContractDetailsAsync(requested), 15)
-                    progress.check()
-                    if len(details) != 1: raise ValueError('Contract qualification ambiguous/unavailable')
-                    detail = details[0]; c = detail.contract
-                    if (c.symbol != symbol or c.secType != 'STK' or c.currency != 'USD'
-                            or c.conId <= 0 or (expected and c.conId != expected)):
-                        raise ValueError('Qualified contract identity mismatch')
-                    c.exchange = 'SMART'
-                    self._contracts[c.conId] = c
-                    self._detail_cache[c.conId] = detail
-                    contracts[symbol] = self._contract(c)
-                    quotes[symbol] = await self._quote_async({'symbol':symbol, 'execution_contract':contracts[symbol]}, snapshot, detail, trading_session)
-                except PreparationCancelled:
-                    raise
-                except Exception as exc:
-                    blocked[symbol] = str(exc)
-                progress.advance(symbol)
+                owned = [p for p in snapshot['positions'].values() if p['symbol'] == symbol and p['quantity'] != 0]
+                if len(owned) > 1: raise ValueError('Multiple owned contracts for symbol')
+                if owned:
+                    requested = self._contracts.get(int(owned[0]['conid']))
+                    if requested is None: raise ValueError('Owned contract missing; no symbol fallback')
+                else:
+                    key = (selections.get(symbol) or {}).get('contract_key', '')
+                    requested = (Contract(conId=int(key.split(':')[1]), exchange='SMART')
+                                 if key.startswith('conid:') else Stock(symbol, 'SMART', 'USD'))
+                expected = requested.conId
+                progress.count('contract_detail_requests')
+                with sm.span('tws.contracts', 'paper-execution'):
+                    details = await asyncio.wait_for(self.ib.reqContractDetailsAsync(requested), 15)
+                progress.check()
+                if len(details) != 1: raise ValueError('Contract qualification ambiguous/unavailable')
+                detail = details[0]; c = detail.contract
+                if (c.symbol != symbol or c.secType != 'STK' or c.currency != 'USD'
+                        or c.conId <= 0 or (expected and c.conId != expected)):
+                    raise ValueError('Qualified contract identity mismatch')
+                c.exchange = 'SMART'
+                self._contracts[c.conId] = c
+                self._detail_cache[c.conId] = detail
+                contracts[symbol] = self._contract(c)
+                return detail
+
+        async def collect(symbol):
+            try:
+                detail = await qualify(symbol)
+                row = dict(symbol=symbol, execution_contract=contracts[symbol])
+                quotes[symbol] = await self._plan_quote(row, snapshot, detail, trading_session, semaphore)
+            except PreparationCancelled:
+                raise
+            except Exception as exc:
+                blocked[symbol] = str(exc)
+            progress.advance(symbol)
         tasks = [asyncio.create_task(collect(symbol)) for symbol in symbols]
         pending = set(tasks)
         try:
@@ -945,6 +1006,7 @@ class PaperBroker:
                 symbol = row['symbol']
                 row['execution_contract'] = contracts.get(symbol)
                 row['execution_quote'] = quotes.get(symbol)
+                row['quote_attempts'] = self._preparation.quote_attempts.get(symbol, 0)
                 if symbol in blocked:
                     row['execution_blocked_reason'] = blocked[symbol]
                 if row.get('linear_model_version') != LINEAR_MODEL_V2:
@@ -1065,6 +1127,8 @@ class PaperBroker:
         now = utcnow()
         if 'spread_expires_at' in intent and now >= datetime.fromisoformat(intent['spread_expires_at']):
             raise ValueError(SPREAD_EXPIRED)
+        if 'quote_expires_at' in intent and now >= datetime.fromisoformat(intent['quote_expires_at']):
+            raise ValueError(QUOTE_EXPIRED)
         if (not evidence or not evidence['live'] or evidence['halted']
                 or evidence.get('trading_session', 'regular') != session
                 or not 0 <= (now-datetime.fromisoformat(evidence['observed_at'])).total_seconds() <= min(10, self._quote_age_limit)):

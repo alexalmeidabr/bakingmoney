@@ -25,6 +25,9 @@
       ['spread_retry_minutes', 'Minutes between spread checks', 'number', 'market', 1, 30, 'Wait 1 to 30 whole minutes after each wide spread. Other trades continue. Checks stop when the cycle is paused or the regular session ends.'],
       ['snapshot_retries', 'Broker snapshot retries', 'number', 'market', 0, 3, 'Retry a timed-out or disconnected broker read up to 3 times. Each retry reconnects and reads the whole account. Enter 0 to pause on the first failure. Orders are never resent.'],
       ['snapshot_retry_seconds', 'Seconds between broker retries', 'number', 'market', 1, 10, 'Wait 1 to 10 whole seconds before each new connection. Broker response time is additional. Pause or Stop interrupts recovery.'],
+      ['quote_retries', 'Missing quote retries', 'number', 'market', 0, 5, 'Preview and Execution can request a new live bid and ask when either side is missing. Set 0 to disable or 1 to 5 extra requests per symbol. No order is resent.'],
+      ['quote_retry_seconds', 'Seconds between quote retries', 'number', 'market', 1, 10, 'Minimum wait after a missing bid or ask before opening another market data request. Other eligible trades can continue.'],
+      ['quote_timeout_seconds', 'Quote request timeout · seconds', 'number', 'market', 1, 10, 'Time allowed for each request to receive both live prices and halt status. Increasing this does not increase the maximum allowed quote age.'],
       ['max_quote_age_seconds', 'Maximum quote age · seconds', 'number', 'market', 1, 10, 'Maximum age of a live bid/ask observation at execution. Delayed or frozen quotes are never accepted.'],
       ['max_price_drift_pct', 'Maximum price drift · %', 'number', 'market', .01, 2, 'Skip a trade when the current bid/ask midpoint differs from the frozen action-plan price by more than this percentage.'],
       ['limit_buffer_pct', 'Limit-price buffer · %', 'number', 'market', 0, .25, 'Buy limits may be this percentage above the ask; sell limits may be this percentage below the bid, rounded to the market tick. Orders remain DAY limit orders. There is no market-order fallback.'],
@@ -57,9 +60,20 @@
       const control=data?.control, progress=control?.snapshot_retry;
       return progress && progress.revision===control.revision ? progress : null;
     }
+    function quoteProgress() {
+      const prep=data?.control?.preparation, plan=data?.current_plan;
+      if(prep?.status==='running' && prep.quote_waits?.length) return prep.quote_waits[0];
+      if(plan?.state==='active' && plan.quote_retries?.length){
+        const row=plan.quote_retries[0];
+        return {symbol:row.symbol,attempt:row.quote_attempts,limit:plan.plan.settings.quote_retries,reason:row.reason};
+      }
+      return null;
+    }
     function operation() {
       const retry=snapshotProgress();
       if(retry)return `Broker retry ${retry.attempt} of ${retry.limit}`;
+      const quote=quoteProgress();
+      if(quote)return `${quote.symbol} quote retry ${quote.attempt} of ${quote.limit}`;
       const command = pendingAction || data?.control?.operation || data?.control?.command?.name;
       if (command) return ({preview:'Preparing preview',reconcile:'Syncing broker',recover:'Reconciling reviewed holdings',run:'Executing plan',arm:'Enabling schedule',stop:'Cancelling orders',settings:'Saving settings'})[command] || '';
       if (data?.control?.busy) return 'Checking paper account';
@@ -75,6 +89,9 @@
     }
     const shortReason = reason => {
       if (!reason) return '-';
+      if (reason.startsWith('Quote retry ')) return reason.split('. ')[0];
+      const exhausted = reason.match(/Quote unavailable after \d+ retr(?:y|ies)/);
+      if (exhausted) return exhausted[0];
       if (/market data error (354|2186)/i.test(reason)) return 'Real-time API market data unavailable';
       if (/Fresh real-time bid\/ask/.test(reason)) return 'Fresh real-time bid/ask unavailable';
       return reason.length > 120 ? `${reason.slice(0,117)}...` : reason;
@@ -197,6 +214,7 @@
       let readiness = '';
       if (!valid) readiness = 'Status unavailable. Refresh to reconnect.';
       else if (retry) readiness = `${retry.context}. ${retry.reason} Retrying broker snapshot ${retry.attempt} of ${retry.limit}. No new orders until reconciliation succeeds.`;
+      else if (quoteProgress()) readiness = `${operation()}. ${quoteProgress().reason} Both live prices are required before placing an order.`;
       else if (!permission().configured || !exactAccount()) readiness = 'The paper account needs configuration or verification.';
       else if (!data.csrf_token) readiness = 'Open the local BakingMoney dashboard to execute paper trades.';
       else if (!permission().allowed) readiness = 'Paper order access is disabled.';
@@ -354,6 +372,7 @@
             if(q.observed_at)node('p',`Quote received ${new Date(q.observed_at).toLocaleString()}`,detail);
           }
           if(Number.isFinite(check.spread_pct))node('p',`Spread ${value(check.spread_pct)}% · Limit ${value(check.max_spread_pct)}%`,detail);
+          if(check.quote_attempts)node('p',`Live quote retries used · ${check.quote_attempts}`,detail);
           for(const prior of check.previous_spreads || [])
             node('p',`Previous check ${new Date(prior.checked_at).toLocaleString()} · ${prior.reason}`,detail);
           if(broker){
@@ -403,6 +422,10 @@
         const order = linked.find(o=>o.cycle_id === current.id && o.row_index === index);
         if (order) return orderRow(order,item);
         const result = results.find(r=>r.row_index === index);
+        const missing = current.state === 'active' && current.quote_retries?.find(r=>r.row_index === index);
+        if (missing) return {...item, check:current.checks?.[String(index)], side:/Trim|Sell/.test(item.action) ? 'Sell' : 'Buy',
+          state:'Waiting for quote', tone:'blocked', trading_session:missing.trading_session,
+          reason:`Quote retry ${missing.quote_attempts} of ${current.plan.settings.quote_retries} due ${new Date(missing.retry_at).toLocaleTimeString()}. ${missing.reason}`};
         const waiting = current.state === 'active' && current.spread_retries?.find(r=>r.row_index === index);
         if (waiting) return {...item, check:current.checks?.[String(index)], side:/Trim|Sell/.test(item.action) ? 'Sell' : 'Buy',
           state:'Waiting for spread', tone:'blocked', trading_session:'regular',
@@ -426,13 +449,13 @@
       });
       [...linked,...(data.open_orders || [])].forEach(order=>{if(!seen.has(order.id))entries.push(orderRow(order));});
       const summary=node('p','',parent); summary.id='paper-plan-summary'; summary.className='paper-plan-summary'; summary.setAttribute('role','status');
-      const counts = ['Planned','Waiting for spread','Blocked','Needs preview','Checking','Not attempted'].map(state=>[state,entries.filter(r=>r.state === state).length]).filter(([,n])=>n);
+      const counts = ['Planned','Waiting for quote','Waiting for spread','Blocked','Needs preview','Checking','Not attempted'].map(state=>[state,entries.filter(r=>r.state === state).length]).filter(([,n])=>n);
       const stateNote = current?.state === 'abandoned' ? 'Execution interrupted. ' : current?.stale ? 'Preview outdated. ' : current?.preview_status === 'incomplete' ? 'Preview incomplete. ' : current?.preview_status === 'checking' ? 'Preview checking. ' : current?.state === 'preview' && !current.preview_status ? 'Saved plan needs a new preview. ' : '';
       summary.textContent = stateNote + (current ? `${counts.map(([s,n])=>`${n} ${s.toLowerCase()}`).join(' · ') || 'Broker order status shown below'} · Updated ${new Date(current.created_at).toLocaleString()}` : 'Sync broker, then preview your action plan.');
       const note=node('p','Estimates only. Execution rebuilds the plan with fresh quotes and will skip blocked trades. Cash and turnover limits may reduce actual orders.',parent);
       if(current?.state==='preview' && current.plan?.settings?.spread_retries)
-        note.textContent='Preview checks each trade once. During execution, wide spreads may be checked again in the same regular session. Other blocked trades are skipped.';
-      if(current?.state==='active' && current.spread_retries?.length)
+        note.textContent='Preview does not schedule spread checks. During execution, wide spreads may be checked again in the same regular session.';
+      if(current?.state==='active' && (current.spread_retries?.length || current.quote_retries?.length))
         note.textContent='Other trades can continue. Waiting trades may execute automatically after fresh checks. Pause to stop further submissions.';
       note.id='paper-plan-note'; note.className='paper-hint';
       const t=table('Plan & orders',[['symbol','Symbol'],['side','Side'],['trading_session','Allowed hours',sessionName],['target_weight_mid','Target',percent],['quantity','Shares'],['estimated_value','Est. value · USD',dollars],['limit_price','Limit · USD',price],['filled','Filled'],['state','Status'],['reason','Details',shortReason]],entries,parent);
@@ -479,7 +502,7 @@
     function schedule() {
       if(timer)env.clearTimeout(timer); timer=null;
       if(ageTimer)env.clearTimeout(ageTimer);ageTimer=null;
-      const delay = failures ? Math.min(60000,5000*(2**failures)) : snapshotProgress() ? 1000 : working() ? 5000 : data?.broker_connection || data?.control?.state==='running' ? 60000 : null;
+      const delay = failures ? Math.min(60000,5000*(2**failures)) : snapshotProgress() || quoteProgress() ? 1000 : working() ? 5000 : data?.broker_connection || data?.control?.state==='running' ? 60000 : null;
       const updated = lastSuccessfulRefresh ? `Updated ${lastSuccessfulRefresh.toLocaleTimeString()}` : 'Not updated yet';
       el('paper-updated').textContent=`${updated} · ${failures?'Reconnecting':delay && delay<=5000?'Live updates':'Idle · status checked each minute'}`;
       if(visible() && delay)timer=env.setTimeout(()=>{timer=null;refresh();},delay);
@@ -570,6 +593,8 @@
           if (['run','arm'].includes(action)) {
             const settings=data.control.settings;
             const count=settings?.spread_retries || 0, minutes=settings?.spread_retry_minutes;
+            if(settings?.quote_retries)
+              el('paper-confirm-description').textContent += ` Missing live prices can trigger up to ${settings.quote_retries} extra quote requests per symbol, at least ${settings.quote_retry_seconds} seconds apart. A trade can submit automatically after fresh checks.`;
             if(settings?.snapshot_retries)
               el('paper-confirm-description').textContent += ` A broker read may retry up to ${settings.snapshot_retries} times. Execution can continue after reconciliation and fresh checks.`;
             if(settings?.regular_max_spread_pct!=null)
@@ -674,7 +699,7 @@
       info.addEventListener('click',toggle); info.addEventListener('keydown',e=>{if(e.key==='Escape'){explanation.hidden=true;info.setAttribute('aria-expanded','false');}});
       const input=node(type==='select'?'select':'input',undefined,wrapper); input.id=`paper-setting-${key}`;
       if(type==='select')min.forEach(v=>{const option=node('option',({manual:'Manual only',daily:'Daily',interval:'Interval',regular:'Regular hours only',extended:'Extended hours (manual)'})[v] || v,input);option.value=v;});
-      else {input.type=type || 'number';input.step=['minutes_after_open','interval_minutes','max_working_orders','spread_retries','spread_retry_minutes','snapshot_retries','snapshot_retry_seconds'].includes(key)?'1':'any';if(min!=null)input.min=min;if(max!=null)input.max=max;}
+      else {input.type=type || 'number';input.step=['minutes_after_open','interval_minutes','max_working_orders','spread_retries','spread_retry_minutes','snapshot_retries','snapshot_retry_seconds','quote_retries','quote_retry_seconds','quote_timeout_seconds'].includes(key)?'1':'any';if(min!=null)input.min=min;if(max!=null)input.max=max;}
       if(key==='regular_max_spread_pct')input.placeholder='Use default';
       const changed=()=>{dirty.add(key);controls();}; input.addEventListener('input',changed);input.addEventListener('change',changed);
     });

@@ -71,7 +71,7 @@ sensitive. Never include credentials.
 
 For an explicitly authorized **full, supervised, read-only** review, install
 the same controller and BakingMoney build and restart the app before the review.
-Check that the plan advertises `research_coordination` as `subscription_research_v1`.
+Check that the plan advertises `research_coordination` as `subscription_research_v2`.
 Allow capacity for one additional ChatGPT subscription turn. This option
 works while the local process stays open. It cannot wake a closed chat or
 restart itself after sleep or shutdown.
@@ -94,13 +94,29 @@ Either author may finish first. A sealed return is shown as awaiting
 validation. Host time comes from authenticated milestones when available.
 The underlying stage remains open until its review is accepted.
 
+Before dispatch the controller checks all eight coverage topics, original
+findings, the dated draft and its claim ledger. For automatic coordination,
+the assembler receives the history contract in its original assignment.
+Both JSON companions need company, cutoff, limitations, and sourced rows
+with period, units and location. Growth observations distinguish reported
+and derived figures. Each cash bridge must reconcile operating cash less
+investment to unadjusted FCF, then signed adjustments to adjusted FCF.
+Include the separate owner-cash estimate and basis. Keep all other required
+methodology detail. A placeholder or a failed check holds automatic work.
+Never rewrite existing originals to meet this contract.
+
 Only after both exact bundles arrive does the controller reconstruct and
 verify the common package. It claims the pair in the journal before sending
 one isolated research coordinator turn. That turn must review the originals,
 reopen sources, check cash and growth, and address each finding. A hold,
 missing originals, stale Base, a changed assignment or conflicting evidence
 stops automatic progression. Inspect the archived result. Never infer that
-an author read a document from a checkpoint or search event.
+an author read a document from a checkpoint or search event. The coordinator
+must provide structured dispositions, including separate growth and cash
+reviews. Every referenced source needs a matching page open or find action
+in the returned host history. Missing action details, a failed search or
+unresolved dispositions hold the handoff for inspection. These checks do
+not establish the truth of a claim.
 
 Success archives the coordinator response, candidate and matching structural
 preflight, then completes the two handoffs with their existing leases.
@@ -131,6 +147,22 @@ a blocked result requires inspection. Never launch another copy.
 ```powershell
 python -I -B tools/subscription_research.py RUN_ID --pair EXACT_PAIR --root COORD_PRIVATE --execute --reconcile
 ```
+
+After commitment, manual completion and direct activity edits cannot bypass
+the coordinator. Reconciliation checks the original start and terminal
+observations against host readback. Conflicting observations remain held.
+Until the original stop is confirmed, ordinary cancellation, retry and
+invalidation are held. If you intend to cancel, collect the existing turn
+without authorizing either handoff, then request cancellation at the fresh
+revision. This is a terminal hold for the pair. Do not use it to resume.
+
+```powershell
+python -I -B tools/subscription_research.py RUN_ID --pair EXACT_PAIR --root COORD_PRIVATE --execute --reconcile --collect-only
+```
+
+A previously cancelled journal can only collect late evidence. It stays
+closed. If the original turn cannot be confirmed, preserve the claim and
+investigate the original host. Never infer a stop or resend.
 
 ## Waiting reservation after a preparation conflict
 

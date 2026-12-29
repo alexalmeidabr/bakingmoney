@@ -1,26 +1,22 @@
 """Bounded subscription coordination for two independently sealed research passes."""
 from agentic_review_provenance import canonical_hash
-from evidence_provenance import (evidence_verifier_input, validate_evidence_candidate,
-                                 validate_supervised_draft, validate_supervised_pack)
+from evidence_provenance import evidence_verifier_input, validate_evidence_candidate, validate_supervised_pack
+from subscription_research_checks import CASH, GROWTH, first_passes, require, review_outcomes
 from review_preparation import _json
 from review_recovery import binding, check_file, read_bundle, same_binding
-from review_runs import RunConflict
+from review_workflow import stage_node_id
 from subscription_evidence import activation_id, terminal_event
 
-VERSION = 'subscription_research_v1'
+VERSION = 'subscription_research_v2'
 STAGES = ('evidence_assembler', 'omission_auditor')
 
 
-def require(condition, reason):
-    if not condition:
-        raise RunConflict(reason)
-
-
-def pair(run):
+def pair(run, *, collect_only=False):
     """Stable across arrival order, heartbeats and unrelated journal revisions."""
     from work_supervisor import VERSION as supervisor, global_hold
     require(run.get('supervisor_version') == supervisor and run.get('save_required') is False
-            and run.get('review_kind') == 'full' and not global_hold(run),
+            and run.get('review_kind') == 'full' and not run.get('abandonment')
+            and (collect_only or not global_hold(run, allow_research=True)),
             'Open supervised read-only full review required')
     first, second = [run['stages'][s] for s in STAGES]
     require(all(activation_id(s) and s.get('lease_id') and s.get('agent_id')
@@ -30,29 +26,29 @@ def pair(run):
             and first['input_hash'] == second['input_hash']
             and same_binding(first['package']['input'], second['package']['input']),
             'Require distinct committed subscription authors with identical research input')
-    return 'research-' + canonical_hash([
+    key = 'research-' + canonical_hash([
         [binding(run, stage), activation_id(run['stages'][stage])] for stage in STAGES])
+    require(all(other == key or other in run.get('research_terminals', {})
+                for other in run.get('research_claims', {})), 'Reconcile the previous coordinator first')
+    return key
 
 
-def inputs(run, read):
+def inputs(run, read, *, collect_only=False):
     """Rebuild the exact common package on both sides of the loopback connection."""
     from review_proposal import _check_first_pass
     from work_supervisor import check_research_input
-    documents, passes, originals = {}, {}, {}
+    documents, passes, originals, histories = {}, {}, {}, {}
     for stage, role in zip(STAGES, ('assembler', 'omission_auditor')):
         state = run['stages'][stage]
         bundle = state['output_bundle']
         manifest = _json(read(bundle['manifest']))
         contract = state['output_contract']
-        if role == 'assembler':
+        if role == 'assembler' and not collect_only:
             companions = {p['path'] for p in contract['outputs'] if p['kind'] == 'companion'}
-            require({'cash_reconciliation.json','growth_trajectory.json'} <= companions,
-                    'Automatic research review requires both named historical companions')
+            require({CASH, GROWTH} <= companions, 'Require both historical companions')
             for pin in bundle['files']:
-                if pin['path'] in ('cash_reconciliation.json','growth_trajectory.json'):
-                    doc = _json(read(pin))
-                    require(isinstance(doc, dict) and doc and doc.get('symbol', run['symbol']) == run['symbol'],
-                            'Invalid historical companion')
+                if pin['path'] in (CASH, GROWTH):
+                    histories[pin['path']] = _json(read(pin))
         require(same_binding(manifest, dict(version='review_output_bundle_v1',
                 binding=binding(run, stage), contract=contract, files=bundle['files'])),
                 'Different original bundle')
@@ -76,20 +72,16 @@ def inputs(run, read):
     seed = _json(read(state['package']['input']))
     check_research_input(run, seed, read)
     require(canonical_hash(seed) == state['input_hash'], 'Changed research inventory')
-    draft = originals['assembler']
-    require(isinstance(draft.get('draft_pack'), dict) and isinstance(draft.get('draft_claims'), list),
-            'Incomplete original draft')
-    validate_supervised_pack(draft['draft_pack'], run['symbol'])
-    validate_supervised_draft(draft)
-    return dict(pair_id=pair(run), passes=passes, documents=documents), seed, originals
+    sources = set() if collect_only else first_passes(seed, originals, histories)
+    package = dict(pair_id=pair(run, collect_only=collect_only), passes=passes, documents=documents)
+    return package, seed, originals, sources
 
 
-def candidate_for(run, answer, seed, originals):
+def candidate_for(run, answer, seed, originals, sources, searches):
     """The coordinator cannot rewrite either author's first pass or close a finding."""
     require(isinstance(answer, dict) and answer.get('pair_id') == pair(run)
             and answer.get('decision') == 'ready' and answer.get('reading_complete') is True
-            and answer.get('outstanding') == [] and isinstance(answer.get('companion_review'), str)
-            and answer['companion_review'].strip(), 'Coordinator held or review incomplete')
+            and answer.get('outstanding') == [], 'Coordinator held or review incomplete')
     require(isinstance(answer.get('core_evidence_pack'), dict)
             and isinstance(answer.get('claims'), list) and isinstance(answer.get('source_manifest'), list),
             'Missing reconciled pack, claims or manifest')
@@ -97,29 +89,73 @@ def candidate_for(run, answer, seed, originals):
         originals['assembler'], originals['omission_auditor'], answer['source_manifest'])
     validate_supervised_pack(value['core_evidence_pack'], run['symbol'])
     receipt = validate_evidence_candidate(value)
-    citations = {a['source_id'] for c in value['claims'] for a in c['anchors']}
-    citations.update(source for row in originals['omission_auditor']['coverage']
-                     if row['status'] == 'reviewed' for source in row['source_ids'])
-    for name, keys in (
-            ('findings', {role+'/'+f['id'] for role, doc in originals.items() for f in doc['findings']}),
-            ('source_checks', citations)):
-        rows = answer.get(name)
-        require(isinstance(rows, dict) and set(rows) == keys
-                and all(isinstance(s, str) and s.strip() for s in rows.values()),
-                'Incomplete coordinator review of ' + name)
+    review_outcomes(answer, value, originals, sources, searches)
     return value, receipt
+
+
+def validate_observations(turn, observations, terminal):
+    require(isinstance(observations, dict) and set(observations) <= {'start', 'finish'}
+            and all(isinstance(item, dict) for item in observations.values()),
+            'Missing host observations')
+    start = observations.get('start')
+    finish = observations.get('finish')
+    if start is not None:
+        require(same_binding(start, dict(id=turn['id'], status='inProgress',
+                                        startedAt=turn.get('startedAt'))), 'Conflicting host observations')
+    if finish is not None:
+        require(start is not None and finish.get('status') == turn.get('status')
+                and finish.get('id') == turn['id'] and (finish.get('terminal') is None or
+                same_binding(finish['terminal'], terminal)), 'Conflicting host observations')
+
+
+def terminal_response(run, key, pin, read):
+    intent = run.get('research_claims', {}).get(key)
+    claim = run.get('activities', {}).get(key)
+    require(intent and claim and claim['agent_id'] == intent['thread']
+            and claim['input_hash'] == intent['input_hash'] and claim['kind'] == 'coordinator'
+            and not claim.get('historical') and isinstance(pin, dict)
+            and pin.get('path') == key+'-response.json', 'Require the original coordinator receipt')
+    result = _json(read(pin))
+    require(isinstance(result, dict) and result.get('thread') == intent['thread']
+            and result.get('model') == intent['model'] and result.get('input_hash') == intent['input_hash']
+            and result.get('pair_id') == key and isinstance(result.get('turn'), dict),
+            'Wrong coordinator response')
+    turn = result['turn']
+    require(isinstance(turn.get('id'), str) and turn['id'].strip()
+            and turn.get('status') in ('completed', 'failed', 'interrupted')
+            and same_binding(result.get('terminal_event'), terminal_event(intent['thread'], turn)),
+            'Missing coordinator terminal evidence')
+    validate_observations(turn, result.get('observations'), result['terminal_event'])
+    previous = run.setdefault('research_terminals', {}).setdefault(key, pin)
+    require(same_binding(previous, pin), 'Different coordinator stop evidence')
+    return result
 
 
 def check_event(store, run, event):
     """Recheck opt-in coordination under the existing archive lock and journal CAS."""
     from work_supervisor import check_peer_dependencies, require_current
     from review_proposal import verify_research_inputs
-    key = pair(run)
     action = event['action']
     body = event.get('activity', {})
+    require(isinstance(body, dict), 'Invalid coordinator activity')
+    collecting = action == 'activity' and body.get('status') == 'blocked'
+    key = pair(run, collect_only=collecting)
     claim = run.get('activities', {}).get(key)
     require(event['research_coordination'] == VERSION and action in ('activity','complete')
             and (action != 'activity' or body.get('id') == key), 'Invalid coordinator event')
+    def read(pin):
+        return check_file(store.archive, run, pin)
+
+    if collecting:
+        # Receipt-only closure is safe even if the Base moved or an older
+        # journal was cancelled. Never approve a candidate on this path.
+        artifacts = body.get('artifacts')
+        require(claim and claim['status'] == 'running' and isinstance(artifacts, list)
+                and len(artifacts) == 1 and (event.get('collect_only') is True or
+                event.get('failure_kind') in ('analytical_validation', 'infrastructure_interruption')),
+                'Require a coordinator stop with the original response')
+        terminal_response(run, key, artifacts[0], read)
+        return
     require_current(store, run)
     require(run['stages']['evidence_verifier']['status'] == 'pending'
             and not any(k != key and not n.get('historical') and n['status'] == 'running'
@@ -138,9 +174,7 @@ def check_event(store, run, event):
                 'Require both current sealed checkpoints')
         read_bundle(store.archive, run, stage, state['output_bundle']['manifest'])
         check_peer_dependencies(store.archive, run, stage, state['output_contract']['dependencies'], files)
-    def read(pin):
-        return check_file(store.archive, run, pin)
-    package, seed, originals = inputs(run, read)
+    package, seed, originals, sources = inputs(run, read)
     if action == 'activity' and body.get('status') == 'running':
         from review_correction import check_coordinator
         agent = body.get('agent_id')
@@ -149,6 +183,7 @@ def check_event(store, run, event):
                 'Coordinator must be a fresh isolated thread')
         check_coordinator(run, agent)
         require(not claim and body.get('kind') == 'coordinator' and body.get('stage') == 'evidence_verifier'
+                and body.get('depends_on') == [stage_node_id(s, run['stages'][s]) for s in STAGES]
                 and body.get('agent_id') not in [run['stages'][s]['agent_id'] for s in STAGES]
                 and body.get('input_hash') == canonical_hash(package), 'Conflicting coordinator claim')
         model = event.get('research_model')
@@ -167,18 +202,13 @@ def check_event(store, run, event):
     else:
         require(claim['status'] == 'running' and body.get('status') == 'completed', 'Invalid review state')
         artifacts = body.get('artifacts', [])
-    require(len(artifacts) == 3, 'Expected review, candidate and preflight receipt')
-    result, candidate, receipt = [_json(read(pin)) for pin in artifacts]
-    require(isinstance(result, dict) and result.get('thread') == claim['agent_id']
-            and result.get('model') == intent['model']
-            and result.get('clean') is True and result.get('researched') is True
+    require(isinstance(artifacts, list) and len(artifacts) == 3, 'Expected review, candidate and preflight receipt')
+    result = terminal_response(run, key, artifacts[0], read)
+    candidate, receipt = [_json(read(pin)) for pin in artifacts[1:]]
+    require(result['turn']['status'] == 'completed' and result.get('clean') is True
             and isinstance(result.get('messages'), list) and result['messages']
-            and all(isinstance(m, str) for m in result['messages'])
-            and result.get('input_hash') == claim['input_hash'] and result.get('pair_id') == key
-            and isinstance(result.get('turn'), dict) and result['turn'].get('status') == 'completed'
-            and isinstance(result['turn'].get('id'), str) and result['turn']['id'].strip()
-            and result.get('terminal_event') ==
-            terminal_event(claim['agent_id'], result['turn']), 'Missing coordinator terminal evidence')
-    expected, proof = candidate_for(run, _json(result['messages'][-1].encode()), seed, originals)
+            and all(isinstance(m, str) for m in result['messages']), 'Incomplete coordinator execution')
+    expected, proof = candidate_for(run, _json(result['messages'][-1].encode()), seed, originals,
+                                    sources, result.get('searches'))
     require(same_binding(expected, candidate) and same_binding(proof, receipt), 'Different reconciled candidate')
     verify_research_inputs(run, store.archive, candidate)

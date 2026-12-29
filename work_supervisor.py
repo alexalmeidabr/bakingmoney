@@ -27,7 +27,7 @@ VARIABLES = tuple(STAGES['lead'])
 SEARCH = tuple(STAGES['evidence_verifier'])
 
 
-def global_hold(run, *, deciding_challenge=False):
+def global_hold(run, *, deciding_challenge=False, allow_research=False):
     if run.get('abandonment') or run['status'] in {'completed','cancelled','historical'}:
         return 'Review closed'
     if run.get('restore_reconciliation_required'):
@@ -36,7 +36,7 @@ def global_hold(run, *, deciding_challenge=False):
     if infra and infra.get('state') != 'resolved_manually':
         return 'Infrastructure recovery pending'
     try:
-        check_host_certainty(run)
+        check_host_certainty(run, allow_research=allow_research)
     except RunConflict as exc:
         return str(exc)
     if not deciding_challenge and run.get('review_kind') == 'challenge' and not run.get('challenge_decision'):
@@ -284,7 +284,26 @@ def check_proposal_reviews(run):
     current_economic_challenge(run)
 
 
+def current_research_claims(run):
+    # A verifier-only reset must not detach a hold from unchanged authors.
+    for key in run.get('research_claims', {}):
+        claim = run.get('activities', {}).get(key, {})
+        if not claim.get('historical') or all(
+                stage_node_id(s, run['stages'][s]) in claim.get('depends_on', []) for s in SEARCH):
+            yield key, claim
+
+
+def check_research_gate(run, stage):
+    if stage != 'evidence_verifier':
+        return
+    for key, claim in current_research_claims(run):
+        if (claim.get('status') != 'completed' or key not in run.get('research_terminals', {})
+                or claim.get('failure') or any(run['stages'][s]['status'] != 'completed' for s in SEARCH)):
+            raise RunConflict('Finish research reconciliation before independent verification')
+
+
 def eligible(run, stage):
+    check_research_gate(run, stage)
     hold = global_hold(run)
     if hold:
         raise RunConflict(hold)
@@ -532,11 +551,17 @@ def before(store, run, e):
     if 'research_coordination' in e:
         from subscription_research import check_event
         check_event(store, run, e)
-    elif action == 'activity' and isinstance(e.get('activity'), dict):
-        body = e['activity']
-        if (isinstance(body.get('id'), str) and body['id'] in run.get('research_claims', {})
-                and body.get('status') not in ('blocked', 'failed', 'cancelled')):
-            raise RunConflict('Committed research review requires a checked coordinator response')
+    elif run.get('research_claims'):
+        if action == 'activity' and isinstance(e.get('activity'), dict):
+            key = e['activity'].get('id')
+            if isinstance(key, str) and key in run['research_claims']:
+                raise RunConflict('Committed research review requires a checked coordinator response')
+        if action == 'complete' and stage in SEARCH and any(current_research_claims(run)):
+            raise RunConflict('Use checked research handoff completion for this pair')
+        if action in ('complete', 'retry', 'invalidate'):
+            check_research_gate(run, stage)
+        if action in ('cancel', 'retry', 'invalidate', 'evidence_amendment', 'adopt_economic_contract'):
+            check_host_certainty(run)
     if stage is not None and not isinstance(stage, str):
         raise ValueError('Stage must be a string when supplied')
     if not e.get('event_id') or not e['event_id'].strip():
@@ -854,6 +879,7 @@ def check_peer_files(read_pin, dependencies, files, states, cache=None):
 
 def check_assignment(run, stage, agent, digest):
     """Reject stale or non-independent assignments before transfer and again under lock."""
+    check_research_gate(run, stage)
     required = run['stages'][stage].get('required_input_hash')
     if required and required != digest:
         raise RunConflict('Reservation must retain the pinned stage input')

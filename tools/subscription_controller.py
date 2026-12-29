@@ -123,6 +123,10 @@ def activate(client, host, root, run, stage, model):
     body = package(client, root, run, stage)
     body['model'] = model
     body['assignment'] = state['package']
+    if stage == 'evidence_assembler' and run.get('review_kind') == 'full':
+        from subscription_research_checks import CASH, GROWTH, HISTORY_CONTRACT
+        if {CASH, GROWTH} <= {p['path'] for p in body['outputs'] if p['kind'] == 'companion'}:
+            body['history_contract'] = HISTORY_CONTRACT
     prompt = json.dumps(body, ensure_ascii=False, sort_keys=True, allow_nan=False)
     intent = dict(binding=body['binding'], model=model, prompt_sha256=digest(prompt))
     activation = 'sub-' + intent['prompt_sha256']

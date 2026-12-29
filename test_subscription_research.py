@@ -14,6 +14,20 @@ from tools import subscription_controller as controller
 from tools import subscription_research as coordinator
 
 
+def companions():
+    common = dict(symbol='NVDA', as_of='2026-11-30', status='complete',
+                  limitations='Only two comparable quarters since restructuring.')
+    source = dict(units='USD million', source_id='q3-release', location='Cash flow table')
+    return {
+        'growth_trajectory.json': dict(common, rows=[
+            dict(source, period=period, metric='Revenue', value=value, basis='reported')
+            for period, value in [('2026 Q2', 70), ('2026 Q3', 80)]]),
+        'cash_reconciliation.json': dict(common, rows=[
+            dict(source, period='2026 Q3', operating_cash_flow=40, investment=10, unadjusted_fcf=30,
+                 adjustments=[dict(amount=2, reason='One-time restructuring payment')],
+                 adjusted_fcf=32, owner_cash=29, owner_cash_basis='Deduct 3 for stock compensation')])}
+
+
 class ResearchHost(Host):
     def __init__(self, value):
         super().__init__()
@@ -28,6 +42,9 @@ class ResearchHost(Host):
                       independent_first_pass=True, output=self.value[author])
         files = {f['path']: json.dumps(record if f['kind'] == 'output' else
                  dict(reviewed=f['path'], period='Q3', source='q3-release')) for f in package['outputs']}
+        for name, value in companions().items():
+            if name in files:
+                files[name] = json.dumps(value)
         self.threads[thread]['items'][-1]['text'] = json.dumps(files)
         return turn
 
@@ -43,14 +60,18 @@ class Reviewer(Host):
         self.sent.append(thread)
         result = {k:self.value[k] for k in ('core_evidence_pack', 'claims', 'source_manifest')}
         result.update(decision='ready', pair_id=package['pair_id'],
-                      findings={'omission_auditor/warrants':'Checked warrant disclosure against Q3.'},
-                      companion_review='Recomputed historical cash against reported flows and found no difference.',
-                      source_checks={'q3-release':'Read release and confirmed reporting dates and figures.'},
+                      findings={'omission_auditor/warrants':dict(status='addressed',
+                          detail='Included warrant dilution disclosed in Q3.')},
+                      companion_review=dict(status='reconciled', growth='Revenue grew from 70 to 80.',
+                                            cash='40 less 10 plus 2 gives 32, owner cash 29.'),
+                      source_checks={'q3-release':dict(status='supported', location='Cash flow table',
+                          detail='Read release and confirmed reporting dates and figures.')},
                       outstanding=[], reading_complete=True)
         self.change(result)
         turn = dict(id='review-turn', status='completed', startedAt=100, completedAt=200, items=[
             dict(type='userMessage', content=[dict(type='text', text=prompt)]),
-            dict(type='webSearch'), dict(type='agentMessage', text=json.dumps(result))])
+            dict(type='webSearch', action=dict(type='openPage', url='https://example.com/release')),
+            dict(type='agentMessage', text=json.dumps(result))])
         self.threads[thread] = turn
         if self.lose_reply:
             raise TimeoutError('Lost acknowledgement')
@@ -139,15 +160,28 @@ class ResearchTests(unittest.TestCase):
         self.assertRaises(ValueError,self.execute)
         self.assertEqual(1,len(self.host.sent))
 
+    def update(self, action, **changes):
+        import uuid
+        return self.client.update(self.id, dict(action=action, event_id=str(uuid.uuid4()),
+                                  expected_revision=self.run_state()['revision'], **changes))
+
     def test_cancel_during_coordination(self):
         self.pair()
-        def cancel(result):
-            self.client.update(self.id,dict(action='cancel',event_id='close',reason='User stopped',
-                                           expected_revision=self.run_state()['revision']))
-        self.host.change = cancel
-        self.assertRaises(ValueError,self.execute)
-        self.assertEqual('cancelled',self.run_state()['status'])
-        self.assertEqual('running',self.run_state()['stages']['evidence_assembler']['status'])
+        self.host.lose_reply = True
+        self.assertRaises(TimeoutError, self.execute)
+        run, key = coordinator.status(self.client, self.id)
+        with self.assertRaises(controller.HTTPStatusError):
+            self.update('cancel', reason='User stopped')
+        for status in ('cancelled', 'failed', 'blocked'):
+            with self.assertRaises(controller.HTTPStatusError):
+                self.update('activity', activity=dict(id=key, status=status))
+        self.assertEqual('collected', self.execute(reconcile=True, collect_only=True)['status'])
+        self.update('cancel', reason='User stopped')
+        final = self.run_state()
+        self.assertEqual('cancelled', final['status'])
+        self.assertEqual('blocked', final['activities'][key]['status'])
+        self.assertEqual('running', final['stages']['evidence_assembler']['status'])
+        self.assertEqual(1, len(self.host.sent))
 
     def test_second_launch_continues_without_manual_polling(self):
         self.launch('omission_auditor')
@@ -208,6 +242,10 @@ class ResearchTests(unittest.TestCase):
         with patch.object(coordinator, 'post', disconnect):
             self.assertRaises(TimeoutError, self.execute)
         self.assertFalse(self.run_state()['supervision']['ready'])
+        run, key = coordinator.status(self.client, self.id)
+        self.assertRaises(ValueError, coordinator.run_coordinator,
+                          self.client, self.id, key, self.root, reconcile=True, collect_only=True)
+        self.assertEqual(run['revision'], self.run_state()['revision'])
         self.assertEqual('ready', self.execute(reconcile=True)['status'])
         self.assertEqual(1, len(self.host.sent))
 
@@ -289,6 +327,214 @@ class ResearchTests(unittest.TestCase):
         self.pair()
         with patch.object(self.host, 'wait', return_value='interrupted'):
             self.assertRaisesRegex(ValueError, 'Conflicting host observations', self.execute)
+        self.assertRaisesRegex(ValueError, 'Conflicting host observations', self.execute, reconcile=True)
         self.assertFalse(self.run_state()['supervision']['ready'])
         self.assertRaises(ValueError, self.execute)
         self.assertEqual(1, len(self.host.sent))
+
+    def plain_completion(self, stage):
+        state = self.run_state()['stages'][stage]
+        return self.update('complete', stage=stage, lease_id=state['lease_id'],
+                           attempt=state['attempt'], artifacts=state['output_bundle']['files'])
+
+    def test_manual_completion_remains_available_before_opt_in(self):
+        self.pair()
+        for stage in coordinator.STAGES:
+            self.plain_completion(stage)
+        self.assertEqual(['evidence_verifier'], self.run_state()['supervision']['ready'])
+
+    def test_both_completion_orders_protected_before_and_after_hold(self):
+        self.pair()
+        self.host.change = lambda value: value.update(decision='hold', outstanding=['Cash gap'])
+        self.host.lose_reply = True
+        self.assertRaises(TimeoutError, self.execute)
+        for stage in coordinator.STAGES:
+            self.assertRaises(controller.HTTPStatusError, self.plain_completion, stage)
+        self.assertRaises(ValueError, self.execute, reconcile=True)
+        for stage in reversed(coordinator.STAGES):
+            self.assertRaises(controller.HTTPStatusError, self.plain_completion, stage)
+        self.assertFalse(self.run_state()['supervision']['ready'])
+
+    def test_verifier_invalidation_cannot_retire_research_hold(self):
+        self.pair()
+        self.host.change = lambda value: value.update(decision='hold', outstanding=['Cash gap'])
+        self.assertRaises(ValueError, self.execute)
+        self.assertRaises(controller.HTTPStatusError, self.update, 'invalidate',
+                          stage='evidence_verifier', reason='Different verifier input')
+        self.assertRaises(controller.HTTPStatusError, self.plain_completion, 'omission_auditor')
+
+    def test_legacy_partial_bypass_cannot_release_verifier(self):
+        import work_supervisor
+        self.pair()
+        self.host.change = lambda answer: answer.update(outstanding=['Cash gap'])
+        self.assertRaises(ValueError, self.execute)
+        run = self.run_state()
+        # Emulate a journal in which ordinary completion already advanced both stages.
+        for stage in coordinator.STAGES:
+            run['stages'][stage]['status'] = 'completed'
+        with self.assertRaises(ValueError):
+            work_supervisor.eligible(run, 'evidence_verifier')
+        with self.assertRaises(ValueError):
+            work_supervisor.check_assignment(run, 'evidence_verifier', 'fresh', 'c' * 64)
+
+    def test_legacy_cancelled_claim_only_collects_late_evidence(self):
+        import web_server as web
+        from contextlib import closing
+        import sqlite3
+        self.pair()
+        self.host.lose_reply = True
+        self.assertRaises(TimeoutError, self.execute)
+        _, key = coordinator.status(self.client, self.id)
+        # Reproduce a cancelled pre-fix journal in this disposable database only.
+        with closing(sqlite3.connect(web.operational_db_path())) as db:
+            data = json.loads(db.execute('SELECT data FROM work_review_runs WHERE id=?',
+                                         (self.id,)).fetchone()[0])
+            data.update(status='cancelled', finished_at=data['updated_at'])
+            db.execute('UPDATE work_review_runs SET data=?, terminal=1 WHERE id=?',
+                       (json.dumps(data), self.id))
+            db.commit()
+        self.assertEqual('collected', self.execute(reconcile=True)['status'])
+        final = self.run_state()
+        self.assertEqual('cancelled', final['status'])
+        self.assertEqual('blocked', final['activities'][key]['status'])
+        self.assertEqual(1, len(final['activities'][key]['artifacts']))
+        self.assertFalse(final['supervision']['ready'])
+        self.assertEqual(1, len(self.host.sent))
+
+    def test_conflicting_start_survives_reconciliation(self):
+        self.pair()
+        started = self.host.started
+        with patch.object(self.host, 'started', lambda t, i: dict(started(t, i), startedAt=777)):
+            self.assertRaisesRegex(ValueError, 'Conflicting host observations', self.execute)
+        self.assertRaisesRegex(ValueError, 'Conflicting host observations', self.execute, reconcile=True)
+        self.assertEqual(1, len(self.host.sent))
+
+    def test_placeholder_companions_rejected_before_review(self):
+        with patch(__name__ + '.companions', return_value={
+                name: dict(status='missing', reason='HOLD') for name in companions()}):
+            self.pair()
+        self.assertRaises(ValueError, self.execute)
+        self.assertFalse(self.host.sent)
+
+    def test_invalid_coverage_rejected_before_review(self):
+        self.value['omission_auditor']['coverage'] = []
+        self.pair()
+        self.assertRaises(ValueError, self.execute)
+        self.assertFalse(self.host.sent)
+        self.assertFalse(self.run_state().get('research_claims'))
+
+    def test_missing_finding_detail_before_review(self):
+        self.value['assembler']['findings'] = [dict(id='f')]
+        self.pair()
+        self.assertRaises(ValueError, self.execute)
+        self.assertFalse(self.host.sent)
+
+    def test_failed_search_never_advances(self):
+        self.pair()
+        read = self.host.read
+        def failed(thread):
+            turn = read(thread)
+            turn['items'][1].update(status='failed', error='unavailable')
+            return turn
+        with patch.object(self.host, 'read', failed):
+            self.assertRaises(ValueError, self.execute)
+        self.assertEqual('blocked', self.run_state()['presentation_status'])
+
+    def test_contradictory_outcomes_never_advance(self):
+        self.pair()
+        def bad(answer):
+            answer.update(companion_review='HOLD: unable to reconcile',
+                          source_checks={'q3-release':'source unavailable'},
+                          findings={'omission_auditor/warrants':'unresolved'})
+        self.host.change = bad
+        self.assertRaises(ValueError, self.execute)
+        self.assertFalse(self.run_state()['supervision']['ready'])
+    def test_collection_requires_real_bound_terminal_evidence(self):
+        self.pair()
+        self.host.lose_reply = True
+        self.assertRaises(TimeoutError, self.execute)
+        run, key = coordinator.status(self.client, self.id)
+        wrong = run['stages']['omission_auditor']['output_bundle']['manifest']
+        with self.assertRaises(controller.HTTPStatusError):
+            self.update('activity', research_coordination=coordinator.VERSION, collect_only=True,
+                        activity=dict(id=key, status='blocked', artifacts=[wrong]))
+        self.assertRaises(controller.HTTPStatusError, self.update, 'cancel', reason='Unconfirmed')
+        self.assertEqual('ready', self.execute(reconcile=True)['status'])
+
+    def test_cancellation_inside_turn_and_newer_user_stop(self):
+        self.pair()
+        def cancel(answer):
+            with self.assertRaises(controller.HTTPStatusError):
+                self.update('cancel', reason='Pending live coordinator')
+        self.host.change = cancel
+        self.assertEqual('ready', self.execute()['status'])
+        self.update('cancel', reason='Confirmed terminal')
+        self.assertEqual('cancelled', self.run_state()['status'])
+        self.assertFalse(self.run_state()['supervision']['ready'])
+
+    def test_source_disposition_conflict(self):
+        self.pair()
+        self.host.change = lambda answer: answer['source_checks']['q3-release'].update(
+            detail='Source unavailable')
+        self.assertRaises(ValueError, self.execute)
+        self.assertEqual('blocked', self.run_state()['presentation_status'])
+
+    def test_cannot_use_unrelated_web_page(self):
+        self.pair()
+        read = self.host.read
+        def unrelated(thread):
+            turn = read(thread)
+            turn['items'][1]['action']['url'] = 'https://example.com/other'
+            return turn
+        with patch.object(self.host, 'read', unrelated):
+            self.assertRaises(ValueError, self.execute)
+        self.assertFalse(self.run_state()['supervision']['ready'])
+
+
+class ContractTests(unittest.TestCase):
+    def test_history_rejects_bad_cash_math_wrong_units_and_placeholder_data(self):
+        from subscription_research_checks import CASH, GROWTH, companion
+        seed = dict(symbol='NVDA', as_of='2026-11-30')
+        for name, changes in (
+                (CASH, dict(unadjusted_fcf=31)), (CASH, dict(adjusted_fcf=30)),
+                (CASH, dict(adjustments=[dict(amount=True, reason='Wrong numeric type')])),
+                (CASH, dict(owner_cash_basis='')), (GROWTH, dict(units='')),
+                (GROWTH, dict(source_id='')), (GROWTH, dict(value=float('inf'))),
+                (GROWTH, dict(basis='derived'))):
+            with self.subTest(name=name, changes=changes):
+                doc = companions()[name]
+                doc['rows'][0].update(changes)
+                self.assertRaises(ValueError, companion, name, doc, seed)
+        cash = companions()[CASH]
+        cash['rows'][0].update(operating_cash_flow=0, investment=5,
+                               unadjusted_fcf=-5, adjusted_fcf=-5, adjustments=[])
+        self.assertEqual({'q3-release'}, companion(CASH, cash, seed))
+
+    def test_audit_contract_before_and_after_discovery(self):
+        from evidence_provenance import validate_audit_coverage
+        audit = candidate()['omission_auditor']
+        audit['coverage'][0]['source_ids'] = ['new-discovery']
+        validate_audit_coverage(audit)
+        self.assertRaises(ValueError, validate_audit_coverage, audit, {'q3-release'})
+        validate_audit_coverage(audit, {'new-discovery', 'q3-release'})
+        for change in (dict(detail=''), dict(source_ids=[]), dict(status='unknown'),
+                       dict(topic=audit['coverage'][1]['topic'])):
+            bad = copy.deepcopy(audit)
+            bad['coverage'][0].update(change)
+            self.assertRaises(ValueError, validate_audit_coverage, bad)
+
+    def test_query_alone_or_failed_page_is_not_readback(self):
+        from subscription_research_checks import opened_sources
+        url = 'https://example.com/release'
+        self.assertFalse(opened_sources([dict(type='webSearch', action=dict(type='search', query=url))]))
+        page = dict(type='webSearch', action=dict(type='findInPage', url=url))
+        self.assertEqual({url}, opened_sources([page]))
+        for change in (dict(status='failed'), dict(error='No access'), dict(action=None)):
+            self.assertRaises(ValueError, opened_sources, [dict(page, **change)])
+
+    def test_structured_outcomes_fail_closed(self):
+        from subscription_research_checks import disposition
+        for row in (dict(status='hold', detail='Requires additional evidence'),
+                    dict(status='addressed', detail='Unresolved'),
+                    dict(status='addressed', detail='Reviewed', outstanding=['discrepancy'])):
+            self.assertRaises(ValueError, disposition, row, 'addressed', 'detail')

@@ -12,7 +12,7 @@ from review_preparation import _json, candidate_report, write_once
 from review_recovery import binding, check_archive_identity, same_binding
 from review_workflow import stage_node_id
 from subscription_evidence import check_terminal, output_texts, terminal_event
-from subscription_research import VERSION, STAGES, pair, inputs, candidate_for
+from subscription_research import VERSION, STAGES, pair, inputs, candidate_for, validate_observations
 from tools.subscription_controller import HTTPStore, Hold, archive, prefix, require
 from tools.review_recovery import get_file
 
@@ -31,11 +31,15 @@ Return a single JSON object with decision "hold" and reason if any requirement c
 support is materially unresolved, or a substantive review cannot fit. Otherwise prepare only
 a candidate for the separate independent verifier. Return a JSON object with these fields:
 decision "ready", pair_id copied exactly, reading_complete true, outstanding [],
-companion_review (specific calculations, discrepancies and treatment), findings (object mapping
-every assembler/<id> and omission_auditor/<id> to the specific proposed treatment, retaining
-contrary evidence), source_checks (object keyed by the exact union of final claim anchor
-source_ids and reviewed audit coverage source_ids with reopened document, passage and result),
-core_evidence_pack, claims and source_manifest. Follow the full evidence schema. Use the exact
+companion_review (an object with status "reconciled", growth and cash as separate substantive
+calculation notes including discrepancies and treatment), findings (object mapping each
+assembler/<id> and omission_auditor/<id> to an object with status "addressed" and detail
+describing proposed treatment, retaining contrary evidence), source_checks (object keyed by
+the exact union of final claim anchors, reviewed coverage and historical companion source IDs).
+Reopen each cited exact manifest URL using native web page open or find. Each source_checks
+value must be an object with status "supported", location and detail describing the passage
+and result. Do not mark missing, failed, contradictory or unresolved checks as successful.
+Also include core_evidence_pack, claims and source_manifest. Follow the full evidence schema. Use the exact
 JSON pointers and text of every claim, kind, period, units, any derived calculation and anchors
 with source_id, location and source_detail. Keep seed metadata unchanged. Use each URL once.
 For new sources include source_id, document_id, url, published_on, checked_on, status,
@@ -44,11 +48,11 @@ If both authors discovered the same URL under different IDs, preserve the IDs re
 audit coverage and align only the new candidate anchors. No fences, no verifier verdict."""
 
 
-def status(client, run_id, expected=None):
+def status(client, run_id, expected=None, *, collect_only=False):
     run = client.get(run_id)
     require(run['id'] == run_id and run.get('supervision', {}).get('research_coordination') == VERSION,
             'Matching local controller and deployed research coordination required')
-    key = pair(run)
+    key = pair(run, collect_only=collect_only)
     require(expected is None or expected == key, 'Assignment changed. Inspect the new review state.')
     return run, key
 
@@ -59,7 +63,7 @@ def post(client, run, key, **event):
     return status(client, run['id'], key)[0]
 
 
-def read_inputs(client, run):
+def read_inputs(client, run, *, collect_only=False):
     path = prefix(run)
     check_archive_identity(run, client.request(path)['evaluation'])
     cache = {}
@@ -68,7 +72,7 @@ def read_inputs(client, run):
         if key not in cache:
             cache[key] = get_file(path, pin, client.request)
         return cache[key]
-    return inputs(run, read)
+    return inputs(run, read, collect_only=collect_only)
 
 
 def wait_for_pair(client, run_id, key, *, seconds=3600, interval=10):
@@ -116,11 +120,24 @@ def result_from(host, thread, package, prompt, expected_turn):
                 terminal_event=proof, messages=[i['text'] for i in turn['items'] if i['type']=='agentMessage'],
                 clean=not turn.get('error') and all(i['type'] in
                     ('userMessage','agentMessage','reasoning','webSearch') for i in turn['items']),
-                researched=any(i['type']=='webSearch' for i in turn['items']))
+                searches=[i for i in turn['items'] if i['type'] == 'webSearch'])
 
 
-def coordinate(client, host, root, run_id, *, reconcile=False, expected=None):
-    run, key = status(client, run_id, expected)
+def observations(root, key):
+    result = {}
+    for kind in ('start', 'finish'):
+        path = root / (key+'-'+kind+'.json')
+        if path.exists():
+            result[kind] = _json(path.read_bytes())
+    return result
+
+
+def coordinate(client, host, root, run_id, *, reconcile=False, expected=None, collect_only=False):
+    require(not collect_only or reconcile, 'Collect only an existing coordinator commitment')
+    run, key = status(client, run_id, expected, collect_only=reconcile)
+    collect_only = collect_only or run['status'] == 'cancelled'
+    if not collect_only:
+        pair(run)
     stages = run['stages']
     require(all(stages[s].get('checkpoint') and stages[s].get('output_bundle') for s in STAGES),
             'Both complete subscription handoffs are required')
@@ -131,19 +148,21 @@ def coordinate(client, host, root, run_id, *, reconcile=False, expected=None):
     if claim:
         require(intent and intent['thread'] == claim['agent_id'] and intent['input_hash'] == claim['input_hash'],
                 'Missing original research commitment')
+    if collect_only:
+        require(claim and claim['status'] == 'running', 'No outstanding coordinator to collect')
     if claim and claim['status']=='completed':
         if all(stages[s]['status']=='completed' for s in STAGES):
             return dict(status='already_completed', artifacts=claim['artifacts'],
                         revision=run['revision'], next=run['supervision']['summary'])
         require(reconcile, 'Reconcile the previous result. Do not start another review.')
     else:
-        require(all(stages[s]['status']=='running' for s in STAGES)
-                and not run.get('unresolved_blockers'), 'Inspect changed stages or blockers')
+        require(collect_only or (all(stages[s]['status'] == 'running' for s in STAGES)
+                and not run.get('unresolved_blockers')), 'Inspect changed stages or blockers')
         require(bool(claim)==reconcile, 'Existing or missing commitment. Reconcile only the claimed thread.')
-        package, seed, originals = read_inputs(client, run)
+        package, seed, originals, sources = read_inputs(client, run, collect_only=collect_only)
         prompt = json.dumps(package, ensure_ascii=False, sort_keys=True, allow_nan=False)
         identity = canonical_hash(package)
-        turn_id = outcome = started = None
+        turn_id = None
         if claim:
             require(claim['input_hash'] == identity and (root / (key+'-intent.json')).is_file(),
                     'Changed package or missing original coordinator folder')
@@ -173,29 +192,41 @@ def coordinate(client, host, root, run_id, *, reconcile=False, expected=None):
             turn_id = host.start(thread,prompt)
             write_once(root, key+'-turn.json', dict(thread=thread,turn=turn_id))
             started = host.started(thread, turn_id)
+            write_once(root, key+'-start.json', {k: started.get(k) for k in ('id', 'status', 'startedAt')})
             require(started['id'] == turn_id and started['status'] == 'inProgress',
                     'Unexpected coordinator turn')
             print('Research coordinator started. Waiting for the original turn.', flush=True)
             outcome = host.wait(thread, turn_id)
+            write_once(root, key+'-finish.json', dict(id=turn_id, status=outcome,
+                                                       terminal=getattr(host, 'terminal', None)))
         result = result_from(host, thread, package, prompt, turn_id)
-        require(not started or (result['turn']['status'] == outcome and
-                result['turn']['startedAt'] == started.get('startedAt')), 'Conflicting host observations')
+        result['observations'] = observations(root, key)
         result['model'] = model
         write_once(root, key+'-turn.json', dict(thread=thread, turn=result['turn']['id']))
-        original = archive(root,client,run,write_once(root,key+'-response.json',result))
-        run, _ = status(client,run_id,key)
+        # Preserve even a conflicting readback. A later reconcile cannot
+        # silently replace it with a different set of observations.
+        original = archive(root, client, run, write_once(root, key+'-response.json', result))
+        validate_observations(result['turn'], result['observations'], result['terminal_event'])
+        run, _ = status(client, run_id, key, collect_only=True)
+        if collect_only or run['status'] == 'cancelled':
+            saved = client.update(run_id, dict(action='activity', expected_revision=run['revision'],
+                event_id=key+'-collect', research_coordination=VERSION, collect_only=True,
+                activity=dict(id=key, status='blocked', artifacts=[original],
+                              message='Original terminal evidence collected only. No candidate accepted.')))
+            return dict(status='collected', revision=saved['revision'], artifacts=[original])
+        pair(run)
         try:
-            require(result['turn']['status']=='completed' and result['clean'] and result['researched']
+            require(result['turn']['status']=='completed' and result['clean']
                     and result['messages'], 'Coordinator did not complete source research')
             answer = _json(result['messages'][-1].encode())
-            candidate, proof = candidate_for(run, answer, seed, originals)
+            candidate, proof = candidate_for(run, answer, seed, originals, sources, result['searches'])
         except (ValueError,TypeError,KeyError,AttributeError,IndexError) as exc:
             stopped = result['turn']['status'] in ('failed', 'interrupted')
             kind = 'infrastructure_interruption' if stopped else 'analytical_validation'
             reason = ('Coordinator stopped without a successful return.' if stopped else
                       'Research reconciliation held. Inspect the archived response and source checks.')
             client.update(run_id, dict(action='activity', expected_revision=run['revision'],
-                event_id=key+'-hold', failure_kind=kind, activity=dict(
+                event_id=key+'-hold', research_coordination=VERSION, failure_kind=kind, activity=dict(
                     id=key, status='blocked', artifacts=[original], message=reason+' Do not resend.')))
             raise Hold('Inspect archived coordinator response. No author completion.') from exc
         pin = write_once(root, key+'-candidate.json', candidate)
@@ -219,18 +250,21 @@ def coordinate(client, host, root, run_id, *, reconcile=False, expected=None):
                 next=run['supervision']['summary'])
 
 
-def run_coordinator(client, run_id, key, root, reconcile=False):
+def run_coordinator(client, run_id, key, root, reconcile=False, collect_only=False):
     from tools.subscription_host import CodexHost
-    run = wait_for_pair(client, run_id, key)
+    run = (status(client, run_id, key, collect_only=True)[0] if reconcile
+           else wait_for_pair(client, run_id, key))
     claim = run.get('activities', {}).get(key)
     if claim and claim['status'] == 'completed':
-        result = coordinate(client, None, root, run_id, reconcile=reconcile, expected=key)
+        result = coordinate(client, None, root, run_id, reconcile=reconcile, expected=key,
+                            collect_only=collect_only)
         print(json.dumps(result, indent=2))
         return
     require(bool(claim) == reconcile and (not claim or claim['status'] == 'running'),
             'Check existing coordinator status. Never resend a committed turn.')
     with CodexHost(instructions=INSTRUCTIONS) as host:
-        print(json.dumps(coordinate(client, host, root, run_id, reconcile=reconcile, expected=key), indent=2))
+        print(json.dumps(coordinate(client, host, root, run_id, reconcile=reconcile,
+                                    expected=key, collect_only=collect_only), indent=2))
 
 
 def main(argv=None):
@@ -241,9 +275,13 @@ def main(argv=None):
     parser.add_argument('--pair')
     parser.add_argument('--execute',action='store_true')
     parser.add_argument('--reconcile',action='store_true')
+    parser.add_argument('--collect-only', action='store_true',
+                        help='Record the original terminal evidence and hold without accepting the result')
     args = parser.parse_args(argv)
+    if args.collect_only and not args.reconcile:
+        parser.error('--collect-only requires --reconcile')
     client = HTTPStore(args.api)
-    run, key = status(client, args.run_id)
+    run, key = status(client, args.run_id, collect_only=args.reconcile or not args.execute)
     if not args.execute:
         print(json.dumps(dict(pair=key,revision=run['revision'],next=run['supervision']['summary'],
                               coordinator=run.get('activities',{}).get(key,{}).get('status'))))
@@ -251,7 +289,7 @@ def main(argv=None):
     require(args.pair==key and args.root and args.root.is_dir(), 'Use the exact planned pair and private folder')
     if not args.reconcile and key not in run.get('activities', {}):
         require(not any(args.root.iterdir()), 'Use a fresh private coordinator folder')
-    run_coordinator(client, args.run_id, key, args.root.resolve(), args.reconcile)
+    run_coordinator(client, args.run_id, key, args.root.resolve(), args.reconcile, args.collect_only)
 
 
 if __name__=='__main__':

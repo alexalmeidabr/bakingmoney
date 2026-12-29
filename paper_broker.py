@@ -15,6 +15,7 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 import action_plan_prices
+from broker_logging import quiet_connection_refusals
 from linear_model_v2 import LINEAR_MODEL_V2
 from paper_execution import OrderNotSubmitted, is_paper_account_id, diagnostic_value
 from paper_preparation import Preparation, PreparationCancelled
@@ -196,13 +197,14 @@ class PaperBroker:
         sm.attach_broker(self.ib, 'paper-execution')
         self.ib.RequestTimeout = 15
         self.ib.RaiseRequestErrors = True
-        try:
-            self.ib.connect(self._profile.host, self._profile.port, clientId=self.client_id,
-                            timeout=15, readonly=not self.allowed, account=self.account)
-            self._identity()
-        except BaseException:
-            self.ib.disconnect()
-            raise
+        with quiet_connection_refusals(self.ib.client):
+            try:
+                self.ib.connect(self._profile.host, self._profile.port, clientId=self.client_id,
+                                timeout=15, readonly=not self.allowed, account=self.account)
+                self._identity()
+            except BaseException:
+                self.ib.disconnect()
+                raise
 
     def _thread(self):
         if threading.get_ident() != self._owner:

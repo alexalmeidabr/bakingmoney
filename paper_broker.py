@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 import action_plan_prices
 from broker_logging import quiet_connection_refusals
 from linear_model_v2 import LINEAR_MODEL_V2
-from paper_execution import OrderNotSubmitted, is_paper_account_id, diagnostic_value
+from paper_execution import OrderNotSubmitted, SPREAD_EXPIRED, is_paper_account_id, diagnostic_value
 from paper_preparation import Preparation, PreparationCancelled
 from paper_sessions import session_window, automatic_session
 
@@ -54,6 +54,13 @@ def _settlement_schedule(value):
             raise ValueError('Duplicate SettledCashByDate date')
         result[day] = number(amount, field="settled cash amount")
     return result
+
+
+def _snapshot_read(label, call, *args):
+    try:
+        return call(*args)
+    except TimeoutError as exc:
+        raise TimeoutError(f'TWS timed out while reading {label}.') from exc
 
 
 def _fresh_usd_balances(ib, account):
@@ -163,26 +170,33 @@ class PaperBroker:
         self._detail_cache = {}
         self._rule_cache = {}
         self._rule_tasks = {}
-        profiles = web.get_ib_profiles()
-        self._profile = profiles.get('paper')
-        if not is_paper_account_id(self.account) or not self._profile or self._profile.error:
-            raise ValueError('A valid exact DU paper account/profile is required')
-        if tuple(self._profile.expected_accounts) != (self.account,):
-            raise ValueError('Paper profile expected account mismatch')
-        if self.client_id <= 0 or self.client_id == self._profile.client_id:
-            raise ValueError('Execution client must be dedicated and nonzero')
-        live = profiles.get('live')
-        if live:
-            aliases = {'localhost', '127.0.0.1', '::1'}
-            same = (live.host.lower() == self._profile.host.lower() or
-                    {live.host.lower(), self._profile.host.lower()} <= aliases)
-            if (same and live.port == self._profile.port) or self.client_id == live.client_id:
-                raise ValueError('Execution cannot use live endpoint/client')
+        self._profile = self._validated_profile()
         self._binding()
         try:
             asyncio.get_event_loop()
         except RuntimeError:
             asyncio.set_event_loop(asyncio.new_event_loop())
+        self._connect()
+
+    def _validated_profile(self):
+        profiles = self.web.get_ib_profiles()
+        profile = profiles.get('paper')
+        if not is_paper_account_id(self.account) or not profile or profile.error:
+            raise ValueError('A valid exact DU paper account/profile is required')
+        if tuple(profile.expected_accounts) != (self.account,):
+            raise ValueError('Paper profile expected account mismatch')
+        if self.client_id <= 0 or self.client_id == profile.client_id:
+            raise ValueError('Execution client must be dedicated and nonzero')
+        live = profiles.get('live')
+        if live:
+            aliases = {'localhost', '127.0.0.1', '::1'}
+            same = (live.host.lower() == profile.host.lower() or
+                    {live.host.lower(), profile.host.lower()} <= aliases)
+            if (same and live.port == profile.port) or self.client_id == live.client_id:
+                raise ValueError('Execution cannot use live endpoint/client')
+        return profile
+
+    def _connect(self):
         from ib_insync import IB
         self.ib = IB()
         self.ib.errorEvent += self._submission_error
@@ -205,6 +219,36 @@ class PaperBroker:
             except BaseException:
                 self.ib.disconnect()
                 raise
+
+    def reconnect_for_snapshot(self):
+        """Isolate late replies from requests such as positions that reuse SDK keys."""
+        self._thread()
+        if self._submission_record_error or self._preparation is not None:
+            raise ValueError('Paper broker is not ready for snapshot recovery.')
+        if (os.getenv('IB_PAPER_ACCOUNT_ID', '').strip() != self.account
+                or int(os.getenv('IB_PAPER_EXECUTION_CLIENT_ID', '21')) != self.client_id
+                or (os.getenv('IB_PAPER_TRADING_ALLOWED', '').strip().lower() == 'true') != self.allowed):
+            raise ValueError('Paper account, client or permission changed during snapshot recovery.')
+        profile = self._validated_profile()
+        if (profile.host, profile.port) != (self._profile.host, self._profile.port):
+            raise ValueError('Paper endpoint changed during snapshot recovery.')
+        self._binding()
+        old = self.ib
+        old.disconnect()
+        if self._native_open_order:
+            old.wrapper.openOrder = self._native_open_order
+        old.errorEvent -= self._submission_error
+        old.orderStatusEvent -= self._submission_status
+        old.openOrderEvent -= self._submission_open_order
+        # Keep the qualified contract identities and submission journal bindings,
+        # including sent refs. No price, fee or account cache crosses connections.
+        self._quote_evidence.clear()
+        self._quote_failures.clear()
+        self._detail_cache.clear()
+        self._rule_cache.clear()
+        self._rule_tasks.clear()
+        self._last_snapshot = None
+        self._connect()
 
     def _thread(self):
         if threading.get_ident() != self._owner:
@@ -329,15 +373,18 @@ class PaperBroker:
 
     @sm.timed('tws.account', 'paper-execution')
     def snapshot(self):
+        self._thread()
+        if not self.ib.isConnected():
+            raise ConnectionError('TWS disconnected before the broker snapshot.')
         self._identity()
         self.ib.client.cancelPositions()
         try:
-            positions = self.ib.reqPositions()  # waits for positionEnd, never cached positions()
+            positions = _snapshot_read('positions', self.ib.reqPositions)  # waits for positionEnd, never cached positions()
         finally:
             self.ib.client.cancelPositions()
         if positions is None:
             raise ValueError('Position completion missing')
-        values = _fresh_usd_balances(self.ib, self.account)
+        values = _snapshot_read('account balances', _fresh_usd_balances, self.ib, self.account)
         normalized = {}
         for p in positions:
             if p.account != self.account:
@@ -358,8 +405,8 @@ class PaperBroker:
         evidence = [(t, False, 'local_cache') for t in self.ib.trades()
                     if t.orderStatus.status not in terminal or
                     (t.order.orderId in self._submission_ids and t.order.orderRef == self._submission_ids[t.order.orderId]['ref'])]
-        evidence += [(t, False, 'api') for t in self.ib.reqAllOpenOrders()]
-        evidence += [(t, True, 'completed') for t in self.ib.reqCompletedOrders(False)]
+        evidence += [(t, False, 'api') for t in _snapshot_read('open orders', self.ib.reqAllOpenOrders)]
+        evidence += [(t, True, 'completed') for t in _snapshot_read('completed orders', self.ib.reqCompletedOrders, False)]
         for trade, completed, source in evidence:
             item = self._order(trade, completed=completed)
             if item:
@@ -379,7 +426,7 @@ class PaperBroker:
         from ib_insync import ExecutionFilter
         # Cached fills retain the first callback. Prefer the completed query's
         # newer observation, but never downgrade a known clock to an unknown one.
-        for f in [*self.ib.fills(), *self.ib.reqExecutions(ExecutionFilter(acctCode=self.account))]:
+        for f in [*self.ib.fills(), *_snapshot_read('executions', self.ib.reqExecutions, ExecutionFilter(acctCode=self.account))]:
             e = f.execution
             if e.acctNumber != self.account:
                 continue
@@ -1016,6 +1063,8 @@ class PaperBroker:
         evidence = self._quote_evidence.get(c.conId)
         session = intent.get('trading_session', 'regular')
         now = utcnow()
+        if 'spread_expires_at' in intent and now >= datetime.fromisoformat(intent['spread_expires_at']):
+            raise ValueError(SPREAD_EXPIRED)
         if (not evidence or not evidence['live'] or evidence['halted']
                 or evidence.get('trading_session', 'regular') != session
                 or not 0 <= (now-datetime.fromisoformat(evidence['observed_at'])).total_seconds() <= min(10, self._quote_age_limit)):

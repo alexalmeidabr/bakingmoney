@@ -54,11 +54,12 @@ def upload_batch(archive, symbol, run, body, validate_upload):
             # Identical lock/guard order as the single-chunk route. Each chunk
             # rechecks live ownership; a batch never grants blanket permission.
             with LOCK:
+                check_original = None
                 if validate_upload:
-                    validate_upload(symbol, run, upload, item.get('output_binding'))
+                    check_original = validate_upload(symbol, run, upload, item.get('output_binding'))
                 elif item.get('output_binding') is not None:
                     raise ValueError('Output binding validation is unavailable')
-                receipts.append(archive.upload(symbol, run, **upload))
+                receipts.append(archive.upload(symbol, run, check_original=check_original, **upload))
         except (ArchiveConflict, KeyError, FileNotFoundError, ValueError, TypeError) as exc:
             status = 409 if isinstance(exc, ArchiveConflict) else 404 if isinstance(exc, (KeyError, FileNotFoundError)) else 400
             return dict(version=VERSION, error=str(exc), receipts=receipts,

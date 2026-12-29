@@ -100,7 +100,11 @@ exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
   checks output kinds, exact archive spelling, JSON dependencies, pinned input
   hashes and peer assignments before uploading. It compares dependencies with
   peer originals in memory on the coordinator computer. Keep those originals
-  out of each author's folder. The helper generates the dispatch report,
+  out of each author's folder. After that check, the helper downloads any
+  missing adopted dependencies and refuses to overwrite differing local bytes.
+  Reserve methodology and role contract filenames for those exact documents,
+  including when supplying additional files for a different role.
+  The helper generates the dispatch report,
   transfers the originals and checks a separate download. The server repeats
   the peer check under lock, verifies the role input and expands common
   and adopted dependencies, then commits the reservation and output contract
@@ -119,8 +123,10 @@ exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
   `review_handoff_v1`, the dispatch receipt in `dispatch` and all producer
   receipts in `outputs`. The helper rechecks the original report, preserves
   the files with their binding and reads back the server-generated bundle.
-  The dispatch must name the exact contracted outputs. The helper checks that
-  the producer supplied all of them before it writes the audit report.
+  The helper checks the dispatch receipt recorded at preparation, the role
+  input, every local dependency and all contracted producer outputs before it
+  writes the audit report. Older assignments without a separate dispatch pin
+  still require the plan's files to match the contract.
   Direct events take the exact `lease_id` and `files`. A bundle cannot pass an
   analytical gate. Use the existing independent validation and `complete`
   events with every original, including the handoff report.
@@ -355,7 +361,9 @@ Complete the normal full economic review and submit a bound dry run with
 both receipts in the scenario_validation completion artifacts and in
 `proposal` under `request` and `preview`. When using an output contract, declare
 the request and preview as JSON outputs and include them in the sealed
-bundle. A handoff or extra attachment cannot replace a declared record.
+bundle. This is mandatory for adopted economic v2 runs. Earlier v1 contracts
+can also reference the exact request pinned as a dependency. A handoff or
+extra attachment cannot replace a declared record.
 BakingMoney rechecks the Base, original
 bundles, reviewer identities, ordered aggregate price midpoints, economic
 models and recalculated preview. A read-only run ends here.

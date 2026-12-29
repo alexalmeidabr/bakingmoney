@@ -569,6 +569,18 @@ class WorkSupervisorTests(unittest.TestCase):
         self.assertNotEqual(cycle['status'], 'accepted')
         self.assertEqual(run['blockers'][cycle['blocker_id']]['status'], 'open')
 
+    def test_lead_envelope_cannot_contradict_frozen_variable_lineage(self):
+        put = self.put
+        def change(name, raw):
+            if name == 'lead.json':
+                raw = json.dumps(dict(review_provenance=dict(lead=json.loads(raw)),
+                                      key_variables=[], removed_variables=[{'source_variable_id': 999}])).encode()
+            return put(name, raw)
+        self.put = change
+        with self.assertRaisesRegex(RunConflict, 'lead'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['scenario_a']['attempt'], 0)
+
     def test_nested_lead_cannot_mask_an_unresolved_lead_record(self):
         put = self.put
         def change(name, raw):
@@ -1243,6 +1255,23 @@ class WorkSupervisorTests(unittest.TestCase):
                 with self.subTest(case=name), self.assertRaises(ValueError):
                     restore('run', self.stage, self.root/'fresh', request)
                 write.assert_not_called()
+
+    def test_v2_cannot_capture_a_request_only_pinned_as_an_input(self):
+        from review_proposal import _check_proposal_records
+        request = self.put('validated-input.json', b'{"dry_run":true}')
+        preview = self.put('preview.json', b'{"ok":true}')
+        run = self.get()
+        state = run['stages']['scenario_validation']
+        state['output_contract'] = dict(dependencies=[request], outputs=[
+            dict(path='request.json', kind='output'), dict(path='preview.json', kind='companion'),
+            dict(path='handoff.json', kind='handoff')])
+        original = self.put('request.json', b'{"dry_run":true}')
+        state['output_bundle'] = dict(files=[original, preview, self.put('handoff.json', b'{}')])
+        _check_proposal_records(run, request, preview)
+        run['economic_contract'] = dict(event_id='explicit-adoption')
+        with self.assertRaisesRegex(RunConflict, 'declared'):
+            _check_proposal_records(run, request, preview)
+        _check_proposal_records(run, original, preview)
 
     def test_proposal_cannot_substitute_attachments_for_contracted_outputs(self):
         with self.assertRaisesRegex(RunConflict, 'declared'):
@@ -3073,6 +3102,20 @@ class WorkSupervisorTests(unittest.TestCase):
                            blocker_id='late', manifest=self.put('amendment.json', json.dumps(manifest).encode()))
         return event, manifest, candidate
 
+    def test_amendment_retires_all_stage_holds_even_with_coordinator_stage(self):
+        event, _, candidate = self.amendment_request()
+        self.clock += 10
+        run = self.store.update('run', dict(event, stage='lead'))
+        self.assertEqual(run['stages']['evidence_preflight']['status'], 'pending')
+        self.assertFalse(run['execution_clock_running'])
+        self.clock += 10
+        first = self.payload['evidence_provenance']['agents'][0]
+        self.author('evidence_assembler', first, candidate['research_input'], 'fresh-')
+        self.clock += 5
+        resumed = self.get()
+        self.assertTrue(resumed['execution_clock_running'])
+        self.assertEqual(resumed['execution_elapsed_seconds'], run['execution_elapsed_seconds'] + 5)
+
     def test_nonclaim_amendment_cannot_grant_an_execution_allowance(self):
         event, manifest, candidate = self.amendment_request()
         # A list of administrative notes must not become a factual claim ledger.
@@ -4741,6 +4784,101 @@ class ControlHTTPTests(unittest.TestCase):
             upload.assert_not_called()
             update.assert_not_called()
             self.assertFalse((files.root/spec['report']).exists())
+
+    def test_prepare_downloads_and_checks_adopted_files_before_reservation(self):
+        from tools.review_control import transfer
+        from tools.review_recovery import put_file
+        import review_continuation as continuation
+        files, client, spec = self.transfer_fixture()
+        prefix = '/api/evaluations/NVDA/'+spec['run_id']
+        raw = continuation.policy_document()
+        pin = files.raw_file('adopted.md', raw)
+        put_file(prefix, pin, raw, client.request)
+        client.update(spec['run_id'], dict(action='adopt_recovery_policy', expected_revision=0,
+                      event_id='adopt', policy_version=continuation.VERSION, document=pin, reason='Explicit'))
+        spec['expected_revision'] = 1
+        path = files.root / pin['path']
+        path.write_bytes(b'stale policy')
+        before = client.request(prefix)['evaluation']['files']
+        with self.assertRaisesRegex(ValueError, 'different bytes|changed'):
+            transfer(files.root, spec, client)
+        self.assertEqual(path.read_bytes(), b'stale policy')
+        self.assertEqual(client.request(prefix)['evaluation']['files'], before)
+        self.assertEqual(client.get(spec['run_id'])['revision'], 1)
+        self.assertFalse((files.root / spec['report']).exists())
+        path.unlink()
+        result = transfer(files.root, spec, client)
+        self.assertEqual(path.read_bytes(), raw)
+        self.assertIn(pin, result['contract']['dependencies'])
+
+    def test_handoff_checks_additional_inputs_against_the_contract(self):
+        self.check_changed_handoff(change_input=True)
+
+    def test_prior_dispatch_with_matching_outputs_cannot_replace_current_plan(self):
+        self.check_changed_handoff(change_input=False)
+
+    def check_changed_handoff(self, *, change_input):
+        from tools.review_control import transfer
+        from review_preparation import dispatch_report, write_once
+        files, client, spec = self.transfer_fixture()
+        run_id, stage = spec['run_id'], spec['stage']
+        old = dict(files.plan, input=files.file('prior.json', research_input('NVDA')))
+        prior = write_once(files.root, 'prior-dispatch.json', dispatch_report(files.root, old))
+        extra = files.raw_file('extra.txt', b'original')
+        prepared = transfer(files.root, dict(spec, additional=[prior, extra]), client)
+        b = prepared['contract']['binding']
+        client.update(run_id, dict(action='activate', stage=stage, lease_id=b['lease_id'],
+                      activation_id='abc', expected_revision=1, event_id='activate-test'))
+        if change_input:
+            (files.root / 'extra.txt').write_bytes(b'not the assigned file')
+        handoff = dict(version='review_handoff_v1', dispatch=prepared['dispatch'] if change_input else prior,
+                       outputs=[files.file('a.json', {'result':1}), files.file('h.json', {'id':1})])
+        checkpoint = dict(action='checkpoint_assignment', run_id=run_id, stage=stage, event_id='request-2',
+                          expected_revision=2, report='audit.json', binding=b, handoff=handoff)
+        prefix = '/api/evaluations/NVDA/'+run_id
+        before = client.request(prefix)['evaluation']['files']
+        with self.assertRaisesRegex(ValueError, 'changed' if change_input else 'dispatch'):
+            transfer(files.root, checkpoint, client)
+        self.assertFalse((files.root/'audit.json').exists())
+        self.assertEqual(client.request(prefix)['evaluation']['files'], before)
+        self.assertEqual(client.get(run_id)['revision'], 2)
+        (files.root / 'extra.txt').write_bytes(b'original')
+        handoff['dispatch'] = prepared['dispatch']
+        self.assertIn('manifest', transfer(files.root, checkpoint, client))
+
+    def test_supervised_archive_protects_future_contract_names_across_upload_routes(self):
+        from tools.review_run import HTTPStatusError
+        files, client, spec = self.transfer_fixture()
+        prefix = '/api/evaluations/NVDA/'+spec['run_id']
+        name = 'economic-review.md'
+        def chunk(path, raw, start=0, stop=None):
+            return dict(path=path, sha256=hashlib.sha256(raw).hexdigest(), total_bytes=len(raw),
+                        offset=start, content_base64=base64.b64encode(raw[start:stop]).decode())
+        raw = b'incorrect policy'
+        client.request(prefix+'/files', chunk(name, raw, 0, 5))
+        with self.assertRaisesRegex(HTTPStatusError, 'supporting'):
+            client.request(prefix+'/files-batch', dict(files=[chunk(name, raw, 5)]))
+        with self.assertRaisesRegex(HTTPStatusError, 'reserved'):
+            client.request(prefix+'/files', chunk(name.upper(), raw))
+        with self.assertRaisesRegex(HTTPStatusError, 'reserved'):
+            client.request(prefix+'/files', chunk(next(iter(capabilities()['methodology_hashes'])), raw))
+        self.assertEqual(client.request(prefix)['evaluation']['files'], {})
+        original = (files.repo/'docs'/name).read_bytes().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
+        client.request(prefix+'/files-batch', dict(files=[chunk(name, original, 0, 5)]))
+        self.assertTrue(client.request(prefix+'/files', chunk(name, original, 5))['complete'])
+
+    def test_additional_file_cannot_take_a_later_role_contract_name(self):
+        from tools.review_control import transfer
+        files, client, spec = self.transfer_fixture()
+        name = 'agentic-review-provenance.md'
+        raw = (files.repo / 'docs' / name).read_bytes()
+        for path, data in [(name.upper(), raw), (name, b'not the required contract')]:
+            extra = files.raw_file(path, data)
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'reserved|supporting'):
+                transfer(files.root, dict(spec, additional=[extra]), client)
+            self.assertEqual(client.request('/api/evaluations/NVDA/'+spec['run_id'])['evaluation']['files'], {})
+            self.assertFalse((files.root/spec['report']).exists())
+        transfer(files.root, dict(spec, additional=[files.raw_file(name, raw)]), client)
 
     def test_handoff_rejects_a_different_pinned_dispatch_before_upload(self):
         from tools.review_control import transfer

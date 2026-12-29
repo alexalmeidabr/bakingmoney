@@ -789,6 +789,9 @@ def validate_review_output_upload(symbol, run_id, body, identity):
         return
     from review_recovery import validate_upload
     validate_upload(run,body.get('path'),identity)
+    if run.get('supervisor_version'):
+        from work_supervisor import reserved_document_check
+        return reserved_document_check(run, body['path'], body.get('sha256'))
 
 
 def record_archive_acceptance(manifest):

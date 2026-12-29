@@ -166,8 +166,11 @@ def runtime_accounting(run, now, end, origin, events):
               or run.get('supervisor_version') and action == 'cancel_reservation'):
             from review_continuation import descendants
             from review_runs import STAGES
+            # A material amendment retires every stage, even when a client
+            # includes the coordinator's stage on the journal event.
+            reset_all = stage in (None, 'all') or (run.get('supervisor_version') and action == 'evidence_amendment')
             affected = (descendants('evidence_verifier', STAGES) if action == 'correction_candidate' else
-                        set(STAGES) if stage in (None, 'all') else
+                        set(STAGES) if reset_all else
                         {stage} if action in {'retry', 'cancel_reservation'} else descendants(stage, STAGES))
             if approval and 'scenario_validation' in affected:
                 # The previous validated candidate no longer awaits approval.

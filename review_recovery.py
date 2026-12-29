@@ -191,6 +191,11 @@ def validate_archive_event(archive, run, event):
             if not aid and stage in AUTHOR_STAGES:
                 check_author_contract(archive, run, stage, c)
                 check_peer_dependencies(archive, run, stage, c['dependencies'], m['files'])
+            elif not aid and stage == 'scenario_validation' and run.get('economic_contract'):
+                records = [p for p in c['outputs'] if p['kind'] in {'output', 'companion'}
+                           and p['path'].lower().endswith('.json')]
+                if len(records) < 2:
+                    raise ValueError('Declare both JSON request and preview for compatible validation')
             elif not aid and stage in {'lead', 'evidence_preflight', 'variables_preflight'}:
                 if not any(p['kind'] == 'output' and p['path'].lower().endswith('.json') for p in c['outputs']):
                     raise ValueError('Declare a JSON output for the supervised ' + stage + ' record')

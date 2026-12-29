@@ -119,7 +119,8 @@ class EvaluationArchive:
             atomic_json(self.path(symbol, run_id, 'manifest.json'), manifest)
             return manifest
 
-    def upload(self, symbol, run_id, path, sha256, total_bytes, offset, content_base64, role='other'):
+    def upload(self, symbol, run_id, path, sha256, total_bytes, offset, content_base64, role='other',
+               *, check_original=None):
         upload_name(path)
         if role not in ROLES or not re.fullmatch('[0-9a-f]{64}', str(sha256)):
             raise ValueError('Valid role and SHA256 required')
@@ -167,9 +168,16 @@ class EvaluationArchive:
                     os.fsync(f.fileno())
                 size += len(raw) - overlap
             if size == total_bytes:
-                if digest(part.read_bytes()) != sha256:
+                original = part.read_bytes()
+                if digest(original) != sha256:
                     part.unlink()
                     raise ValueError('Artifact checksum mismatch; restart upload')
+                if check_original:
+                    try:
+                        check_original(original)
+                    except ValueError:
+                        part.unlink()
+                        raise
                 # Retry can adopt an orphaned final file left before a manifest write.
                 if target.exists() and digest(target.read_bytes()) != sha256:
                     raise ArchiveConflict('Unregistered file has conflicting contents')

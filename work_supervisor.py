@@ -491,6 +491,23 @@ def check_supporting_document(run, role, raw):
         raise RunConflict('Require the complete approved supporting contract for ' + role)
 
 
+def reserved_document_check(run, path, digest):
+    """Protect documents needed later, before a new archive name becomes immutable."""
+    for name in METHOD_FILES:
+        if path.casefold() == name.casefold():
+            if path != name or digest != run['input_hashes'][name]:
+                raise RunConflict('Filename reserved for the exact pinned methodology: ' + name)
+            return None
+    for role, name in DISPATCH_ROLES.items():
+        if path.casefold() == name.casefold():
+            if path != name:
+                raise RunConflict('Filename reserved for the supporting contract: ' + name)
+            # LF and CRLF are both valid. Check the assembled original, including
+            # when multiple upload requests contributed to it.
+            return lambda raw: check_supporting_document(run, role, raw)
+    return None
+
+
 def check_author_contract(archive, run, role, contract):
     name = DISPATCH_ROLES[role]
     pin = next((p for p in contract['dependencies'] if p['path'] == name), None)
@@ -710,6 +727,9 @@ def prepare(store, run, event, now):
     if not isinstance(extra, list):
         raise ValueError('Include all additional role dependencies explicitly')
     refs = assignment_dependencies(run, deps, [role] + extra)
+    dispatch = receipt(event['dispatch']) if 'dispatch' in event else None
+    if dispatch and dispatch not in refs:
+        raise ValueError('Include the dispatch receipt in the assignment dependencies')
     reserve = dict(action='reserve', stage=stage, event_id=event['event_id'],
                    input_hash=digest, agent_id=event.get('agent_id'))
     store._transition(run, reserve, now)
@@ -718,6 +738,8 @@ def prepare(store, run, event, now):
                                 dependencies=refs, outputs=event.get('outputs')), now)
     state['package'] = dict(input=role, prepared_at=now, dependency_count=len(refs),
                             dependency_bytes=sum(p['bytes'] for p in refs))
+    if dispatch:
+        state['package']['dispatch'] = dispatch
 
 
 def checkpoint(store, run, event, now):

@@ -6,7 +6,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from evaluation_archive import token, upload_name
-from review_preparation import DISPATCH_ROLES, _json, _read, dispatch_report, handoff_report, write_once
+from review_preparation import DISPATCH_ROLES, _json, _read, dispatch_report, handoff_report, write_bytes_once, write_once
 from review_recovery import (MAX_FILES, binding, check_archive_identity, check_output_names, check_ownership, pins,
                              same_binding, validate_destinations, validate_upload)
 from economic_review import METHOD_FILES
@@ -15,7 +15,8 @@ from tools.review_recovery import get_file
 from tools.review_run import HTTPStore
 from work_supervisor import (AUTHOR_STAGES, SEARCH, VERSION, assignment_dependencies,
                              check_assignment, check_author_outputs, check_research_input,
-                             check_peer_files, check_supporting_document, check_verifier_candidate, peer_states)
+                             check_peer_files, check_supporting_document, check_verifier_candidate, peer_states,
+                             reserved_document_check)
 
 
 def transfer(root, spec, client):
@@ -98,8 +99,16 @@ def transfer(root, spec, client):
             return get_file(prefix, pin, client.request)
 
         check_peer_files(read_pin, expanded, existing['files'], peer_states(run, stage))
+        for pin in expanded:
+            check = reserved_document_check(run, pin['path'], pin['sha256'])
+            if check:
+                check(read_pin(pin))
+            if pin['path'] not in local:
+                # Adopted originals are already archived. Supply them locally
+                # only after the peer check, without overwriting a different file.
+                write_bytes_once(root, pin['path'], read_pin(pin))
         files = pins(inputs + [write_once(root, name, report)])
-        event.update(role_input=plan['input'], dependencies=files,
+        event.update(role_input=plan['input'], dependencies=files, dispatch=files[-1],
                      agent_id=spec['agent_id'], outputs=outputs)
     elif spec['action'] == 'checkpoint_assignment':
         state = run['stages'][stage]
@@ -107,14 +116,22 @@ def transfer(root, spec, client):
         if not same_binding(identity, spec['binding']) or state.get('output_bundle'):
             raise ValueError('Require exact current unsealed invocation')
         handoff = spec['handoff']
-        if handoff['dispatch'] not in state['output_contract']['dependencies']:
-            raise ValueError('Dispatch receipt is outside this contract')
+        dependencies = state['output_contract']['dependencies']
+        package = state.get('package', {})
+        if (handoff['dispatch'] not in dependencies
+                or handoff['dispatch'] != package.get('dispatch', handoff['dispatch'])):
+            raise ValueError('Require the dispatch receipt from this assignment')
+        for pin in dependencies:
+            _read(root, pin)
         report = handoff_report(root, handoff)
         # A prior dispatch can legitimately be a supporting dependency. Its
         # filenames cannot redefine what this invocation must deliver.
         declared = {item['path'] for item in state['output_contract']['outputs']}
-        dispatch = _json(_read(root, handoff['dispatch']))['plan']
-        if ({item['path'] for item in dispatch['outputs']} != declared
+        saved = _json(_read(root, handoff['dispatch']))
+        dispatch = saved['plan']
+        if (dispatch['input'] != package.get('input', dispatch['input'])
+                or any(pin not in dependencies for pin in saved['files'])
+                or {item['path'] for item in dispatch['outputs']} != declared
                 or not declared <= {item['path'] for item in report['outputs']}):
             raise ValueError('Require the current dispatch and every contracted producer output')
         if (report['run_id'] != run['id'] or report['role'] != stage

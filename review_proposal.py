@@ -264,8 +264,11 @@ def _stage_documents(run, archive, stage):
             yield doc
 
 
-def _lead_records(run, archive):
-    for doc in _stage_documents(run, archive, 'lead'):
+def lead_records(documents, frozen):
+    """Read the same approved lead envelopes at dispatch, economic review and publication."""
+    for doc in documents:
+        if not isinstance(doc, dict):
+            continue
         proof = doc.get('review_provenance', doc)
         if isinstance(proof, dict):
             lead = proof.get('lead', proof)
@@ -275,6 +278,9 @@ def _lead_records(run, archive):
                 for outer in (doc, proof):
                     if outer is lead:
                         continue
+                    for field in ('key_variables', 'removed_variables'):
+                        if field in outer and canonical_hash(outer[field]) != canonical_hash(frozen[field]):
+                            raise RunConflict('Conflicting archived lead lineage: ' + field)
                     for field in ('decisions', 'unresolved_issue_count', 'base_reconciliation',
                                   'source_review_notes', 'final_set_hash'):
                         if field in outer and (field not in lead or not same_binding(outer[field], lead[field])):
@@ -292,7 +298,7 @@ def verify_lead(run, archive, payload):
     lineage = dict(final_set_hash=expected['final_set_hash'], key_variables=payload['key_variables'],
                    removed_variables=payload.get('removed_variables', []))
     found = False
-    for lead in _lead_records(run, archive):
+    for lead in lead_records(_stage_documents(run, archive, 'lead'), lineage):
         # The adopted economic v2 contract also supports a separate lineage record.
         if lineage.keys() <= lead.keys():
             if canonical_hash({k: lead[k] for k in lineage}) != canonical_hash(lineage):
@@ -486,7 +492,7 @@ def verify_scenario_inputs(run, archive, common):
         raise RunConflict('Scenario Base or evidence changed after blind variable review')
     found = False
     lineage_found = False
-    for lead in _lead_records(run, archive):
+    for lead in lead_records(_stage_documents(run, archive, 'lead'), frozen):
         decision = {'decisions', 'unresolved_issue_count', 'base_reconciliation', 'source_review_notes'} & lead.keys()
         if 'final_set_hash' not in lead and not decision:
             continue
@@ -588,17 +594,18 @@ def verify_authors(run, archive, payload):
         raise RunConflict('The economic challenge must match its sole declared JSON output')
 
 
-def _check_proposal_records(state, request, preview):
+def _check_proposal_records(run, request, preview):
+    state = run['stages']['scenario_validation']
     contract = state.get('output_contract')
     if not contract:
         return
-    # The request may already be pinned as an input. The dry-run result
-    # must come from this invocation, never a handoff or extra attachment.
+    # Older v1 contracts can pin the request as input. Adopted v2 requires
+    # both originals in the sealed bundle when the dry run is revalidated.
     declared = {item['path'] for item in contract['outputs']
                 if item['kind'] in {'output', 'companion'} and item['path'].lower().endswith('.json')}
     files = state['output_bundle']['files']
     if (preview['path'] not in declared or preview not in files
-            or (request not in contract['dependencies']
+            or ((run.get('economic_contract') or request not in contract['dependencies'])
                 and (request['path'] not in declared or request not in files))):
         raise RunConflict('Use the declared validation request and preview originals')
 
@@ -613,7 +620,7 @@ def capture(store, run, event):
     request, preview = receipt(data['request']), receipt(data['preview'])
     if any(p not in event['artifacts'] for p in (request, preview)):
         raise ValueError('Retain request and preview as separate validation artifacts')
-    _check_proposal_records(run['stages']['scenario_validation'], request, preview)
+    _check_proposal_records(run, request, preview)
     payload, result = [_json(check_file(store.archive, run, p)) for p in (request, preview)]
     if (not isinstance(payload, dict) or payload.get('dry_run') is not True
             or payload.get('work_review_run_id') != run['id']
@@ -711,7 +718,7 @@ def check_publication(run, payload, preview, archive, store):
             or p['submission_hash'] != preview.get('submission_hash')
             or p['result_hash'] != fingerprint(dict(preview, dry_run=True))):
         raise RunConflict('Approved dry run and current preview must match before publication')
-    _check_proposal_records(validation, p['request'], p['preview'])
+    _check_proposal_records(run, p['request'], p['preview'])
     verify_authors(run, archive, payload)
     verify_preflights(run, archive, payload, preview)
     original = _json(check_file(archive, run, p['request']))

@@ -222,6 +222,10 @@ def check_submission(run, payload, archive, *, context_only=False):
                 raise RunConflict('Fresh compatible final-validation invocation required')
             continue
         docs = _documents(archive, run, stage)
+        if stage == 'lead' and run.get('supervisor_version'):
+            from review_proposal import lead_records
+            docs = list(lead_records(docs, dict(key_variables=payload.get('key_variables'),
+                                                removed_variables=payload.get('removed_variables', []))))
         if stage in roles.values():
             reviewer = next((r for r in proof.get('reviewers', []) if roles.get(r.get('role')) == stage), None)
             if reviewer is None or not any(canonical_hash(d) == canonical_hash(reviewer) for d in docs):

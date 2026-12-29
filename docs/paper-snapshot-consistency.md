@@ -39,3 +39,22 @@ reconstructed evidence. Revision changes during settling interrupt immediately.
 Extended settling is reserved for explicit commands or executing states. Paused
 background monitoring retains quick reads and preserves the original matching
 interruption evidence; an explicit retry can record new evidence.
+
+## Snapshot terminal output
+
+The paper monitor continues to request fresh balances and execution history on
+its existing schedule. Its dedicated IB client logs the first or changed
+execution/commission report at INFO; identical historical execution reports and
+unchanged commission repeats use DEBUG. Live execution callbacks remain at INFO,
+and commission or realized-P&L corrections remain visible. Full report text is
+retained at DEBUG. This changes logging only: every report still reaches the SDK
+and the existing reconciliation, fill deduplication and event handlers.
+
+Warning 2100 is expected only for a matching global account-unsubscribe message
+received within two seconds of this client's explicit cancellation of its known
+active paper-account subscription. Each cancellation permits one DEBUG message.
+Late, unmatched, different-account or differently worded warnings keep their
+original visibility, as do all other broker warnings and errors. The log cache
+is bounded and cleared on disconnect. Shared loggers and other IB clients are
+unchanged; no request, freshness check, retry budget or trading safeguard is
+relaxed.

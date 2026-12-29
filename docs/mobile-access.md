@@ -1,8 +1,10 @@
 # Private Wi-Fi mobile access (Windows host, Android browser)
 
-Mobile access is optional and disabled by default. `start.py`, desktop HTTP at
-`http://127.0.0.1:8080`, MCP/tunnel startup and IB connections keep their existing
-behavior. Do not bind `web_server.py` to `0.0.0.0` or open ports 8080/8081.
+Mobile access is optional and disabled by default. After its ordinary desktop/MCP
+startup, `start.py` now reuses or starts the separate HTTPS gateway only when it
+is already configured and enabled. Desktop HTTP stays at `http://127.0.0.1:8080`;
+MCP/tunnel startup and IB connections keep their existing behavior. Do not bind
+`web_server.py` to `0.0.0.0` or open ports 8080/8081.
 
 ## Architecture and decision
 
@@ -50,7 +52,9 @@ returns "Desktop data unavailable" instead of bypassing protection.
 
 Keep the ordinary `py start.py` procedure. In examples below, run commands from
 the repository and use the same venv Python you normally use for BakingMoney.
-There is no auto-start task and no change to `start.py`.
+There is no Windows boot/login task or service. The optional gateway starts only
+when this launcher is run and the existing per-PC opt-in is enabled. Installing
+or merging this change does not start a gateway or restart any existing service.
 
 ## 2. Identify the private interface
 
@@ -217,15 +221,67 @@ Back on the PC, in a normal console as the setup user:
 
 ```powershell
 .\venv\Scripts\python.exe mobile_access.py enable
-.\venv\Scripts\python.exe mobile_access.py serve
+.\venv\Scripts\python.exe start.py
 ```
 
-Keep that separate console open. On the phone, on the same home Wi-Fi, visit
+The launcher prints the verified local HTTPS address and whether it reused or
+started the gateway in the background. No additional PowerShell window needs to
+remain open for an automatically started gateway. Existing desktop and MCP
+console windows retain their original lifetime requirements. Logging out of
+Windows or shutting down the PC stops the gateway; run `start.py` again afterward.
+You can still use `mobile_access.py serve` manually for foreground diagnostics;
+that manual console must stay open. An already-running manual gateway is reused
+without terminating it, so its original console must still stay open.
+
+On the phone, on the same home Wi-Fi, visit
 `https://192.168.10.40:8443/`, sign in, and optionally bookmark it. Check the URL
 and that Chrome accepts the certificate. Do not bypass certificate warnings.
 Do not install an application that requests the server or CA private key.
 Mobile data/guest isolation/AP isolation may prevent access; use the intended
 home Wi-Fi rather than weakening the firewall.
+
+### Optional startup checks and failures
+
+The mobile step runs after desktop/MCP startup work, including successful pending
+tunnel-discovery paths. It never changes their exit status, stops their processes,
+or restarts them. An isolated stdlib controller has a 12-second parent deadline;
+an uncertain gateway start is reported without killing or retrying a process.
+Repeating `start.py` checks for the existing gateway before launching another.
+The gateway keeps its original listener binding rules, so competing launchers
+cannot create two listeners on the same configured address/port.
+
+The controller first checks the explicit opt-in, credential/PIN-attempt metadata,
+current local IP and certificate validity/SAN. It probes only the existing HTTPS
+sign-in page, using TLS hostname/expiry verification and exactly the configured
+leaf certificate as its trust anchor, plus an exact DER pin. It sends no PIN,
+password, cookie or bearer token, creates no session, and consumes no PIN attempts.
+No new public health, administrative or trading route is added. A fresh nonexistent
+Work Review ID probes the loopback backend's existing `enforced-v1` read-only guard
+without requesting company/portfolio/broker or active review information.
+
+The controller and gateway use the selected venv's Python with `-E -S` and a small
+Windows environment allowlist. They do not inherit tunnel/model/broker credentials
+or load site startup hooks. Windows `CREATE_NO_WINDOW` keeps the gateway separate
+without an extra visible console. Gateway stdout/stderr go to the null device;
+the launcher displays only validated status codes and a validated private URL,
+never raw subprocess errors, configuration values or captured stderr. No new
+startup receipt, credential, service or log file is created.
+
+Missing setup, a disabled opt-in, an expired/wrong certificate, inaccessible DPAPI
+key, missing/corrupt PIN budget, changed local IP, occupied/unverified port or a
+busy/incompatible backend produces a specific local instruction instead of
+stopping desktop/MCP. A locked PIN budget remains locked; startup never rotates
+credentials, re-enables access or resets attempts. Use local `revoke` deliberately
+when needed, then explicitly enable again. Setup and certificate renewal remain
+manual and PC-specific.
+
+Local HTTPS readiness does **not** prove Android trust or Wi-Fi/firewall reachability.
+The ready message also directs you to the same private Wi-Fi, this PC's public CA
+and the restricted firewall procedure above. The launcher never installs a CA,
+creates/weakens firewall rules, changes network profiles, configures a router or
+enables UPnP. If only a backend update is missing, wait until evaluations are idle
+before updating/restarting it. Rerunning the launcher against an already compatible,
+healthy backend reuses it and does not interrupt evaluations.
 
 The blue banner identifies read-only access. Portfolio values are the last
 desktop-saved snapshot, not phone-triggered broker quotes. Company detail retains
@@ -253,13 +309,17 @@ Revocation works while the gateway runs because it rereads the configuration
 on every request. It affects all phones; there is no per-device list in v1.
 An already-authorized in-flight response may finish. Enable again and run
 `serve` after recreating the firewall rule if removed. Closing the gateway
-console also stops network access and destroys its sessions, without stopping
+console (when serving manually) also stops network access and destroys its sessions, without stopping
 the app or agents. `Sign out` destroys that browser session on the server.
 
 Existing long-password configurations remain valid without migration. To switch
 one to a PIN, use `revoke`, enter the PIN twice, then `enable` and `serve`. PIN
 attempt records (`pin-attempts-*.json`) remain in the protected MobileAccess
 directory; old records cannot unlock or alter a newly chosen credential.
+`disable` and `revoke` also prevent automatic startup on subsequent `start.py`
+runs. They are the normal way to stop a gateway running without a console;
+neither command stops desktop, MCP, TWS or evaluation work. Startup never enables
+an opted-out gateway. After explicitly enabling it again, rerun `start.py`.
 
 For IP/subnet changes or certificate expiry: disable, close the gateway, remove
 the named firewall rule, remove only the three known files `mobile.json`,
@@ -287,7 +347,7 @@ Run with temporary databases and fresh synthetic credentials/certificates only:
 
 ```powershell
 .\venv\Scripts\python.exe -m pip install -r requirements-mobile-test.txt
-.\venv\Scripts\python.exe -m unittest -v test_mobile_access test_mobile_backend test_mobile_runtime_image
+.\venv\Scripts\python.exe -m unittest -v test_start test_mobile_startup test_mobile_access test_mobile_backend test_mobile_runtime_image
 .\tools\test_mobile_firewall.ps1 -PythonPath .\venv\Scripts\python.exe
 $env:BAKINGMONEY_TEST_PYTHON = (Resolve-Path .\venv\Scripts\python.exe).Path
 node tools/mobile_viewport_smoke.cjs

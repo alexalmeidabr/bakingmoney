@@ -77,6 +77,16 @@ class MobileBackendTests(unittest.TestCase):
                              ('POST', '/mcp'), ('DELETE', '/api/analysis/NVDA')]:
             self.assertEqual(self.request(path, method)[0], 403)
 
+    def test_mobile_startup_probe_checks_guard_without_changing_or_creating_databases(self):
+        import mobile_startup
+        paths = [fixtures.web.DB_PATH, fixtures.web.operational_db_path()]
+        before = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
+        self.assertTrue(mobile_startup.backend_ready(self.server.server_port))
+        self.assertEqual(before, {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths})
+        paths[1].unlink()
+        self.assertTrue(mobile_startup.backend_ready(self.server.server_port))
+        self.assertFalse(paths[1].exists())
+
     def test_valid_dotted_news_story_remains_read_only_and_available(self):
         story_id = 'synthetic.disclosure.v2'
         NewsStore(fixtures.web.operational_db_path()).record_story('NVDA', story_id, 'first', story())

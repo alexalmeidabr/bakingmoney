@@ -1,6 +1,6 @@
 """Opt-in LAN HTTPS reader. Never imports/starts the app, MCP, jobs or IB.
 
-Run setup/serve only from a local Windows console. The only upstream is the
+Configure locally; serve manually or through opt-in start.py. The only upstream is the
 existing loopback web listener. Unknown routes, methods and query keys fail closed.
 """
 import argparse
@@ -233,6 +233,15 @@ autocomplete="current-password"></label><button>Sign in</button></form></main></
 LOGIN_CSS = b'body{font:18px system-ui;background:#f5f7fb;color:#101828}main{max-width:28rem;margin:10vh auto;padding:24px}input,button{display:block;box-sizing:border-box;width:100%;padding:14px;margin:12px 0;font:inherit}'
 
 
+def login_page(state):
+    page = LOGIN
+    if state.get('credential_type') == 'pin':
+        page = page.replace(b'<label>Password', b'<label>4-digit PIN').replace(
+            b'minlength="16" maxlength="256"',
+            b'minlength="4" maxlength="4" inputmode="numeric" pattern="[0-9]{4}"')
+    return page
+
+
 class MobileServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
@@ -336,12 +345,7 @@ class MobileHandler(BaseHTTPRequestHandler):
             return self.reply(200, LOGIN_CSS, 'text/css')
         if not self.authenticated(state):
             if self.path in ('/', '/mobile/login'):
-                page = LOGIN
-                if state.get('credential_type') == 'pin':
-                    page = page.replace(b'<label>Password', b'<label>4-digit PIN').replace(
-                        b'minlength="16" maxlength="256"',
-                        b'minlength="4" maxlength="4" inputmode="numeric" pattern="[0-9]{4}"')
-                return self.reply(200, page, 'text/html; charset=utf-8')
+                return self.reply(200, login_page(state), 'text/html; charset=utf-8')
             return self.deny(401)
         if self.path in ('/', '/static/index.html'):
             html = (ROOT / 'static/index.html').read_text(encoding='utf-8')
@@ -464,6 +468,23 @@ def ask_password():
     return password_record(password)
 
 
+def serve(store, *, context=None, announce=True):
+    state = store.read()
+    if not state['enabled']:
+        raise ValueError('Mobile access is disabled')
+    server = MobileServer((state['bind'], state['port']), store, context or tls_context(store))
+    server.timeout = 1
+    if announce:
+        print('Read-only mobile HTTPS gateway running. Desktop, MCP and broker services are unchanged.')
+    try:
+        while store.read()['enabled']:
+            server.handle_request()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
@@ -513,20 +534,9 @@ def main(argv=None):
         state['generation'] = secrets.token_hex(32)
         state['enabled'] = args.command == 'enable'
         store.write(state)
-        print('Mobile access ' + ('enabled; run serve in a separate console.' if state['enabled'] else 'disabled; all mobile sessions revoked.'))
+        print('Mobile access ' + ('enabled; run start.py, or run mobile_access.py serve manually.' if state['enabled'] else 'disabled; all mobile sessions revoked.'))
         return
-    if not state['enabled']:
-        raise ValueError('Mobile access is disabled')
-    server = MobileServer((state['bind'], state['port']), store, tls_context(store))
-    server.timeout = 1
-    print('Read-only mobile HTTPS gateway running. Desktop, MCP and broker services are unchanged.')
-    try:
-        while store.read()['enabled']:
-            server.handle_request()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()
+    serve(store)
 
 
 if __name__ == '__main__':

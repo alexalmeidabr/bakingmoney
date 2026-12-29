@@ -1,4 +1,4 @@
-r"""Start BakingMoney and its MCP tunnel in separate Windows consoles.
+r"""Start BakingMoney/MCP consoles, then the optional enabled mobile gateway.
 
 Run from the BakingMoney checkout with:  .\venv\Scripts\python.exe start.py
 Add CONTROL_PLANE_API_KEY to the local, git-ignored .env once. The tunnel
@@ -447,6 +447,16 @@ def open_console(which: str, env: dict[str, str]) -> None:
     )
 
 
+def start_optional_mobile() -> None:
+    try:
+        from mobile_startup import launch_optional
+        launch_optional(PYTHON, APP_DIR)
+    except Exception:
+        # Optional startup must not change any desktop/MCP return path or
+        # expose raw exception text, configuration, subprocess output or keys.
+        print('Mobile HTTPS startup helper is unavailable. Restore mobile_startup.py and mobile_access.py; see docs/mobile-access.md. Desktop and MCP startup are unchanged.')
+
+
 def main() -> int:
     if os.name != "nt":
         print("This launcher requires Windows.", file=sys.stderr)
@@ -485,6 +495,7 @@ def main() -> int:
         )
         return 1
 
+    desktop_ready = False
     try:
         if port_open(8080):
             # A single-threaded BakingMoney server may be busy processing a
@@ -511,6 +522,7 @@ def main() -> int:
                 )
                 return 1
 
+        desktop_ready = True
         bridge_result = mcp_bridge_health()
         if not bridge_result.usable:
             print(bridge_result.message, file=sys.stderr)
@@ -567,6 +579,11 @@ def main() -> int:
     except OSError as exc:
         print(f"Failed to open a Command Prompt: {exc}", file=sys.stderr)
         return 1
+    finally:
+        if desktop_ready:
+            # Run after server/tunnel startup, including pending-discovery and
+            # tunnel-failure returns. Never stop, restart or reconfigure either.
+            start_optional_mobile()
 
     print(server_result.message)
     print(tunnel_result.message)

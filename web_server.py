@@ -521,8 +521,17 @@ def _verify_saved_work_inputs(conn, run, version_id, preview, proposal):
         raise RunConflict('Saved evidence or author records differ from the approved submission')
 
     variables = _normalize_manual_key_variables(request['key_variables'])
-    removed = validate_variable_change_review(conn, run['base_version_id'], variables,
-                                              request.get('removed_variables'))
+    # A later edit to the old Base must not rewrite the history of a saved
+    # removal or reclassify a justified change as an unchanged variable.
+    changes = preview.get('variable_change_review')
+    if changes is None:
+        # Previously committed previews predate the immutable change record.
+        removed = validate_variable_change_review(conn, run['base_version_id'], variables,
+                                                  request.get('removed_variables'))
+    else:
+        removed = changes['removed_variables']
+        for item, reason in zip(variables, changes['justifications'], strict=True):
+            item['justification'] = reason
     saved = conn.execute('''SELECT variable_text, variable_type, driver_category, confidence, importance,
                                    justification, source_variable_ids_json, reviewed_new_variable
                             FROM analysis_version_key_variables WHERE analysis_version_id=? ORDER BY id''',
@@ -546,11 +555,14 @@ def _verify_saved_work_inputs(conn, run, version_id, preview, proposal):
         raise RunConflict('Saved variable removals differ from the approved submission')
 
     passes = conn.execute('''SELECT pass_index, raw_response_text, parsed_json, is_outlier,
-                                    validation_status, rejection_reason
+                                    validation_status, rejection_reason, quality_score
                              FROM analysis_version_scenario_passes WHERE analysis_version_id=? ORDER BY pass_index''',
                           (version_id,)).fetchall()
     if len(passes) != len(request['scenario_runs']):
         raise RunConflict('Saved scenario pass count differs from the approved submission')
+    if ('scenario_pass_quality_scores' in preview
+            and [row['quality_score'] for row in passes] != preview['scenario_pass_quality_scores']):
+        raise RunConflict('Saved scenario pass quality differs from the approved submission')
     for i, (row, original) in enumerate(zip(passes, request['scenario_runs']), 1):
         outlier = i in preview['outlier_pass_indices']
         if (row['pass_index'] != i or row['is_outlier'] != int(outlier)
@@ -11015,6 +11027,16 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
             preview["business_description"] = dict(company_name=base["company_name"],
                                                    business_model=business_model,
                                                    business_summary=business_summary)
+            preview['scenario_pass_quality_scores'] = [r['quality_score'] for r in runs]
+            if supplied_variables is not None:
+                # Only the final preview sees the predecessor score binding.
+                # Independent reviewers continue to receive the blind packet.
+                from review_proposal import fingerprint
+                preview['variable_change_review'] = dict(
+                    base_rows_hash=fingerprint(_base_variable_rows(conn, base_version_id)),
+                    justifications=[v['justification'] for v in variables],
+                    removed_variables=removed_variables,
+                )
         _reject_corrupted_analysis_text({
             "company_name": base["company_name"], "business_model": business_model,
             "business_summary": business_summary, "key_variables": variables,

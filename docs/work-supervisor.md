@@ -306,7 +306,13 @@ Save confirmation, readback and repeat submissions check the stored preview,
 forecast ranges, probabilities, assumptions and expected price against the
 approval. They also compare the saved Core Evidence Pack, provenance,
 key variables and removals, all five scenario responses and outlier flags
-with the approved request. Keep the original managed archive available.
+with the approved request. New supervised previews bind the predecessor rows,
+the justifications that will be stored, the removed-variable snapshots and
+each scenario pass's quality score. Changes to the Base before publication
+require fresh validation and approval. After publication, verification uses
+the approved change record even if an older Base row changes. Previously
+committed previews without that record keep their original checks.
+Keep the original managed archive available.
 The server verifies its run, Base, generation and methodology pins before
 trusting the request. A market-price refresh may still change CAGR. Reconcile a mismatch
 against the original commit before proceeding. Never issue another valuation
@@ -315,8 +321,9 @@ to repair a receipt.
 Accept the archive only after the supervised save and independent readback
 are complete. Acceptance freezes the folder. Use the run ID from the approved
 submission. Before acceptance, the server rechecks the saved analysis,
-archive pins, stage artifacts and bundled originals, including the save and
-readback records. Restore any missing or damaged originals before retrying
+archive pins, current and retired stage records, activity artifacts, host
+receipts and bundled originals, including the save and readback records.
+Restore any missing or damaged originals before retrying
 acceptance. All ten methodology hashes must match. Additional archive
 dependencies must match the journal, which may contain further contextual pins.
 

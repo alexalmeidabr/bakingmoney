@@ -652,6 +652,92 @@ class WorkSupervisorTests(unittest.TestCase):
             self.setup_proposal()
         self.assertEqual(self.get()['stages']['scenario_a']['attempt'], 0)
 
+    def match_base_scores_to_proposal(self):
+        first = self.payload['key_variables'][0]
+        self.conn.execute('UPDATE analysis_version_key_variables SET confidence=?, importance=? WHERE id=?',
+                          (first['confidence'], first['importance'], first['source_variable_ids'][0]))
+        self.conn.commit()
+
+    def test_approved_variable_justification_cannot_disappear_after_base_edit(self):
+        self.approve_and_start(self.setup_proposal())
+        self.match_base_scores_to_proposal()
+        with self.assertRaises(self.web.AnalysisConflictError):
+            self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0], 1)
+
+    def test_committed_variable_review_survives_later_base_edit(self):
+        receipt = self.save_for_archive()
+        self.match_base_scores_to_proposal()
+        replay = self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
+        self.assertTrue(replay['already_saved'])
+        self.finish_readback(receipt)
+        self.assertEqual(self.get()['status'], 'completed')
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0], 2)
+
+    def test_previously_committed_preview_without_change_record_remains_verifiable(self):
+        from review_proposal import fingerprint
+        receipt = self.save_for_archive()
+        row = dict(self.conn.execute('SELECT * FROM analysis_versions WHERE id=?',
+                                     (receipt['saved_version_id'],)).fetchone())
+        preview = json.loads(row['agent_submission_preview_json'])
+        del preview['variable_change_review'], preview['scenario_pass_quality_scores']
+        row['agent_submission_preview_json'] = json.dumps(preview)
+        run = self.get()
+        proposal = run['stages']['scenario_validation']['proposal']
+        proposal['result_hash'] = fingerprint(dict(preview, dry_run=True))
+        self.assertEqual(self.web._verified_supervised_result(self.conn, run, row), preview)
+
+    def test_retired_host_evidence_is_still_required_for_archive_integrity(self):
+        from review_proposal import verify_archive_originals
+        self.observe_stop(self.stopped_activation())
+        self.apply('retry', worker_stopped=True, reason='Retry the same input')
+        run = self.get()
+        verify_archive_originals(run, self.archive)
+        self.archive.path('TEST', 'run', 'stop.json').unlink()
+        with self.assertRaisesRegex(RunConflict, 'stop.json'):
+            verify_archive_originals(run, self.archive)
+
+    def test_saved_pass_quality_must_match_approval(self):
+        receipt = self.save_for_archive()
+        key = receipt['saved_version_id']
+        sql = 'UPDATE analysis_version_scenario_passes SET quality_score=? WHERE analysis_version_id=? AND pass_index=1'
+        original = self.conn.execute('SELECT quality_score FROM analysis_version_scenario_passes '
+                                     'WHERE analysis_version_id=? AND pass_index=1', (key,)).fetchone()[0]
+        self.conn.execute(sql, (original - 1, key))
+        self.conn.commit()
+        with self.assertRaises(self.web.AnalysisConflictError):
+            self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
+        with self.assertRaises(RunConflict):
+            self.web.validate_review_readback(self.get(), key)
+        self.conn.execute(sql, (original, key))
+        self.conn.commit()
+        self.finish_readback(receipt)
+
+    def test_acceptance_requires_retired_and_unbundled_originals(self):
+        author = self.author
+        def revise(stage, agent, data):
+            if stage == 'evidence_assembler':
+                author(stage, agent, data, prefix='prior-')
+                self.apply('invalidate', reason='Repeat the independent research pass')
+            author(stage, agent, data)
+        self.author = revise
+        self.apply('activity', activity=dict(id='notes', kind='system', label='Input checks', status='completed',
+                                             artifacts=[self.put('notes.json', b'{"checked":true}')]))
+        receipt = self.save_for_archive()
+        self.finish_readback(receipt)
+        refs = self.archive_components('run')
+        for name in ('prior-evidence_assembler-output.json', 'notes.json'):
+            path = self.archive.path('TEST', 'run', name)
+            original = path.read_bytes()
+            try:
+                path.write_bytes(b'damaged')
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'archive'):
+                    self.accept_components('run', receipt, refs)
+            finally:
+                path.write_bytes(original)
+        self.assertEqual(self.archive.get('TEST', 'run')['status'], 'in_progress')
+        self.assertEqual(self.accept_components('run', receipt, refs)['status'], 'accepted')
+
     def test_inherited_business_description_cannot_change_after_approval(self):
         self.approve_and_start(self.setup_proposal())
         self.assertNotIn('business_summary', self.payload)

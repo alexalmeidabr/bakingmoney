@@ -19,12 +19,21 @@ def verify_archive_originals(run, archive):
     """Recheck all journal originals before retiring a generation or freezing its archive."""
     verified = set()
     states = list(run['stages'].values())
-    states.extend(a for a in run.get('activities', {}).values() if a.get('output_bundle'))
+    states.extend(h['state'] for h in run.get('stage_history', []))
+    states.extend(run.get('activities', {}).values())
+    states.extend(run.get('challenge_decisions', []))
+    states.extend(marker for markers in run.get('execution_measurements', {}).values()
+                  for marker in markers.values())
+    states.extend(run.get('reservation_reconciliations', []))
     for state in states:
         bundle = state.get('output_bundle')
         pins = list(state.get('artifacts', []))
+        pins.extend(state.get('output_contract', {}).get('dependencies', []))
+        if state.get('terminal_observation'):
+            pins.append(state['terminal_observation']['proof'])
+        if 'proof' in state and 'host_receipt' in state:
+            pins.extend((state['proof'], state['host_receipt']))
         if bundle:
-            pins.extend(state['output_contract']['dependencies'])
             pins.extend(bundle['files'])
             pins.append(bundle['manifest'])
         for pin in pins:

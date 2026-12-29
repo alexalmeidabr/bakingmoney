@@ -13,7 +13,7 @@ from economic_review import METHOD_FILES
 from tools.evaluation_transfer import preserve_files
 from tools.review_recovery import get_file
 from tools.review_run import HTTPStore
-from work_supervisor import (AUTHOR_STAGES, SCENARIOS, SEARCH, VERSION, assignment_dependencies,
+from work_supervisor import (AUTHOR_STAGES, SCENARIOS, SEARCH, VERSION, assignment_dependencies, author_dependencies,
                              check_assignment, check_author_outputs, check_research_input,
                              check_peer_files, check_supporting_document, check_verifier_candidate, peer_states,
                              reserved_document_check)
@@ -101,7 +101,8 @@ def transfer(root, spec, client):
                 return _read(root, pin)
             return get_file(prefix, pin, client.request)
 
-        check_peer_files(read_pin, expanded, existing['files'], peer_states(run, stage))
+        refs = author_dependencies(run, stage, agent, expanded)
+        check_peer_files(read_pin, refs, existing['files'], peer_states(run, stage))
         for pin in expanded:
             check = reserved_document_check(run, pin['path'], pin['sha256'])
             if check:

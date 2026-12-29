@@ -578,8 +578,23 @@ def check_author_outputs(role, outputs):
             raise RunConflict(f'{role} requires exactly one JSON {kind} original')
 
 
-def check_peer_dependencies(archive, run, stage, dependencies, files, cache=None):
-    check_peer_files(lambda pin: check_file(archive, run, pin), dependencies, files, peer_states(run, stage), cache)
+def author_dependencies(run, stage, agent, dependencies):
+    """Include recorded transfers for isolation checks without expanding the dispatch package."""
+    refs = list(dependencies)
+    for activity in run.get('activities', {}).values():
+        if (activity.get('kind') == 'agent' and activity.get('stage') == stage
+                and str(activity.get('agent_id', '')).strip() == agent):
+            for handoff in activity.get('inputs', []):
+                refs.extend(handoff['artifacts'])
+            refs.extend(activity.get('output_contract', {}).get('dependencies', []))
+    return refs
+
+
+def check_peer_dependencies(archive, run, stage, dependencies, files, cache=None, *, agent=None):
+    if agent is None:
+        agent = run['stages'][stage].get('agent_id')
+    refs = author_dependencies(run, stage, agent, dependencies)
+    check_peer_files(lambda pin: check_file(archive, run, pin), refs, files, peer_states(run, stage), cache)
 
 
 def peer_states(run, stage):

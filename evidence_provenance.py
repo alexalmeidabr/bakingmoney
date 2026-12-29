@@ -166,8 +166,22 @@ def validate_pack_structure(payload, symbol, *, normalize_symbol=None):
     return normalized
 
 
+def _pack_dates(pack):
+    as_of = _iso_date(pack.get('as_of'), 'Core Evidence Pack as_of')
+    release = _iso_date(pack['reporting_context'].get('latest_release_date'), 'Latest release date')
+    _require(release <= as_of, 'Latest release date is after the pack as_of date')
+    return as_of
+
+
 def validate_supervised_pack(payload, symbol):
     pack = validate_pack_structure(payload, symbol)
+    # An amendment can introduce sources for fresh review, but must be
+    # capable of matching a dated, accessible manifest at this cutoff.
+    as_of = _pack_dates(payload)
+    _require(payload['sources'], 'Core Evidence Pack requires accessible sources')
+    for source in payload['sources']:
+        _require(_web_url(source['url']) and _iso_date(source['date'], 'Pack source date') <= as_of,
+                 'Pack source requires a web URL and a date no later than as_of')
     for path, text in pack_claims(pack).items():
         _require(text.strip(), f'Nonblank evidence claim required at {path}')
 
@@ -271,9 +285,7 @@ def validate_evidence_candidate(candidate):
     _require(isinstance(pack, dict) and _text(pack.get('symbol'))
              and isinstance(pack.get('reporting_context'), dict)
              and isinstance(pack.get('sources'), list), 'Candidate requires a dated Core Evidence Pack')
-    as_of = _iso_date(pack.get('as_of'), 'Core Evidence Pack as_of')
-    release = _iso_date(pack['reporting_context'].get('latest_release_date'), 'Latest release date')
-    _require(release <= as_of, 'Latest release date is after the pack as_of date')
+    as_of = _pack_dates(pack)
     sources = _validate_sources(pack, candidate['source_manifest'], as_of)
     claims = _validate_claims(pack, candidate['claims'], sources)
     research = candidate['research_input']

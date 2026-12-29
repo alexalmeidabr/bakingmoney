@@ -449,8 +449,10 @@ def _variable_packets(run, archive, expected):
             continue
         # Compact receipts may omit fields, but any recorded results must
         # agree with the deterministic preflight of this exact packet.
-        if response and any(k in response and canonical_hash(response[k]) != canonical_hash(result[k])
-                            for k in ('methodology_version', 'issues', 'support_preview')):
+        if any(record.get('ok', True) is not True or
+               any(k in record and canonical_hash(record[k]) != canonical_hash(result[k])
+                   for k in ('status', 'methodology_version', 'issues', 'support_preview'))
+               for record in (doc, packet, response or {})):
             continue
         yield packet
 

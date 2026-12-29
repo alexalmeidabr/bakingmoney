@@ -206,6 +206,8 @@ def validate_archive_event(archive, run, event):
             if not aid and stage in AUTHOR_STAGES:
                 check_author_contract(archive, run, stage, c)
                 check_peer_dependencies(archive, run, stage, c['dependencies'], m['files'])
+            elif aid and stage in AUTHOR_STAGES and s.get('kind') == 'agent':
+                check_peer_dependencies(archive, run, stage, c['dependencies'], m['files'], agent=s['agent_id'])
             elif not aid and stage == 'scenario_validation' and run.get('economic_contract'):
                 records = [p for p in c['outputs'] if p['kind'] in {'output', 'companion'}
                            and p['path'].lower().endswith('.json')]
@@ -302,6 +304,12 @@ def check_preflight_request(record):
         raise RunConflict('Invalid archived preflight request')
     if 'request' in record and 'payload' in record and not same_binding(record['request'], record['payload']):
         raise RunConflict('Conflicting preflight request and payload')
+    response = record.get('response')
+    if isinstance(response, dict):
+        for key in ('ok', 'status', 'symbol', 'base_version_id', 'core_evidence_pack',
+                    'evidence_provenance_receipt', 'methodology_version', 'issues', 'support_preview'):
+            if key in record and key in response and not same_binding(record[key], response[key]):
+                raise RunConflict('Conflicting preflight response field: ' + key)
 
 
 def stage_json_records(state, files):

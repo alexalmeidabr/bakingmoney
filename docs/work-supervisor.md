@@ -205,7 +205,9 @@ exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
   Submitted decisions must agree with the archived lead decisions. If
   a document includes both a direct lead record and a nested one, they
   must agree. The same applies to preflight requests recorded under both
-  `request` and `payload`. Omit both fields for a standalone record. A null
+  `request` and `payload`. Keep any repeated result fields consistent with
+  the response. Even a standalone variable packet cannot carry a failed
+  preflight result. Omit both request fields for a standalone record. A null
   request or a variable request without its paired response is invalid.
 
   After economic v2 adoption, rebuild the affected stages under their fresh
@@ -243,7 +245,9 @@ input, even if the stage itself has no host-start measurement.
 For a material evidence amendment, follow the explicitly adopted
 `review-continuation.md` policy. Use the original integer Base ID in the
 manifest. The proposed pack must follow the Core Evidence Pack schema.
-Every claim needs nonblank text. Administrative notes and changes to whitespace
+Supply at least one web source. Use YYYY-MM-DD for the release and source
+dates, all on or before the original cutoff. Every claim needs nonblank text.
+Administrative notes and changes to whitespace
 alone cannot establish a factual change. Reordering a list or repeating an
 existing fact within the same section leaves the execution allowance unchanged.
 Each cited source must have nonblank archived content, both for amendments
@@ -565,7 +569,10 @@ kinds. Ambiguous contracts block dispatch and proposal approval. Existing
 dependencies are downloaded and checked against receipts and local bytes.
 Keep peer outputs out of independent assignment inputs. The server checks
 paths, file hashes and canonical JSON objects and arrays against current and
-historical peers in each research, variable review and scenario group. Reformatting
+historical peers in each research, variable review and scenario group.
+This includes handoffs and contracted inputs recorded for that author on
+the same stage. Late handoffs remain in the journal and can block publication
+even after approval. Reformatting
 a JSON response or changing its filename still triggers this check. A downstream
 verifier can still receive the preceding research outputs. Check for paraphrases or embedded answers
 manually because file identity alone cannot detect those.

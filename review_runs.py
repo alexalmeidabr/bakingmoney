@@ -644,6 +644,11 @@ class ReviewRunStore:
                     if any(pin not in artifacts for pin in b['files']):
                         raise ValueError('Completion must retain every original bundle artifact')
                     verified = b['files']
+                    if r.get('supervisor_version'):
+                        from work_supervisor import AUTHOR_STAGES, check_peer_dependencies
+                        if stage in AUTHOR_STAGES:
+                            files = self.archive.get(r['symbol'], r['id'])['files']
+                            check_peer_dependencies(self.archive, r, stage, s['output_contract']['dependencies'], files)
                 if stage not in {'save', 'readback'}:
                     self._verify_artifacts(r, artifacts, verified)
                 if s.get('legacy_output_recovery'):

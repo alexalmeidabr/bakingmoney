@@ -134,7 +134,8 @@ def runtime_accounting(run, now, end, origin, events):
             held.discard(key)
             inactive_latch = False
             failed_at = None
-            if stage in {'save', 'readback'}:
+            # Recovering a related graph activity does not start the actual save.
+            if stage in {'save', 'readback'} and not (run.get('supervisor_version') and event.get('activity_target')):
                 approval = False
         elif action == 'activity':
             state = event['activity_status']

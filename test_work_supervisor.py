@@ -4919,6 +4919,106 @@ class WorkSupervisorTests(unittest.TestCase):
             fixture.active()
         self.assertEqual(fixture.get()['revision'], 0)
 
+    def record_peer_handoff(self, apply):
+        from review_workflow import stage_node_id
+        stages = self.get()['stages']
+        a, b = stages['scenario_a'], stages['scenario_b']
+        apply('activity', activity=dict(id='first-pass', kind='agent', label='First pass',
+              agent_id=b['agent_id'], input_hash=b['input_hash'], stage='scenario_b',
+              status='completed', inputs=[dict(node_id=stage_node_id('scenario_a', a),
+                                               artifacts=[a['output_bundle']['files'][0]])]))
+
+    def test_late_peer_handoff_prevents_approved_write(self):
+        self.approve_and_start(self.setup_proposal())
+        self.record_peer_handoff(self.apply)
+        with self.assertRaisesRegex(self.web.AnalysisConflictError, 'peer'):
+            self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM analysis_versions').fetchone()[0], 1)
+        self.assertIn('first-pass', self.get()['activities'])
+
+    def test_peer_handoff_prevents_author_completion(self):
+        apply = self.apply
+        def with_handoff(action, **kwargs):
+            if action == 'complete' and self.stage == 'scenario_b':
+                self.record_peer_handoff(apply)
+            return apply(action, **kwargs)
+        self.apply = with_handoff
+        with self.assertRaisesRegex(RunConflict, 'peer'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['scenario_b']['status'], 'running')
+
+    def test_author_activity_contract_excludes_peer_inputs(self):
+        self.approve_and_start(self.setup_proposal())
+        self.stage = 'scenario_b'
+        stages = self.get()['stages']
+        a, b = stages['scenario_a'], stages[self.stage]
+        self.apply('activity', activity=dict(id='follow', label='Follow up', kind='agent',
+                   agent_id=b['agent_id'], input_hash=b['input_hash'], stage=self.stage, status='running'))
+        with self.assertRaisesRegex(RunConflict, 'peer'):
+            self.apply('output_contract', activity_id='follow', lease_id='follow',
+                       dependencies=b['output_contract']['dependencies'] + [a['output_bundle']['files'][0]],
+                       outputs=[dict(path='copy.json', kind='output'), dict(path='copy-h.json', kind='handoff')])
+
+    def test_invalid_amendment_dates_and_sources_preserve_attempts(self):
+        event, manifest, candidate = self.amendment_request()
+        prior = candidate['core_evidence_pack']
+        for i, date in enumerate(('2099-01-01', 'unknown')):
+            proposed = deepcopy(prior)
+            proposed['reporting_context']['latest_release_date'] = date
+            change = dict(manifest['changes'][0], path='/reporting_context/latest_release_date',
+                          prior=prior['reporting_context']['latest_release_date'], new=date)
+            pin = self.put(f'date-{i}.json', json.dumps(proposed).encode())
+            updated = dict(manifest, proposed_pack=pin, changes=[change])
+            with self.subTest(date=date), self.assertRaisesRegex(ValueError, 'release date'):
+                self.store.update('run', dict(event, manifest=self.put(f'amend-{i}.json', json.dumps(updated).encode())))
+        source = prior['sources'][0]
+        for i, sources in enumerate(([], [dict(source, date='2099-01-01')], [dict(source, url='invalid')])):
+            proposed = json.loads(self.archive.read('TEST', 'run', 'proposed.json')[0])
+            proposed['sources'] = sources
+            pin = self.put(f'sources-{i}.json', json.dumps(proposed).encode())
+            updated = dict(manifest, proposed_pack=pin)
+            with self.subTest(sources=sources), self.assertRaisesRegex(ValueError, 'source'):
+                self.store.update('run', dict(event, manifest=self.put(f'change-{i}.json', json.dumps(updated).encode())))
+        self.assertEqual(self.get()['revision'], event['expected_revision'])
+        self.store.update('run', event)
+
+    def test_recovering_save_activity_preserves_approval_wait(self):
+        self.setup_proposal()
+        self.inp = self.put('other-input.json', json.dumps(self.research).encode())
+        lease = self.contracted_impact_review('save')
+        files = [self.put('impact.json', b'{"result":1}'), self.put('notes.json', b'{}')]
+        self.apply('checkpoint_assignment', **lease, files=files)
+        self.apply('activity', activity=dict(id='impact', status='blocked', message='Interrupted'),
+                   failure_kind='missing_artifacts')
+        self.apply('recover_output', **lease, worker_stopped=True, reason='Stopped')
+        run = self.apply('activity', activity=dict(id='impact', status='completed', artifacts=files))
+        self.assertEqual(run['stages']['save']['status'], 'pending')
+        self.assertFalse(run['execution_clock_running'])
+        self.clock += 60
+        self.assertEqual(self.get()['execution_elapsed_seconds'], run['execution_elapsed_seconds'])
+
+    def test_standalone_variable_packet_cannot_hide_failed_preflight(self):
+        put = self.put
+        def change(name, raw):
+            if name == 'variables_preflight.json':
+                raw = json.dumps(dict(json.loads(raw), status='blocked', ok=False, issues=['unresolved'])).encode()
+            return put(name, raw)
+        self.put = change
+        with self.assertRaisesRegex(RunConflict, 'preflight'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['scenario_a']['attempt'], 0)
+
+    def test_conflicting_evidence_preflight_success_flags(self):
+        put = self.put
+        def change(name, raw):
+            if name == 'evidence_preflight.json':
+                raw = json.dumps(dict(json.loads(raw), ok=False)).encode()
+            return put(name, raw)
+        self.put = change
+        with self.assertRaisesRegex(RunConflict, 'preflight'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['variable_evidence']['attempt'], 0)
+
     def test_scenario_peer_response_rejected_before_reservation(self):
         with self.assertRaisesRegex(RunConflict,'peer'):
             self.setup_proposal(peer_dependency=True)

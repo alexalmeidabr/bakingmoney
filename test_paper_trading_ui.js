@@ -977,7 +977,7 @@ test('every parameter has keyboard-accessible explanatory help', async () => {
       info.events.keydown({key:'Escape'});assert.equal(target.hidden,true);
     }
   }
-  assert.equal(helpButtons.length,16);
+  assert.equal(helpButtons.length,19);
 });
 
 test('hours are automatic without a selector and are explained before execution',async()=>{
@@ -1213,4 +1213,37 @@ test('hiding a hung mutation clears its deadline and stale callback cannot abort
   const currentSignal = h.calls.at(-1)[1].signal;
   oldDeadline.fn(); assert.equal(currentSignal.aborted, false);
   h.document.hidden = true; h.app.syncVisibility();
+});
+
+test('spread wait shows the check number and due time without creating working orders',async()=>{
+  const data=status({activity:{working:true,pending_orders:0,active_cycles:1},monitor_running:true});
+  data.control.state='manual';
+  data.current_plan={id:'cycle',state:'active',next_index:1,created_at:'2026-12-29T16:38:47Z',
+    plan:{settings:{spread_retries:2},rows:[{symbol:'INOD',action:'Add'}]},
+    checks:{'0':{spread_pct:.7645,max_spread_pct:.5,previous_spreads:[{checked_at:'2026-12-29T16:39:00Z',reason:'Earlier wide spread'}]}},
+    spread_retries:[{row_index:0,attempt:2,retry_at:'2026-12-29T16:43:00Z',reason:'Spread too wide'}]};
+  const h=harness(()=>response(data));await h.app.refresh();
+  assert.match(texts(h.el('paper-summary')),/Waiting for spread checks.*Idle.*no open orders/);
+  assert.match(texts(h.el('paper-plan-table')),/Waiting for spread.*Recheck 2 of 2 due.*Spread too wide.*Earlier wide spread/);
+  assert.equal(h.el('paper-run').disabled,true);
+  assert.equal(h.el('paper-pause').disabled,false);
+  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+});
+
+test('spread settings support explicit opt-in and clearing the regular override',async()=>{
+  const data=status();
+  Object.assign(data.control.settings,{regular_max_spread_pct:.8,spread_retries:2,spread_retry_minutes:3});
+  const h=harness(()=>response(data));await h.app.refresh();
+  await h.app.mutate('run');
+  assert.match(h.el('paper-confirm-description').textContent,/Regular hours spread limit 0\.8%/);
+  assert.match(h.el('paper-confirm-description').textContent,/2 extra checks per trade, 3 min apart.*automatically/);
+  h.el('paper-confirm-cancel').events.click();
+  const field=key=>h.el('paper-setting-'+key);
+  assert.equal(field('spread_retries').step,'1');
+  for(const [key,val] of [['regular_max_spread_pct',''],['spread_retries','0'],['spread_retry_minutes','4']]){
+    field(key).value=val;field(key).events.input();
+  }
+  await h.app.mutate('settings');
+  const post=h.calls.find(([,o])=>o.method==='POST');
+  assert.deepEqual(JSON.parse(post[1].body).settings,{regular_max_spread_pct:null,spread_retries:0,spread_retry_minutes:4});
 });

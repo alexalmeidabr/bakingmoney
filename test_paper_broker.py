@@ -661,6 +661,15 @@ class DispatchTests(BrokerFixture):
         self.ib.completed=[Trade(self.ib.contract,o,OrderStatus(status='Filled',filled=0))]
         s=self.broker().snapshot(); self.assertEqual(len(s['orders']),1)
         self.assertEqual((s['orders'][0]['status'],s['orders'][0]['filled']),('Filled',7))
+    def test_blank_snapshot_timeouts_name_the_failed_read(self):
+        broker = self.broker()
+        for method, label in [('reqPositions', 'positions'), ('reqAccountUpdates', 'account balances'),
+                              ('reqAllOpenOrders', 'open orders'), ('reqCompletedOrders', 'completed orders'),
+                              ('reqExecutions', 'executions')]:
+            with self.subTest(method=method), patch.object(self.ib, method, side_effect=TimeoutError()):
+                with self.assertRaisesRegex(TimeoutError, 'timed out while reading ' + label):
+                    broker.snapshot()
+
     def test_snapshot_timeout_raises_and_closes_position_request(self):
         b=self.broker()
         def fail(): raise TimeoutError('No positionEnd')

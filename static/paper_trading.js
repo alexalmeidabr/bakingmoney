@@ -19,7 +19,10 @@
       ['max_working_orders', 'Maximum working orders', 'number', 'sizing', 1, 10, 'Maximum number of owned orders awaiting a final broker outcome at once. Later eligible trades can be submitted while earlier orders wait for fills. Pending buys reserve cash and fees; all orders reserve turnover. Cancellations keep their slot until acknowledged. Set 1 to wait for each order.'],
       ['initial_deployment_enabled', 'Allow first cash deployment', 'checkbox', 'initial', null, null, 'Allow a separate turnover limit for the first cycle of an empty paper portfolio with no prior executor orders. Other order, position, cash and price limits still apply.'],
       ['initial_turnover_pct', 'First deployment · % NAV', 'number', 'initial', .1, 100, 'Gross turnover limit for that first empty-portfolio cycle, when the option above is enabled. It replaces the regular daily turnover limit for that cycle only.'],
-      ['max_spread_pct', 'Maximum bid–ask spread · %', 'number', 'market', .01, 1, 'Skip a quote when ask minus bid, divided by their midpoint, exceeds this percentage. This helps avoid expensive execution in wide markets.'],
+      ['max_spread_pct', 'Default maximum spread · %', 'number', 'market', .01, 1, 'The spread is the difference between ask and bid divided by their midpoint. This limit applies to extended hours and to regular hours unless you set a separate regular limit.'],
+      ['regular_max_spread_pct', 'Regular hours maximum spread · %', 'number', 'market', .01, 1, 'Optional. Leave blank to use the default. A higher limit allows wider spreads during broker-confirmed regular hours only.'],
+      ['spread_retries', 'Extra spread checks per trade', 'number', 'market', 0, 5, 'Set 0 to turn off or 1 to 5 to recheck wide spreads during the same regular session. A passing check can submit the order automatically. Pause to stop waiting. Submitted orders are never retried.'],
+      ['spread_retry_minutes', 'Minutes between spread checks', 'number', 'market', 1, 30, 'Wait 1 to 30 whole minutes after each wide spread. Other trades continue. Checks stop when the cycle is paused or the regular session ends.'],
       ['max_quote_age_seconds', 'Maximum quote age · seconds', 'number', 'market', 1, 10, 'Maximum age of a live bid/ask observation at execution. Delayed or frozen quotes are never accepted.'],
       ['max_price_drift_pct', 'Maximum price drift · %', 'number', 'market', .01, 2, 'Skip a trade when the current bid/ask midpoint differs from the frozen action-plan price by more than this percentage.'],
       ['limit_buffer_pct', 'Limit-price buffer · %', 'number', 'market', 0, .25, 'Buy limits may be this percentage above the ask; sell limits may be this percentage below the bid, rounded to the market tick. Orders remain DAY limit orders. There is no market-order fallback.'],
@@ -54,6 +57,8 @@
       if (data?.control?.busy) return 'Checking paper account';
       if (!['manual','running'].includes(data?.control?.state)) return '';
       const plan=data?.current_plan, count=data?.activity?.pending_orders || 0;
+      if (plan?.state === 'active' && plan.spread_retries?.length && plan.next_index >= plan.plan.rows.length)
+        return 'Waiting for spread checks';
       if (plan?.state === 'active' && count) {
         if (plan.next_index >= (plan.plan?.rows?.length || 0)) return 'Monitoring submitted orders';
         if (count >= (plan.plan?.settings?.max_working_orders || 5)) return 'Waiting for an order slot';
@@ -339,6 +344,8 @@
             if(q.observed_at)node('p',`Quote received ${new Date(q.observed_at).toLocaleString()}`,detail);
           }
           if(Number.isFinite(check.spread_pct))node('p',`Spread ${value(check.spread_pct)}% · Limit ${value(check.max_spread_pct)}%`,detail);
+          for(const prior of check.previous_spreads || [])
+            node('p',`Previous check ${new Date(prior.checked_at).toLocaleString()} · ${prior.reason}`,detail);
           if(broker){
             const supplied=v=>v==null?'Not supplied':Math.abs(Number(v))>=1e100?'Not supplied (IBKR unset)':value(v);
             node('p',`TWS preview status: ${supplied(broker.status)}`,detail);
@@ -386,6 +393,10 @@
         const order = linked.find(o=>o.cycle_id === current.id && o.row_index === index);
         if (order) return orderRow(order,item);
         const result = results.find(r=>r.row_index === index);
+        const waiting = current.state === 'active' && current.spread_retries?.find(r=>r.row_index === index);
+        if (waiting) return {...item, check:current.checks?.[String(index)], side:/Trim|Sell/.test(item.action) ? 'Sell' : 'Buy',
+          state:'Waiting for spread', tone:'blocked', trading_session:'regular',
+          reason:`Recheck ${waiting.attempt} of ${current.plan.settings.spread_retries} due ${new Date(waiting.retry_at).toLocaleTimeString()}. ${waiting.reason}`};
         const block = (current.blocked || []).find(b=>b.row_index === index || (b.row_index == null && b.symbol === item.symbol));
         const reason = block?.reason || (result?.state === 'blocked' ? result.reason : '') || item.execution_blocked_reason;
         let state = reason ? 'Blocked' : current.state === 'preview' ? 'Needs preview' : current.state === 'active' ? 'Awaiting execution'
@@ -405,10 +416,14 @@
       });
       [...linked,...(data.open_orders || [])].forEach(order=>{if(!seen.has(order.id))entries.push(orderRow(order));});
       const summary=node('p','',parent); summary.id='paper-plan-summary'; summary.className='paper-plan-summary'; summary.setAttribute('role','status');
-      const counts = ['Planned','Blocked','Needs preview','Checking','Not attempted'].map(state=>[state,entries.filter(r=>r.state === state).length]).filter(([,n])=>n);
+      const counts = ['Planned','Waiting for spread','Blocked','Needs preview','Checking','Not attempted'].map(state=>[state,entries.filter(r=>r.state === state).length]).filter(([,n])=>n);
       const stateNote = current?.state === 'abandoned' ? 'Execution interrupted. ' : current?.stale ? 'Preview outdated. ' : current?.preview_status === 'incomplete' ? 'Preview incomplete. ' : current?.preview_status === 'checking' ? 'Preview checking. ' : current?.state === 'preview' && !current.preview_status ? 'Saved plan needs a new preview. ' : '';
       summary.textContent = stateNote + (current ? `${counts.map(([s,n])=>`${n} ${s.toLowerCase()}`).join(' · ') || 'Broker order status shown below'} · Updated ${new Date(current.created_at).toLocaleString()}` : 'Sync broker, then preview your action plan.');
       const note=node('p','Estimates only. Execution rebuilds the plan with fresh quotes and will skip blocked trades. Cash and turnover limits may reduce actual orders.',parent);
+      if(current?.state==='preview' && current.plan?.settings?.spread_retries)
+        note.textContent='Preview checks each trade once. During execution, wide spreads may be checked again in the same regular session. Other blocked trades are skipped.';
+      if(current?.state==='active' && current.spread_retries?.length)
+        note.textContent='Other trades can continue. Waiting trades may execute automatically after fresh checks. Pause to stop further submissions.';
       note.id='paper-plan-note'; note.className='paper-hint';
       const t=table('Plan & orders',[['symbol','Symbol'],['side','Side'],['trading_session','Allowed hours',sessionName],['target_weight_mid','Target',percent],['quantity','Shares'],['estimated_value','Est. value · USD',dollars],['limit_price','Limit · USD',price],['filled','Filled'],['state','Status'],['reason','Details',shortReason]],entries,parent);
       t.id='paper-plan-table';
@@ -538,10 +553,19 @@
           el('paper-confirm-description').textContent = action === 'recover'
             ? `Review these current broker holdings for paper account ${permission().account}. Accepting initializes the reconciliation checkpoint for older saved records. Execution stays paused; interrupted trades will not resume. No orders will be sent. TWS holdings and execution evidence are checked again before saving.`
             : action === 'run'
-            ? `Rebuild and execute one fresh action plan on paper account ${permission().account}, using your saved limits. Quotes, quantities and eligibility may change from this preview. Blocked trades are skipped. ${data.control.state === 'running' ? 'Your schedule will stay enabled.' : 'Automatic trading will stay off.'}`
+            ? `Rebuild and execute one fresh action plan on paper account ${permission().account}, using your saved limits. Quotes, quantities and eligibility may change from this preview. ${data.control.state === 'running' ? 'Your schedule will stay enabled.' : 'The schedule will stay off.'}`
             : `Allow the saved schedule to submit paper orders on ${permission().account}, using your saved limits.`;
           if (action === 'run') el('paper-confirm-description').textContent += ' Trading hours are automatic: regular sessions first, or supported extended sessions for manual execution. Closed or unknown sessions block new orders.';
           if (['run','arm'].includes(action)) el('paper-confirm-description').textContent += ` Up to ${data.control.settings?.max_working_orders || 5} working orders at once. Pending buys reserve cash and estimated fees.`;
+          if (['run','arm'].includes(action)) {
+            const settings=data.control.settings;
+            const count=settings?.spread_retries || 0, minutes=settings?.spread_retry_minutes;
+            if(settings?.regular_max_spread_pct!=null)
+              el('paper-confirm-description').textContent += ` Regular hours spread limit ${settings.regular_max_spread_pct}%.`;
+            el('paper-confirm-description').textContent += count
+              ? ` Wide spreads during regular hours can trigger up to ${count} extra checks per trade, ${minutes} min apart. A trade may submit automatically if all checks pass. Pause to stop waiting.`
+              : ' Blocked trades are skipped.';
+          }
           if (action === 'recover') table('Current broker holdings', [['symbol','Symbol'],['sec_type','Type'],['currency','Currency'],['quantity','Shares']],
             Object.values(data.control.baseline_recovery.snapshot.positions), el('paper-confirm-holdings'));
           el('paper-confirm-submit').textContent = action === 'recover' ? 'Accept reviewed holdings' : action === 'run' ? 'Execute on paper account' : 'Enable schedule';
@@ -571,6 +595,7 @@
           const input = el(`paper-setting-${key}`);
           if (type === 'checkbox') patch[key] = input.checked;
           else if (type === 'select') patch[key] = input.value;
+          else if (key === 'regular_max_spread_pct' && !input.value.trim() && !input.validity?.badInput) patch[key]=null;
           else {
             if (!input.value.trim() || !Number.isFinite(Number(input.value))) { message(`Enter a finite value for ${key}.`); return; }
             patch[key] = Number(input.value);
@@ -637,7 +662,8 @@
       info.addEventListener('click',toggle); info.addEventListener('keydown',e=>{if(e.key==='Escape'){explanation.hidden=true;info.setAttribute('aria-expanded','false');}});
       const input=node(type==='select'?'select':'input',undefined,wrapper); input.id=`paper-setting-${key}`;
       if(type==='select')min.forEach(v=>{const option=node('option',({manual:'Manual only',daily:'Daily',interval:'Interval',regular:'Regular hours only',extended:'Extended hours (manual)'})[v] || v,input);option.value=v;});
-      else {input.type=type || 'number';input.step=['minutes_after_open','interval_minutes','max_working_orders'].includes(key)?'1':'any';if(min!=null)input.min=min;if(max!=null)input.max=max;}
+      else {input.type=type || 'number';input.step=['minutes_after_open','interval_minutes','max_working_orders','spread_retries','spread_retry_minutes'].includes(key)?'1':'any';if(min!=null)input.min=min;if(max!=null)input.max=max;}
+      if(key==='regular_max_spread_pct')input.placeholder='Use default';
       const changed=()=>{dirty.add(key);controls();}; input.addEventListener('input',changed);input.addEventListener('change',changed);
     });
     actions.filter(action=>action!=='review-order').forEach(action=>el(`paper-${action}`).addEventListener('click',()=>mutate(action)));

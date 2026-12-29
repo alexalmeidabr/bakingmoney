@@ -56,6 +56,13 @@ def _settlement_schedule(value):
     return result
 
 
+def _snapshot_read(label, call, *args):
+    try:
+        return call(*args)
+    except TimeoutError as exc:
+        raise TimeoutError(f'TWS timed out while reading {label}.') from exc
+
+
 def _fresh_usd_balances(ib, account):
     """Collect a completed, fresh account download, never cached accountValues()."""
     rows = []
@@ -332,12 +339,12 @@ class PaperBroker:
         self._identity()
         self.ib.client.cancelPositions()
         try:
-            positions = self.ib.reqPositions()  # waits for positionEnd, never cached positions()
+            positions = _snapshot_read('positions', self.ib.reqPositions)  # waits for positionEnd, never cached positions()
         finally:
             self.ib.client.cancelPositions()
         if positions is None:
             raise ValueError('Position completion missing')
-        values = _fresh_usd_balances(self.ib, self.account)
+        values = _snapshot_read('account balances', _fresh_usd_balances, self.ib, self.account)
         normalized = {}
         for p in positions:
             if p.account != self.account:
@@ -358,8 +365,8 @@ class PaperBroker:
         evidence = [(t, False, 'local_cache') for t in self.ib.trades()
                     if t.orderStatus.status not in terminal or
                     (t.order.orderId in self._submission_ids and t.order.orderRef == self._submission_ids[t.order.orderId]['ref'])]
-        evidence += [(t, False, 'api') for t in self.ib.reqAllOpenOrders()]
-        evidence += [(t, True, 'completed') for t in self.ib.reqCompletedOrders(False)]
+        evidence += [(t, False, 'api') for t in _snapshot_read('open orders', self.ib.reqAllOpenOrders)]
+        evidence += [(t, True, 'completed') for t in _snapshot_read('completed orders', self.ib.reqCompletedOrders, False)]
         for trade, completed, source in evidence:
             item = self._order(trade, completed=completed)
             if item:
@@ -379,7 +386,7 @@ class PaperBroker:
         from ib_insync import ExecutionFilter
         # Cached fills retain the first callback. Prefer the completed query's
         # newer observation, but never downgrade a known clock to an unknown one.
-        for f in [*self.ib.fills(), *self.ib.reqExecutions(ExecutionFilter(acctCode=self.account))]:
+        for f in [*self.ib.fills(), *_snapshot_read('executions', self.ib.reqExecutions, ExecutionFilter(acctCode=self.account))]:
             e = f.execution
             if e.acctNumber != self.account:
                 continue

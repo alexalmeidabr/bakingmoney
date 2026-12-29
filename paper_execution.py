@@ -27,17 +27,26 @@ DEFAULTS = dict(schedule_mode='daily', minutes_after_open=30, interval_minutes=3
                 trading_session='auto',
                 min_trade_usd=300., max_order_pct=10., max_position_pct=10., daily_turnover_pct=20.,
                 initial_deployment_enabled=False, initial_turnover_pct=100., cash_buffer_usd=100.,
-                max_spread_pct=.5, max_quote_age_seconds=10., max_price_drift_pct=1.,
+                max_spread_pct=.5, regular_max_spread_pct=None, spread_retries=0, spread_retry_minutes=2,
+                max_quote_age_seconds=10., max_price_drift_pct=1.,
                 limit_buffer_pct=.1, order_timeout_seconds=120., max_working_orders=5)
 BOUNDS = dict(minutes_after_open=(0, 300), interval_minutes=(15, 240), min_trade_usd=(1, 100000),
               max_order_pct=(.1, 10), max_position_pct=(.1, 10), daily_turnover_pct=(.1, 100),
               initial_turnover_pct=(.1, 100), cash_buffer_usd=(100, 1000000), max_spread_pct=(.01, 1),
+              regular_max_spread_pct=(.01, 1), spread_retries=(0, 5), spread_retry_minutes=(1, 30),
               max_quote_age_seconds=(1, 10), max_price_drift_pct=(.01, 2),
               limit_buffer_pct=(0, .25), order_timeout_seconds=(30, 600), max_working_orders=(1, 10))
 
 
 class TradingBlocked(ValueError):
     pass
+
+
+class WideSpread(TradingBlocked):
+    """Only this pre-submission condition may schedule a new quote check."""
+    def __init__(self, message, quote):
+        super().__init__(message)
+        self.quote = quote
 
 
 class PreparationSuperseded(TradingBlocked):
@@ -95,12 +104,13 @@ def settings_patch(current, patch):
         raise TradingBlocked('Extended-hours paper trading requires manual mode.')
     if not isinstance(result['initial_deployment_enabled'], bool): raise TradingBlocked('Initial deployment must be a boolean.')
     for key, (low, high) in BOUNDS.items():
+        if key == 'regular_max_spread_pct' and result[key] is None: continue
         value = number(result[key])
         if not low <= value <= high: raise TradingBlocked(f'{key} must be between {low} and {high}.')
-        if key in {'minutes_after_open', 'interval_minutes'} and int(value) != value:
+        if key in {'minutes_after_open', 'interval_minutes', 'spread_retry_minutes'} and int(value) != value:
             raise TradingBlocked(f'{key} must be whole minutes.')
-        if key == 'max_working_orders' and int(value) != value:
-            raise TradingBlocked('max_working_orders must be a whole number.')
+        if key in {'max_working_orders', 'spread_retries'} and int(value) != value:
+            raise TradingBlocked(f'{key} must be a whole number.')
         result[key] = value
     return result
 
@@ -121,6 +131,12 @@ def quote_session(settings):
     policy = settings.get('trading_session', 'auto')
     # Automatic scheduling keeps its existing regular-hours-only scope.
     return 'regular' if policy == 'auto' and settings['schedule_mode'] != 'manual' else policy
+
+
+def spread_limit(settings, mode):
+    if mode == 'regular' and settings.get('regular_max_spread_pct') is not None:
+        return settings['regular_max_spread_pct']
+    return settings['max_spread_pct']
 
 
 def evaluate_order(row, quote, snapshot, settings, *, reserve, daily_used, fee, now, turnover_pct=None):
@@ -155,9 +171,10 @@ def evaluate_order(row, quote, snapshot, settings, *, reserve, daily_used, fee, 
     bid, ask = number(quote.get('bid')), number(quote.get('ask'))
     if bid <= 0 or ask < bid: raise TradingBlocked('Invalid bid/ask spread.')
     spread = (ask - bid) / ((ask + bid) / 2) * 100
-    if spread > settings['max_spread_pct']:
-        raise TradingBlocked(f"Bid/ask spread {spread:.8g}% exceeds configured limit {settings['max_spread_pct']:.8g}% "
-                             f"(bid USD {bid:g}; ask USD {ask:g}).")
+    maximum = spread_limit(settings, mode)
+    if spread > maximum:
+        raise WideSpread(f"Bid/ask spread {spread:.8g}% exceeds configured limit {maximum:.8g}% "
+                         f"(bid USD {bid:g}; ask USD {ask:g}).", quote)
     basis = number(row.get('current_price'))
     if basis <= 0 or abs((ask + bid) / 2 / basis - 1) * 100 > settings['max_price_drift_pct']:
         raise TradingBlocked('Price changed materially; rebuild the action plan.')
@@ -395,6 +412,10 @@ class PaperStore:
     @staticmethod
     def _public_cycle(row):
         result = dict(row); plan = json.loads(result['plan']); result['blocked'] = json.loads(result['blocked'])
+        result['spread_retries'] = []
+        if result['state'] == 'active':
+            result['spread_retries'] = [b for b in result['blocked'] if b.get('retry_at')]
+            result['blocked'] = [b for b in result['blocked'] if not b.get('retry_at')]
         result['preview_status'] = plan.get('preview_status')
         result['preview_results'] = plan.get('preview_results', [])
         result['preparation_metrics'] = plan.get('preparation_metrics')
@@ -409,7 +430,11 @@ class PaperStore:
             c.execute('BEGIN IMMEDIATE')
             row = c.execute('SELECT plan FROM paper_cycles WHERE id=?', (cycle_id,)).fetchone()
             plan = json.loads(row['plan'])
-            plan.setdefault('checks', {})[str(row_index)] = check
+            checks = plan.setdefault('checks', {})
+            prior = checks.get(str(row_index))
+            if prior and prior.get('wide_spread'):
+                check['previous_spreads'] = prior.pop('previous_spreads', []) + [prior]
+            checks[str(row_index)] = check
             c.execute('UPDATE paper_cycles SET plan=? WHERE id=?', (encode(plan), cycle_id))
     def record_preview(self, cycle_id, result=None, status=None, metrics=None):
         # Estimates belong to the cycle, never to the broker order journal.
@@ -440,13 +465,34 @@ class PaperStore:
             except sqlite3.IntegrityError: return None
         self.change(lambda v: v.update(last_cycle_id=identity))
         return identity
-    def skip_row(self, cycle, reason):
-        blocked = cycle['blocked'] + [dict(row_index=cycle['next_index'], symbol=cycle['plan']['rows'][cycle['next_index']].get('symbol'), reason=str(reason))]
-        with self.db() as c: c.execute('UPDATE paper_cycles SET next_index=next_index+1,blocked=? WHERE id=? AND next_index=?', (encode(blocked), cycle['id'], cycle['next_index']))
-        self.event('blocked', f"{blocked[-1]['symbol']}: {reason}")
-    def claim(self, cycle, intent, now):
+    @staticmethod
+    def _advance(c, cycle, retry, block=None):
+        # The first pass owns the cursor. Subsequent spread checks use the
+        # original row and replace only their waiting record, in the same
+        # transaction as a claim. Never rewind or append duplicate plan rows.
+        blocked = cycle['blocked'].copy()
+        if retry: blocked.remove(retry)
+        if block: blocked.append(block)
+        updated = c.execute("""UPDATE paper_cycles SET next_index=next_index+?,blocked=?
+            WHERE id=? AND state='active' AND next_index=? AND blocked=?""",
+            (0 if retry else 1, encode(blocked), cycle['id'], cycle['next_index'], encode(cycle['blocked'])))
+        if not updated.rowcount:
+            raise PreparationSuperseded('Paper cycle changed during order checks.')
+
+    def skip_row(self, cycle, reason, retry=None, pending=None):
+        index = retry['row_index'] if retry else cycle['next_index']
+        symbol = cycle['plan']['rows'][index].get('symbol')
+        block = dict(row_index=index, symbol=symbol, reason=str(reason), **(pending or {}))
+        with self.db() as c:
+            self._advance(c, cycle, retry, block)
+        if pending:
+            self.event('spread_wait', f"{symbol}: {reason} Recheck {pending['attempt']} due {pending['retry_at']}.")
+        else:
+            self.event('blocked', f"{symbol}: {reason}")
+
+    def claim(self, cycle, intent, now, retry=None):
         identity = uuid.uuid4().hex
-        intent = dict(intent, id=identity, cycle_id=cycle['id'], row_index=cycle['next_index'], ref='bm-paper-' + identity,
+        intent = dict(intent, id=identity, cycle_id=cycle['id'], row_index=retry['row_index'] if retry else cycle['next_index'], ref='bm-paper-' + identity,
                       state='SUBMITTING', created_at=stamp(now), updated_at=stamp(now))
         with self.db() as c:
             c.execute('BEGIN IMMEDIATE')
@@ -456,7 +502,7 @@ class PaperStore:
             fields = ','.join(intent); marks = ','.join('?' for _ in intent)
             try: c.execute(f'INSERT INTO paper_orders({fields}) VALUES ({marks})', tuple(intent.values()))
             except sqlite3.IntegrityError: raise TradingBlocked('An order already owns this contract or cycle step.') from None
-            c.execute('UPDATE paper_cycles SET next_index=next_index+1 WHERE id=?', (cycle['id'],))
+            self._advance(c, cycle, retry)
         return intent
     def update_order(self, ref, **changes):
         allowed = {'state', 'filled', 'perm_id', 'order_id', 'reason', 'updated_at'}
@@ -989,19 +1035,20 @@ class PaperEngine:
         except PreparationCancelled as exc:
             raise PreparationSuperseded(str(exc)) from exc
 
-    def _intent(self, cycle, item, data, row_index=None):
+    def _intent(self, cycle, item, data, row_index=None, retry=None):
         check = dict(started_at=stamp(self.clock()), stage='quote', max_spread_pct=cycle['plan']['settings']['max_spread_pct'])
         try:
-            return self._checked_intent(cycle, item, data, check)
+            return self._checked_intent(cycle, item, data, check, retry)
         except Exception as exc:
             check.update(getattr(exc, 'diagnostics', {}))
-            check['reason'] = str(exc)[:2000]
+            if isinstance(exc, WideSpread): check['wide_spread'] = True
+            check['reason'] = (str(exc) or type(exc).__name__)[:2000]
             raise
         finally:
             check['checked_at'] = stamp(self.clock())
             self.store.record_check(cycle['id'], cycle['next_index'] if row_index is None else row_index, check)
 
-    def _checked_intent(self, cycle, item, data, check):
+    def _checked_intent(self, cycle, item, data, check, retry):
         settings = cycle['plan']['settings']
         session = quote_session(settings)
         quote = self.broker.quote(item, data, trading_session=session) if session != 'regular' else self.broker.quote(item, data)
@@ -1012,6 +1059,12 @@ class PaperEngine:
             if bid > 0 and ask >= bid: check['spread_pct'] = (ask-bid)/((ask+bid)/2)*100
         except TradingBlocked: pass
         check['stage'] = 'market_protection'
+        check['max_spread_pct'] = spread_limit(settings, quote.get('trading_session', 'regular'))
+        if retry and (quote.get('trading_session') != 'regular' or not quote.get('session_allowed')
+                      or quote.get('session_start') != retry['session_start']
+                      or quote.get('session_end') != retry['session_end'] or quote.get('conid') != retry['conid']
+                      or not date(retry['retry_at']) <= date(quote.get('observed_at')) <= self.clock()):
+            raise TradingBlocked('Spread recheck needs a new quote for the same contract and regular session.')
         linear = cycle['plan'].get('summary', {}).get('linear_summary', {})
         reserve = number(linear.get('protected_cash_after_release', linear.get('target_reserve_amount', 0)))
         reserve = max(0, reserve, number(linear.get('minimum_cash_reserve_amount', 0)))
@@ -1058,6 +1111,18 @@ class PaperEngine:
             raise PreparationSuperseded('A newer control change superseded order cancellation monitoring.')
         return active
 
+    def _spread_wait(self, settings, exc, retry):
+        quote = exc.quote
+        attempt = (retry['attempt'] if retry else 0) + 1
+        if (attempt > settings.get('spread_retries', 0) or quote.get('trading_session') != 'regular'
+                or not quote.get('session_allowed') or not quote.get('session_start')
+                or not quote.get('session_end') or not quote.get('conid')):
+            return None
+        due = self.clock() + timedelta(minutes=settings['spread_retry_minutes'])
+        if not date(quote['session_start']) <= self.clock() < due < date(quote['session_end']): return None
+        return dict(attempt=attempt, retry_at=stamp(due), session_start=quote['session_start'],
+                    session_end=quote['session_end'], conid=quote['conid'])
+
     def step(self, monitor=False):
         try:
             control = self.store.control()
@@ -1086,7 +1151,16 @@ class PaperEngine:
             if cycle['revision'] != self.store.control()['revision'] or cycle['plan']['fingerprint'] != self.broker.fingerprint():
                 raise TradingBlocked('Plan inputs or execution settings changed; preview and rearm required.')
             warm_until = cycle['next_index']
-            while cycle['next_index'] < len(cycle['plan']['rows']):
+            settings = cycle['plan']['settings']
+            while True:
+                index = cycle['next_index']
+                retry = None
+                if index >= len(cycle['plan']['rows']):
+                    retry = min((b for b in cycle['blocked'] if b.get('retry_at')),
+                                key=lambda b:date(b['retry_at']), default=None)
+                    if not retry: break
+                    if self.clock() < date(retry['retry_at']): return
+                    index = retry['row_index']
                 current = self.store.control()
                 if current['revision'] != cycle['revision'] or current['state'] not in EXECUTING:
                     raise PreparationSuperseded('A newer control change stopped order dispatch.')
@@ -1095,19 +1169,37 @@ class PaperEngine:
                 self._cancel_due_orders(cycle['revision'])
                 if len(self.store.orders(active=True)) >= int(cycle['plan']['settings'].get('max_working_orders', 5)):
                     return
-                if cycle['next_index'] >= warm_until:
-                    self._warm_quotes(cycle, data, cycle['next_index'])
-                    warm_until = cycle['next_index'] + 6
-                item = cycle['plan']['rows'][cycle['next_index']]
+                if not retry and index >= warm_until:
+                    self._warm_quotes(cycle, data, index)
+                    warm_until = index + 6
+                item = cycle['plan']['rows'][index]
                 item = {**item, 'minimum_execution_amount': max(number(item.get('minimum_execution_amount') or 0),
                             number(cycle['plan'].get('settings_min_trade_usd') or 0))}
                 try:
                     if item.get('execution_blocked_reason'): raise TradingBlocked(item['execution_blocked_reason'])
-                    intent, quote, reserve = self._intent(cycle, item, data)
+                    if retry:
+                        if self.clock() >= date(retry['session_end']):
+                            raise TradingBlocked('Regular session ended before the spread recheck.')
+                        expires = date(retry['retry_at']) + timedelta(minutes=settings['spread_retry_minutes'])
+                        if self.clock() >= expires:
+                            raise TradingBlocked('Spread recheck window expired. Run a new preview.')
+                        self.store.event('spread_recheck', f"{item['symbol']}: checking spread again ({retry['attempt']}).")
+                    intent, quote, reserve = self._intent(cycle, item, data, row_index=index, retry=retry)
                     # What-if can wait on the network. Refresh cash, positions and
                     # all open orders again before committing any broker instruction.
-                    fresh = self.reconcile()
-                    self._cancel_due_orders(cycle['revision'])
+                    try:
+                        fresh = self.reconcile(expected_revision=cycle['revision'])
+                        self._cancel_due_orders(cycle['revision'])
+                    except (TimeoutError, ValueError) as exc:
+                        # Account-wide failures must never look like a local
+                        # spread block, or allow the next row to be submitted.
+                        if self.store.control()['revision'] != cycle['revision']:
+                            raise PreparationSuperseded('Broker check superseded by newer controls.') from exc
+                        fallback = 'Broker snapshot timed out.' if isinstance(exc, TimeoutError) else 'Invalid broker evidence.'
+                        detail = str(exc).strip() or fallback
+                        raise RuntimeError(f"{item['symbol']} was not submitted. {detail} Sync broker and preview again.") from exc
+                    if retry and self.clock() >= expires:
+                        raise TradingBlocked('Spread recheck window expired. Run a new preview.')
                     updated = evaluate_order(item, quote, fresh, cycle['plan']['settings'],
                         reserve=reserve + self.store.buy_commitments(fresh['account']),
                         daily_used=self.store.daily_used(self.clock()), fee=intent['estimated_fee'], now=self.clock(),
@@ -1117,7 +1209,14 @@ class PaperEngine:
                     current = self.store.control()
                     if current['revision'] != cycle['revision'] or current['state'] not in EXECUTING:
                         raise PreparationSuperseded('A newer pause or control change stopped order dispatch.') from exc
-                    self.store.skip_row(cycle, exc); cycle = self.store.cycle(cycle['id']); continue
+                    pending = self._spread_wait(settings, exc, retry) if isinstance(exc, WideSpread) else None
+                    reason = str(exc) or type(exc).__name__
+                    if retry and not pending and isinstance(exc, WideSpread):
+                        count = retry['attempt']
+                        reason += f" Stopped after {count} spread recheck{'s' if count != 1 else ''}."
+                    self.store.skip_row(cycle, reason, retry, pending)
+                    cycle = self.store.cycle(cycle['id'])
+                    continue
                 # Network-bound quote/what-if completed. Check again immediately
                 # before the write-ahead record and nonblocking socket dispatch.
                 if cycle['plan']['fingerprint'] != self.broker.fingerprint(): raise TradingBlocked('Analysis changed before submission.')
@@ -1125,7 +1224,7 @@ class PaperEngine:
                     current = self.store.control()
                     if current['revision'] != cycle['revision'] or current['state'] not in EXECUTING:
                         raise PreparationSuperseded('A newer control change stopped order dispatch.')
-                    intent = self.store.claim(cycle, intent, self.clock())
+                    intent = self.store.claim(cycle, intent, self.clock(), retry)
                     try:
                         remote = self.broker.submit(intent)
                         if any(str(remote.get(k)) != str(intent[k]) for k in ('ref', 'account', 'client_id', 'conid', 'side')):
@@ -1161,7 +1260,8 @@ class PaperEngine:
         except PreparationSuperseded:
             return False
         except Exception as exc:
-            self.store.pause(str(exc), failure=True)
+            reason = str(exc).strip() or f'Paper execution interrupted ({type(exc).__name__}). Sync broker and preview again.'
+            self.store.pause(reason, failure=True)
             return False
 
 

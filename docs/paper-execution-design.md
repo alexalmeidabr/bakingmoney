@@ -41,7 +41,9 @@ Under Market protection, **Broker snapshot retries** allows 0 to 3 extra reads (
 
 Only a timeout or transport disconnect on a read-only account snapshot qualifies. Each attempt reconnects the dedicated paper client with a new SDK instance, invalidates the old connection status, and requests fresh positions, balances, open and completed orders and executions. Failed reconnects count against the same budget. The dashboard shows the cause and retry count. Activity records retries and reconciliation.
 
-A successful reconciliation before submission requires a new quote, fee check, sizing, risk checks and another complete account read before a claim. Rechecking the same row does not renew the retry budget. After submission the original journal claim stands. Missing orders and unverified fills still block execution. Snapshot recovery never replays broker writes, resolves uncertain outcomes by itself or retries the operator's manual review. Pause, Stop, settings changes and restart revoke pending recovery. If retries run out, execution stays paused. Review orders and fills, sync and preview again.
+A successful reconciliation before submission requires a new quote, fee check, sizing, risk checks and another complete account read before a claim. The next row uses the latest reconciled balances and positions even when a new quote blocks the current row. A waiting row retains its consumed snapshot retries across all spread checks. The deadline for a spread check is the earlier of the regular session close and one full interval after its due time. At or after that deadline the engine cannot schedule another check, claim the row or send the order to TWS.
+
+After submission the original journal claim stands. Missing orders and unverified fills still block execution. Snapshot recovery never replays broker writes, resolves uncertain outcomes by itself or retries the operator's manual review. Pause, Stop, settings changes and restart revoke pending recovery. If retries run out, execution stays paused. Review orders and fills, sync and preview again.
 
 ## Schedule and controls
 

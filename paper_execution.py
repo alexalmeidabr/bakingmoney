@@ -47,9 +47,24 @@ class TradingBlocked(ValueError):
 
 @dataclass
 class SnapshotBudget:
-    """One budget per reconciliation, including any repeated order preflight."""
+    """Pre-submit retries belong to the original row, including delayed checks."""
     context: str = 'Broker reconciliation'
     attempts: int = 0
+
+
+@dataclass
+class RowPreflight:
+    """Keep the last reconciled snapshot even if a later quote blocks this row."""
+    snapshot: dict
+    budget: SnapshotBudget
+
+
+SPREAD_EXPIRED = 'Spread recheck window expired. Run a new preview.'
+
+
+def spread_deadline(cycle, retry):
+    interval = timedelta(minutes=cycle['plan']['settings']['spread_retry_minutes'])
+    return min(date(retry['session_end']), date(retry['retry_at']) + interval)
 
 
 class WideSpread(TradingBlocked):
@@ -496,26 +511,34 @@ class PaperStore:
         if not updated.rowcount:
             raise PreparationSuperseded('Paper cycle changed during order checks.')
 
-    def skip_row(self, cycle, reason, retry=None, pending=None):
+    def skip_row(self, cycle, reason, retry=None, pending=None, *, clock=now_utc):
         index = retry['row_index'] if retry else cycle['next_index']
         symbol = cycle['plan']['rows'][index].get('symbol')
-        block = dict(row_index=index, symbol=symbol, reason=str(reason), **(pending or {}))
         with self.db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            # A wide quote or journal lock can outlast the current window.
+            if retry and pending and clock() >= spread_deadline(cycle, retry):
+                reason, pending = SPREAD_EXPIRED, None
+            block = dict(row_index=index, symbol=symbol, reason=str(reason), **(pending or {}))
             self._advance(c, cycle, retry, block)
         if pending:
             self.event('spread_wait', f"{symbol}: {reason} Recheck {pending['attempt']} due {pending['retry_at']}.")
         else:
             self.event('blocked', f"{symbol}: {reason}")
 
-    def claim(self, cycle, intent, now, retry=None):
+    def claim(self, cycle, intent, now=None, retry=None, *, clock=now_utc):
         identity = uuid.uuid4().hex
-        intent = dict(intent, id=identity, cycle_id=cycle['id'], row_index=retry['row_index'] if retry else cycle['next_index'], ref='bm-paper-' + identity,
-                      state='SUBMITTING', created_at=stamp(now), updated_at=stamp(now))
         with self.db() as c:
             c.execute('BEGIN IMMEDIATE')
             control = json.loads(c.execute('SELECT data FROM paper_control WHERE id=1').fetchone()[0])
             if control['state'] not in EXECUTING or control['revision'] != cycle['revision']:
                 raise TradingBlocked('Execution was paused or settings changed before submission.')
+            now = clock() if retry or now is None else now
+            if retry and now >= spread_deadline(cycle, retry):
+                return None  # No claim. The caller closes just this waiting row.
+            intent = dict(intent, id=identity, cycle_id=cycle['id'],
+                          row_index=retry['row_index'] if retry else cycle['next_index'], ref='bm-paper-' + identity,
+                          state='SUBMITTING', created_at=stamp(now), updated_at=stamp(now))
             fields = ','.join(intent); marks = ','.join('?' for _ in intent)
             try: c.execute(f'INSERT INTO paper_orders({fields}) VALUES ({marks})', tuple(intent.values()))
             except sqlite3.IntegrityError: raise TradingBlocked('An order already owns this contract or cycle step.') from None
@@ -1212,11 +1235,13 @@ class PaperEngine:
             raise PreparationSuperseded('A newer control change superseded order cancellation monitoring.')
         return active
 
-    def _preflight_row(self, cycle, item, data, index, retry):
-        budget = SnapshotBudget(f"Before submitting {item['symbol']}")
+    def _preflight_row(self, cycle, item, preflight, index, retry):
+        budget = preflight.budget
         original = None
         while True:
-            intent, quote, reserve = self._intent(cycle, item, data, row_index=index, retry=retry)
+            if retry and self.clock() >= spread_deadline(cycle, retry):
+                raise TradingBlocked(SPREAD_EXPIRED)
+            intent, quote, reserve = self._intent(cycle, item, preflight.snapshot, row_index=index, retry=retry)
             binding = (intent['conid'], intent['trading_session'], intent['trade_date'],
                        quote.get('session_start'), quote.get('session_end'))
             if original is not None and binding != original:
@@ -1224,7 +1249,7 @@ class PaperEngine:
             original = binding
             before = budget.attempts
             try:
-                fresh = self.reconcile(expected_revision=cycle['revision'], budget=budget)
+                preflight.snapshot = self.reconcile(expected_revision=cycle['revision'], budget=budget)
                 self._cancel_due_orders(cycle['revision'])
             except (TimeoutError, ConnectionError, ValueError) as exc:
                 # A failed account check is never a row-local spread block.
@@ -1234,16 +1259,15 @@ class PaperEngine:
                 detail = str(exc).strip() or fallback
                 raise RuntimeError(f"{item['symbol']} was not submitted. {detail} Sync broker and preview again.") from exc
             if budget.attempts == before:
-                return intent, quote, reserve, fresh
+                return intent, quote, reserve
             # The recovered snapshot is a new starting point, never authority
             # to submit with the quote and fee from the discarded connection.
             if cycle['plan']['fingerprint'] != self.broker.fingerprint():
                 raise RuntimeError('Plan changed during snapshot recovery. Preview again.')
             if quote.get('session_end') and self.clock() >= date(quote['session_end']):
                 raise RuntimeError('Trading session ended during snapshot recovery. Preview again.')
-            data = fresh
 
-    def _spread_wait(self, settings, exc, retry):
+    def _spread_wait(self, settings, exc, retry, budget):
         quote = exc.quote
         attempt = (retry['attempt'] if retry else 0) + 1
         if (attempt > settings.get('spread_retries', 0) or quote.get('trading_session') != 'regular'
@@ -1252,7 +1276,8 @@ class PaperEngine:
             return None
         due = self.clock() + timedelta(minutes=settings['spread_retry_minutes'])
         if not date(quote['session_start']) <= self.clock() < due < date(quote['session_end']): return None
-        return dict(attempt=attempt, retry_at=stamp(due), session_start=quote['session_start'],
+        return dict(attempt=attempt, snapshot_attempts=budget.attempts,
+                    retry_at=stamp(due), session_start=quote['session_start'],
                     session_end=quote['session_end'], conid=quote['conid'])
 
     def step(self, monitor=False):
@@ -1307,21 +1332,23 @@ class PaperEngine:
                 item = cycle['plan']['rows'][index]
                 item = {**item, 'minimum_execution_amount': max(number(item.get('minimum_execution_amount') or 0),
                             number(cycle['plan'].get('settings_min_trade_usd') or 0))}
+                budget = SnapshotBudget(f"Before submitting {item['symbol']}",
+                                        attempts=retry['snapshot_attempts'] if retry else 0)
+                preflight = RowPreflight(data, budget)
                 try:
                     if item.get('execution_blocked_reason'): raise TradingBlocked(item['execution_blocked_reason'])
                     if retry:
                         if self.clock() >= date(retry['session_end']):
                             raise TradingBlocked('Regular session ended before the spread recheck.')
-                        expires = date(retry['retry_at']) + timedelta(minutes=settings['spread_retry_minutes'])
+                        expires = spread_deadline(cycle, retry)
                         if self.clock() >= expires:
-                            raise TradingBlocked('Spread recheck window expired. Run a new preview.')
+                            raise TradingBlocked(SPREAD_EXPIRED)
                         self.store.event('spread_recheck', f"{item['symbol']}: checking spread again ({retry['attempt']}).")
-                    intent, quote, reserve, fresh = self._preflight_row(cycle, item, data, index, retry)
-                    data = fresh
+                    intent, quote, reserve = self._preflight_row(cycle, item, preflight, index, retry)
                     if retry and self.clock() >= expires:
-                        raise TradingBlocked('Spread recheck window expired. Run a new preview.')
-                    updated = evaluate_order(item, quote, fresh, cycle['plan']['settings'],
-                        reserve=reserve + self.store.buy_commitments(fresh['account']),
+                        raise TradingBlocked(SPREAD_EXPIRED)
+                    updated = evaluate_order(item, quote, preflight.snapshot, cycle['plan']['settings'],
+                        reserve=reserve + self.store.buy_commitments(preflight.snapshot['account']),
                         daily_used=self.store.daily_used(self.clock()), fee=intent['estimated_fee'], now=self.clock(),
                         turnover_pct=cycle['plan']['settings']['initial_turnover_pct'] if cycle['bootstrap'] else None)
                     intent['quantity'] = min(intent['quantity'], updated['quantity'])
@@ -1329,14 +1356,16 @@ class PaperEngine:
                     current = self.store.control()
                     if current['revision'] != cycle['revision'] or current['state'] not in EXECUTING:
                         raise PreparationSuperseded('A newer pause or control change stopped order dispatch.') from exc
-                    pending = self._spread_wait(settings, exc, retry) if isinstance(exc, WideSpread) else None
+                    pending = self._spread_wait(settings, exc, retry, budget) if isinstance(exc, WideSpread) else None
                     reason = str(exc) or type(exc).__name__
                     if retry and not pending and isinstance(exc, WideSpread):
                         count = retry['attempt']
                         reason += f" Stopped after {count} spread recheck{'s' if count != 1 else ''}."
-                    self.store.skip_row(cycle, reason, retry, pending)
+                    self.store.skip_row(cycle, reason, retry, pending, clock=self.clock)
                     cycle = self.store.cycle(cycle['id'])
                     continue
+                finally:
+                    data = preflight.snapshot
                 # Network-bound quote/what-if completed. Check again immediately
                 # before the write-ahead record and nonblocking socket dispatch.
                 if cycle['plan']['fingerprint'] != self.broker.fingerprint(): raise TradingBlocked('Analysis changed before submission.')
@@ -1346,7 +1375,14 @@ class PaperEngine:
                         raise PreparationSuperseded('A newer control change stopped order dispatch.')
                     if self.stop_event.is_set():
                         raise RuntimeError('Paper monitor stopped before order submission.')
-                    intent = self.store.claim(cycle, intent, self.clock(), retry)
+                    intent = self.store.claim(cycle, intent, retry=retry, clock=self.clock)
+                    if intent is None:
+                        self.store.skip_row(cycle, SPREAD_EXPIRED, retry)
+                        cycle = self.store.cycle(cycle['id'])
+                        continue
+                    if retry:
+                        # The broker checks this again after its own blocking IO.
+                        intent['spread_expires_at'] = stamp(expires)
                     try:
                         remote = self.broker.submit(intent)
                         if any(str(remote.get(k)) != str(intent[k]) for k in ('ref', 'account', 'client_id', 'conid', 'side')):

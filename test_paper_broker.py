@@ -614,6 +614,23 @@ class DispatchTests(BrokerFixture):
         f=Fill(self.ib.contract,e,CommissionReport(),datetime.now(timezone.utc)); self.ib.executions=[f,f]
         s=self.broker().snapshot(); self.assertEqual(s['orders'][0]['filled'],5)
 
+    def test_spread_deadline_rechecked_after_dispatch_journal_wait(self):
+        from datetime import timedelta
+        from paper_execution import OrderNotSubmitted
+        broker = self.prepared()
+        start = datetime.now(timezone.utc)
+        deadline = start + timedelta(seconds=1)
+        intent = dict(self.intent(), spread_expires_at=deadline.isoformat())
+        with self.session(), patch('paper_broker.utcnow', return_value=start) as clock:
+            def wait_for_journal(ref, kind, data):
+                if kind == 'dispatch':
+                    clock.return_value = deadline
+            broker.set_submission_recorder(wait_for_journal, [])
+            with self.assertRaisesRegex(OrderNotSubmitted, 'Spread recheck window expired'):
+                broker.submit(intent)
+        self.assertFalse(any(c[0]=='place' for c in self.ib.calls))
+        self.assertNotIn(intent['ref'], broker._sent_refs)
+
     def test_submit_rejects_quote_expired_during_whatif(self):
         b=self.prepared(); b._quote_evidence[123]['observed_at']='2020-01-01T00:00:00+00:00'
         with self.session(), self.assertRaisesRegex(ValueError,'expired'): b.submit(self.intent())

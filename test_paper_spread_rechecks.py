@@ -80,6 +80,8 @@ class SpreadChecks(unittest.TestCase):
         self.assertEqual(self.reads, ["STK1", "STK2"])
         self.advance(1)
         self.assertEqual([o["row_index"] for o in self.b.sent], [1,0])
+        self.assertNotIn("spread_expires_at", self.b.sent[0])
+        self.assertEqual(self.b.sent[1]["spread_expires_at"], (NOW + timedelta(seconds=240)).isoformat())
         self.assertEqual(self.plan()["spread_retries"], [])
         self.assertEqual(len(self.plan()["checks"]["0"]["previous_spreads"]), 1)
         self.b.fill_order(1)
@@ -210,6 +212,54 @@ class SpreadChecks(unittest.TestCase):
         self.assertEqual(len(self.reads), 1)
         self.assertFalse(self.b.sent)
         self.assertEqual(self.plan()["state"], "completed")
+        self.assertIn("expired", self.plan()["blocked"][0]["reason"])
+
+    def test_wide_quote_returned_at_deadline_cannot_schedule_another_check(self):
+        self.b.rows = self.b.rows[:1]
+        self.execute()
+        original = self.b.quote
+        def slow_quote(*args, **kwargs):
+            self.b.now += timedelta(seconds=1)
+            return original(*args, **kwargs)
+        self.b.quote = slow_quote
+        self.advance(239)
+        self.assertFalse(self.plan()["spread_retries"])
+        self.assertIn("expired", self.plan()["blocked"][0]["reason"])
+        self.wide.clear()
+        self.advance(120)
+        self.assertFalse(self.b.sent)
+
+    def test_final_fingerprint_wait_cannot_claim_an_expired_recheck(self):
+        self.b.rows = self.b.rows[:1]
+        self.execute()
+        self.wide.clear()
+        original = self.b.fingerprint
+        def delayed():
+            if len(self.reads) == 2:
+                self.b.now += timedelta(seconds=1)
+            return original()
+        self.b.fingerprint = delayed
+        self.advance(239)
+        self.assertFalse(self.store.orders())
+        self.assertFalse(self.b.sent)
+        self.assertEqual(self.plan()["state"], "completed")
+        self.assertIn("expired", self.plan()["blocked"][0]["reason"])
+
+    def test_reconnect_after_deadline_does_not_repeat_preflight(self):
+        self.b.rows = self.b.rows[:1]
+        self.execute()
+        self.wide.clear()
+        self.b.reconnect_for_snapshot = lambda:None
+        self.engine._wait_for_snapshot = lambda seconds, revision:setattr(
+            self.b, "now", self.b.now + timedelta(seconds=seconds))
+        original = self.b.snapshot
+        def timeout():
+            self.b.snapshot = original
+            raise TimeoutError()
+        self.b.before_preview = lambda intent:setattr(self.b, "snapshot", timeout)
+        self.advance(239)
+        self.assertEqual(self.reads, ["STK1", "STK1"])
+        self.assertFalse(self.store.orders())
         self.assertIn("expired", self.plan()["blocked"][0]["reason"])
 
     def test_waiting_row_obeys_slots_and_pause_during_recheck(self):

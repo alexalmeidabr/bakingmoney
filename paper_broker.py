@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 import action_plan_prices
 from broker_logging import quiet_connection_refusals
 from linear_model_v2 import LINEAR_MODEL_V2
-from paper_execution import OrderNotSubmitted, is_paper_account_id, diagnostic_value
+from paper_execution import OrderNotSubmitted, SPREAD_EXPIRED, is_paper_account_id, diagnostic_value
 from paper_preparation import Preparation, PreparationCancelled
 from paper_sessions import session_window, automatic_session
 
@@ -1063,6 +1063,8 @@ class PaperBroker:
         evidence = self._quote_evidence.get(c.conId)
         session = intent.get('trading_session', 'regular')
         now = utcnow()
+        if 'spread_expires_at' in intent and now >= datetime.fromisoformat(intent['spread_expires_at']):
+            raise ValueError(SPREAD_EXPIRED)
         if (not evidence or not evidence['live'] or evidence['halted']
                 or evidence.get('trading_session', 'regular') != session
                 or not 0 <= (now-datetime.fromisoformat(evidence['observed_at'])).total_seconds() <= min(10, self._quote_age_limit)):

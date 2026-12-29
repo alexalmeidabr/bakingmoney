@@ -172,6 +172,42 @@ class SnapshotRecoveryTests(unittest.TestCase):
         self.assertIn("spread", self.plan()["blocked"][0]["reason"])
         self.assertEqual([o["symbol"] for o in self.b.sent],["STK2"])
 
+    def test_recovered_balance_reaches_next_row_even_when_repriced_row_blocks(self):
+        self.fail_reads(lambda:bool(self.previews) and not self.waits)
+        self.b.reconnect_for_snapshot.side_effect = lambda:self.b.data.update(
+            cash=1600, settled_cash=1600, available_funds=1600)
+        self.b.before_preview = lambda intent:self.previews.append((intent["symbol"],intent["quantity"]))
+        original = self.b.quote
+        def reprice(item,data,**kwargs):
+            q = original(item,data,**kwargs)
+            if item["symbol"] == "STK1" and self.waits:
+                q.update(bid=99.6, ask=100.4)
+            return q
+        self.b.quote = reprice
+        self.execute()
+        self.assertEqual(self.previews, [("STK1",11),("STK2",4)])
+        self.assertEqual([(o["symbol"],o["quantity"]) for o in self.b.sent], [("STK2",4)])
+
+    def test_spread_delay_does_not_reset_snapshot_budget_for_the_same_row(self):
+        self.b.rows = self.b.rows[:1]
+        self.store.configure(dict(snapshot_retries=1, spread_retries=1, spread_retry_minutes=1))
+        self.fail_reads(lambda:len(self.previews)>len(self.waits))
+        original = self.b.quote
+        def reprice(*args, **kwargs):
+            q = original(*args, **kwargs)
+            if original.call_count == 2:
+                q.update(bid=99.6, ask=100.4)
+            return q
+        self.b.quote = reprice
+        self.execute()
+        self.assertEqual(len(self.plan()["spread_retries"]),1)
+        self.b.now += timedelta(minutes=1)
+        self.engine.step()
+        self.assertEqual(self.waits,[2])
+        self.b.reconnect_for_snapshot.assert_called_once()
+        self.assertIn("exhausted",self.plan()["interruption_reason"])
+        self.assertFalse(self.b.sent)
+
     def test_settings_change_during_reconnect_revokes_cycle(self):
         self.fail_reads(lambda:bool(self.previews) and not self.waits)
         self.b.reconnect_for_snapshot.side_effect=lambda:self.store.configure({"max_order_pct":.5})

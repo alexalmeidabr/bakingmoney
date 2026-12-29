@@ -228,6 +228,8 @@ def verify_verdict(run, state, original, author):
     if not isinstance(report, dict):
         raise RunConflict('Invalid archived verifier original')
     expected = binding(run, 'evidence_verifier')
+    from verifier_dispatch import require_verdict_binding
+    require_verdict_binding(state, report, expected)
     for record in (original, report, author or {}):
         check_evidence_identity(record, 'claim_verifier', expected)
         if record.get('correction_requests') or record.get('outcome') in ('rejected', 'broader_review'):
@@ -252,6 +254,8 @@ def verify_verdict(run, state, original, author):
                 or report.get('correction_id') != cycle['id']
                 or report.get('input_hash') != cycle['new_input_hash']
                 or cycle['new_input_hash'] != expected['input_hash']
+                or (cycle.get('source_capture') and not same_binding(
+                    report.get('verified_source_capture'), cycle['source_capture']))
                 or cycle['assessment'] not in state['output_bundle']['files']
                 or cycle['assessment']['path'] not in {p['path'] for p in state['output_contract']['outputs']
                                                        if p['kind'] == 'output'}):

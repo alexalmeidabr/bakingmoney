@@ -101,7 +101,7 @@ def check_gate(run, stage, stages):
     for blocker in run.get('blockers', {}).values():
         from review_correction import current
         correction = current(run)
-        if (correction and blocker['id'] == correction['blocker_id']
+        if (correction and blocker['id'] in (correction['blocker_id'], correction.get('linked_blocker_id'))
                 and correction['status'] == 'verifying' and stage == 'evidence_verifier'):
             continue
         barrier = 'lead' if blocker['status'] == 'amendment_started' else blocker['stage']
@@ -238,11 +238,17 @@ def _amendment(store, run, event, now, stages):
     amendment = dict(id=event['event_id'], at=now, reason=_text(event.get('reason')),
                      manifest=pin, prior_pack=receipt(record['prior_pack']), proposed_pack=receipt(record['proposed_pack']),
                      blocker_ids=copy.deepcopy(blocker_ids), execution_baselines=baselines, changes=copy.deepcopy(changes))
-    if supersession:
-        amendment['correction_supersession'] = copy.deepcopy(supersession)
-    policy['amendments'].append(amendment)
     from review_correction import current
     correction = current(run)
+    if supersession:
+        linked = correction.get('linked_blocker_id')
+        if linked and run['blockers'][linked]['status'] == 'open':
+            # Carry the original objection even when the automatic finding was
+            # already accepted but its linked objection still awaits disposition.
+            supersession['linked_blocker_id'] = linked
+            blockers.append(run['blockers'][linked])
+        amendment['correction_supersession'] = copy.deepcopy(supersession)
+    policy['amendments'].append(amendment)
     if supersession:
         correction.update(status='superseded', supersession=dict(supersession,
             amendment_id=event['event_id'], at=now, manifest=pin))
@@ -322,6 +328,11 @@ def transition(store, run, event, now, stages):
         correction = current(run)
         if correction and blocker['id'] == correction['blocker_id'] and correction['status'] != 'superseded':
             raise RunConflict('Only independent correction assessment can resolve this finding')
+        if correction and blocker['id'] == correction.get('linked_blocker_id'):
+            if correction['status'] != 'superseded' and (
+                    correction['status'] != 'accepted' or not isinstance(event.get('evidence'), list)
+                    or correction['assessment'] not in event['evidence']):
+                raise RunConflict('Require the accepted independent assessment to resolve the linked finding')
         amendment_required = blocker['category'] == 'evidence_amendment' or blocker['status'] == 'amendment_started'
         if amendment_required:
             if blocker['status'] != 'amendment_started' or run['stages']['evidence_preflight']['status'] != 'completed':
@@ -329,7 +340,10 @@ def transition(store, run, event, now, stages):
             amendment = next((a for a in policy['amendments'] if a['id'] == blocker.get('amendment_id')), None)
             covered = set(amendment.get('blocker_ids', [])) if amendment else set()
             if amendment and amendment.get('correction_supersession'):
-                covered.add(amendment['correction_supersession']['blocker_id'])
+                supersession = amendment['correction_supersession']
+                covered.add(supersession['blocker_id'])
+                if 'linked_blocker_id' in supersession:
+                    covered.add(supersession['linked_blocker_id'])
             if not amendment or ('blocker_ids' in amendment and blocker['id'] not in covered):
                 raise RunConflict('The finding must be explicitly bound to its recorded amendment')
             if run.get('supervisor_version'):
@@ -379,7 +393,8 @@ def check_recovery_gate(run, stage, stages, *, activity_id=None):
         if blocker['status'] not in {'open', 'amendment_started'}: continue
         barrier = 'lead' if blocker['status'] == 'amendment_started' else blocker['stage']
         if stage not in descendants(barrier, stages): continue
-        if (verifying and blocker['id'] == cycle['blocker_id'] and blocker['status'] == 'open'
+        if (verifying and blocker['id'] in (cycle['blocker_id'], cycle.get('linked_blocker_id'))
+                and blocker['status'] == 'open'
                 and blocker['stage'] == stage and blocker['category'] == 'analytical_validation'
                 and blocker['lease_id'] == cycle['original_binding']['lease_id']):
             continue

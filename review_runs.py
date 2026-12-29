@@ -364,7 +364,7 @@ class ReviewRunStore:
                 self._transition(r, event, now)
                 if r.get('supervisor_version') and event['action'] in {
                         'adopt_recovery_policy', 'adopt_evidence_correction', 'adopt_economic_contract',
-                        'evidence_amendment', 'correction_candidate'}:
+                        'adopt_verifier_dispatch', 'evidence_amendment', 'correction_candidate'}:
                     # Reject unusable shared inputs before committing immutable pins or retiring work.
                     from work_supervisor import check_mandatory_dependencies
                     check_mandatory_dependencies(self.archive, r, event['action'])
@@ -656,6 +656,9 @@ class ReviewRunStore:
                         if stage in AUTHOR_STAGES:
                             files = self.archive.get(r['symbol'], r['id'])['files']
                             check_peer_dependencies(self.archive, r, stage, s['output_contract']['dependencies'], files)
+                        if stage == 'evidence_verifier' and 'source_captures' in s.get('package', {}):
+                            from review_proposal import original_document, verify_verdict
+                            verify_verdict(r, s, original_document(r, self.archive, s, 'output'), None)
                 if stage not in {'save', 'readback'}:
                     self._verify_artifacts(r, artifacts, verified)
                 if s.get('legacy_output_recovery'):

@@ -79,7 +79,7 @@ def review_document_hashes(run):
     documents = {run['input_hashes'][name] for name in METHOD_FILES}
     support = run.get('supporting_hashes')
     documents.update((support if support is not None else supporting_hashes()).values())
-    for key in ('continuation', 'evidence_correction', 'economic_contract'):
+    for key in ('continuation', 'evidence_correction', 'economic_contract', 'verifier_dispatch'):
         if run.get(key):
             documents.add(run[key]['document']['sha256'])
     return documents
@@ -375,6 +375,8 @@ def plan(run, now):
         summary = hold
     elif cycle and cycle['status'] not in {'accepted','superseded'}:
         summary = 'Evidence correction ' + cycle['status']
+        if cycle['status'] == 'queued' and run.get('verifier_dispatch'):
+            summary += ' — require original verifier host stop proof before reassignment'
     elif proposal and needs_revalidation(run, 'scenario_validation'):
         summary = 'Fresh post-adoption work required before proposal approval or save'
     elif proposal and not decision:
@@ -897,6 +899,14 @@ def prepare(store, run, event, now):
     if not isinstance(extra, list):
         raise ValueError('Include all additional role dependencies explicitly')
     refs = assignment_dependencies(run, deps, [role] + extra)
+    cycle = current(run)
+    capture_map = None
+    if (stage == 'evidence_verifier' and run.get('verifier_dispatch')
+            and not (cycle and cycle['status'] == 'verifying')):
+        from verifier_dispatch import prepare as prepare_sources
+        capture_map = prepare_sources(store, run, obj, event.get('source_captures'), refs)
+    elif 'source_captures' in event:
+        raise ValueError('Source captures require an adopted initial verifier assignment')
     dispatch = receipt(event['dispatch']) if 'dispatch' in event else None
     if dispatch and dispatch not in refs:
         raise ValueError('Include the dispatch receipt in the assignment dependencies')
@@ -908,6 +918,8 @@ def prepare(store, run, event, now):
                                 dependencies=refs, outputs=event.get('outputs')), now)
     state['package'] = dict(input=role, prepared_at=now, dependency_count=len(refs),
                             dependency_bytes=sum(p['bytes'] for p in refs))
+    if capture_map:
+        state['package']['source_captures'] = capture_map
     if dispatch:
         state['package']['dispatch'] = dispatch
 

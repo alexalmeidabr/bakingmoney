@@ -1,0 +1,99 @@
+# Local ChatGPT subscription controller
+
+The optional Windows controller runs **one authorized supervised read-only author**
+per invocation. It does not start with the web server. No endpoint, MCP tool,
+scheduler, model message or review event can invoke it. It cannot change a
+valuation, approve a proposal, retire a finding, adopt a policy, retry a stage,
+raise an execution budget or wake the original Work conversation.
+
+Use a trusted local machine and Codex desktop installation, Python 3.11+ and
+a signed-in ChatGPT account. The controller starts a private stdio app server,
+requires ChatGPT authentication, checks the visible default model and verifies
+a fresh read-only thread. API key and provider overrides cause a hold.
+It disables MCP servers, apps, hooks, plugins, shell, memories, project file
+injection and delegation for this process. Native public web search is enabled
+for independent research. The complete package goes to the signed-in service
+and Codex retains the thread locally. Only use approved inputs. Keep each
+author's private working folder outside the repository and out of shared
+folders. Treat the working folder, host history and managed archive as
+sensitive. Never include credentials.
+
+## Operator sequence
+
+1. Follow [the supervised procedure](work-supervisor.md), including explicit
+   authorization, source and capability checks, policy adoption, real host
+   capacity, current Base, prior save checks and independent reading obligations.
+   Do not migrate existing reviews. Use the existing lead, preflight, economic
+   challenge and dry-run procedures. This tool is limited to the independent
+   author stages. For verifiers first follow [verifier dispatch](verifier-dispatch.md).
+2. Inspect the current queue. Planning contacts only the loopback journal.
+   Use the actual authorized run ID and stage in place of these placeholders.
+
+   ```powershell
+   python tools/subscription_controller.py plan RUN_ID evidence_assembler
+   ```
+
+3. Prepare the existing review_control **prepare_assignment** spec, omitting
+   agent_id. Include the current expected_revision, unique event_id and report
+   name, full dispatch plan, additional pins, kinds, and required source captures.
+   Use UTF-8 dependencies and JSON or text outputs. Review every file and
+   confirm the entire assignment fits the host. Never trim required context.
+   Use a new folder for each generation. Do not separately reserve or activate.
+
+   ```powershell
+   python tools/subscription_controller.py launch RUN_ID evidence_assembler --root PRIVATE_FOLDER --file PREPARE.json --execute
+   ```
+
+   The waiting thread ID becomes the author ID. The controller uses the existing
+   transfer checks, independently reads the accepted dependencies, and writes
+   the exact binding and prompt digest before committing activation. Only the
+   process that made this fresh reservation may send the turn. Watch the
+   journal for activation before planning another ready author against a fresh
+   revision. Never send a peer's answer. Hosts can overlap without a shared
+   thread, prompt history or model workspace. Concurrent revision conflicts hold.
+4. An accepted response maps each contracted filename to its full text string.
+   The controller preserves the returned messages, writes original file bytes
+   without reformatting, and uses the existing handoff and checkpoint path.
+   A bundle only establishes delivery. Check the original files promptly,
+   independently verify the research and mandatory reading, and follow all
+   existing validation and completion gates. Five scenario authors remain
+   mandatory. A HOLD, invalid file, missing companion or insufficient evidence
+   needs review. No substitute answer or automatic second turn is generated.
+
+## Disconnects and stops
+
+During a confirmed running turn, Ctrl+C requests an interrupt for that thread
+and turn. Acknowledgement, timeout, server exit and an empty thread cannot
+prove termination. Use plan to find the current activation. After a lost
+response or restart, keep the same folder and account. Reconcile only the
+exact activation after verifying host availability.
+
+```powershell
+python tools/subscription_controller.py reconcile RUN_ID evidence_assembler --root PRIVATE_FOLDER --activation EXACT_ID --execute
+```
+
+Reconciliation reads the host without dispatching. It can write verified
+receipts and checkpoint the original answer in BakingMoney. The sole stored
+turn must match the committed prompt, binding, package and known turn ID.
+If the acknowledgement was lost, the exact single matching host turn can
+supply the missing ID. Missing local intent, missing host history, conflicting
+IDs or uncertain delivery require manual investigation. Never resend. A
+preparation without activation remains subject to existing reservation
+reconciliation. Recover infrastructure holds under the existing policies.
+
+The controller archives activation-specific terminal proof and records available
+host times via the measurement journal. Missing times stay unknown. Keep the
+returned terminal pin for the existing stopped-author procedure where needed.
+Verify its origin independently against the original host. A terminal receipt
+does not by itself authorize release, resolution, replacement or a retry.
+An interrupted or failed turn exits with a hold. After an archive or journal
+conflict, inspect actual state before repeating reconciliation.
+
+## Synthetic checks
+
+Run `python -B -m unittest test_subscription_controller` from the checkout.
+The tests use disposable loopback databases and a synthetic host. They exercise
+the CLI and archive, interruption, recovery, overlapping authors and rejection
+paths. They do not establish live model capacity, reading, research quality,
+or deployment readiness. Validate the integrated controller on a separately
+authorized synthetic subscription exercise before company use.

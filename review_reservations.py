@@ -31,12 +31,23 @@ def requires_stop(state):
 def activation_evidence(run, stage, state):
     if state.get('reservation',{}).get('activation') or state.get('artifacts') or state.get('output_bundle'):
         return True
-    markers=run.get('execution_measurements',{}).get(stage_node_id(stage,state),{})
-    if set(markers)&{'dispatch_requested','host_started','host_finished','output_written','local_validated','delivered'}:
-        return True
-    # archive_verified records verification of a produced original, unlike
-    # dependencies_ready. Reconcile that evidence before activation or release.
-    if run.get('supervisor_version') and 'archive_verified' in markers:
+    measurements = run.get('execution_measurements', {})
+    signals = {'dispatch_requested', 'host_started', 'host_finished', 'output_written', 'local_validated', 'delivered'}
+    if run.get('supervisor_version'):
+        signals.add('archive_verified')
+        # The same author can report through the graph before a stage receipt
+        # arrives. Neither duplicate dispatch nor never-activation is safe then.
+        for activity in run.get('activities', {}).values():
+            if (activity.get('historical') or activity['kind'] != 'agent' or activity.get('stage') != stage
+                    or activity['agent_id'].strip() != state.get('agent_id')
+                    or activity['input_hash'] != state.get('input_hash')):
+                continue
+            if (activity.get('artifacts') or activity.get('output_bundle')
+                    or signals.intersection(measurements.get(activity['id'], {}))
+                    or any(u['status'] in {'running', 'completed', 'blocked', 'failed'}
+                           for u in activity.get('updates', [activity]))):
+                return True
+    if signals.intersection(measurements.get(stage_node_id(stage, state), {})):
         return True
     if not state.get('reservation'):
         if state.get('progress_at')!=state.get('started_at'): return True

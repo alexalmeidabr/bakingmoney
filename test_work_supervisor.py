@@ -1154,6 +1154,49 @@ class WorkSupervisorTests(unittest.TestCase):
             self.store.create(**dict(args, run_id='FIRST'))
         self.assertEqual(self.store.list('LATE', status='active'), [])
 
+    def test_archive_first_rejects_incompatible_mandatory_originals(self):
+        method = next(iter(self.pins))
+        support = next(iter(self.contracts))
+        crlf = self.archive.read('TEST', 'run', support)[0].replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
+        cases = [(method, b'wrong', False), (support, b'wrong', False),
+                 (method.swapcase(), self.archive.read('TEST', 'run', method)[0], False),
+                 (support.swapcase(), crlf, False), (support, crlf, True)]
+        for i, (name, raw, valid) in enumerate(cases):
+            symbol, run_id = 'ARCH' + str(i), 'archive-' + str(i)
+            self.archive.create(symbol, run_id, 1, '2026-12-26T00:00:00Z', self.pins)
+            self.archive.upload(symbol, run_id, name, hashlib.sha256(raw).hexdigest(), len(raw), 0,
+                                base64.b64encode(raw).decode())
+            args = dict(self.args, symbol=symbol, run_id=run_id)
+            with self.subTest(name=name, valid=valid):
+                if valid:
+                    self.assertEqual(self.store.create(**args)['revision'], 0)
+                    continue
+                with self.assertRaises(ValueError):
+                    self.store.create(**args)
+                self.assertEqual(self.store.list(symbol), [])
+                self.assertEqual(self.archive.read(symbol, run_id, name)[0], raw)
+
+    def test_legacy_creation_cannot_take_supervised_archive_alias(self):
+        self.apply('cancel', reason='Closed pilot')
+        with self.assertRaisesRegex(RunConflict, 'archive'):
+            self.store.create(**dict(self.args, run_id='RUN', supervised=False))
+        fresh = self.store.create(**dict(self.args, run_id='other', supervised=False))
+        self.assertNotIn('supervisor_version', fresh)
+
+    def test_replacement_preserves_supervised_journal_on_unusable_archive_id(self):
+        from review_replacement import replace
+        spec = dict(symbol='TEST', base_version_id=1, input_hashes=self.pins,
+                    review_kind='full', save_required=False)
+        body = dict(event_id='replace', expected_revision=0, reason='New independent review',
+                    acknowledge_unverified_workers=True)
+        self.archive.create('TEST', 'stale', 2, '2026-12-26T00:00:00Z', self.pins)
+        for name in ('_fresh', 'CON', 'RUN', 'stale'):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                replace(self.store, 'run', dict(body, replacement=dict(spec, run_id=name)))
+        self.assertEqual(self.get()['revision'], 0)
+        result = replace(self.store, 'run', dict(body, replacement=dict(spec, run_id='fresh')))
+        self.assertFalse(result['replacement']['save_required'])
+
     def test_supervised_admission_checks_existing_archive_before_claiming_company(self):
         for symbol, run_id, base, historical in [('CASE', 'Run1', 1, False), ('STALE', 'run2', 2, False),
                                                   ('OLD', 'run3', 1, True)]:
@@ -1258,6 +1301,35 @@ class WorkSupervisorTests(unittest.TestCase):
             self.assertEqual(self.get()['revision'], revision)
         self.apply('challenge_decision', decision='no_change', reviewers=ids,
                    reason='No change', artifacts=[self.inp])
+
+    def waiting_author_activity(self, status):
+        state = self.get()['stages'][self.stage]
+        return self.apply('activity', activity=dict(id='worker-report', stage=self.stage, kind='agent',
+                          label='Research', agent_id=state['agent_id'], input_hash=state['input_hash'],
+                          status=status, artifacts=[self.put('research-note.txt', b'Original research')]))
+
+    def test_started_activity_holds_matching_waiting_author(self):
+        from review_recovery import recovery_plan
+        from review_reservations import approve_stop
+        release = self.waiting_release()
+        self.waiting_author_activity('running')
+        self.restart()
+        run = self.get()
+        with self.assertRaises(RunConflict):
+            self.apply('activate', lease_id=release['lease_id'], activation_id='duplicate')
+        with self.assertRaises(RunConflict):
+            approve_stop(self.store, 'run', self.stage, release, 'operator')
+        self.assertEqual(run['supervision']['assignments'][0]['next'], 'reconcile_delivery')
+        self.assertEqual(recovery_plan(self.archive, run)['stages'][self.stage]['next_action'], 'reconcile_delivery')
+
+    def test_author_activity_after_local_approval_prevents_release(self):
+        from review_reservations import approve_stop
+        release = self.waiting_release()
+        approve_stop(self.store, 'run', self.stage, release, 'operator')
+        run = self.waiting_author_activity('completed')
+        with self.assertRaises(RunConflict):
+            self.store.update('run', dict(release, expected_revision=run['revision'], event_id='release'))
+        self.assertEqual(self.get()['supervision']['assignments'][0]['next'], 'reconcile_delivery')
 
     def test_host_receipt_conflicts_with_waiting_activation(self):
         self.store.update('run', self.prepare())
@@ -4756,6 +4828,29 @@ class WorkSupervisorTests(unittest.TestCase):
                          observation=dict(kind='executor_unavailable', receipt=receipt))
         self.clock += 300
         return run['infrastructure_recovery']['id']
+
+    def test_interruption_rechecks_outstanding_assignment_inputs(self):
+        from review_infrastructure import approve_resolution
+        self.active()
+        task = self.paused_task()
+        event = self.event('infrastructure_resolve', task_id=task, reason='Host restored',
+                           operator='fixture', manual_reconciliation=True, writes_reconciled=True,
+                           assignments_reconciled=True, evidence=[self.put('online.txt', b'Ready')])
+        path = self.archive.path('TEST', 'run', self.inp['path'])
+        original = path.read_bytes()
+        path.write_bytes(b'{}')
+        with self.subTest(step='local'), self.assertRaises(ValueError):
+            approve_resolution(self.store, 'run', event)
+        path.write_bytes(original)
+        approve_resolution(self.store, 'run', event)
+        self.restart()
+        path.write_bytes(b'{}')
+        with self.subTest(step='journal'), self.assertRaises(ValueError):
+            self.store.update('run', event)
+        self.assertEqual(self.get()['infrastructure_recovery']['state'], 'scheduled')
+        path.write_bytes(original)
+        resumed = self.store.update('run', event)
+        self.assertEqual(resumed['infrastructure_recovery']['state'], 'resolved_manually')
 
     def test_empty_readiness_evidence_cannot_consume_a_check(self):
         task = self.paused_task()

@@ -513,6 +513,21 @@ def reserved_document_check(run, path, digest):
     return None
 
 
+def check_existing_documents(archive, run, manifest):
+    """Apply supervised upload checks to mandatory files archived before opt-in."""
+    reserved = {name.casefold() for name in (*METHOD_FILES, *DISPATCH_ROLES.values())}
+    for name, pin in manifest['files'].items():
+        if name.casefold() not in reserved:
+            continue
+        check = reserved_document_check(run, name, pin['sha256'])
+        try:
+            raw, _ = archive.read(run['symbol'], run['id'], name)
+        except (KeyError, OSError, ValueError) as exc:
+            raise RunConflict('Restore the original archive document ' + name) from exc
+        if check:
+            check(raw)
+
+
 def check_author_contract(archive, run, role, contract):
     name = DISPATCH_ROLES[role]
     pin = next((p for p in contract['dependencies'] if p['path'] == name), None)

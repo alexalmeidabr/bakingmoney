@@ -87,10 +87,7 @@ def verify_completed(store, run, task):
         # No completed bundle may exist yet. Verify the original interruption
         # at both local approval and the subsequent journal transition.
         check_archive_identity(run, store.archive.get(run['symbol'], run['id']))
-        check_file(store.archive, run, task['observation']['receipt'])
-        for check in task['checks']:
-            for pin in check['evidence']:
-                check_file(store.archive, run, pin)
+    checked = []
     nodes = [('stages', name, old) for name, old in task['checkpoint']['completed'].items()]
     nodes += [('activities', name, old) for name, old in task['checkpoint']['activities'].items()
               if old.get('status') == 'completed' and not old.get('historical')]
@@ -106,11 +103,19 @@ def verify_completed(store, run, task):
     for group, name, old in nodes:
         if run.get(group, {}).get(name) != old:
             raise RunConflict('Completed checkpoint changed; independent manual reconciliation required')
-        for pin in old.get('artifacts', []) + old.get('output_contract', {}).get('dependencies', []):
-            check_file(store.archive, run, pin)
+        if not run.get('supervisor_version'):
+            for pin in old.get('artifacts', []) + old.get('output_contract', {}).get('dependencies', []):
+                check_file(store.archive, run, pin)
         if old.get('output_bundle'):
-            read_bundle(store.archive, run, old.get('stage') if group == 'activities' else name,
-                        old['output_bundle']['manifest'], name if group == 'activities' else None)
+            manifest = old['output_bundle']['manifest']
+            bundle = read_bundle(store.archive, run, old.get('stage') if group == 'activities' else name,
+                                 manifest, name if group == 'activities' else None)
+            checked.extend([manifest, *bundle['files'], *bundle['contract']['dependencies']])
+    if run.get('supervisor_version'):
+        # Recheck the interruption, readiness receipts and outstanding role inputs,
+        # including partial activities without a sealed bundle.
+        from review_proposal import verify_archive_originals
+        verify_archive_originals(run, store.archive, store=store, checked_bundles=checked)
 
 
 def transition(store, run, event, now):

@@ -22,7 +22,11 @@ wake a disconnected chat. A trusted host or the user must resume Work.
    latest Base and canonical hashes. Use a distinct ID even on systems with
    case-sensitive filenames. The server checks existing archive metadata
    before opening a supervised journal and checks the journal before
-   creating a new archive. An incompatible manifest cannot be overwritten.
+   creating a new archive. If mandatory documents already exist, the server
+   checks their spelling, receipts and actual contents before opening the
+   journal. An incompatible manifest cannot be overwritten. A supervised
+   run ID stays reserved for that company even after closure. Choose a
+   distinct, archive-compatible ID for any replacement.
    Follow the separate explicit adoption
    procedures for continuation, evidence correction and economic review v2.
    The server records separate `supporting_hashes` for the deployed
@@ -222,7 +226,9 @@ Host and tool times need readable, nonempty archived evidence. Coordinator
 observations still use server time. If execution evidence arrives for a
 waiting reservation, follow `reconcile_delivery` even after local stop approval.
 Check the original host and journal before proceeding. Do not activate,
-resend or release the reservation on conflicting evidence.
+resend or release the reservation on conflicting evidence. This includes
+activity records showing work by the same author on the same stage and
+input, even if the stage itself has no host-start measurement.
 
 For a material evidence amendment, follow the explicitly adopted
 `review-continuation.md` policy. Use the original integer Base ID in the
@@ -266,7 +272,9 @@ checkpoint.
 A scheduled check cannot dispatch authors or authorize publication. While
 the infrastructure hold is active, new assignments and Work submissions
 remain blocked. For a waiting reservation, follow the reconciliation step
-in the queue and recovery plan before checking activation. After manual
+in the queue and recovery plan before checking activation. Manual resolution
+also rechecks the archived inputs of unfinished assignments and recorded
+activity artifacts, even before an output bundle is sealed. After manual
 reconciliation, the original approval and
 readback requirements still apply.
 The coordinator history records reservations and checkpoints separately from

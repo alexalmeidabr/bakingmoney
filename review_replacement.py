@@ -69,6 +69,7 @@ def replace(store, run_id, body, validate_new=None, validate_old=None):
         new = store._prepare_run(**spec, parent_run_id=run_id)
         if c.execute('SELECT 1 FROM work_review_runs WHERE id=?', (new['id'],)).fetchone():
             raise RunConflict('Replacement ID already exists; choose a fresh ID')
+        store.check_archive_slot(c, new, replacing_supervised=bool(old.get('supervisor_version')))
         if validate_old:
             validate_old(old)
         if validate_new:

@@ -81,15 +81,41 @@ class ReviewRunStore:
         r.update(review_kind=review_kind, parent_run_id=parent_run_id)
         return r
 
+    def check_archive_slot(self, connection, run, *, replacing_supervised=False):
+        """Check archive compatibility before claiming a company or abandoning its journal."""
+        from evaluation_archive import token
+        from review_recovery import check_archive_identity
+        supervised = bool(run.get('supervisor_version'))
+        symbol, run_id = run['symbol'], run['id']
+        if connection.execute("""SELECT 1 FROM work_review_runs
+                WHERE symbol=? AND id=? COLLATE NOCASE
+                  AND (? OR json_extract(data, '$.supervisor_version') IS NOT NULL) LIMIT 1""",
+                (symbol, run_id, supervised or replacing_supervised)).fetchone():
+            raise RunConflict('Choose a distinct archive run ID ignoring case')
+        if not (supervised or replacing_supervised):
+            return
+        token(symbol)
+        token(run_id)
+        if not self.archive:
+            return
+        self.archive.check_run_name(symbol, run_id)
+        try:
+            manifest = self.archive.get(symbol, run_id)
+        except KeyError:
+            return  # The coordinator may create the archive after the journal.
+        check_archive_identity(run, manifest)
+        if manifest['status'] != 'in_progress' or manifest.get('historical'):
+            raise RunConflict('A new review requires a writable archive')
+        if supervised:
+            from work_supervisor import check_existing_documents
+            check_existing_documents(self.archive, run, manifest)
+
     def create(self, symbol, base_version_id, input_hashes, run_id=None, save_required=True, warning_seconds=180, blocked_seconds=300,
                review_kind='full', parent_run_id=None, supervised=False):
         r = self._prepare_run(symbol,base_version_id,input_hashes,run_id,save_required,warning_seconds,blocked_seconds,review_kind,parent_run_id)
         if type(supervised) is not bool:
             raise ValueError('supervised must be boolean')
         if supervised:
-            from evaluation_archive import token
-            token(r['symbol'])
-            token(r['id'])
             from work_supervisor import VERSION, supporting_hashes
             from work_review_preflight import capabilities
             if any(input_hashes.get(k) != h for k,h in capabilities()['methodology_hashes'].items()):
@@ -109,20 +135,7 @@ class ReviewRunStore:
                 if data.get('supervisor_version') != r.get('supervisor_version') or data.get('review_kind', 'full') != review_kind or data.get('parent_run_id') != parent_run_id:
                     raise RunConflict('Run ID already belongs to a different request')
                 return self.get(run_id)
-            if supervised and c.execute('SELECT 1 FROM work_review_runs WHERE symbol=? AND id=? COLLATE NOCASE',
-                                        (r['symbol'], run_id)).fetchone():
-                raise RunConflict('Choose a distinct archive run ID ignoring case')
-            if supervised and self.archive:
-                from review_recovery import check_archive_identity
-                self.archive.check_run_name(r['symbol'], run_id)
-                try:
-                    manifest = self.archive.get(r['symbol'], run_id)
-                except KeyError:
-                    pass  # The coordinator may create the archive after the journal.
-                else:
-                    check_archive_identity(r, manifest)
-                    if manifest['status'] != 'in_progress':
-                        raise RunConflict('A new supervised review requires a writable archive')
+            self.check_archive_slot(c, r)
             try:
                 c.execute('INSERT INTO work_review_runs VALUES(?,?,?,?,?)', (run_id, r['symbol'], 0, now, json.dumps(r)))
             except sqlite3.IntegrityError as e:

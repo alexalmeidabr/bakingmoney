@@ -15,7 +15,7 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 import action_plan_prices
-from broker_logging import quiet_connection_refusals
+from broker_logging import install_paper_snapshot_logging, quiet_connection_refusals
 from linear_model_v2 import LINEAR_MODEL_V2
 from paper_execution import OrderNotSubmitted, SPREAD_EXPIRED, is_paper_account_id, diagnostic_value
 from paper_preparation import Preparation, PreparationCancelled
@@ -199,6 +199,7 @@ class PaperBroker:
     def _connect(self):
         from ib_insync import IB
         self.ib = IB()
+        install_paper_snapshot_logging(self.ib, self.account)
         self.ib.errorEvent += self._submission_error
         self.ib.orderStatusEvent += self._submission_status
         self.ib.openOrderEvent += self._submission_open_order

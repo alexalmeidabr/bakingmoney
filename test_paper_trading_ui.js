@@ -977,7 +977,7 @@ test('every parameter has keyboard-accessible explanatory help', async () => {
       info.events.keydown({key:'Escape'});assert.equal(target.hidden,true);
     }
   }
-  assert.equal(helpButtons.length,21);
+  assert.equal(helpButtons.length,24);
 });
 
 test('hours are automatic without a selector and are explained before execution',async()=>{
@@ -1213,6 +1213,47 @@ test('hiding a hung mutation clears its deadline and stale callback cannot abort
   const currentSignal = h.calls.at(-1)[1].signal;
   oldDeadline.fn(); assert.equal(currentSignal.aborted, false);
   h.document.hidden = true; h.app.syncVisibility();
+});
+
+test('missing quote progress during preparation and execution keeps pause available',async()=>{
+  const data=status({activity:{working:true,pending_orders:0,active_cycles:1},monitor_running:true});
+  const reason='Fresh real-time bid/ask receipt evidence unavailable (missing sides: bid,ask; market data type: 1)';
+  data.control.preparation={status:'running',quote_waits:[{symbol:'BKNG',attempt:1,limit:3,reason}]};
+  const h=harness(()=>response(data));await h.app.refresh();
+  assert.match(texts(h.el('paper-summary')),/BKNG quote retry 1 of 3/);
+  assert.match(h.el('paper-readiness').textContent,/missing sides: bid,ask/);
+  assert.ok([...h.timers.values()].some(t=>t.ms===1000));
+  data.control.state='manual';data.control.preparation.status='complete';
+  data.current_plan={id:'cycle',state:'active',next_index:1,created_at:'2026-12-29T17:29:14Z',
+    plan:{settings:{quote_retries:3},rows:[{symbol:'BKNG',action:'Add'}]},checks:{'0':{quote_attempts:1}},
+    quote_retries:[{symbol:'BKNG',row_index:0,quote_attempts:2,retry_at:'2026-12-29T17:29:22Z',reason}]};
+  await h.app.refresh();
+  assert.match(texts(h.el('paper-summary')),/BKNG quote retry 2 of 3.*Idle.*no open orders/);
+  assert.match(texts(h.el('paper-plan-table')),/Waiting for quote.*Quote retry 2 of 3 due.*missing sides/);
+  assert.equal(h.el('paper-pause').disabled,false);
+  assert.equal(h.el('paper-stop').disabled,false);
+  data.current_plan.state='completed';
+  data.current_plan.blocked=[{row_index:0,reason:reason+' Quote unavailable after 3 retries.'}];
+  await h.app.refresh();
+  assert.match(texts(h.el('paper-plan-table')),/Blocked.*Quote unavailable after 3 retries/);
+  assert.doesNotMatch(texts(h.el('paper-summary')),/quote retry/);
+  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+});
+
+test('quote settings can be disabled independently of broker and spread retries',async()=>{
+  const data=status();
+  Object.assign(data.control.settings,{quote_retries:3,quote_retry_seconds:2,quote_timeout_seconds:5});
+  const h=harness(()=>response(data));await h.app.refresh();
+  await h.app.mutate('run');
+  assert.match(h.el('paper-confirm-description').textContent,/3 extra quote requests per symbol.*2 seconds/);
+  h.el('paper-confirm-cancel').events.click();
+  for(const [key,val] of [['quote_retries','0'],['quote_retry_seconds','4'],['quote_timeout_seconds','7']]){
+    const f=h.el('paper-setting-'+key);
+    assert.equal(f.step,'1');f.value=val;f.events.input();
+  }
+  await h.app.mutate('settings');
+  const post=h.calls.find(([,o])=>o.method==='POST');
+  assert.deepEqual(JSON.parse(post[1].body).settings,{quote_retries:0,quote_retry_seconds:4,quote_timeout_seconds:7});
 });
 
 test('spread wait shows the check number and due time without creating working orders',async()=>{

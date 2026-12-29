@@ -15,6 +15,7 @@ from pathlib import Path
 import start
 import web_server
 
+ORIGINAL_MOBILE_START = start.start_optional_mobile
 
 HEALTHY_TUNNEL_SNAPSHOT = {
     "schema_version": 1,
@@ -464,6 +465,12 @@ class PortableTunnelConfigTests(unittest.TestCase):
 
 
 class StartupOrchestrationTests(unittest.TestCase):
+    def setUp(self):
+        # This suite never reads the real mobile state or starts a gateway.
+        patch = mock.patch.object(start, 'start_optional_mobile')
+        self.mobile_start = patch.start()
+        self.addCleanup(patch.stop)
+
     def pending_delivery_snapshot(self):
         snapshot = copy.deepcopy(HEALTHY_TUNNEL_SNAPSHOT)
         mcp = snapshot["components"]["mcp"]
@@ -719,6 +726,33 @@ class StartupOrchestrationTests(unittest.TestCase):
         outcome["open"].assert_not_called()
         self.assertIn("already healthy; reusing", outcome["stdout"])
         self.assertIn("does not verify a new request", outcome["stdout"])
+
+    def test_mobile_hook_runs_after_mcp_work_for_cold_start_reuse_and_pending_paths(self):
+        for ports, tunnel in (([False, False], None), ([True, True], None),
+                ([True, True], start.HealthResult(False, 'pending', 'verification_pending')),
+                ([False, False], start.HealthResult(False, 'pending', 'mcp_not_observed')),
+                ([True, True], start.HealthResult(False, 'failed'))):
+            with self.subTest(ports=ports, tunnel=tunnel):
+                self.mobile_start.reset_mock()
+                outcome = self.run_launcher(ports=ports, tunnel_health=tunnel)
+                self.mobile_start.assert_called_once_with()
+                self.assertEqual(outcome['result'], 1 if tunnel and tunnel.reason is None else 0)
+                self.assertEqual(outcome['ports'].call_count, 2)
+
+    def test_mobile_hook_is_not_run_for_unidentified_or_failed_desktop(self):
+        self.run_launcher(ports=[True], app_health=start.HealthResult(False, 'unidentified'))
+        self.mobile_start.assert_not_called()
+
+    def test_mobile_failure_does_not_change_success_or_pending_mcp_results(self):
+        # Exercise the real fail-open wrapper while its optional dependency fails.
+        import mobile_startup
+        with mock.patch.object(mobile_startup, 'launch_optional', side_effect=RuntimeError('SENSITIVE-EXCEPTION')):
+            self.mobile_start.side_effect = ORIGINAL_MOBILE_START
+            outcome = self.run_launcher(ports=[False, False])
+        self.assertEqual(outcome['result'], 0)
+        self.assertEqual([call.args[0] for call in outcome['open'].call_args_list], ['server', 'tunnel'])
+        self.assertIn('helper is unavailable', outcome['stdout'])
+        self.assertNotIn('SENSITIVE-EXCEPTION', outcome['stdout'] + outcome['stderr'])
 
 
 if __name__ == "__main__":

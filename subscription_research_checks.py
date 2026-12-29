@@ -1,0 +1,137 @@
+"""Structural checks for the optional subscription research handoff, never a verdict."""
+import math
+import re
+
+from evidence_provenance import (validate_audit_coverage, validate_findings, validate_supervised_draft,
+                                 validate_supervised_pack, _text)
+from review_runs import RunConflict
+
+GROWTH = 'growth_trajectory.json'
+CASH = 'cash_reconciliation.json'
+
+HISTORY_CONTRACT = """Supply both historical companions as complete JSON objects. Keep all mandatory
+methodology detail. Each needs symbol, as_of (same cutoff), status "complete", limitations (explain any
+short series), and a nonempty rows array. Each row needs period, units, source_id and location (passage
+or table). Use the same source IDs as the evidence ledger. For growth_trajectory.json include metric,
+finite numeric value, basis "reported" or "derived" and calculation if derived. For cash_reconciliation.json
+include operating_cash_flow, investment (positive spend net of proceeds), unadjusted_fcf (operating cash
+less investment), adjustments (array of signed amount and reason), adjusted_fcf (unadjusted plus adjustments),
+owner_cash and owner_cash_basis. Use finite numbers in matching units. Explain rounding in adjustments.
+Retain uncertainty, comparable period history, recurrence, definitions and additional detail required by the
+methodology. Never invent data to fill the structure. Return HOLD if incomplete."""
+
+
+def require(condition, reason):
+    if not condition:
+        raise RunConflict(reason)
+
+
+def number(value):
+    try:
+        return type(value) in (float, int) and math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def companion(name, doc, seed):
+    require(isinstance(doc, dict) and doc.get('symbol') == seed['symbol']
+            and doc.get('as_of') == seed['as_of'] and doc.get('status') == 'complete'
+            and _text(doc.get('limitations')) and isinstance(doc.get('rows'), list) and doc['rows'],
+            'Incomplete or mismatched historical companion ' + name)
+    sources = set()
+    for row in doc['rows']:
+        require(isinstance(row, dict) and all(_text(row.get(k)) for k in
+                ('period', 'units', 'source_id', 'location')), 'Missing historical source or period')
+        sources.add(row['source_id'])
+        if name == GROWTH:
+            require(_text(row.get('metric')) and number(row.get('value'))
+                    and (row.get('basis') == 'reported' or
+                         row.get('basis') == 'derived' and _text(row.get('calculation'))),
+                    'Incomplete growth observations')
+        else:
+            adjustments = row.get('adjustments')
+            require(all(number(row.get(k)) for k in ('operating_cash_flow', 'investment',
+                        'unadjusted_fcf', 'adjusted_fcf', 'owner_cash'))
+                    and _text(row.get('owner_cash_basis')) and isinstance(adjustments, list)
+                    and all(isinstance(a, dict) and number(a.get('amount')) and _text(a.get('reason'))
+                            for a in adjustments), 'Incomplete cash reconciliation')
+            unadjusted = row['operating_cash_flow'] - row['investment']
+            adjusted = row['unadjusted_fcf'] + sum(a['amount'] for a in adjustments)
+            require(number(unadjusted) and number(adjusted)
+                    and math.isclose(unadjusted, row['unadjusted_fcf'], abs_tol=1e-8)
+                    and math.isclose(adjusted, row['adjusted_fcf'], abs_tol=1e-8),
+                    'Cash reconciliation does not balance')
+    return sources
+
+
+def first_passes(seed, originals, histories):
+    draft, audit = originals['assembler'], originals['omission_auditor']
+    pack = draft.get('draft_pack')
+    require(isinstance(pack, dict) and pack.get('as_of') == seed['as_of']
+            and isinstance(draft.get('draft_claims'), list), 'Incomplete or stale original draft')
+    validate_supervised_pack(pack, seed['symbol'])
+    validate_supervised_draft(draft)
+    validate_audit_coverage(audit)
+    for role, doc in originals.items():
+        validate_findings(doc.get('findings'), role)
+    return set().union(*(companion(name, histories.get(name), seed) for name in (CASH, GROWTH)))
+
+
+def opened_sources(searches):
+    """Use actual native page opens. A search query cannot establish a source read."""
+    require(isinstance(searches, list) and searches, 'Missing source research')
+    opened = set()
+    for item in searches:
+        require(isinstance(item, dict) and item.get('type') == 'webSearch' and not item.get('error')
+                and item.get('status', 'completed') in ('completed', 'success')
+                and isinstance(item.get('action'), dict), 'Unconfirmed web search')
+        action = item['action']
+        require(not action.get('error') and action.get('status', 'completed') in ('completed', 'success'),
+                'Failed source lookup')
+        if action.get('type') in ('openPage', 'findInPage', 'open_page', 'find_in_page') and _text(action.get('url')):
+            opened.add(action['url'])
+    return opened
+
+
+# Structured discrepancies govern readiness. Screen the accompanying explanation
+# for direct conflicts too, without treating "no unresolved gaps" as a rejection.
+CLEAR = re.compile(r'\b(?:no|zero|without)(?: remaining)? unresolved '
+                   r'(?:discrepanc(?:y|ies)|issues?|gaps?|differences?|findings?|items?|objections?)\b', re.I)
+CONFLICT = re.compile(
+    r'\b(?:hold|unresolved|unsupported|unavailable|unverified|inaccessible|unreconciled|'
+    r'not (?:supported|verified|reconciled|accessible|verify|reconcile|support|confirm)|'
+    r'(?:cannot|unable to|can\'t|couldn\'t|failed to) (?:verify|reconcile|support|confirm)|'
+    r'refut(?:e|es|ed)|contradict(?:s|ed)?|remains? unexplained)\b', re.I)
+
+
+def consistent(text):
+    return _text(text) and not CONFLICT.search(CLEAR.sub('', ' '.join(text.split())))
+
+
+def disposition(row, status, *fields):
+    require(isinstance(row, dict) and set(row) == {'status', 'discrepancies', *fields}
+            and row['status'] == status and isinstance(row['discrepancies'], list)
+            and all(consistent(row[k]) for k in fields),
+            'Missing or conflicting research outcome')
+    for item in row['discrepancies']:
+        require(isinstance(item, dict) and set(item) == {'issue', 'status', 'treatment'}
+                and item['status'] == 'resolved' and _text(item['issue'])
+                and consistent(item['treatment']), 'Outstanding or incomplete research discrepancy')
+
+
+def review_outcomes(answer, value, originals, history_sources, searches):
+    disposition(answer.get('companion_review'), 'reconciled', 'growth', 'cash')
+    citations = {a['source_id'] for c in value['claims'] for a in c['anchors']} | history_sources
+    citations.update(source for row in originals['omission_auditor']['coverage']
+                     if row['status'] == 'reviewed' for source in row['source_ids'])
+    findings = {role+'/'+f['id'] for role, doc in originals.items() for f in doc['findings']}
+    for name, keys, status, fields in (
+            ('findings', findings, 'addressed', ('detail',)),
+            ('source_checks', citations, 'supported', ('location', 'detail'))):
+        rows = answer.get(name)
+        require(isinstance(rows, dict) and set(rows) == keys, 'Incomplete coordinator review of ' + name)
+        for row in rows.values():
+            disposition(row, status, *fields)
+    urls = {s['source_id']: s['url'] for s in value['source_manifest'] if s['status'] == 'accessible'}
+    opened = opened_sources(searches)
+    require(all(urls.get(key) in opened for key in citations), 'Missing matching source page opens')

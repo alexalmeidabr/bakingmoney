@@ -27,7 +27,7 @@ VARIABLES = tuple(STAGES['lead'])
 SEARCH = tuple(STAGES['evidence_verifier'])
 
 
-def global_hold(run, *, deciding_challenge=False):
+def global_hold(run, *, deciding_challenge=False, allow_research=False):
     if run.get('abandonment') or run['status'] in {'completed','cancelled','historical'}:
         return 'Review closed'
     if run.get('restore_reconciliation_required'):
@@ -36,7 +36,7 @@ def global_hold(run, *, deciding_challenge=False):
     if infra and infra.get('state') != 'resolved_manually':
         return 'Infrastructure recovery pending'
     try:
-        check_host_certainty(run)
+        check_host_certainty(run, allow_research=allow_research)
     except RunConflict as exc:
         return str(exc)
     if not deciding_challenge and run.get('review_kind') == 'challenge' and not run.get('challenge_decision'):
@@ -284,7 +284,26 @@ def check_proposal_reviews(run):
     current_economic_challenge(run)
 
 
+def current_research_claims(run):
+    # A verifier-only reset must not detach a hold from unchanged authors.
+    for key in run.get('research_claims', {}):
+        claim = run.get('activities', {}).get(key, {})
+        if not claim.get('historical') or all(
+                stage_node_id(s, run['stages'][s]) in claim.get('depends_on', []) for s in SEARCH):
+            yield key, claim
+
+
+def check_research_gate(run, stage):
+    if stage != 'evidence_verifier':
+        return
+    for key, claim in current_research_claims(run):
+        if (claim.get('status') != 'completed' or key not in run.get('research_terminals', {})
+                or claim.get('failure') or any(run['stages'][s]['status'] != 'completed' for s in SEARCH)):
+            raise RunConflict('Finish research reconciliation before independent verification')
+
+
 def eligible(run, stage):
+    check_research_gate(run, stage)
     hold = global_hold(run)
     if hold:
         raise RunConflict(hold)
@@ -411,7 +430,9 @@ def plan(run, now):
                             dispatch_wait_seconds=spans['dispatch_to_host_start']['seconds'],
                             package_bytes=state.get('package', {}).get('dependency_bytes'),
                             output_bytes=state.get('checkpoint', {}).get('bytes'))
+    from subscription_research import VERSION as research_version
     return dict(version=VERSION, revision=run['revision'], ready=ready, held=held,
+                research_coordination=research_version,
                 current_author_measurements=timings,
                 assignments=tasks, summary=summary, proposal_id=proposal.get('id'),
                 decision=decision, correction=cycle and dict(id=cycle['id'],status=cycle['status']),
@@ -456,6 +477,24 @@ def check_verifier_candidate(run, obj, read_pin):
     check_research_input(run, obj['research_input'], read_pin)
 
 
+def check_reconciled_candidate(run, obj, read_pin):
+    """Bind the initial verifier and any explicitly corrected successor."""
+    for _, claim in current_research_claims(run):
+        artifacts = claim.get('artifacts', [])
+        if claim.get('status') != 'completed' or len(artifacts) != 3:
+            raise RunConflict('Missing reconciled candidate')
+        expected = _json(read_pin(artifacts[1]))
+        cycle = current(run)
+        if cycle and cycle['status'] in ('verifying', 'accepted'):
+            # correction_candidate already validated this bounded change.
+            # A bare retry/invalidation input hash cannot substitute for it.
+            expected = _json(read_pin(cycle['proposed_candidate']))
+            if canonical_hash(expected) != cycle['new_input_hash']:
+                raise RunConflict('Changed correction candidate')
+        if canonical_hash(obj) != canonical_hash(expected):
+            raise RunConflict('Verifier must use the exact reconciled candidate')
+
+
 def check_author_input(store, run, stage, obj):
     blind = obj if stage in VARIABLES else None
     if stage in SCENARIOS:
@@ -473,6 +512,7 @@ def check_author_input(store, run, stage, obj):
         check_research_input(run, obj, read_pin)
     elif stage == 'evidence_verifier':
         from review_proposal import verify_research_inputs
+        check_reconciled_candidate(run, obj, read_pin)
         check_verifier_candidate(run, obj, read_pin)
         verify_research_inputs(run, store.archive, obj)
     elif stage in VARIABLES:
@@ -527,6 +567,20 @@ def check_publication_findings(run, stage, action):
 
 def before(store, run, e):
     action, stage = e.get('action'), e.get('stage')
+    if 'research_coordination' in e:
+        from subscription_research import check_event
+        check_event(store, run, e)
+    elif run.get('research_claims'):
+        if action == 'activity' and isinstance(e.get('activity'), dict):
+            key = e['activity'].get('id')
+            if isinstance(key, str) and key in run['research_claims']:
+                raise RunConflict('Committed research review requires a checked coordinator response')
+        if action == 'complete' and stage in SEARCH and any(current_research_claims(run)):
+            raise RunConflict('Use checked research handoff completion for this pair')
+        if action in ('complete', 'retry', 'invalidate'):
+            check_research_gate(run, stage)
+        if action in ('cancel', 'retry', 'invalidate', 'evidence_amendment', 'adopt_economic_contract'):
+            check_host_certainty(run)
     if stage is not None and not isinstance(stage, str):
         raise ValueError('Stage must be a string when supplied')
     if not e.get('event_id') or not e['event_id'].strip():
@@ -844,11 +898,14 @@ def check_peer_files(read_pin, dependencies, files, states, cache=None):
 
 def check_assignment(run, stage, agent, digest):
     """Reject stale or non-independent assignments before transfer and again under lock."""
+    check_research_gate(run, stage)
     required = run['stages'][stage].get('required_input_hash')
     if required and required != digest:
         raise RunConflict('Reservation must retain the pinned stage input')
     if not isinstance(agent, str) or not agent or agent != agent.strip():
         raise ValueError('Require the exact nonblank author ID without surrounding whitespace')
+    if any(intent['thread'] == agent for intent in run.get('research_claims', {}).values()):
+        raise RunConflict('Research coordinator cannot author an independent assignment')
     if run.get('evidence_correction'):
         from review_correction import check_coordinator
         check_coordinator(run, run['evidence_correction']['coordinator_id'], stage=stage, agent=agent)

@@ -316,6 +316,12 @@ def _validate_first_pass_outputs(pack, assembler, auditor, sources):
     draft_claims = _records(assembler.get('draft_claims'), 'path', 'Assembler draft claims')
     _require(draft_claims and draft_claims.keys() == pack_claims(draft).keys(),
              'Assembler draft claims must cover the draft pack')
+    return validate_audit_coverage(auditor, sources)
+
+
+def validate_audit_coverage(auditor, sources=None):
+    # Independent discovery may introduce new IDs before the lead assembles
+    # the final manifest. At verification every reference must resolve.
     coverage = _records(auditor.get('coverage'), 'topic', 'Evidence audit coverage')
     _require(set(coverage) == set(COVERAGE_TOPICS), 'Evidence audit must address every coverage topic')
     _require(all(row.get('status') in ('reviewed', 'gap', 'not_applicable') and _text(row.get('detail'))
@@ -325,7 +331,7 @@ def _validate_first_pass_outputs(pack, assembler, auditor, sources):
         if row['status'] == 'reviewed':
             references = row.get('source_ids')
             _require(isinstance(references, list) and references
-                     and all(_text(item) and item in sources for item in references),
+                     and all(_text(item) and (sources is None or item in sources) for item in references),
                      f'Reviewed coverage topic {topic} needs accessible source IDs')
     return coverage
 

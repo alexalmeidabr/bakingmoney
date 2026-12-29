@@ -123,6 +123,10 @@ def activate(client, host, root, run, stage, model):
     body = package(client, root, run, stage)
     body['model'] = model
     body['assignment'] = state['package']
+    if stage == 'evidence_assembler' and run.get('review_kind') == 'full':
+        from subscription_research_checks import CASH, GROWTH, HISTORY_CONTRACT
+        if {CASH, GROWTH} <= {p['path'] for p in body['outputs'] if p['kind'] == 'companion'}:
+            body['history_contract'] = HISTORY_CONTRACT
     prompt = json.dumps(body, ensure_ascii=False, sort_keys=True, allow_nan=False)
     intent = dict(binding=body['binding'], model=model, prompt_sha256=digest(prompt))
     activation = 'sub-' + intent['prompt_sha256']
@@ -296,10 +300,26 @@ def main(argv=None):
     parser.add_argument('--activation')
     parser.add_argument('--lease')
     parser.add_argument('--execute', action='store_true')
+    parser.add_argument('--coordinate-research', type=Path, metavar='PRIVATE_FOLDER',
+                        help='On the second research launch, watch both and run one coordinator turn')
     args = parser.parse_args(argv)
     client = HTTPStore(args.api)
     run, state = snapshot(client, args.run_id, args.stage)
     activation = state.get('reservation', {}).get('activation', {}).get('id')
+    if args.coordinate_research:
+        from tools.subscription_research import STAGES, VERSION as research_version
+        from subscription_evidence import activation_id
+        require(args.command == 'launch' and args.stage in STAGES and args.root and args.execute
+                and run.get('review_kind') == 'full'
+                and run['supervision'].get('research_coordination') == research_version,
+                'Only the second supervised read-only research launch can request coordination')
+        peer = next(s for s in STAGES if s != args.stage)
+        first = activation_id(run['stages'][peer])
+        private = args.coordinate_research.resolve()
+        own = args.root.resolve()
+        require(first and run['stages'][peer]['status']=='running' and private.is_dir()
+                and not private.is_relative_to(own) and not own.is_relative_to(private)
+                and not any(private.iterdir()), 'Require committed peer and separate empty coordinator directory')
     if args.lease and args.command != 'continue-waiting':
         parser.error('--lease is only for continue-waiting')
     if args.command == 'plan':
@@ -332,6 +352,15 @@ def main(argv=None):
     print(json.dumps(result, indent=2))
     if result['status'] != 'completed':
         raise Hold('Host reported ' + result['status'] + '. No analytical checkpoint.')
+
+    if args.coordinate_research:
+        from tools.subscription_research import status, run_coordinator
+        latest, key = status(client, args.run_id)
+        require(activation_id(latest['stages'][peer]) == first and
+                latest['stages'][args.stage]['output_bundle']['manifest'] == result['manifest'],
+                'Research assignments changed. Inspect plan instead of resending.')
+        print('Watching research pair', key, flush=True)
+        run_coordinator(client, args.run_id, key, private)
 
 
 if __name__ == '__main__':

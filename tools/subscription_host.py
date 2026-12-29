@@ -150,7 +150,8 @@ def persisted_terminal(saved, turn):
 
 
 class CodexHost:
-    def __init__(self):
+    def __init__(self, *, instructions=INSTRUCTIONS):
+        self.instructions = instructions
         self.temp = tempfile.TemporaryDirectory(prefix="bm-work-")
         self.root = Path(self.temp.name).resolve()
         self.work = self.root / "empty"
@@ -272,7 +273,7 @@ class CodexHost:
     def _empty_thread(self, model, thread_id=None):
         profile_home(os.environ)
         params = dict(model=model, cwd=str(self.work), sandbox="read-only",
-                      approvalPolicy="never", developerInstructions=INSTRUCTIONS)
+                      approvalPolicy="never", developerInstructions=self.instructions)
         if thread_id is None:
             r = self.send("thread/start", dict(params, ephemeral=False))
         else:

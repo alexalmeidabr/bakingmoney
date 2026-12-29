@@ -5,6 +5,8 @@ from review_workflow import timing_markers
 
 
 LABELS = {
+    'awaiting_verifier': 'Candidate prepared - awaiting independent verifier',
+    'awaiting_validation': 'Originals archived - awaiting validation',
     'prepared': 'Prepared – awaiting start',
     'running': 'Running',
     'running_resolving_blockers': 'Running – resolving blockers',
@@ -55,6 +57,10 @@ def represents_failure(blocker, node, events):
 def node_presentation(node, run, now):
     if node.get('historical') or node.get('status') != 'running':
         return node.get('status', 'pending')
+    from subscription_evidence import activation_id
+    if (run.get('supervisor_version') and activation_id(node) and node.get('checkpoint')
+            and node.get('output_bundle')):
+        return 'awaiting_validation'
     markers = timing_markers(run, node.get('id'))
     # A recorded host start is a fresh signal; dispatch/readiness are not.
     host = markers.get('host_started', {}).get('occurred_at')
@@ -107,7 +113,8 @@ def presentation(run, now, stage_names, events=None):
             category=failure.get('kind', 'unclassified'),
             reason=failure.get('reason') or node.get('message') or 'Recorded work cannot proceed.',
             affected_stages=sorted(descendants(node['stage'], stage_names)) if node.get('stage') else []))
-    active = [node for node in nodes if node.get('status') == 'running']
+    waiting = {node['id'] for node in nodes if node_presentation(node, run, now) == 'awaiting_validation'}
+    active = [node for node in nodes if node.get('status') == 'running' and node['id'] not in waiting]
     warning = [node['id'] for node in active if node_presentation(node, run, now) == 'running_progress_warning']
     status = run['status']
     if run.get('abandonment'):
@@ -125,6 +132,8 @@ def presentation(run, now, stage_names, events=None):
                  'running_resolving_blockers' if unresolved else 'running')
     elif unresolved or any(n.get('status') in {'blocked', 'failed'} for n in nodes):
         state = 'failed' if any(n.get('status') == 'failed' for n in nodes) else 'blocked'
+    elif waiting:
+        state = 'awaiting_validation'
     elif run.get('supervisor_version') and run.get('stages', {}).get('save', {}).get('status') == 'completed':
         state = 'awaiting_readback'
     elif run.get('stages', {}).get('scenario_validation', {}).get('status') == 'completed':
@@ -142,6 +151,12 @@ def presentation(run, now, stage_names, events=None):
                     unresolved.append(dict(id='proposal_reviews', stage='scenario_validation',
                         status='blocked', category='analytical_validation', reason=str(exc),
                         affected_stages=['scenario_validation', 'save', 'readback']))
+    elif (run.get('supervisor_version') and run.get('stages', {}).get('evidence_verifier', {}).get('status') == 'pending'
+          and all(run['stages'].get(s, {}).get('status') == 'completed' for s in ('evidence_assembler','omission_auditor'))
+          and any(k in run.get('research_claims', {}) and n.get('kind') == 'coordinator'
+                  and n.get('status') == 'completed' and not n.get('historical')
+                  and n.get('stage') == 'evidence_verifier' for k,n in run.get('activities', {}).items())):
+        state = 'awaiting_verifier'
     elif run.get('execution_status') == 'prepared':
         state = 'prepared'
     else:

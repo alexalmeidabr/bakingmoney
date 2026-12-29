@@ -467,10 +467,13 @@ def _dispatch(store, run, event, now, stages):
                     validator_host_id=record['validator_host_id'])
 
 
-def check_host_certainty(run, affected=None):
+def check_host_certainty(run, affected=None, *, allow_research=False):
     from review_runs import RunConflict
     from review_correction import check_dispatch_certainty
     check_dispatch_certainty(run)
+    if not allow_research and any(key not in run.get('research_terminals', {})
+                                  for key in run.get('research_claims', {})):
+        raise RunConflict('Reconcile the committed research coordinator before retiring work')
     for dispatch in run.get('recovery_dispatches', {}).values():
         if dispatch['state'] == 'committed' and (affected is None or dispatch['binding']['stage'] in affected):
             raise RunConflict('Reconcile committed host dispatch before retiring its binding')

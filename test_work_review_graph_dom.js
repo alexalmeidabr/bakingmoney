@@ -608,3 +608,30 @@ test('cancelled unstarted phase inspector shows unmeasured duration while a meas
  assert.match(openDialog().querySelector('p').textContent,/00h 00m 00s$/);
  b.renderer.clear();
 });
+
+test('sealed returned author is waiting for validation instead of showing stale activation text',()=>{
+ const b=browser(async()=>new Response('{}')),record=run();
+ Object.assign(record.workflow.nodes[0],{status:'running',health:'blocked',
+   presentation_status:'awaiting_validation',message:'Waiting for host acknowledgement'});
+ b.renderer.render(record,{mode:'company',runs:[record]});
+ assert.match(b.host.textContent,/Returned - awaiting validation/);
+ assert.doesNotMatch(b.host.textContent,/no recent progress/);
+ b.button('Details and files for Author').click();
+ const details=b.doc.body.querySelector('dialog').textContent;
+ assert.match(details,/Coordinator validation is pending/);
+ assert.doesNotMatch(details,/Waiting for host acknowledgement/);
+ assert.match(b.host.textContent,/0 running/);
+ assert.match(b.host.textContent,/1 awaiting validation/);
+});
+
+test('subscription handoff cards separate unavailable timing from a recorded zero host span',()=>{
+ const b=browser(async()=>new Response('{}')),record=run(),author=record.workflow.nodes[0];
+ Object.assign(author,{status:'running',presentation_status:'awaiting_validation',elapsed_seconds:3600});
+ b.renderer.render(record,{mode:'company',runs:[record]});
+ assert.match(b.host.textContent,/Host timing unavailable/);
+ Object.assign(author,{status:'completed',presentation_status:'completed',checkpoint:{},
+   reservation:{activation:{id:'sub-'+'a'.repeat(64)}},execution_timings:{observed_host_span:{seconds:0}}});
+ b.renderer.render(record,{mode:'company',runs:[record]});
+ assert.match(b.host.textContent,/Host 00h 00m 00s/);
+ assert.doesNotMatch(b.host.textContent,/Host timing unavailable/);
+});

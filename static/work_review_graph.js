@@ -299,6 +299,9 @@
    } catch(e) {if (box.open) state.textContent='Files unavailable: '+e.message;}
    finally {win.clearTimeout(timeout);}
   }
+  function nodeFiles(node) {
+   return node.presentation_status==='awaiting_validation' ? node.output_bundle?.files||[] : node.artifacts||[];
+  }
   function showNode(node) {
    const run=currentRun,box=openDialog(node.label);
    box.append(el('p',nodeKind(node)+' · '+status(node)+' · '+duration(node.elapsed_seconds)));
@@ -315,7 +318,7 @@
      el('p','Independent verification: '+(c.verification_outcome||'Pending')));
     if(c.gap)box.append(el('p','Research gap: '+c.gap.detail+' Modeling impact: '+c.gap.modeling_impact));
    }
-   box.append(el('h4','Latest progress'),el('p',node.message||'No progress message recorded.'));
+   box.append(el('h4','Latest progress'),el('p',node.presentation_status==='awaiting_validation'?'Originals archived. Coordinator validation is pending. Do not resend.':node.message||'No progress message recorded.'));
    if(node.failure) box.append(el('p',node.failure.kind.replaceAll('_',' ')+': '+node.failure.reason),
     el('p','Last confirmed progress: '+stamp(node.failure.last_progress_at)+' · Elapsed at interruption: '+duration(node.failure.elapsed_seconds)));
    const legacy=node.legacy_output_recovery;
@@ -366,7 +369,7 @@
    box.append(el('p','Intervals reflect recorded observations or receipt-reported times, not model CPU time. File availability and handoffs do not prove agent reading.'));
    if (node.input_hash) box.append(el('p','Input SHA-256: '+node.input_hash,'wr-hash'));
    if (!node.inputs?.length) box.append(el('p','Exact incoming file handoffs were not recorded. Workflow dependencies appear as dashed arrows.'));
-   void files(box,run,node.artifacts||[],node.inputs||[]);
+   void files(box,run,nodeFiles(node),node.inputs||[]);
   }
   function showEdge(edge) {
    const run=currentRun,byId=new Map(run.workflow.nodes.map(n=>[n.id,n]));
@@ -378,6 +381,7 @@
    } else box.append(el('p',edge.viaHidden?'Workflow dependency through hidden coordinator/system steps. No direct file handoff is implied.':'Workflow dependency. Exact transferred files were not recorded for this connection.'));
   }
   function status(node) {
+   if(node.presentation_status==='awaiting_validation')return 'Returned - awaiting validation';
    if(node.presentation_status==='running_progress_warning')return 'Running – progress warning';
    if(node.presentation_status==='running')return 'Running';
    if (node.status==='running' && ['warning','blocked'].includes(node.health)) return 'Running · '+(node.health==='warning'?'progress overdue':'no recent progress');
@@ -484,8 +488,10 @@
     : 'Historical producing attempt: retained save receipt only. The earlier graph was not captured. Select Active review for current progress.','wr-version-context wr-legend'));
    if(showSystem)coordinatorSummary(run);
    const graph=visibleGraph(run.workflow||{nodes:[],edges:[]},showSystem,showHistory,showCoordinatorHistory);
-   const nodes=graph.nodes, count=s=>nodes.filter(n=>!n.historical&&n.status===s).length;
+   const nodes=graph.nodes, count=s=>nodes.filter(n=>!n.historical&&
+    (n.presentation_status==='awaiting_validation'?'awaiting_validation':n.status)===s).length;
    host.append(el('p',count('running')+' running · '+count('completed')+' completed · '+count('pending')+' pending'+
+    (count('awaiting_validation')?' / '+count('awaiting_validation')+' awaiting validation':'')+
     (showSystem?'':' · Coordinator/system steps hidden'),'wr-summary'));
    host.append(el('p','Solid arrows: recorded file handoffs. Dashed arrows: workflow dependencies. Select a card’s ⓘ or an arrow for details. Drag the background or a card to pan.','wr-legend'));
    if (run.workflow?.historical_gaps) host.append(el('p','Only recorded activity is shown. Some agent invocations, older attempts or handoffs may not have been recorded.','wr-legend'));
@@ -519,7 +525,7 @@
      line.append(taskLane,workLane);
     }
     for(const node of row) {
-     const card=el('section',undefined,'wr-node');card.dataset.state=node.presentation_status==='running_progress_warning'?'warning':node.presentation_status==='running'?'running':node.health==='ok'?node.status:node.health||node.status;
+     const card=el('section',undefined,'wr-node');card.dataset.state=node.presentation_status==='awaiting_validation'?'pending':node.presentation_status==='running_progress_warning'?'warning':node.presentation_status==='running'?'running':node.health==='ok'?node.status:node.health||node.status;
      if(coordinatorTask(node))card.classList.add('wr-coordinator-task');
      if(analyticalCoordination(node))card.classList.add('wr-analytical-review');
      if(node.historical) card.classList.add('wr-historical');
@@ -527,9 +533,13 @@
      const info=button('ⓘ',()=>showNode(node));info.className='wr-info';info.dataset.workflowNode=node.id;
      info.setAttribute('aria-label','Details and files for '+node.label);card.append(info);
      card.append(el('strong',node.label),el('span',status(node),'wr-status'));
-     const timing=coordinatorTask(node)?(node.started_at!=null?duration(node.elapsed_seconds):node.status==='pending'?'Not started':'Unavailable')+' · ':
+     const observed=node.execution_timings?.observed_host_span?.seconds;
+     const returned=node.presentation_status==='awaiting_validation'||
+      (node.status==='completed'&&node.checkpoint&&node.reservation?.activation?.id?.startsWith('sub-'));
+     const timing=returned?
+      (Number.isFinite(observed)?'Host '+duration(observed)+' / ':'Host timing unavailable / '):coordinatorTask(node)?(node.started_at!=null?duration(node.elapsed_seconds):node.status==='pending'?'Not started':'Unavailable')+' · ':
       node.started_at?duration(node.elapsed_seconds)+' · ':'';
-     card.append(el('small',timing+(node.artifacts||[]).length+' files'+
+     card.append(el('small',timing+nodeFiles(node).length+' files'+
       (node.attempt?' · Attempt '+node.attempt:'')+(node.historical?' · Previous':''),'wr-task-metadata'));
      (hasTasks?(coordinatorTask(node)?taskLane:workLane):line).append(card);cards.set(node.id,card);
     }

@@ -280,7 +280,7 @@ class CodexHost:
         thread = r["thread"]
         require(r["modelProvider"] == "openai" and r["model"] == model
                 and r["sandbox"]["type"] == "readOnly" and r["sandbox"].get("networkAccess") is False
-                and r["approvalPolicy"] == "never" and not r.get("serviceTier")
+                and r["approvalPolicy"] == "never" and r.get("serviceTier") in (None, "default")
                 and thread["id"] and thread["turns"] == [] and thread["ephemeral"] is False
                 and (thread_id is None or (thread["id"] == thread_id
                                            and thread["status"]["type"] == "idle"))

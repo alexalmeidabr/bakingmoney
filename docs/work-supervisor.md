@@ -248,6 +248,13 @@ independent evidence work and preflight succeed. At resolution, the server
 reads the current evidence bundles and checks the preflight response against
 the verifier's candidate and verdict. Restore damaged originals before retrying.
 
+For blocker classification and resolution, supply at least one nonempty
+archived record. Resolution also rechecks the original blocker files.
+The same content requirement applies to evidence supplied for infrastructure
+checks and manual resolution. Both local approval and the recorded resolution
+recheck the original readiness observations. Restore damaged originals before
+proceeding.
+
 For a confirmed executor outage, follow `infrastructure-recovery.md`.
 Keep the original interruption receipt in the same managed archive.
 Use unambiguous JSON with each field recorded once.
@@ -517,7 +524,9 @@ the bundle. Complete the activity with every original. Extra attachments
 cannot replace the declared response. Unfinished independent reviews and
 unresolved analytical findings, including coordinator and system findings,
 hold approval and publication. This includes findings reported in an activity's
-first update. A later completion status cannot clear an analytical finding.
+first update. A partial activity update inherits the recorded status. Supply
+`failure_kind` only for a blocked or failed activity, with the reason in
+the activity message. A later completion status cannot clear an analytical finding.
 Preserve failed attempts in history through
 the existing authorized invalidation and recovery procedures.
 

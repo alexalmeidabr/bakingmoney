@@ -468,7 +468,14 @@ class ReviewRunStore:
             # A first report may already be blocked. Classify it against the
             # prior timing data, then attach the finding to the persisted node.
             failure = None
-            if isinstance(body,dict) and body.get('status') in {'blocked','failed'}:
+            status = body.get('status') if isinstance(body, dict) else None
+            if r.get('supervisor_version') and 'failure_kind' in e:
+                # Activity patches inherit status just as record_activity does.
+                # Never acknowledge a classification that would be discarded.
+                status = body.get('status', old.get('status')) if isinstance(body, dict) else None
+                if status not in {'blocked', 'failed'}:
+                    raise ValueError('Activity failure_kind requires a blocked or failed activity')
+            if status in {'blocked','failed'}:
                 from review_recovery import record_failure
                 prior = dict(old)
                 record_failure(prior,dict(e,message=body.get('message','')),now,r)

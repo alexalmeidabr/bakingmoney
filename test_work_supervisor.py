@@ -4583,6 +4583,113 @@ class WorkSupervisorTests(unittest.TestCase):
             self.setup_proposal(peer_dependency=True)
         self.assertEqual(self.get()['stages']['scenario_b']['attempt'],0)
 
+    def test_partial_activity_classification_holds_publication(self):
+        self.approve_and_start(self.setup_proposal())
+        body = dict(id='check', kind='system', label='Model check', stage='lead',
+                    status='blocked', message='Waiting for workbook')
+        self.apply('activity', activity=body, failure_kind='infrastructure_interruption')
+        # Activity patches inherit the current status when it is omitted.
+        self.apply('activity', activity=dict(id='check', message='Unresolved model mismatch'),
+                   failure_kind='analytical_validation')
+        self.apply('activity', activity=dict(id='check', status='completed'))
+        with self.assertRaisesRegex(self.web.AnalysisConflictError, 'analytical finding'):
+            self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0], 1)
+        self.restart()
+        self.assertEqual(self.get()['activities']['check']['failure']['kind'], 'analytical_validation')
+
+    def test_inconsistent_activity_classification_cannot_disappear(self):
+        body = dict(id='check', kind='system', label='Model check', stage='lead',
+                    status='completed', message='Unresolved model mismatch')
+        with self.assertRaisesRegex(ValueError, 'failure_kind'):
+            self.apply('activity', activity=body, failure_kind='analytical_validation')
+        self.assertNotIn('check', self.get().get('activities', {}))
+
+    def test_host_hold_requires_real_resolution_evidence(self):
+        import review_continuation as continuation
+        self.apply('adopt_recovery_policy', policy_version=continuation.VERSION,
+                   document=self.put('policy.md', continuation.policy_document()), reason='Adopt')
+        lease = self.active()['lease_id']
+        blocker = dict(id='host', category='host_uncertain', owner='lead', reason='Unknown',
+                       remediation='Inspect receipt', completion_criteria='Verified', evidence=[self.inp])
+        self.apply('classify_blocker', lease_id=lease, blocker=blocker)
+        empty = self.put('empty.json', b'\xef\xbb\xbf {}')
+        with self.assertRaisesRegex(ValueError, 'evidence'):
+            self.apply('resolve_blocker', blocker_id='host', reason='Inspected', evidence=[empty])
+        self.assertEqual(self.get()['blockers']['host']['status'], 'open')
+        proof = self.put('resolved.json', b'{"fixture":"host reconciled"}')
+        run = self.apply('resolve_blocker', blocker_id='host', reason='Inspected', evidence=[empty, proof])
+        self.assertEqual(run['blockers']['host']['status'], 'resolved')
+
+    def test_resolution_rechecks_the_original_blocker_evidence(self):
+        import review_continuation as continuation
+        self.apply('adopt_recovery_policy', policy_version=continuation.VERSION,
+                   document=self.put('policy.md', continuation.policy_document()), reason='Adopt')
+        lease = self.active()['lease_id']
+        raw = b'{"fixture":"host uncertain"}'
+        pin = self.put('uncertain.json', raw)
+        self.apply('classify_blocker', lease_id=lease, blocker=dict(id='host',
+                   category='host_uncertain', owner='lead', reason='Unknown', remediation='Inspect',
+                   completion_criteria='Confirmed stopped', evidence=[pin]))
+        path = self.archive.path('TEST', 'run', pin['path'])
+        path.write_bytes(b'{}')
+        with self.assertRaises(ValueError):
+            self.apply('resolve_blocker', blocker_id='host', reason='Inspected', evidence=[self.inp])
+        self.assertEqual(self.get()['blockers']['host']['status'], 'open')
+        path.write_bytes(raw)
+        self.apply('resolve_blocker', blocker_id='host', reason='Inspected', evidence=[self.inp])
+
+    def paused_task(self):
+        receipt = self.put('offline.json', json.dumps(dict(source='work_tool_error',
+            code='environment_offline', environment_id='test', tool_call_id='call')).encode())
+        run = self.apply('infrastructure_pause', reason='Lost host',
+                         observation=dict(kind='executor_unavailable', receipt=receipt))
+        self.clock += 300
+        return run['infrastructure_recovery']['id']
+
+    def test_empty_readiness_evidence_cannot_consume_a_check(self):
+        task = self.paused_task()
+        with self.assertRaisesRegex(ValueError, 'evidence'):
+            self.apply('infrastructure_check', task_id=task, outcome='executor_unavailable',
+                       reason='Checked', evidence=[self.put('check.txt', b'   ')])
+        self.assertEqual(self.get()['infrastructure_recovery']['attempts'], 0)
+
+    def test_empty_manual_evidence_cannot_release_infrastructure_hold(self):
+        from review_infrastructure import approve_resolution
+        task = self.paused_task()
+        event = self.event('infrastructure_resolve', task_id=task, reason='Checked',
+                           operator='fixture', manual_reconciliation=True, writes_reconciled=True,
+                           assignments_reconciled=True, evidence=[self.put('empty.json', b'[]')])
+        with self.assertRaisesRegex(ValueError, 'evidence'):
+            approve_resolution(self.store, 'run', event)
+        with self.assertRaises(ValueError):
+            self.store.update('run', event)
+        self.assertEqual(self.get()['supervision']['ready'], [])
+
+    def test_recheck_readiness_originals_at_both_manual_resolution_boundaries(self):
+        from review_infrastructure import approve_resolution
+        task = self.paused_task()
+        raw = b'{"fixture":"ready"}'
+        check = self.put('check.json', raw)
+        self.apply('infrastructure_check', task_id=task, outcome='ready_resume_unsupported',
+                   reason='Needs manual continuation', evidence=[check])
+        event = self.event('infrastructure_resolve', task_id=task, reason='Checked',
+                           operator='fixture', manual_reconciliation=True, writes_reconciled=True,
+                           assignments_reconciled=True, evidence=[self.inp])
+        path = self.archive.path('TEST', 'run', check['path'])
+        path.write_bytes(b'{}')
+        with self.assertRaises(ValueError):
+            approve_resolution(self.store, 'run', event)
+        path.write_bytes(raw)
+        approve_resolution(self.store, 'run', event)
+        self.restart()
+        path.write_bytes(b'{}')
+        with self.assertRaises(ValueError):
+            self.store.update('run', event)
+        self.assertEqual(self.get()['supervision']['ready'], [])
+        path.write_bytes(raw)
+        self.assertIn(self.stage, self.store.update('run', event)['supervision']['ready'])
+
     def test_analytical_blocker_in_first_activity_event_survives_status_update(self):
         self.approve_and_start(self.setup_proposal())
         body = dict(id='first-report', label='System check', kind='system', stage='lead',

@@ -68,6 +68,18 @@ def notify(task, code, message, now):
         task['notifications'].append(dict(code=code, message=message, at=now))
 
 
+def verify_evidence(store, run, values):
+    evidence = pins(values)
+    if run.get('supervisor_version'):
+        from work_supervisor import check_record
+        check_archive_identity(run, store.archive.get(run['symbol'], run['id']))
+        check_record(store.archive, run, evidence, 'infrastructure evidence')
+    else:
+        for pin in evidence:
+            check_file(store.archive, run, pin)
+    return evidence
+
+
 def verify_completed(store, run, task):
     from review_runs import RunConflict
     from review_recovery import read_bundle
@@ -76,6 +88,9 @@ def verify_completed(store, run, task):
         # at both local approval and the subsequent journal transition.
         check_archive_identity(run, store.archive.get(run['symbol'], run['id']))
         check_file(store.archive, run, task['observation']['receipt'])
+        for check in task['checks']:
+            for pin in check['evidence']:
+                check_file(store.archive, run, pin)
     nodes = [('stages', name, old) for name, old in task['checkpoint']['completed'].items()]
     nodes += [('activities', name, old) for name, old in task['checkpoint']['activities'].items()
               if old.get('status') == 'completed' and not old.get('historical')]
@@ -153,9 +168,7 @@ def transition(store, run, event, now):
             raise RunConflict('Original run/Base/input pins changed')
         from review_continuation import check_host_certainty
         check_host_certainty(run)
-        evidence = pins(event.get('evidence'))
-        for pin in evidence:
-            check_file(store.archive, run, pin)
+        evidence = verify_evidence(store, run, event.get('evidence'))
         # Uploading evidence or an operator name through MCP cannot approve itself.
         # The local administrator independently checks actual host provenance.
         with store.connect() as c:
@@ -186,9 +199,7 @@ def transition(store, run, event, now):
             raise ValueError('Unsupported infrastructure check outcome')
         if outcome not in {'adapter_unavailable', 'checkpoint_changed'} and not event.get('evidence'):
             raise ValueError('Non-default readiness observations require archived original evidence')
-        evidence = pins(event['evidence']) if event.get('evidence') else []
-        for pin in evidence:
-            check_file(store.archive, run, pin)
+        evidence = verify_evidence(store, run, event['evidence']) if event.get('evidence') else []
         task['attempts'] += 1
         task['checks'].append(dict(at=now, attempt=task['attempts'], outcome=outcome,
                                    reason=reason, evidence=evidence))
@@ -296,8 +307,7 @@ def approve_resolution(store, run_id, event):
         text(event.get('operator')); text(event.get('reason'))
         if not all(event.get(k) is True for k in ('manual_reconciliation','writes_reconciled','assignments_reconciled')):
             raise ValueError('All manual reconciliation confirmations required')
-        for pin in pins(event.get('evidence')):
-            check_file(store.archive, run, pin)
+        verify_evidence(store, run, event.get('evidence'))
         from review_continuation import check_host_certainty
         check_host_certainty(run)
         verify_completed(store, run, task)

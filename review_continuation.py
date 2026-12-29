@@ -35,6 +35,10 @@ def _id(value):
 
 def _evidence(archive, run, values, *, excluded_json=None):
     result = pins(values)
+    if run.get('supervisor_version') and excluded_json is None:
+        from work_supervisor import check_record
+        check_record(archive, run, result, 'blocker evidence')
+        return result
     for pin in result:
         raw = check_file(archive, run, pin)
         if excluded_json is not None:
@@ -317,6 +321,10 @@ def transition(store, run, event, now, stages):
             if run.get('supervisor_version'):
                 from review_proposal import verify_amendment_preflight
                 verify_amendment_preflight(run, store.archive)
+        if run.get('supervisor_version'):
+            # Resolution cannot substitute new proof for a lost original.
+            for pin in blocker['evidence']:
+                check_file(store.archive, run, pin)
         resolution = dict(reason=_text(event.get('reason')),
                           evidence=_evidence(store.archive, run, event.get('evidence')))
         if amendment_required:

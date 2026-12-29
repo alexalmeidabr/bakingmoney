@@ -96,6 +96,8 @@ def _bundle_report(store, run, pin):
                     or ('binding' in report and not same_binding(report['binding'], expected))):
                 raise ValueError('Correction verifier envelope differs from current invocation')
             report = output
+    if run.get('supervisor_version') and report.get('input_hash', expected['input_hash']) != expected['input_hash']:
+        raise ValueError('Verifier input hash differs from current invocation')
     actual = report.get('binding')
     legacy = {key: value for key, value in expected.items() if key != 'methodology_hashes'}
     legacy.update(evidence_revision=1 + len(run.get('continuation', {}).get('amendments', [])),
@@ -305,15 +307,17 @@ def transition(store, run, event, now, stages):
         sources = m['sources']
         if not isinstance(sources, list) or not sources or len(sources) > 500:
             raise ValueError('Existing verified source-byte receipts required')
+        if run.get('supervisor_version'):
+            from work_supervisor import check_source_bytes
+            excluded_json = {canonical_hash(doc) for candidate in (prior, proposed)
+                             for doc in (candidate, candidate['core_evidence_pack'])}
         for source in sources:
             source = receipt(source)
             if source not in run['stages']['evidence_verifier']['output_contract']['dependencies']:
                 raise ValueError('New evidence requires broader material amendment review')
             raw = check_file(store.archive, run, source)
             if run.get('supervisor_version'):
-                from work_supervisor import has_record_content
-                if not has_record_content(raw):
-                    raise ValueError('Nonempty archived source bytes required for correction')
+                check_source_bytes(run, source, raw, excluded_json)
         affected = descendants('evidence_verifier', stages)
         check_host_certainty(run, affected)
         stops = event.get('host_stops', {})
@@ -332,11 +336,16 @@ def transition(store, run, event, now, stages):
         preserve_attempts(probe, affected, now)
         for aid, activity in probe.get('activities', {}).items():
             original = run['activities'][aid]
-            if activity.get('retired_at') == now and not original.get('historical') and original['status'] == 'running':
+            uncertain = (run.get('supervisor_version') and original['kind'] == 'agent'
+                         and original['status'] in {'blocked', 'failed'})
+            if (activity.get('retired_at') == now and not original.get('historical')
+                    and (original['status'] == 'running' or uncertain)):
                 # A valid activity ID may also be a stage name. Keep the bare
                 # key for existing receipts and allow an unambiguous activity key.
                 key = 'activity:' + aid
                 pin = stops[key] if run.get('supervisor_version') and key in stops else stops.get(aid)
+                if run.get('supervisor_version') and (not original.get('agent_id') or not original.get('input_hash')):
+                    raise RunConflict('Finish or reconcile the active system activity before correction')
                 host_stop(_read(store, run, pin), binding(run, original.get('stage'), aid), run)
         preserve_attempts(run, affected, now)
         for name in affected:

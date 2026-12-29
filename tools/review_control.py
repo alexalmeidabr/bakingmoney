@@ -7,7 +7,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from evaluation_archive import token, upload_name
 from review_preparation import DISPATCH_ROLES, _json, _read, dispatch_report, handoff_report, write_once
-from review_recovery import (MAX_FILES, binding, check_archive_identity, check_ownership, pins,
+from review_recovery import (MAX_FILES, binding, check_archive_identity, check_output_names, check_ownership, pins,
                              same_binding, validate_destinations, validate_upload)
 from economic_review import METHOD_FILES
 from tools.evaluation_transfer import preserve_files
@@ -39,6 +39,7 @@ def transfer(root, spec, client):
 
     name = upload_name(spec['report'])
     check_spelling(name)
+    check_output_names(run, [name])
     identity = None
     if spec['action'] == 'prepare_assignment':
         plan = spec['dispatch']

@@ -135,16 +135,27 @@ def presentation(run, now, stage_names, events=None):
         state = 'prepared'
     else:
         state = 'running' if status in {'running', 'blocked'} else status
-    from review_correction import current
+    from review_correction import continuation_already_started, current
     c = current(run)
     if c and state not in {'cancelled', 'abandoned', 'historical', 'completed', 'awaiting_approval'}:
         own_state = 'stage:evidence_verifier:' + c['original_binding']['lease_id']
         unrelated = [b for b in unresolved if b['id'] != c['blocker_id']
                      and not (b['id'] == own_state and c['status'] == 'queued')]
-        uncertain = any(d['state'] in {'committed', 'rejected'} for d in c['dispatches'].values())
-        if c['status'] in {'queued', 'verifying'} and not unrelated and not uncertain and not run.get('restore_reconciliation_required'):
+        # A rejected assignment holds its own task only. The operator can
+        # subsequently supply a candidate or start preflight manually.
+        def dispatch_holds(task, dispatch):
+            if dispatch['state'] != 'rejected':
+                return dispatch['state'] == 'committed'
+            if not run.get('supervisor_version'):
+                return True
+            if task == 'correct':
+                return c['status'] == 'queued'
+            return c['status'] == 'accepted' and not continuation_already_started(run)
+
+        dispatch_hold = any(dispatch_holds(task, d) for task, d in c['dispatches'].items())
+        if c['status'] in {'queued', 'verifying'} and not unrelated and not dispatch_hold and not run.get('restore_reconciliation_required'):
             state = 'running_progress_warning' if warning else 'running_correcting_evidence'
-        elif c['status'] == 'held' or uncertain:
+        elif c['status'] == 'held' or dispatch_hold:
             state = 'blocked'
         if run.get('evidence_correction', {}).get('escalation'):
             state = 'blocked'

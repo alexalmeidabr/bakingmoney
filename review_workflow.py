@@ -211,7 +211,7 @@ def record_activity(run, event, now, stages):
         done |= ready
 
 
-def preserve_attempts(run, names, now, retire_all=False):
+def preserve_attempts(run, names, now, retire_all=False, *, require_inactive_agents=False):
     history = run.setdefault('stage_history', [])
     retired = {stage_node_id(name, run['stages'][name]) for name in names}
     for name in names:
@@ -224,6 +224,10 @@ def preserve_attempts(run, names, now, retire_all=False):
             sources = set(node.get('depends_on', [])) | {x['node_id'] for x in node.get('inputs', [])}
             if retire_all or (isinstance(node.get('stage'), str) and node['stage'] in names) or sources & retired:
                 if not node.get('historical'):
+                    if (require_inactive_agents and run.get('supervisor_version')
+                            and node['kind'] == 'agent' and node['status'] == 'running'):
+                        from review_runs import RunConflict
+                        raise RunConflict('Reconcile the running dependent agent before retiring ' + node['id'])
                     node['historical'] = True
                     node['retired_at'] = now
                 additions.add(node['id'])

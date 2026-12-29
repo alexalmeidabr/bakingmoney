@@ -75,6 +75,20 @@ def has_record_content(raw):
     return True
 
 
+def check_source_bytes(run, pin, raw, excluded_json):
+    """Exclude known review inputs without claiming to verify the source's facts."""
+    if not has_record_content(raw):
+        raise ValueError('Nonempty archived source bytes required for each factual change')
+    documents = {run['input_hashes'][name] for name in METHOD_FILES}
+    documents.update(run.get('supporting_hashes', {}).values())
+    for key in ('continuation', 'evidence_correction', 'economic_contract'):
+        if run.get(key):
+            documents.add(run[key]['document']['sha256'])
+    if (pin['sha256'] in documents or supporting_digest(raw) in documents
+            or json_digest(raw, pin, interrupted=True) in excluded_json):
+        raise ValueError('Review documents and candidate inputs cannot serve as source evidence')
+
+
 def check_record(archive, run, artifacts, label):
     # Verify every receipt even after finding a usable document.
     found = False

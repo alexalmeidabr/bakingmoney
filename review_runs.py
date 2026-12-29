@@ -667,7 +667,7 @@ class ReviewRunStore:
             check_budget(r, stage)
             if not e.get('reason'):
                 raise ValueError('Retry reason required')
-            preserve_attempts(r, [stage], now)
+            preserve_attempts(r, [stage], now, require_inactive_agents=e.get('worker_stopped') is not True)
             r['stages'][stage] = {'status': 'pending', 'attempt': s['attempt'],
                 **({'execution_attempts':used(s)} if 'execution_attempts' in s else {})}
             if r.get('supervisor_version') and s.get('reservation'):
@@ -693,7 +693,7 @@ class ReviewRunStore:
             if any(requires_stop(r['stages'][k]) for k in affected) and e.get('worker_stopped') is not True:
                 raise RunConflict('Stop affected workers before invalidating')
             self._remember_saved_view(r, now)
-            preserve_attempts(r, affected, now)
+            preserve_attempts(r, affected, now, require_inactive_agents=e.get('worker_stopped') is not True)
             for k in affected:
                 prior=r['stages'][k]
                 from review_reservations import used

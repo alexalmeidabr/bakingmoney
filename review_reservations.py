@@ -193,7 +193,8 @@ def transition(store, run, event, now, stages):
         approval=approval,reason=event['reason'],prior_attempt=state['attempt'],execution_attempts=count)
     # Preserve the entire original state first. The immutable event and disposition
     # explain its reclassification; no original counter or timestamp is rewritten.
-    preserve_attempts(run,[stage],now)
+    # The local approval only establishes that the reserved worker never ran.
+    preserve_attempts(run, [stage], now, require_inactive_agents=True)
     run.setdefault('reservation_reconciliations',[]).append(record)
     run['stages'][stage]=dict(status='pending',attempt=state['attempt'],execution_attempts=count,
         required_input_hash=state['input_hash'])

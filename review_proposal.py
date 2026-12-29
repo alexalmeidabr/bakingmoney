@@ -64,7 +64,8 @@ def journal_stop_receipts(store, run):
     retired = {(item['retired_at'], item['stage']) for item in run.get('stage_history', [])
                if item['state']['status'] in {'running', 'blocked', 'failed'}}
     for aid, activity in run.get('activities', {}).items():
-        if 'retired_at' in activity and activity['status'] == 'running':
+        if 'retired_at' in activity and (activity['status'] == 'running' or (
+                activity['kind'] == 'agent' and activity['status'] in {'blocked', 'failed'})):
             retired.add((activity['retired_at'], aid))
             retired.add((activity['retired_at'], 'activity:' + aid))
     with store.connect() as conn:
@@ -210,7 +211,8 @@ def verify_verdict(run, state, original, author):
         raise RunConflict('Invalid archived verifier original')
     expected = binding(run, 'evidence_verifier')
     for record in (original, report, author or {}):
-        if 'binding' in record and not same_binding(record['binding'], expected):
+        if (record.get('input_hash', expected['input_hash']) != expected['input_hash']
+                or 'binding' in record and not same_binding(record['binding'], expected)):
             raise RunConflict('Verifier report must bind exact current invocation')
         if record.get('correction_requests') or record.get('outcome') in ('rejected', 'broader_review'):
             raise RunConflict('Unresolved verifier verdict in archived original')

@@ -78,7 +78,10 @@ python tools/review_control.py transfer RUN_ID --root RUN_FOLDER --file checkpoi
 All files in one transfer use distinct portable filenames directly inside the
 run folder. Match the exact spelling and case of every reserved output.
 The archive reserves `manifest.json` and `evaluation-index.json` in all
-letter cases. Each local transfer needs a slot for its generated report
+letter cases. Keep the filenames of all ten methodology files and every
+role contract available for their original documents, even before upload.
+Use separate filenames for reports, outputs and attachments.
+Each local transfer needs a slot for its generated report
 within the 500-file limit. Count adopted policies, amendments and economic
 contract files in the dependency limit. Identical pins count once.
 Plan at most 499 outputs including companions.
@@ -153,7 +156,9 @@ exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
   when both are present. The unresolved issue count
   must be an integer. A mismatch stops the assignment before it uses an
   execution. Before variable and scenario work, the server reads the original
-  verifier report and checks that every claim is supported. A standalone
+  verifier report and checks that every claim is supported. An explicit
+  verifier input hash must match the current assignment, including inside
+  a nested report or correction request. A standalone
   preflight receipt must match the source manifest hash, pack, agents and
   counts of sources, claims and findings. The lead must disclose at least as
   many gaps as the auditor identified across distinct coverage topics.
@@ -211,9 +216,13 @@ For a material evidence amendment, follow the explicitly adopted
 `review-continuation.md` policy. Use the original integer Base ID in the
 manifest. The proposed pack must follow the Core Evidence Pack schema.
 Every claim needs nonblank text. Administrative notes and changes to whitespace
-alone cannot establish a factual change. Each cited source must have nonblank
+alone cannot establish a factual change. Reordering a list of facts also
+leaves the execution allowance unchanged. Each cited source must have nonblank
 archived content, both for amendments and for bounded corrections. Empty JSON
-records cannot serve as sources. Before retiring a generation, the server
+records, methodology files, adopted policies, review contracts, verifier
+inputs and the packs under review cannot serve as source evidence. Keep
+the underlying source material separate from those documents.
+Before retiring a generation, the server
 rechecks its archived originals and the adopted policy. Shared files cannot
 include a peer answer that a new independent author must be isolated from.
 
@@ -301,9 +310,19 @@ findings or decisions in the surrounding record must agree with it.
 When retiring a correction's dependent activities, use `activity:<id>` in
 `host_stops` if an activity ID duplicates a stage name. Keep the stage
 receipt under the stage name. Each receipt must bind its own invocation.
-Existing unambiguous activity IDs remain supported.
-Without a trusted adapter, continue
-under supervision. Once evidence preflight has started for an accepted
+Existing unambiguous activity IDs remain supported. Include stop receipts
+for affected agents recorded as blocked or failed as well as running agents.
+Reconcile active system tasks without a host identity before correction.
+
+For ordinary retry and invalidation, confirm that every affected worker
+has stopped, including agents linked through dependencies and handoffs.
+A waiting reservation's release approval covers only that reservation.
+Finish or reconcile any associated running agents separately before release.
+Without a trusted adapter, continue under supervision. If a host rejects
+the correction or continuation assignment, its rejection stays in the
+journal. The status reflects subsequent manual progress once the candidate
+is recorded or evidence preflight starts. An unacknowledged dispatch
+still requires reconciliation. Once evidence preflight has started for an accepted
 correction, resume from the current journal. The helper and server decline a
 late automatic continuation even if the original coordinator continued
 manually. Existing delivery acknowledgements still require reconciliation.

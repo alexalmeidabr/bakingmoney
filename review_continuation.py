@@ -33,14 +33,13 @@ def _id(value):
     return value
 
 
-def _evidence(archive, run, values, *, sources=False):
+def _evidence(archive, run, values, *, excluded_json=None):
     result = pins(values)
     for pin in result:
         raw = check_file(archive, run, pin)
-        if sources and run.get('supervisor_version'):
-            from work_supervisor import has_record_content
-            if not has_record_content(raw):
-                raise ValueError('Nonempty archived source bytes required for each factual change')
+        if excluded_json is not None:
+            from work_supervisor import check_source_bytes
+            check_source_bytes(run, pin, raw, excluded_json)
     return result
 
 
@@ -197,20 +196,27 @@ def _amendment(store, run, event, now, stages):
         validate_supervised_pack(proposed, run['symbol'])
     old, new = pack_claims(prior), pack_claims(proposed)
     changed = {p for p in old.keys() | new.keys() if old.get(p) != new.get(p)}
-    if run.get('supervisor_version') and changed and all(
-            p in old and p in new and old[p].split() == new[p].split() for p in changed):
-        raise ValueError('Whitespace alone cannot establish a factual claim change')
+    if run.get('supervisor_version') and changed:
+        # List positions change when a coordinator sorts facts. Compare the
+        # text within each section, preserving multiplicity and scalar fields.
+        def facts(claims):
+            return sorted((re.sub(r'/[0-9]+$', '', path), text.split()) for path, text in claims.items())
+        if facts(old) == facts(new):
+            raise ValueError('Whitespace and ordering alone cannot establish a factual claim change')
     changes = record['changes']
     if (not changed or not isinstance(changes, list) or not changes or len(changes) > 500
             or any(not isinstance(c, dict) or set(c) != {'path','prior','new','reason','sources'} for c in changes)
             or len({c['path'] for c in changes}) != len(changes) or {c['path'] for c in changes} != changed):
         raise ValueError('Actual changed factual claims required; hash-only changes cannot grant an allowance')
+    excluded_json = None
+    if run.get('supervisor_version'):
+        excluded_json = {verifier['input_hash'], canonical_hash(prior), canonical_hash(proposed)}
     for change in changes:
         p = change['path']
         if change['prior'] != old.get(p) or change['new'] != new.get(p):
             raise ValueError('Amendment claim text differs from archived packs')
         _text(change['reason'])
-        _evidence(store.archive, run, change['sources'], sources=True)
+        _evidence(store.archive, run, change['sources'], excluded_json=excluded_json)
     if sum(_used(run['stages'][s]) for s in AUTHOR_STAGES) >= MAX_EXECUTIONS:
         raise RunConflict('Run author execution budget exhausted')
     if run.get('supervisor_version'):

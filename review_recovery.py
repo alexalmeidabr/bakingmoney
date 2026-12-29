@@ -72,10 +72,22 @@ def contract(run, stage, dependencies, outputs, activity_id=None):
                 dependencies=deps,outputs=copy.deepcopy(outputs))
 
 
+def check_output_names(run, paths):
+    # Some role contracts are first uploaded much later in the review.
+    if run.get('supervisor_version'):
+        from review_preparation import DISPATCH_ROLES
+        from economic_review import METHOD_FILES
+        reserved = {name.casefold() for name in (*METHOD_FILES, *DISPATCH_ROLES.values())}
+        if any(path.casefold() in reserved for path in paths):
+            raise ValueError('Output filename is reserved for a mandatory review document')
+
+
 def check_ownership(run, identity, outputs, new_destinations=True):
     states=[*run['stages'].values(),*run.get('activities',{}).values(),
             *[h['state'] for h in run.get('stage_history',[])]]
     names={p['path'].casefold() for p in outputs}
+    if new_destinations:
+        check_output_names(run, names)
     for state in states:
         legacy=state.get('legacy_output_recovery')
         if legacy and legacy['binding']!=identity:
@@ -112,6 +124,7 @@ def validate_upload(run, path, identity):
         if any(p['path'] != path and p['path'].casefold() == path.casefold()
                for p in state['output_contract']['outputs']):
             raise ValueError('Use the exact spelling of the reserved output filename')
+        check_output_names(run, [path])
         check_ownership(run,identity,[{'path':path}],new_destinations=False)
     else:
         states=[*run['stages'].values(),*run.get('activities',{}).values(),

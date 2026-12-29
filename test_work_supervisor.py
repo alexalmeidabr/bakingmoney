@@ -353,6 +353,163 @@ class WorkSupervisorTests(unittest.TestCase):
                 path.write_bytes(original)
         self.assertEqual(self.accept_components('run', receipt, refs)['status'], 'accepted')
 
+    def test_flat_verifier_cannot_attest_to_a_different_candidate(self):
+        put = self.put
+        def change(name, raw):
+            if name == 'evidence_verifier-output.json':
+                report = self.payload['evidence_provenance']['agents'][2]['output']
+                report['input_hash'] = '0' * 64
+                raw = json.dumps(report).encode()
+            return put(name, raw)
+        self.put = change
+        with self.assertRaisesRegex(RunConflict, 'current invocation'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['variable_evidence']['attempt'], 0)
+
+    def test_nested_correction_verdict_must_identify_the_bound_input(self):
+        put = self.put
+        def change(name, raw):
+            if name == 'initial-output.JSON':
+                report = json.loads(raw)
+                identity = report['binding']
+                raw = json.dumps(dict(role='claim_verifier', run_id=identity['agent_id'],
+                    input_hash=identity['input_hash'], output=dict(report, input_hash='0'*64))).encode()
+            return put(name, raw)
+        self.put = change
+        with self.assertRaisesRegex(ValueError, 'current invocation'):
+            self.setup_proposal(correction=True, evidence_only=True)
+        self.assertEqual(self.get()['evidence_correction']['cycles'], [])
+
+    def test_correction_reconciles_interrupted_dependent_agent_before_retirement(self):
+        from review_recovery import binding
+        from review_proposal import verify_archive_originals
+        apply = self.apply
+        def interrupted(action, **kwargs):
+            if action == 'correction_candidate':
+                for status in ('failed', 'blocked'):
+                    run = apply('activity', activity=dict(id=status, kind='agent', stage=self.stage,
+                                label='Review', agent_id=status, input_hash='3'*64, status=status,
+                                message='Disconnected'), failure_kind='infrastructure_interruption')
+                    with self.subTest(status=status), self.assertRaises(ValueError):
+                        apply(action, **kwargs)
+                    self.assertEqual(self.get()['revision'], run['revision'])
+                    stop = dict(receipt_source='host_controller', binding=binding(run, self.stage, status),
+                                host_event_id='stop-'+status, state='stopped', host_agent_id=status)
+                    kwargs['host_stops']['activity:'+status] = self.put(status+'.json', json.dumps(stop).encode())
+            return apply(action, **kwargs)
+        self.apply = interrupted
+        self.setup_proposal(correction=True, evidence_only=True)
+        self.restart()
+        run = self.get()
+        for status in ('failed', 'blocked'):
+            self.assertTrue(run['activities'][status]['historical'])
+            path = self.archive.path('TEST', 'run', status+'.json')
+            raw = path.read_bytes()
+            path.write_bytes(b'{}')
+            with self.assertRaisesRegex(RunConflict, status+'.json'):
+                verify_archive_originals(run, self.archive, store=self.store)
+            path.write_bytes(raw)
+
+    def test_invalidation_cannot_silently_retire_a_running_dependent_agent(self):
+        self.apply('activity', activity=dict(id='prep', kind='coordinator', stage=self.stage,
+                   label='Prepare', agent_id='lead', input_hash='2'*64, status='completed'))
+        run = self.apply('activity', activity=dict(id='independent', kind='agent', depends_on=['prep'],
+                         label='Review', agent_id='other', input_hash='3'*64, status='running'))
+        with self.assertRaisesRegex(RunConflict, 'agent'):
+            self.apply('invalidate', reason='Refresh research')
+        self.assertEqual(self.get()['revision'], run['revision'])
+        retired = self.apply('invalidate', reason='Confirmed all stopped', worker_stopped=True)
+        self.assertTrue(retired['activities']['independent']['historical'])
+
+    def test_reservation_stop_does_not_stop_an_independent_agent(self):
+        from review_reservations import approve_stop
+        release = dict(self.waiting_release(), event_id='release-agent')
+        self.apply('activity', activity=dict(id='independent', kind='agent', stage=self.stage,
+                   label='Review', agent_id='other', input_hash='3'*64, status='running'))
+        approve_stop(self.store, 'run', self.stage, release, 'admin')
+        with self.assertRaisesRegex(RunConflict, 'agent'):
+            self.store.update('run', dict(release, expected_revision=self.get()['revision']))
+        self.apply('activity', activity=dict(id='independent', status='completed', artifacts=[self.inp]))
+        run = self.store.update('run', dict(release, expected_revision=self.get()['revision']))
+        self.assertTrue(run['activities']['independent']['historical'])
+
+    def test_amendment_cannot_renew_allowances_by_reordering_facts(self):
+        from unittest.mock import patch
+        import test_agent_scenario_submission as fixtures
+        pack = fixtures.evidence_pack()
+        pack['reporting_context']['material_facts'].append('Margins rose.')
+        with patch.object(fixtures, 'evidence_pack', return_value=pack):
+            event, manifest, candidate = self.amendment_request()
+        proposed = deepcopy(candidate['core_evidence_pack'])
+        facts = proposed['reporting_context']['material_facts']
+        facts.reverse()
+        facts[0] = '  Margins   rose. '
+        manifest['proposed_pack'] = self.put('reordered.json', json.dumps(proposed).encode())
+        change, = manifest['changes']
+        manifest['changes'] = [dict(change, path='/reporting_context/material_facts/'+str(i),
+                                    prior=old, new=new) for i, (old, new) in enumerate(zip(
+                                        pack['reporting_context']['material_facts'], facts))]
+        pin = self.put('reordered-manifest.json', json.dumps(manifest).encode())
+        with self.assertRaisesRegex(ValueError, 'claim change'):
+            self.store.update('run', dict(event, manifest=pin))
+        self.assertEqual(self.get()['revision'], event['expected_revision'])
+        self.assertEqual(len(self.store.update('run', event)['continuation']['amendments']), 1)
+
+    def test_correction_cannot_use_the_verifier_input_as_source_evidence(self):
+        put = self.put
+        def change(name, raw):
+            if name == 'amendment.json':
+                manifest = json.loads(raw)
+                manifest['sources'] = [self.get()['stages']['evidence_verifier']['package']['input']]
+                raw = json.dumps(manifest).encode()
+            return put(name, raw)
+        self.put = change
+        with self.assertRaisesRegex(ValueError, 'source'):
+            self.setup_proposal(correction=True, evidence_only=True)
+        self.assertEqual(self.get()['evidence_correction']['cycles'][0]['status'], 'queued')
+
+    def test_amendment_cannot_use_the_adopted_policy_as_source_evidence(self):
+        self.check_bad_amendment_source(lambda: self.get()['continuation']['document'], 'source')
+
+    def test_amendment_cannot_cite_a_reformatted_copy_of_its_prior_pack(self):
+        def prior():
+            raw = self.archive.read('TEST', 'run', 'prior.json')[0]
+            return self.put('filing.json', json.dumps(json.loads(raw), indent=4).encode())
+        self.check_bad_amendment_source(prior, 'source')
+
+    def test_bound_attachment_cannot_take_a_future_role_contract_name(self):
+        from review_recovery import binding, validate_upload
+        self.active()
+        run = self.get()
+        with self.assertRaisesRegex(ValueError, 'reserved'):
+            validate_upload(run, 'ECONOMIC-REVIEW.md', binding(run, self.stage))
+        validate_upload(run, 'economic-review.md', None)
+
+    def test_correction_waits_for_unbound_system_activity_to_finish(self):
+        apply = self.apply
+        def with_system(action, **kwargs):
+            if action == 'correction_candidate':
+                apply('activity', activity=dict(id='audit', kind='system', label='Collect receipts',
+                                                stage=self.stage, status='running'))
+                with self.assertRaisesRegex(RunConflict, 'system activity'):
+                    apply(action, **kwargs)
+                apply('activity', activity=dict(id='audit', status='completed'))
+            return apply(action, **kwargs)
+        self.apply = with_system
+        self.setup_proposal(correction=True, evidence_only=True)
+        self.assertTrue(self.get()['activities']['audit']['historical'])
+
+    def test_assignment_cannot_reserve_a_future_role_contract_as_output(self):
+        from review_recovery import contract
+        run = self.get()
+        stage = run['stages'][self.stage]
+        stage.update(agent_id='author', input_hash=canonical_hash(self.research), lease_id='job')
+        outputs = self.prepare()['outputs']
+        for name in ('economic-review.md', 'AGENTIC-REVIEW-PROVENANCE.MD'):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'reserved'):
+                contract(run, self.stage, [self.inp], outputs + [dict(path=name, kind='companion')])
+        contract(run, self.stage, [self.inp], outputs)
+
     def test_verifier_requires_draft_claims_matching_the_assembler_draft(self):
         from work_supervisor import check_verifier_candidate
         candidate = self.setup_proposal(evidence_only=True)
@@ -564,6 +721,49 @@ class WorkSupervisorTests(unittest.TestCase):
         self.assertEqual(state['execution_attempts'], 1)
         check_assignment(run, stage, 'independent', '1'*64)
         correction.check_gate(run, stage, 'reserve', dict(agent_id='independent'))
+
+    def test_rejected_dispatch_does_not_mask_subsequent_manual_progress(self):
+        import review_correction as correction
+        from review_recovery import linked_execution
+        apply = self.apply
+        def rejected(task):
+            run = self.get()
+            cycle = correction.current(run)
+            identity = correction.dispatch_binding(run, cycle, task)
+            claim = dict(task=task, correction_id=cycle['id'], dispatch_id='correction-'+canonical_hash(identity))
+            host = dict(receipt_source='host_controller', host_event_id=task+'-stop', binding=identity)
+            def pin(name, obj):
+                return self.put(task+'-'+name+'.json', json.dumps(obj).encode())
+            apply('correction_dispatch', **claim, claimant_id='test',
+                  assignment=pin('plan', correction.assignment_record(run, task)),
+                  host_receipt=pin('stop', dict(host, state='stopped')))
+            receipt = dict(host, host_event_id=task+'-reply', dispatch_id=claim['dispatch_id'],
+                           coordinator_host_id='lead', status='rejected')
+            held = apply('correction_dispatch_receipt', **claim, host_receipt=pin('reply', receipt))
+            self.assertEqual(held['presentation_status'], 'blocked')
+
+        def manual(action, **kwargs):
+            if action == 'correction_candidate':
+                rejected('correct')
+            if action == 'start' and self.stage == 'evidence_preflight':
+                rejected('continue')
+            run = apply(action, **kwargs)
+            if action == 'correction_candidate':
+                self.assertEqual(run['presentation_status'], 'running_correcting_evidence')
+            return run
+        self.apply = manual
+        saved = self.approve_and_start(self.setup_proposal(correction=True))
+        self.assertEqual(saved['presentation_status'], 'running')
+        self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
+        self.apply('complete', lease_id=saved['stages']['save']['lease_id'], saved_version_id=2,
+                   artifacts=[self.inp], submission_hash=saved['stages']['scenario_validation']['proposal']['submission_hash'])
+        self.restart()
+        with self.store.connect() as conn:
+            linked = linked_execution(conn, 'TEST', 'run')
+        self.assertEqual(linked['presentation_status'], 'awaiting_readback')
+        self.assertEqual(self.get()['presentation_status'], 'awaiting_readback')
+        self.assertEqual([d['state'] for d in correction.current(self.get())['dispatches'].values()],
+                         ['rejected', 'rejected'])
 
     def test_malformed_rejection_does_not_release_committed_correction(self):
         import review_correction as correction
@@ -4565,6 +4765,14 @@ class ControlHTTPTests(unittest.TestCase):
         self.assertFalse((files.root/'a.json').exists())
         self.assertEqual(client.request(prefix)['evaluation']['files'], before)
         self.assertEqual(client.get(run_id)['revision'], 2)
+
+    def test_dispatch_report_cannot_take_a_future_role_contract_name(self):
+        from tools.review_control import transfer
+        files, client, spec = self.transfer_fixture()
+        with self.assertRaisesRegex(ValueError, 'reserved'):
+            transfer(files.root, dict(spec, report='agentic-review-provenance.md'), client)
+        self.assertEqual(client.request('/api/evaluations/NVDA/'+spec['run_id'])['evaluation']['files'], {})
+        self.assertFalse((files.root/'agentic-review-provenance.md').exists())
 
     def test_transfer_rejects_case_collision_before_writing_any_dependency(self):
         from tools.review_control import transfer

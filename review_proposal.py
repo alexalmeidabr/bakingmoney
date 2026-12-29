@@ -15,6 +15,42 @@ def fingerprint(value):
                                      allow_nan=False).encode()).hexdigest()
 
 
+def recovery_originals(run):
+    """Include operational evidence that lives outside the stage bundles."""
+    from economic_contract_compatibility import required_dependencies
+    from review_correction import dependencies
+    yield from required_dependencies(run)
+    yield from dependencies(run)
+    if run.get('continuation'):
+        yield run['continuation']['document']
+        for amendment in run['continuation']['amendments']:
+            yield amendment['manifest']
+            yield amendment['prior_pack']
+            yield amendment['proposed_pack']
+            for change in amendment['changes']:
+                yield from change['sources']
+    tasks = list(run.get('infrastructure_recovery_history', []))
+    if run.get('infrastructure_recovery'):
+        tasks.append(run['infrastructure_recovery'])
+    for task in tasks:
+        yield task['observation']['receipt']
+        for check in task['checks']:
+            yield from check['evidence']
+        yield from task.get('resolution', {}).get('evidence', [])
+    for blocker in run.get('blockers', {}).values():
+        yield from blocker.get('evidence', [])
+        yield from blocker.get('resolution', {}).get('evidence', [])
+    yield from run.get('recovery_validator_stops', {}).values()
+    dispatches = list(run.get('recovery_dispatches', {}).values())
+    for cycle in run.get('evidence_correction', {}).get('cycles', []):
+        dispatches.extend(cycle['dispatches'].values())
+        yield from cycle.get('sources', [])
+    for record in dispatches:
+        for field in ('assignment', 'host_receipt', 'acknowledgement'):
+            if field in record:
+                yield record[field]
+
+
 def verify_archive_originals(run, archive):
     """Recheck all journal originals before retiring a generation or freezing its archive."""
     verified = set()
@@ -25,6 +61,7 @@ def verify_archive_originals(run, archive):
     states.extend(marker for markers in run.get('execution_measurements', {}).values()
                   for marker in markers.values())
     states.extend(run.get('reservation_reconciliations', []))
+    states.append(dict(artifacts=list(recovery_originals(run))))
     for state in states:
         bundle = state.get('output_bundle')
         pins = list(state.get('artifacts', []))

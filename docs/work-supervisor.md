@@ -42,8 +42,11 @@ wake a disconnected chat. A trusted host or the user must resume Work.
 A supervised challenge records its disposition once. Before accepting it,
 the server verifies the current Base and the archive's run and methodology
 pins, checks for a committed save and reads the three reviewers' archived
-outputs and the disposition artifacts again. For contracted reviewers it also
-reads the complete bundle manifest and original dependencies. Reviewers
+outputs and the disposition artifacts again. Each reviewer must record a
+separate nonempty report. Contracted reports must be declared outputs.
+A recorded handoff from another selected reviewer or a dependency containing
+a peer answer invalidates the first pass. For contracted reviewers, the server
+also reads the complete bundle manifest and original dependencies. Reviewers
 recorded before a stage is assigned retain their activity ID and a null stage
 in the binding. Use that ID for both `activity_id` and `lease_id`.
 An active infrastructure hold prevents a decision. Resolve outstanding
@@ -334,6 +337,8 @@ are complete. Acceptance freezes the folder. Use the run ID from the approved
 submission. Before acceptance, the server rechecks the saved analysis,
 archive pins, current and retired stage records, activity artifacts, host
 receipts and bundled originals, including the save and readback records.
+This includes past and current interruption reports, readiness and resolution
+evidence, validator stops, dispatch acknowledgements and adopted policies.
 Restore any missing or damaged originals before retrying
 acceptance. All ten methodology hashes must match. Additional archive
 dependencies must match the journal, which may contain further contextual pins.
@@ -388,6 +393,12 @@ Before restarting analytical validation, the supervisor checks for a committed
 save, verifies that the Base is still current and reopens the original archive
 and any adopted continuation policy. If the Base changes after dispatch, record
 the original host acknowledgement so delivery can still be reconciled.
+
+The restore helper checks for journal changes after transfer. If the safe
+next step has changed, follow the refreshed `next_action`. A result of
+`restored_for_inspection` preserves the files without recommending validation.
+For `reconcile_restore`, reconcile the restored journal. For
+`reconcile_infrastructure`, resolve the existing infrastructure hold first.
 
 Cancelled activities remain historical even with a complete bundle.
 For a blocked activity, record its supported failure classification on that

@@ -326,6 +326,15 @@ class WorkSupervisorTests(unittest.TestCase):
         self.assertEqual(run['recovery_validator_stops'][dispatch], pin)
         self.assertEqual(run['supervision']['author_executions'], 1)
         guidance('validate_originals', 'resume_validation')
+        from review_proposal import verify_archive_originals
+        verify_archive_originals(run, self.archive)
+        for name in ('policy.md', 'stop.json', 'ack.json', 'reader-stop.json'):
+            path = self.archive.path('TEST', 'run', name)
+            raw = path.read_bytes()
+            path.write_bytes(b'{}')
+            with self.subTest(file=name), self.assertRaisesRegex(RunConflict, name):
+                verify_archive_originals(run, self.archive)
+            path.write_bytes(raw)
 
     def test_adopted_contract_holds_old_proposal(self):
         self.setup_proposal()
@@ -400,7 +409,7 @@ class WorkSupervisorTests(unittest.TestCase):
         self.archive = self.store.archive = original
         self.assertEqual(self.store.update('run', event)['status'], 'completed')
 
-    def contracted_impact_review(self, stage):
+    def contracted_impact_review(self, stage, extra=()):
         self.stage = stage
         body = dict(id='impact', kind='agent', agent_id='fourth', label='Impact',
                     input_hash=canonical_hash(self.research), status='running')
@@ -410,7 +419,7 @@ class WorkSupervisorTests(unittest.TestCase):
         refs = [dict(path=n, sha256=h, bytes=self.archive.get('TEST','run')['files'][n]['bytes'])
                 for n,h in self.pins.items()]
         lease = dict(activity_id='impact', lease_id='impact')
-        event = self.event('output_contract', **lease, dependencies=refs + [self.inp],
+        event = self.event('output_contract', **lease, dependencies=refs + [self.inp, *extra],
                            outputs=[dict(path='impact.json', kind='output'), dict(path='notes.json', kind='handoff')])
         if stage is None:
             del event['stage']
@@ -428,6 +437,35 @@ class WorkSupervisorTests(unittest.TestCase):
         restored = recovery_plan(self.archive, run)['activities']['impact']
         self.assertEqual(restored['output_state'], 'bundle_verified')
         self.assertEqual(restored['next_action'], 'retain_completed')
+
+    def test_challenge_requires_independently_recorded_first_passes(self):
+        ids = self.challenge_reviewers()
+        first = self.get()['activities']['one']['artifacts'][0]
+        for name, output, inputs in [
+                ('shared', first, []),
+                ('empty', self.put('empty.txt', b''), []),
+                ('informed', self.put('four.json', b'{"reviewer":"four"}'),
+                 [dict(node_id='one', artifacts=[first])])]:
+            self.apply('activity', activity=dict(id=name, label='Impact', kind='agent', agent_id=name,
+                input_hash='3'*64, status='completed', artifacts=[output], inputs=inputs))
+            revision = self.get()['revision']
+            with self.subTest(case=name), self.assertRaisesRegex(RunConflict, 'independent'):
+                self.apply('challenge_decision', decision='no_change', reviewers=ids[:2]+[name],
+                           reason='No change', artifacts=[self.inp])
+            self.assertEqual(self.get()['revision'], revision)
+        self.apply('challenge_decision', decision='no_change', reviewers=ids,
+                   reason='No change', artifacts=[self.inp])
+
+    def test_challenge_cannot_use_a_reformatted_peer_report_as_a_dependency(self):
+        ids = self.challenge_reviewers(canonical_hash(self.research))
+        copy = self.put('context.json', b'{"reviewer":"one"}')
+        lease = self.contracted_impact_review(None, [copy])
+        files = [self.put('impact.json', b'{"result":1}'), self.put('notes.json', b'{}')]
+        self.apply('checkpoint_assignment', **lease, files=files)
+        self.apply('activity', activity=dict(id='impact', status='completed', artifacts=files))
+        with self.assertRaisesRegex(RunConflict, 'peer outputs'):
+            self.apply('challenge_decision', reviewers=ids[:2]+['impact'], decision='re_evaluate',
+                       reason='Material', artifacts=[self.inp])
 
     def test_challenge_cannot_close_with_damaged_reviewer_bundle(self):
         ids = self.challenge_reviewers(canonical_hash(self.research))
@@ -447,6 +485,60 @@ class WorkSupervisorTests(unittest.TestCase):
         path.write_bytes(original)
         self.assertEqual(self.store.update('run', event)['status'], 'completed')
 
+    def test_restore_rechecks_guidance_for_unchanged_binding(self):
+        from unittest.mock import patch
+        from tools.review_recovery import restore
+        from review_recovery import recovery_plan
+        state = self.active()
+        self.apply('checkpoint_assignment', lease_id=state['lease_id'],
+                   files=[self.put('answer.json', b'{"result":1}'), self.put('handoff.json', b'{}')])
+        def request(path):
+            if path.endswith('/recovery'):
+                return dict(recovery=recovery_plan(self.archive, self.get()))
+            return dict(run=self.get())
+        def read(prefix, ref, request):
+            if self.get()['stages'][self.stage]['status'] == 'running':
+                self.apply('block', lease_id=state['lease_id'], message='Needs classification')
+            return self.archive.read('TEST', 'run', ref['path'])[0]
+        with patch('tools.review_recovery.get_file', read):
+            result = restore('run', self.stage, self.root/'originals', request)
+        self.assertEqual(result['status'], 'restored_for_inspection')
+        self.assertEqual(result['next_action'], 'classify_failure')
+        self.assertEqual((self.root/'originals'/'answer.json').read_bytes(), b'{"result":1}')
+
+    def test_restore_honors_global_holds_with_a_verified_bundle(self):
+        from review_recovery import recovery_plan
+        state = self.active()
+        self.apply('checkpoint_assignment', lease_id=state['lease_id'],
+                   files=[self.put('answer.json', b'{"result":1}'), self.put('handoff.json', b'{}')])
+        stopped = self.apply('block', lease_id=state['lease_id'],
+                             failure_kind='infrastructure_interruption', message='Offline')
+        receipt = self.put('pause.json', json.dumps(dict(source='work_tool_error',
+            code='environment_offline', environment_id='fixture', tool_call_id='call')).encode())
+        paused = self.apply('infrastructure_pause', reason='Synthetic outage',
+            observation=dict(kind='executor_unavailable', receipt=receipt))
+        with self.assertRaisesRegex(RunConflict, 'Infrastructure'):
+            self.apply('recover_output', lease_id=state['lease_id'], worker_stopped=True, reason='Resume')
+        for run, action in [(stopped, 'resume_validation'), (paused, 'reconcile_infrastructure'),
+                            (dict(paused, restore_reconciliation_required=True), 'reconcile_restore')]:
+            with self.subTest(action=action):
+                status = recovery_plan(self.archive, run)['stages'][self.stage]
+                self.assertEqual(status['output_state'], 'bundle_verified')
+                self.assertEqual(status['next_action'], action)
+
+    def test_supervised_attempts_require_exact_integer_identity(self):
+        from tools.review_recovery import get_run
+        from review_recovery import binding
+        state = self.active()
+        run = self.get()
+        for bad in (True, 1.0):
+            with self.subTest(attempt=bad), self.assertRaisesRegex(RunConflict, 'attempt'):
+                self.apply('heartbeat', lease_id=state['lease_id'], attempt=bad)
+            plan = dict(binding=dict(binding(run, self.stage), attempt=bad))
+            with self.subTest(binding=bad), self.assertRaises(ValueError):
+                get_run(plan, lambda path: dict(run=run))
+        self.apply('heartbeat', lease_id=state['lease_id'], attempt=1)
+
     def test_restore_limits_apply_separately_to_dependencies_and_outputs(self):
         from unittest.mock import patch
         from tools.review_recovery import restore
@@ -460,16 +552,17 @@ class WorkSupervisorTests(unittest.TestCase):
                         binding=contract['binding'], files=outputs)
         raw = json.dumps(manifest).encode()
         pin = self.put('bundle.json', raw)
-        record = dict(output_state='bundle_verified', dependencies=contract['dependencies'],
+        record = dict(output_state='bundle_verified', next_action='resume_validation', dependencies=contract['dependencies'],
                       manifest=pin, binding=contract['binding'])
         def request(path):
             if path.endswith('/recovery'):
-                return dict(recovery=dict(symbol='TEST', stages={self.stage:record}))
+                return dict(recovery=dict(symbol='TEST', revision=run['revision'], stages={self.stage:record}))
             return dict(run=run)
         def read(prefix, ref, request):
             return b'{}' if ref in outputs else self.archive.read('TEST', 'run', ref['path'])[0]
         with patch('tools.review_recovery.get_file', read), patch('tools.review_recovery.write_bytes_once') as write:
             result = restore('run', self.stage, self.root/'fresh', request)
+            self.assertEqual(result['status'], 'restored_for_validation')
             self.assertEqual(write.call_count, len(contract['dependencies']) + MAX_FILES + 1)
             self.assertEqual(result['files'], contract['dependencies'] + outputs + [pin])
             for name, group in [('oversized', outputs + [dict(outputs[0], path='extra.json')]),
@@ -1470,6 +1563,18 @@ class WorkSupervisorTests(unittest.TestCase):
                 plan = recovery_plan(self.archive, run)['activities']['audit']
                 self.assertEqual(plan['output_state'], 'bundle_verified')
                 self.assertEqual(plan['next_action'], expected)
+                from unittest.mock import patch
+                from tools.review_recovery import restore
+                def request(path):
+                    if path.endswith('/recovery'):
+                        return dict(recovery=recovery_plan(self.archive, run))
+                    return dict(run=run)
+                def read(prefix, ref, request):
+                    return self.archive.read('TEST', 'run', ref['path'])[0]
+                with patch('tools.review_recovery.get_file', read):
+                    result = restore('run', self.stage, self.root/status, request, 'audit')
+                self.assertEqual(result['status'], 'restored_for_inspection')
+                self.assertEqual(result['next_action'], expected)
 
     def test_cancel_requires_release_of_waiting_reservation(self):
         from review_recovery import binding
@@ -1658,6 +1763,17 @@ class WorkSupervisorTests(unittest.TestCase):
         run = self.apply('start', input_hash='3'*64, agent_id='reader')
         done = self.apply('complete', lease_id=run['stages']['readback']['lease_id'], **receipt)
         self.assertEqual(done['status'], 'completed')
+
+        refs = self.archive_components('run')
+        for name in ('interruption.json', 'reconnection.json'):
+            path = self.archive.path('TEST', 'run', name)
+            original = path.read_bytes()
+            path.write_bytes(b'{}')
+            with self.subTest(file=name), self.assertRaisesRegex(RunConflict, name):
+                self.accept_components('run', receipt, refs)
+            self.assertEqual(self.archive.get('TEST', 'run')['status'], 'in_progress')
+            path.write_bytes(original)
+        self.assertEqual(self.accept_components('run', receipt, refs)['status'], 'accepted')
 
     def test_changed_base_blocks_activation(self):
         r = self.store.update('run', self.prepare())

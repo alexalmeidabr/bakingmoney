@@ -525,7 +525,8 @@ class ReviewRunStore:
                 raise RunConflict('Stage is not running')
             if not e.get('lease_id') or e['lease_id'] != s.get('lease_id'):
                 raise RunConflict('Worker lease is missing or obsolete; never publish a superseded output')
-            if 'attempt' in e and e['attempt'] != s['attempt']:
+            if 'attempt' in e and (e['attempt'] != s['attempt'] or
+                                   (r.get('supervisor_version') and type(e['attempt']) is not int)):
                 raise RunConflict('Obsolete worker attempt')
             s['heartbeat_at'] = now
             if action == 'progress':

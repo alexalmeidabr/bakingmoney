@@ -272,6 +272,18 @@ def stage_json_records(state, files):
             yield pin
 
 
+def validation_hold(run):
+    """A verified bundle survives a pause, but cannot authorize a restart."""
+    if run.get('supervisor_version'):
+        if run.get('restore_reconciliation_required'):
+            return 'reconcile_restore'
+        from review_infrastructure import ACTIVE
+        task = run.get('infrastructure_recovery')
+        if task and task.get('state') in ACTIVE:
+            return 'reconcile_infrastructure'
+    return None
+
+
 def validation_guidance(run, stage, default):
     """Keep instructions tied to this exact lease and its host acknowledgement."""
     dispatches = run.get('recovery_dispatches')
@@ -279,6 +291,8 @@ def validation_guidance(run, stage, default):
     interrupted = run.get('supervisor_version') and status in {'failed', 'blocked'}
     if interrupted and not run['stages'][stage].get('failure', {}).get('kind'):
         default = 'classify_failure'
+    else:
+        default = validation_hold(run) or default
     if not dispatches or (status != 'running' and not interrupted):
         return default
     from review_continuation import dispatch_identity
@@ -360,6 +374,8 @@ def recovery_plan(archive, run):
                 elif (run.get('supervisor_version') and s['status'] in {'blocked', 'failed'}
                       and not s.get('failure', {}).get('kind')):
                     p['next_action'] = 'classify_failure' if s['status'] == 'blocked' else 'inspect_recovery'
+                elif aid:
+                    p['next_action'] = validation_hold(run) or p['next_action']
             if p['invalid_files']: p.update(output_state='unverifiable',next_action='reconcile_artifacts')
             if s.get('failure',{}).get('kind')=='analytical_validation': p['next_action']='resolve_analytical_failure'
         if run.get('supervisor_version') and s.get('reservation', {}).get('phase') == 'reserved':

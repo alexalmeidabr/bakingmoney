@@ -69,7 +69,9 @@ def check_challenge_decision(store, run, reviewers, artifacts, decision):
         raise RunConflict('Require exact independent challenge reviewer IDs')
     from review_recovery import check_archive_identity, read_bundle
     try:
-        check_archive_identity(run, store.archive.get(run['symbol'], run['id']))
+        manifest = store.archive.get(run['symbol'], run['id'])
+        check_archive_identity(run, manifest)
+        check_impact_independence(store.archive, run, reviewers, manifest['files'])
         for reviewer in reviewers:
             if reviewer.get('output_contract'):
                 read_bundle(store.archive, run, reviewer.get('stage'),
@@ -78,8 +80,32 @@ def check_challenge_decision(store, run, reviewers, artifacts, decision):
                 check_file(store.archive, run, pin)
         for pin in artifacts:
             check_file(store.archive, run, pin)
+    except RunConflict:
+        raise
     except (KeyError, OSError, ValueError) as exc:
         raise RunConflict('Restore the original challenge archive, reviews and disposition artifacts') from exc
+
+
+def check_impact_independence(archive, run, reviewers, files):
+    """Reject recorded sharing of first passes without inferring who read them."""
+    cache = {}
+    for reviewer in reviewers:
+        peers = [other for other in reviewers if other['id'] != reviewer['id']]
+        peer_paths = {pin['path'] for other in peers for pin in other['artifacts']}
+        contract = reviewer.get('output_contract')
+        reports = {pin['path'] for pin in reviewer['artifacts'] if pin['bytes']}
+        if contract:
+            reports &= {p['path'] for p in contract['outputs'] if p['kind'] == 'output'}
+        if not reports - peer_paths:
+            raise RunConflict('Each independent challenge reviewer needs a separate nonempty report')
+        inputs = reviewer.get('inputs', [])
+        if any(ref['node_id'] == peer['id'] for ref in inputs for peer in peers):
+            raise RunConflict('An independent challenge reviewer cannot receive a peer handoff')
+        dependencies = [pin for ref in inputs for pin in ref['artifacts']]
+        if contract:
+            dependencies.extend(contract['dependencies'])
+        if dependencies:
+            check_peer_files(archive, run, dependencies, files, [(peer, False) for peer in peers], cache)
 
 
 def check_economic_reviewer(run, reviewer):
@@ -407,6 +433,10 @@ def check_peer_dependencies(archive, run, stage, dependencies, files, cache=None
     states.extend((h['state'], True) for h in run.get('stage_history', []) if h['stage'] in peers)
     states.extend((a, False) for a in run.get('activities', {}).values()
                   if a.get('kind') == 'agent' and a.get('stage') in peers)
+    check_peer_files(archive, run, dependencies, files, states, cache)
+
+
+def check_peer_files(archive, run, dependencies, files, states, cache):
     # Cache only within one locked check. Do not retain potentially large
     # originals or reuse previous observations after the archive lock is released.
     if cache is None:

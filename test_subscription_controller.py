@@ -36,6 +36,14 @@ class Host:
             raise TimeoutError('Lost delivery acknowledgement')
         return turn['id']
 
+    def resume_empty(self, thread, model):
+        assert thread not in self.threads and model == 'synthetic'
+
+    def started(self, thread, turn):
+        value = self.threads[thread]
+        assert value['id'] == turn
+        return dict(id=turn, status='inProgress', startedAt=value['startedAt'])
+
     def wait(self, thread, turn):
         return self.threads[thread]['status']
 
@@ -62,6 +70,160 @@ class Integration(unittest.TestCase):
 
     def recover(self):
         return controller.reconcile(self.client, self.host, self.root, self.run_id, self.stage)
+
+    def test_controller_response_cannot_be_a_peer_dependency(self):
+        from copy import deepcopy
+        from shutil import copytree, copy2
+        from work_supervisor import check_peer_dependencies
+        import web_server as web
+
+        peer = Host()
+        folder = self.root / 'peer'
+        copytree(self.root, folder)
+        pin = self.launch()['response']
+        copy2(self.root / pin['path'], folder / pin['path'])
+        raw = json.loads((folder / pin['path']).read_bytes())
+        renamed = controller.write_bytes_once(folder, 'context.json', json.dumps(raw).encode())
+        run = self.client.get(self.run_id)
+        spec = dict(deepcopy(self.spec), stage='omission_auditor', event_id='request-2',
+                    expected_revision=run['revision'], report='other.json',
+                    kinds={'b.json':'output', 'b-handoff.json':'handoff'})
+        spec['dispatch'].update(role=spec['stage'], outputs=[
+            dict(path=name, format='json') for name in spec['kinds']])
+        for receipt in [pin, renamed]:
+            with self.subTest(path=receipt['path']), self.assertRaisesRegex(ValueError, 'peer'):
+                controller.launch(self.client, peer, folder, dict(spec, additional=[receipt]))
+        self.assertFalse(peer.sent)
+        # Shared server check must also exclude the original after retirement.
+        archive = web.evaluation_archive()
+        run.setdefault('stage_history', []).append(dict(stage=self.stage, state=run['stages'][self.stage]))
+        run['stages'][self.stage] = dict(status='pending')
+        with self.assertRaisesRegex(ValueError, 'peer'):
+            check_peer_dependencies(archive, run, spec['stage'], [pin],
+                                    archive.get(run['symbol'], self.run_id)['files'], agent='other')
+
+    def test_different_sealed_output_disagrees_with_original(self):
+        self.host.lose_reply = True
+        self.assertRaises(TimeoutError, self.launch)
+        run, state = self.client.get(self.run_id), self.state()
+        files = [controller.write_bytes_once(self.root, name, b'{"answer":"different"}')
+                 for name in self.spec['kinds']]
+        handoff = dict(version='review_handoff_v1', dispatch=state['package']['dispatch'], outputs=files)
+        controller.transfer(self.root, dict(action='checkpoint_assignment', run_id=self.run_id,
+            stage=self.stage, event_id='manual', expected_revision=run['revision'],
+            binding=state['output_contract']['binding'], handoff=handoff, report='manual.json'), self.client)
+        before = self.state()['output_bundle']
+        with self.assertRaisesRegex(ValueError, 'bundle'):
+            self.recover()
+        self.assertEqual(self.state()['output_bundle'], before)
+        self.assertEqual(len(self.host.sent), 1)
+
+    def test_invalid_text_fails_before_reserving(self):
+        pin = controller.write_bytes_once(self.root, 'extra.txt', b'\xff\xfeD\x00')
+        self.spec['additional'] = [pin]
+        self.assertRaises(ValueError, self.launch)
+        self.assertEqual(self.state()['status'], 'pending')
+        self.assertFalse(self.host.sent)
+
+    def test_conflict_before_activation_can_continue_only_original_waiting_lease(self):
+        update = self.client.update
+
+        def race(run_id, event):
+            if event['action'] == 'activate':
+                update(run_id, dict(action='measurement', source='coordinator_observation',
+                       event_id='other-event', milestone='dependencies_ready',
+                       node_id='stage:'+self.stage+':'+event['lease_id'],
+                       expected_revision=event['expected_revision']))
+            return update(run_id, event)
+
+        with patch.object(self.client, 'update', race):
+            self.assertRaises(ValueError, self.launch)
+        waiting = self.state()
+        self.assertEqual(waiting['status'], 'reserved')
+        self.assertEqual(waiting['execution_attempts'], 0)
+        self.assertFalse(self.host.sent)
+        args = [self.client, self.host, self.root, self.run_id, self.stage]
+        lease = waiting['lease_id']
+        self.assertRaises(ValueError, controller.continue_waiting, *args, 'wrong')
+        with patch.object(self.host, 'resume_empty', side_effect=ValueError('not idle')):
+            self.assertRaises(ValueError, controller.continue_waiting, *args, lease)
+        self.assertFalse(self.host.sent)
+        from contextlib import nullcontext
+        with patch('tools.subscription_host.CodexHost', return_value=nullcontext(self.host)), patch('builtins.print'):
+            controller.main(['continue-waiting', self.run_id, self.stage, '--root', str(self.root),
+                             '--api', self.client.url, '--lease', lease, '--execute'])
+        self.assertEqual(self.host.sent, [waiting['agent_id']])
+        self.assertRaises(ValueError, controller.continue_waiting, *args, lease)
+        self.assertEqual(self.state()['execution_attempts'], 1)
+
+    def late_result(self, action, kind):
+        self.host.lose_reply = True
+        self.assertRaises(TimeoutError, self.launch)
+        self.client.update(self.run_id, dict(action=action, stage=self.stage, lease_id=self.state()['lease_id'],
+            message='Synthetic hold', failure_kind=kind, event_id='hold',
+            expected_revision=self.client.get(self.run_id)['revision']))
+
+    def test_late_result_checkpoints_without_releasing_block(self):
+        self.late_result('block', 'infrastructure_interruption')
+        self.recover()
+        self.assertIn('output_bundle', self.state())
+        self.assertEqual(self.state()['status'], 'blocked')
+        self.assertEqual(self.state()['failure']['kind'], 'infrastructure_interruption')
+        self.assertEqual(len(self.host.sent), 1)
+
+    def test_late_result_preserves_recoverable_failure(self):
+        self.late_result('fail', 'missing_artifacts')
+        self.recover()
+        self.assertIn('output_bundle', self.state())
+        self.assertEqual(self.state()['status'], 'failed')
+
+    def test_analytical_block_is_not_recoverable(self):
+        self.late_result('block', 'analytical_validation')
+        self.assertRaises(ValueError, self.recover)
+        self.assertNotIn('output_bundle', self.state())
+
+    def test_start_journaled_while_active_then_reconciled_once(self):
+        self.host.status = 'inProgress'
+        with patch.object(self.host, 'wait', side_effect=TimeoutError):
+            self.assertRaises(TimeoutError, self.launch)
+        run = self.client.get(self.run_id)
+        markers, = run['execution_measurements'].values()
+        self.assertEqual(set(markers), {'host_started'})
+        self.assertEqual(run['supervision']['assignments'][0]['next'], 'await_originals')
+        turn = self.host.read(self.host.sent[0])
+        self.assertEqual(markers['host_started']['occurred_at'], turn['startedAt'])
+        turn['status'] = 'interrupted'
+        self.recover()
+        after, = self.client.get(self.run_id)['execution_measurements'].values()
+        self.assertEqual(after['host_started'], markers['host_started'])
+        self.assertEqual(set(after), {'host_started', 'host_finished'})
+
+    def test_lost_start_measurement_reply_does_not_interrupt_author(self):
+        update = self.client.update
+        starts = []
+
+        def lost(run_id, event):
+            response = update(run_id, event)
+            if event.get('milestone') == 'host_started':
+                starts.append(event['event_id'])
+                raise TimeoutError('Lost measurement reply')
+            return response
+
+        with patch.object(self.client, 'update', lost):
+            self.launch()
+        self.assertIn('output_bundle', self.state())
+        self.assertEqual(len(starts), 1)
+        self.assertEqual(len(self.host.sent), 1)
+
+    def test_lost_start_reply_in_progress_only_records_start(self):
+        self.host.status = 'inProgress'
+        self.host.lose_reply = True
+        self.assertRaises(TimeoutError, self.launch)
+        self.assertRaises(ValueError, self.recover)
+        markers, = self.client.get(self.run_id)['execution_measurements'].values()
+        self.assertEqual(set(markers), {'host_started'})
+        self.assertNotIn('output_bundle', self.state())
+        self.assertEqual(len(self.host.sent), 1)
 
     def test_roundtrip(self):
         result = self.launch()
@@ -228,14 +390,15 @@ class Integration(unittest.TestCase):
                 self.assertEqual(self.state()['reservation']['phase'], 'activation_committed')
                 uid = self.host.start(params['threadId'], params['input'][0]['text'])
                 host.pending = [dict(method='turn/'+name, params=dict(threadId=thread,
-                                turn=dict(id=uid, status=status)))
+                                turn=dict(id=uid, status=status, startedAt=self.host.read(thread)['startedAt'])))
                                 for name, status in [('started','inProgress'), ('completed','completed')]]
                 return dict(turn=dict(id=uid))
             if method == 'thread/read':
                 return dict(thread=dict(id=thread, turns=[self.host.read(params['threadId'])]))
             raise AssertionError(method)
 
-        with patch.object(CodexHost, 'connect'), patch.object(CodexHost, 'send', rpc), patch('builtins.print'):
+        with patch.object(CodexHost, 'connect'), patch.object(CodexHost, 'send', rpc), \
+                patch('tools.subscription_host.profile_home'), patch('builtins.print'):
             controller.main(['launch', *args, '--file', str(filename)])
             activation = self.state()['reservation']['activation']['id']
             with patch('sys.stderr'), self.assertRaises(SystemExit) as ex:
@@ -270,6 +433,23 @@ class Integration(unittest.TestCase):
 
 
 class TransportTests(unittest.TestCase):
+    def test_profile_instructions_stop_before_server_launch(self):
+        import os
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from tools.subscription_host import mcp_overrides
+        with TemporaryDirectory() as directory:
+            home = Path(directory)
+            env = dict(os.environ, CODEX_HOME=directory)
+            self.assertEqual(mcp_overrides(env), [])
+            for name in ('AGENTS.md', 'AGENTS.override.md'):
+                path = home / name
+                path.write_text('Unpinned author context')
+                with self.subTest(name=name), self.assertRaises(RuntimeError):
+                    mcp_overrides(env)
+                path.unlink()
+            self.assertEqual(mcp_overrides(env), [])
+
     def test_wrong_profile_and_unsafe_overrides_fail_closed(self):
         from tools.subscription_host import CodexHost, check_config, DISABLED
         for account in (None, {'type':'apiKey'}):
@@ -281,6 +461,7 @@ class TransportTests(unittest.TestCase):
                    project_doc_max_bytes=0, web_search='live')
         check_config(cfg)
         for override in (dict(mcp_servers={'local':{}}), dict(features=dict(cfg['features'], memories=True)),
+                         dict(developer_instructions='unapproved'), dict(model_instructions_file='other.md'),
                          dict(model_provider='custom'), dict(openai_base_url='https://example.invalid')):
             self.assertRaises(RuntimeError, check_config, dict(cfg, **override))
 
@@ -295,11 +476,33 @@ class TransportTests(unittest.TestCase):
         for end in (dict(completed, params=dict(completed['params'], threadId='foreign')), completed):
             with patch.object(host, 'recv', side_effect=[started, KeyboardInterrupt, end]), \
                     patch.object(host, 'send', return_value={}) as send:
+                self.assertEqual(host.started('t','u')['status'], 'inProgress')
                 if end == completed:
                     self.assertEqual(host.wait('t','u'), 'interrupted')
                 else:
                     self.assertRaises(RuntimeError, host.wait, 't','u')
                 send.assert_called_once_with('turn/interrupt', dict(threadId='t', turnId='u'))
+
+    def test_resume_rechecks_empty_identity_before_and_after_attach(self):
+        from tools.subscription_host import CodexHost
+        host = CodexHost()
+        self.addCleanup(host.close)
+        saved = dict(id='original', turns=[], status=dict(type='notLoaded'))
+        idle = dict(saved, ephemeral=False, status=dict(type='idle'))
+        ready = dict(sandbox=dict(type='readOnly', networkAccess=False), approvalPolicy='never',
+                     modelProvider='openai', model='synthetic', thread=idle)
+        with patch.object(host, 'default_model', return_value='synthetic'), \
+                patch('tools.subscription_host.profile_home'):
+            for previous in [dict(saved, turns=[{}]), dict(saved, id='other'), idle]:
+                with patch.object(host, 'send', return_value=dict(thread=previous)) as send:
+                    self.assertRaises(RuntimeError, host.resume_empty, 'original', 'synthetic')
+                    self.assertEqual(send.call_count, 1)
+            for changed in [dict(idle, turns=[{}]), dict(idle, id='other'), dict(idle, parentThreadId='peer')]:
+                with patch.object(host, 'send', side_effect=[dict(thread=saved), dict(ready, thread=changed)]):
+                    self.assertRaises(RuntimeError, host.resume_empty, 'original', 'synthetic')
+            with patch.object(host, 'send', side_effect=[dict(thread=saved), ready]) as send:
+                host.resume_empty('original', 'synthetic')
+                self.assertEqual([call.args[0] for call in send.call_args_list], ['thread/read', 'thread/resume'])
 
     def test_thread_read_requires_one_exact_turn(self):
         from tools.subscription_host import CodexHost

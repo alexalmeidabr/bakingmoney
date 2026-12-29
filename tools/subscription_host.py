@@ -59,10 +59,23 @@ def status_from(msg, name, tid, uid):
     return None
 
 
-def mcp_overrides(env):
-    # The CLI merges tables. An empty mcp_servers table does not clear inherited entries.
+def profile_home(env):
+    # project_doc_max_bytes only suppresses project files. Codex loads
+    # profile-wide instructions separately, outside thread/read's user input.
     home = Path(env.get("CODEX_HOME") or Path.home() / ".codex")
     require(home.is_absolute(), "Use an absolute CODEX_HOME for this controller.")
+    for name in ('AGENTS.md', 'AGENTS.override.md'):
+        try:
+            (home / name).lstat()
+        except FileNotFoundError:
+            continue
+        raise RuntimeError("Use a ChatGPT profile without global AGENTS instructions.")
+    return home
+
+
+def mcp_overrides(env):
+    # The CLI merges tables. An empty mcp_servers table does not clear inherited entries.
+    home = profile_home(env)
     try:
         settings = tomllib.loads((home / "config.toml").read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
@@ -88,6 +101,9 @@ def check_config(conf):
     require(all(conf["features"].get(k) is False for k in DISABLED)
             and conf.get("project_doc_max_bytes") == 0 and conf.get("web_search") == "live",
             "Host isolation or research capability unavailable")
+    require(not any(conf.get(k) for k in ("instructions", "developer_instructions",
+                                           "model_instructions_file")),
+            "Unpinned profile instructions. No dispatch.")
     require(conf.get("model_provider") in (None, "openai") and not conf.get("openai_base_url")
             and not (conf.get("model_providers") or {}).get("openai"),
             "Custom provider settings")
@@ -204,14 +220,30 @@ class CodexHost:
         return model
 
     def open_thread(self):
-        model = self.default_model()
-        r = self.send("thread/start", dict(model=model, cwd=str(self.work), sandbox="read-only",
-                      approvalPolicy="never", ephemeral=False, developerInstructions=INSTRUCTIONS))
+        return self._empty_thread(self.default_model())
+
+    def resume_empty(self, thread_id, model):
+        require(model == self.default_model(), "Waiting model changed. Reconcile manually.")
+        saved = self.send("thread/read", {"threadId": thread_id, "includeTurns": True})["thread"]
+        require(saved["id"] == thread_id and saved["turns"] == []
+                and saved["status"]["type"] == "notLoaded", "Original idle thread unavailable")
+        self._empty_thread(model, thread_id)
+
+    def _empty_thread(self, model, thread_id=None):
+        profile_home(os.environ)
+        params = dict(model=model, cwd=str(self.work), sandbox="read-only",
+                      approvalPolicy="never", developerInstructions=INSTRUCTIONS)
+        if thread_id is None:
+            r = self.send("thread/start", dict(params, ephemeral=False))
+        else:
+            r = self.send("thread/resume", dict(params, threadId=thread_id))
         thread = r["thread"]
         require(r["modelProvider"] == "openai" and r["model"] == model
                 and r["sandbox"]["type"] == "readOnly" and r["sandbox"].get("networkAccess") is False
                 and r["approvalPolicy"] == "never" and not r.get("serviceTier")
                 and thread["id"] and thread["turns"] == [] and thread["ephemeral"] is False
+                and (thread_id is None or (thread["id"] == thread_id
+                                           and thread["status"]["type"] == "idle"))
                 and not any(thread.get(k) for k in ("parentThreadId", "forkedFromId", "attachedToThreadId")),
                 "Require a fresh isolated read-only ChatGPT thread")
         return thread["id"], model
@@ -227,18 +259,22 @@ class CodexHost:
             msg = self.pending.pop(0) if self.pending else self.recv(deadline)
             found = status_from(msg, name, thread, turn)
             if found:
-                return found["status"]
+                return found
             require(msg.get("method") not in ("turn/started", "turn/completed"),
                     "Unexpected lifecycle event. Reconcile without resending.")
 
+    def started(self, thread, turn):
+        started = self.event("turn/started", thread, turn)
+        require(started["status"] == "inProgress", "Start unconfirmed")
+        return started
+
     def wait(self, thread, turn):
-        require(self.event("turn/started", thread, turn) == "inProgress", "Start unconfirmed")
         try:
-            return self.event("turn/completed", thread, turn)
+            return self.event("turn/completed", thread, turn)["status"]
         except KeyboardInterrupt:
             self.send("turn/interrupt", dict(threadId=thread, turnId=turn))
             # An interrupt acknowledgement alone never establishes termination.
-            return self.event("turn/completed", thread, turn)
+            return self.event("turn/completed", thread, turn)["status"]
 
     def read(self, thread):
         saved = self.send("thread/read", {"threadId": thread, "includeTurns": True})["thread"]

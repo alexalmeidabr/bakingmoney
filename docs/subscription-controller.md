@@ -11,7 +11,11 @@ a signed-in ChatGPT account. The controller starts a private stdio app server,
 requires ChatGPT authentication, checks the visible default model and verifies
 a fresh read-only thread. API key and provider overrides cause a hold.
 It disables MCP servers, apps, hooks, plugins, shell, memories, project file
-injection and delegation for this process. Native public web search is enabled
+injection and delegation for this process. A profile containing global
+`AGENTS.md`, `AGENTS.override.md` or custom instruction settings is refused
+because these can supply context outside the pinned package. Use a clean
+ChatGPT profile and keep it stable. The controller does not change settings
+or copy authentication files. Native public web search is enabled
 for independent research. The complete package goes to the signed-in service
 and Codex retains the thread locally. Only use approved inputs. Keep each
 author's private working folder outside the repository and out of shared
@@ -47,10 +51,12 @@ sensitive. Never include credentials.
    The waiting thread ID becomes the author ID. The controller uses the existing
    transfer checks, independently reads the accepted dependencies, and writes
    the exact binding and prompt digest before committing activation. Only the
-   process that made this fresh reservation may send the turn. Watch the
+   process that commits a fresh activation may send the turn. Watch the
    journal for activation before planning another ready author against a fresh
    revision. Never send a peer's answer. Hosts can overlap without a shared
    thread, prompt history or model workspace. Concurrent revision conflicts hold.
+   Full controller responses are protected peer answers, including historical
+   responses and copies. Never add one to an independent peer's inputs.
 4. An accepted response maps each contracted filename to its full text string.
    The controller preserves the returned messages, writes original file bytes
    without reformatting, and uses the existing handoff and checkpoint path.
@@ -59,6 +65,24 @@ sensitive. Never include credentials.
    existing validation and completion gates. Five scenario authors remain
    mandatory. A HOLD, invalid file, missing companion or insufficient evidence
    needs review. No substitute answer or automatic second turn is generated.
+
+## Waiting reservation after a preparation conflict
+
+First run `plan` again. If the assignment is still reserved without an
+activation, use the same private folder, account and exact lease. This
+command can send the **first** turn and requires the original authorization.
+
+```powershell
+python tools/subscription_controller.py continue-waiting RUN_ID evidence_assembler --root PRIVATE_FOLDER --lease EXACT_LEASE --execute
+```
+
+The controller checks the local waiting record, original dispatch report and
+current lease. It reopens only the exact empty thread with the same model
+and rechecks isolation and all dependencies. The server validates the fresh
+revision, budget and eligibility before committing activation. An active,
+occupied or missing thread cannot be replaced. If the host cannot establish
+the original waiting state, use the existing reservation reconciliation
+procedure. Never infer non-delivery from a lost reply.
 
 ## Disconnects and stops
 
@@ -78,11 +102,19 @@ turn must match the committed prompt, binding, package and known turn ID.
 If the acknowledgement was lost, the exact single matching host turn can
 supply the missing ID. Missing local intent, missing host history, conflicting
 IDs or uncertain delivery require manual investigation. Never resend. A
-preparation without activation remains subject to existing reservation
-reconciliation. Recover infrastructure holds under the existing policies.
+waiting reservation without activation follows the separate procedure above.
+Recover infrastructure holds under the existing policies.
 
-The controller archives activation-specific terminal proof and records available
-host times via the measurement journal. Missing times stay unknown. Keep the
+A matching completed response can checkpoint an explicitly recoverable blocked
+or failed assignment without clearing its failure or advancing validation.
+Analytical failures remain held. If a bundle already exists, reconciliation
+reads its manifest and compares every contracted file byte for byte with the
+host response. Any difference requires investigation. Preserve both originals.
+
+The controller records available host start evidence on the bound start
+notification, before waiting for completion. An in-progress readback can recover
+the start marker without manufacturing a finish. Only terminal readback can
+supply stop evidence. Missing times stay unknown. Keep the
 returned terminal pin for the existing stopped-author procedure where needed.
 Verify its origin independently against the original host. A terminal receipt
 does not by itself authorize release, resolution, replacement or a retry.

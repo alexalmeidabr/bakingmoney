@@ -6,6 +6,7 @@ Rebuild the queue from the same revision after restart, never from a UI timer.
 import base64
 import hashlib
 import json
+import re
 from pathlib import Path
 
 from agentic_review_provenance import canonical_hash
@@ -757,6 +758,11 @@ def check_peer_files(read_pin, dependencies, files, states, cache=None):
         bundle = state.get('output_bundle', {})
         outputs = (state.get('output_contract', {}).get('outputs', []) +
                    bundle.get('files', []) + state.get('artifacts', []))
+        # The controller preserves the full answer separately, even before a
+        # handoff is possible. Treat that envelope like every other peer original.
+        activation = (state.get('reservation', {}).get('activation') or {}).get('id')
+        if isinstance(activation, str) and re.fullmatch(r'sub-[0-9a-f]{64}', activation):
+            outputs.append(dict(path=activation + '-response.json'))
         if bundle:
             outputs.append(bundle['manifest'])
         for pin in outputs:

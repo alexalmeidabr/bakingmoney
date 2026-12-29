@@ -9,10 +9,11 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from evaluation_archive import token
 from review_preparation import _json, _read, write_bytes_once, write_once
-from review_recovery import binding, same_binding
+from review_recovery import RECOVERABLE_FAILURES, binding, check_archive_identity, pins, same_binding
 from review_workflow import stage_node_id
 from tools.review_control import HTTPStore, transfer
 from tools.review_recovery import get_file, put_file
+from tools.review_run import HTTPStatusError
 from work_supervisor import AUTHOR_STAGES, VERSION, global_hold
 
 
@@ -67,7 +68,7 @@ def current(run, stage, intent):
 
 
 def launch(client, host, root, spec):
-    """Only this path can call turn/start. Never dispatch from a previous reservation."""
+    """Prepare a fresh author. No activation is attempted on a lost preparation reply."""
     run_id, stage = spec['run_id'], spec['stage']
     run, _ = snapshot(client, run_id, stage)
     require(spec['action'] == 'prepare_assignment' and 'agent_id' not in spec
@@ -78,11 +79,46 @@ def launch(client, host, root, spec):
     if stage == 'evidence_verifier':
         require(run.get('verifier_dispatch'), 'Explicit verifier policy adoption required')
     thread, model = host.open_thread()
-    prepared = transfer(root, dict(spec, agent_id=thread), client)
+    # Persist ownership before reservation, including when its reply is lost.
+    write_once(root, waiting_name(thread), dict(run_id=run_id, stage=stage, thread=thread,
+                                               model=model, report=spec['report']))
+    prepared = transfer(root, dict(spec, agent_id=thread), client, require_utf8=True)
     run, state = snapshot(client, run_id, stage)
     require(state['status'] == 'reserved' and state['agent_id'] == thread
             and same_binding(prepared['contract'], state['output_contract'])
             and not global_hold(run), 'Waiting thread no longer eligible')
+    return activate(client, host, root, run, stage, model)
+
+
+def waiting_name(thread):
+    return 'waiting-' + digest(thread) + '.json'
+
+
+def continue_waiting(client, host, root, run_id, stage, lease):
+    """Continue only a positively identified, unactivated, empty waiting thread."""
+    run, state = snapshot(client, run_id, stage)
+    reservation = state.get('reservation', {})
+    require(lease and state.get('lease_id') == lease and state['status'] == 'reserved'
+            and reservation.get('phase') == 'reserved' and not reservation.get('activation')
+            and not global_hold(run) and not state.get('output_bundle')
+            and (stage != 'evidence_verifier' or run.get('verifier_dispatch')),
+            'Only the current unactivated lease can continue')
+    thread = state['agent_id']
+    waiting = _json((root / waiting_name(thread)).read_bytes())
+    dispatch = state['package']['dispatch']
+    require(waiting['thread'] == thread and waiting['run_id'] == run_id and waiting['stage'] == stage
+            and waiting['report'] == dispatch['path'], 'Waiting author differs')
+    _read(root, dispatch)
+    host.resume_empty(thread, waiting['model'])
+    return activate(client, host, root, run, stage, waiting['model'])
+
+
+def activate(client, host, root, run, stage, model):
+    # The server rechecks readiness, attempt budget and package under the
+    # exact revision. Concurrent contenders cannot both commit an activation.
+    run_id = run['id']
+    state = run['stages'][stage]
+    thread = state['agent_id']
     body = package(client, root, run, stage)
     body['model'] = model
     body['assignment'] = state['package']
@@ -100,14 +136,22 @@ def launch(client, host, root, spec):
             and not state.get('output_bundle'), 'Activation held')
     turn = host.start(thread, prompt)
     write_once(root, activation + '-turn.json', dict(thread=thread, turn=turn))
+    started = host.started(thread, turn)
+    require(started['id'] == turn and started['status'] == 'inProgress', 'Start identity differs')
+    try:
+        record(client, root, intent, started)
+    except (HTTPStatusError, OSError):
+        # A concurrent journal update or lost response must not close a live
+        # author's process. Reconcile the immutable marker on terminal readback.
+        print('Start receipt needs reconciliation. Continuing to monitor this turn.', file=sys.stderr)
     outcome = host.wait(thread, turn)
     return reconcile(client, host, root, run_id, stage, expected=outcome, activation_id=activation)
 
 
 def observe(root, host, run, stage, expected):
     state = run['stages'][stage]
-    activation = state['reservation']['activation']['id']
-    require(activation.startswith('sub-'), 'Not a subscription assignment')
+    activation = state.get('reservation', {}).get('activation', {}).get('id', '')
+    require(activation.startswith('sub-'), 'Require a committed subscription activation')
     intent = _json((root / (token(activation) + '-intent.json')).read_bytes())
     current(run, stage, intent)
     thread = state['agent_id']
@@ -123,7 +167,7 @@ def observe(root, host, run, stage, expected):
             and same_binding(actual['assignment'], state['package']), 'Host package differs')
     require(isinstance(turn['id'], str) and turn['id'].strip(), 'Missing host turn')
     write_once(root, activation + '-turn.json', dict(thread=thread, turn=turn['id']))
-    require(turn['status'] in {'completed', 'interrupted', 'failed'}
+    require(turn['status'] in {'inProgress', 'completed', 'interrupted', 'failed'}
             and (expected is None or expected == turn['status']), 'Terminal state unconfirmed')
     return intent, turn
 
@@ -138,7 +182,10 @@ def record(client, root, intent, turn):
     identity = intent['binding']
     run_id, stage = identity['run_id'], identity['stage']
     host_turn = {k: turn[k] for k in ('id', 'status', 'startedAt', 'completedAt', 'durationMs') if k in turn}
+    terminal = None
     for milestone, key in [('host_started', 'startedAt'), ('host_finished', 'completedAt')]:
+        if milestone == 'host_finished' and turn['status'] == 'inProgress':
+            break
         run, state = snapshot(client, run_id, stage)
         activation = current(run, stage, intent)
         event_id = activation + '-' + milestone
@@ -150,7 +197,13 @@ def record(client, root, intent, turn):
             receipt.update(state='stopped', outcome=turn['status'])
         elif turn.get(key) is None:
             continue
+        else:
+            # Only immutable start fields are common to the notification and
+            # later terminal readback. Never rewrite a start with finish data.
+            receipt['thread_read'] = dict(id=turn['id'], startedAt=turn[key])
         pin = archive(root, client, run, write_once(root, event_id + '.json', receipt))
+        if milestone == 'host_finished':
+            terminal = pin
         if turn.get(key) is None or turn[key] < run['created_at']:
             continue  # never round host seconds up to the journal creation time
         node = stage_node_id(stage, state)
@@ -162,7 +215,25 @@ def record(client, root, intent, turn):
             client.update(run_id, dict(action='measurement', expected_revision=run['revision'],
                           event_id=event_id, node_id=node, milestone=milestone, source='host_receipt',
                           occurred_at=turn[key], artifacts=[pin]))
-    return pin
+    return terminal
+
+
+def verify_bundle(client, run, state, files):
+    """Read the actual sealed manifest and originals, independent of local files."""
+    path = prefix(run)
+    check_archive_identity(run, client.request(path)['evaluation'])
+    bundle = state['output_bundle']
+    manifest = _json(get_file(path, bundle['manifest'], client.request))
+    require(manifest.get('version') == 'review_output_bundle_v1'
+            and same_binding(manifest.get('contract'), state['output_contract'])
+            and same_binding(manifest.get('binding'), state['output_contract']['binding'])
+            and same_binding(manifest.get('files'), bundle['files']),
+            'Existing bundle identity differs')
+    archived = {item['path']: item for item in pins(manifest['files'])}
+    for name, text in files.items():
+        require(name in archived and get_file(path, archived[name], client.request) == text.encode('utf-8'),
+                'Existing bundle differs from original host output')
+    return bundle['manifest']
 
 
 def reconcile(client, host, root, run_id, stage, expected=None, activation_id=None):
@@ -172,6 +243,9 @@ def reconcile(client, host, root, run_id, stage, expected=None, activation_id=No
         require(state['reservation']['activation']['id'] == activation_id, 'Activation changed')
     intent, turn = observe(root, host, run, stage, expected)
     activation = current(run, stage, intent)
+    if turn['status'] == 'inProgress':
+        record(client, root, intent, turn)
+        raise Hold('Host turn still running. No terminal proof or checkpoint.')
     messages = [i['text'] for i in turn['items'] if i['type'] == 'agentMessage']
     original = write_once(root, activation + '-response.json',
                           dict(**intent, turn_id=turn['id'], outcome=turn['status'], messages=messages))
@@ -180,9 +254,9 @@ def reconcile(client, host, root, run_id, stage, expected=None, activation_id=No
     result = dict(status=turn['status'], terminal=terminal, response=original)
     run, state = snapshot(client, run_id, stage)
     current(run, stage, intent)
-    if turn['status'] != 'completed' or state.get('output_bundle'):
+    if turn['status'] != 'completed':
+        require(not state.get('output_bundle'), 'Existing bundle conflicts with host outcome')
         return result
-    require(not global_hold(run) and state['status'] == 'running', 'Held. Preserve originals only')
     require(not turn.get('error') and messages and all(
         i['type'] in {'userMessage', 'reasoning', 'agentMessage', 'webSearch'} for i in turn['items']),
         'Unexpected host activity or missing response')
@@ -191,6 +265,13 @@ def reconcile(client, host, root, run_id, stage, expected=None, activation_id=No
     require(isinstance(files, dict) and set(files) == set(names)
             and all(isinstance(s, str) and s.strip() for s in files.values()),
             'Require exactly the contracted text originals')
+    if state.get('output_bundle'):
+        result['manifest'] = verify_bundle(client, run, state, files)
+        return result
+    recoverable = (state['status'] in {'blocked', 'failed'}
+                   and state.get('failure', {}).get('kind') in RECOVERABLE_FAILURES)
+    require(not global_hold(run) and (state['status'] == 'running' or recoverable),
+            'Held. Preserve originals only')
     outputs = [write_bytes_once(root, name, files[name].encode('utf-8')) for name in names]
     handoff = dict(version='review_handoff_v1', dispatch=state['package']['dispatch'], outputs=outputs)
     spec = dict(action='checkpoint_assignment', run_id=run_id, stage=stage, event_id=activation+'-bundle',
@@ -203,22 +284,26 @@ def reconcile(client, host, root, run_id, stage, expected=None, activation_id=No
 def main(argv=None):
     from tools.subscription_host import CodexHost
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['plan', 'launch', 'reconcile'])
+    parser.add_argument('command', choices=['plan', 'launch', 'continue-waiting', 'reconcile'])
     parser.add_argument('run_id')
     parser.add_argument('stage', choices=sorted(AUTHOR_STAGES))
     parser.add_argument('--api', default='http://127.0.0.1:8080')
     parser.add_argument('--root', type=Path)
     parser.add_argument('--file', type=Path)
     parser.add_argument('--activation')
+    parser.add_argument('--lease')
     parser.add_argument('--execute', action='store_true')
     args = parser.parse_args(argv)
     client = HTTPStore(args.api)
     run, state = snapshot(client, args.run_id, args.stage)
     activation = state.get('reservation', {}).get('activation', {}).get('id')
+    if args.lease and args.command != 'continue-waiting':
+        parser.error('--lease is only for continue-waiting')
     if args.command == 'plan':
         if args.execute:
             parser.error('Plan cannot execute')
         print(json.dumps(dict(revision=run['revision'], status=state['status'], activation=activation,
+                              lease=state.get('lease_id'),
                               supervision=run['supervision']), indent=2))
         return
     if not args.execute or not args.root or not args.root.is_dir():
@@ -231,6 +316,11 @@ def main(argv=None):
         require(spec['run_id'] == args.run_id and spec['stage'] == args.stage, 'Wrong run or stage')
         with CodexHost() as host:
             result = launch(client, host, root, spec)
+    elif args.command == 'continue-waiting':
+        if args.file or args.activation or not args.lease or args.lease != state.get('lease_id'):
+            parser.error('Require only the exact waiting --lease')
+        with CodexHost() as host:
+            result = continue_waiting(client, host, root, args.run_id, args.stage, args.lease)
     else:
         if args.file or not activation or args.activation != activation:
             parser.error('Reconciliation requires the exact --activation and no dispatch file')

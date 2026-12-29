@@ -20,7 +20,7 @@ an inferred fill, a database deletion or an automatic replay.
 
 Both preparation and confirmation use two completed dedicated-broker snapshots,
 separated by an event pump. Account/client binding, paused state, control revision,
-no active cycle or pending cancellation, original order identity, broker order
+no active cycle, original order identity, broker order
 identities and execution identities must agree. The intent must be at least its
 cancellation timeout old (minimum 120 seconds), have zero filled shares and no
 stored or broker execution evidence. A matching or ambiguous broker receipt,
@@ -28,6 +28,29 @@ any working/untransmitted order, unreconciled execution, unknown baseline or
 unexplained holdings difference blocks disposition. Validated fills of other
 orders are added to the original holdings baseline, not mistaken for external
 changes. No quote, fee, cash or trading-hours limit is relaxed.
+
+A prior Stop & cancel may still be pending because the missing intent prevents
+cancellation from completing. It does not prevent the read-only evidence check.
+Checking and confirming never clear that stop flag; it remains part of the bound
+control evidence. Working orders and execution/holdings mismatches still block
+manual disposition. After explicit disposition, normal monitoring clears the
+stop flag only when no unresolved orders remain. A new Stop, Pause or settings
+change still invalidates the review before confirmation.
+
+Evidence checks and manual findings have durable account/reference-bound operation
+receipts. Their queued, running, completed, failed or interrupted outcome appears
+inside the dialog, including HTTP/network failures that previously appeared only
+in the page toast behind it. Later missing-order monitoring can update the pause
+reason without replacing the check's failure. An uncertain request is never
+retried automatically.
+
+A completed evidence check is current only while status is available and its
+account, order reference and revision match an unexpired review proposal. After
+restart, changed controls or expiry, the dialog shows **Last checked: [date and
+time] — check again** (or explicitly unavailable time), retaining the completed
+receipt as history. An open dialog ages locally without extra broker requests;
+expiry removes current eligibility and clears the acknowledgements. Failed and
+interrupted check reasons remain visible independently of this history label.
 
 A local SDK cancellation/rejection is not an authoritative order receipt. A
 zero-fill terminal cache entry for this exact unchanged intent can be preserved

@@ -13,6 +13,37 @@ from test_paper_execution import FakeBroker,NOW
 
 
 class OperationReceiptTests(unittest.TestCase):
+    def test_order_check_receipt_is_scoped_and_survives_later_monitoring(self):
+        self.store.change(lambda c:c.update(account='DU123',cancel_requested=True,order_recovery={'id':'old'}))
+        revision=self.store.control()['revision']
+        self.service.request('review-order',account='DU123',expected_revision=revision,order_ref='bm-paper-old')
+        control=self.store.control();command=control['command']
+        self.assertIsNone(control['order_recovery']);self.assertTrue(control['cancel_requested'])
+        saved=control['operation_receipts']['review-order']
+        self.assertEqual((saved['status'],saved['account'],saved['order_ref']),('queued','DU123','bm-paper-old'))
+        self.store.record_operation(command,'failed','Broker check failed')
+        self.store.pause('An order is missing from broker history.',failure=True)
+        self.assertEqual(self.store.control()['operation_receipts']['review-order']['message'],'Broker check failed')
+        self.service.request('review-order',account='DU123',expected_revision=self.store.control()['revision'],order_ref='bm-paper-old')
+        newer=self.store.control()['operation_receipts']['review-order']
+        self.assertNotEqual(newer['id'],saved['id'])
+        self.store.record_operation(command,'completed','Old late callback')
+        self.assertEqual(self.store.control()['operation_receipts']['review-order']['status'],'queued')
+
+    def test_resolution_receipt_only_accepts_its_own_committed_revision_change(self):
+        for change in ({},{'review_id':'other'},{'ref':'bm-paper-other'},{'account':'DU999'}):
+            with self.subTest(change=change):
+                revision=self.store.control()['revision']
+                command=dict(name='resolve-order',request_id='req'+str(revision),account='DU123',revision=revision,
+                    order_ref='bm-paper-old',confirmation={'review_id':'review'})
+                self.store.change(lambda c:self.store._record_operation(c,command,'queued'))
+                proof=dict(review_id='review',ref='bm-paper-old',account='DU123');proof.update(change)
+                self.store.change(lambda c:c.update(account=proof['account'],revision=revision+1,
+                    last_order_resolution={'review_id':proof['review_id'],'ref':proof['ref']}))
+                self.store.record_operation(command,'completed','Recorded')
+                self.assertEqual(self.store.control()['operation_receipts']['resolve-order']['status'],
+                    'interrupted' if change else 'completed')
+
     def test_preview_receipt_is_bound_to_connection_and_invalidated_by_resync(self):
         broker=SimpleNamespace(connection_state=lambda:True)
         self.service._observe_connection(broker,preview_id='p1')

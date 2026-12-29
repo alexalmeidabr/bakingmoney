@@ -148,8 +148,7 @@
         if(read || dirty.size || !exactAccount() || permission().configured===false || c.state!=='paused'
             || c.busy || c.command || c.order_resolution_conflict) return false;
         if(action==='review-order')return (data.open_orders || []).some(o=>reviewable.has(o.state));
-        return permission().allowed && p?.eligible && p.account===permission().account && p.revision===c.revision
-          && p.ref===el('paper-order-select').value && Date.parse(p.expires_at)>(env.now || Date.now)()
+        return permission().allowed && p?.eligible && currentOrderReview(el('paper-order-select').value)
           && el('paper-order-attest').checked && el('paper-order-ack').checked
           && el('paper-order-reason').value.trim().length>=10 && el('paper-order-reason').value.trim().length<=1000;
       }
@@ -231,10 +230,23 @@
       detail.addEventListener('toggle',()=>{if(detail.open)expandedReasons.add(key);else expandedReasons.delete(key);});
       return detail;
     }
+    function currentOrderReview(ref){
+      const c=data?.control,p=c?.order_recovery;
+      return valid && !!p && c.state==='paused' && !c.order_resolution_conflict && p.ref===ref
+        && p.account===permission().account && p.revision===c.revision
+        && Date.parse(p.expires_at)>(env.now || Date.now)();
+    }
+    function orderOperation(action,ref){
+      const saved=data?.control?.operation_receipts?.[action],local=localOperations[action];
+      if(local && saved?.id && saved.id!==local.baseline && saved.account===local.account && saved.order_ref===local.order_ref)delete localOperations[action];
+      const result=localOperations[action] || saved;
+      return result && result.account===permission().account && result.order_ref===ref?result:null;
+    }
     function renderOrderReview(){
       if(!data)return;
       const c=data.control,p=c.order_recovery,ref=el('paper-order-select').value;
-      const key=JSON.stringify([permission().account,c.revision,p?.id,ref]);
+      const current=currentOrderReview(ref);
+      const key=JSON.stringify([permission().account,c.revision,p?.id,ref,current]);
       if(key!==orderReviewKey){
         orderReviewKey=key;el('paper-order-attest').checked=false;el('paper-order-ack').checked=false;
       }
@@ -242,8 +254,28 @@
       if(c.last_order_resolution?.ref===ref && !(data.open_orders || []).some(o=>o.ref===ref)){
         node('p','Manual resolution recorded. Execution remains paused. Sync broker and run a new preview.',parent);return;
       }
-      if(!p || p.ref!==ref || p.revision!==c.revision || p.account!==permission().account){
-        node('p',c.busy || c.command?'Checking broker evidence…':'Select the order, then check fresh broker evidence. '+(c.reason || ''),parent);return;
+      let pending=false;
+      for(const action of ['review-order','resolve-order']){
+        const job=orderOperation(action,ref);
+        if(!job || action==='resolve-order' && p && job.review_id && job.review_id!==p.id)continue;
+        const label=action==='review-order'?'Evidence check':'Manual finding';
+        if(action==='review-order' && job.status==='completed' && (!current || job.revision!==c.revision)){
+          const when=Number.isFinite(Date.parse(job.finished_at))?new Date(job.finished_at).toLocaleString():'time unavailable';
+          node('p',`Last checked: ${when} — check again.`,parent);
+          continue;
+        }
+        const status={sending:'Sending request',queued:'Queued',running:action==='review-order'?'Checking broker evidence':'Recording manual finding',
+          completed:'Completed',failed:'Failed',interrupted:'Interrupted',unknown:'Outcome unknown'}[job.status];
+        if(status)node('p',`${label}: ${status}. ${job.message || ''}`,parent);
+        if(['sending','queued','running'].includes(job.status))pending=true;
+      }
+      if(pending)return;
+      if(!current){
+        node('p',c.busy || c.command?'Checking broker evidence…':p?'Evidence review is out of date. Check broker evidence again.':'Select the order, then check fresh broker evidence. '+(c.reason || ''),parent);
+        if(p?.ref===ref && p.account===permission().account){
+          for(const reason of p.evidence?.blockers || [])node('p',`Previous check: ${reason}`,parent);
+        }
+        return;
       }
       const e=p.evidence,o=e.order;
       node('p',`${o.symbol} · ${o.side} ${o.quantity} at ${price(o.limit_price)} · ${p.account} · API order ${o.order_id ?? 'unknown'}`,parent);
@@ -408,9 +440,9 @@
       function ageStatus(){
         if(seq!==ageGeneration)return;
         ageTimer=null;
-        if(visible()) {workflowStatus();ageTimer=env.setTimeout(ageStatus,15000);}
+        if(visible()) {if(el('paper-order-dialog').open)controls();else workflowStatus();ageTimer=env.setTimeout(ageStatus,15000);}
       }
-      if(visible() && valid && data?.broker_connection)ageTimer=env.setTimeout(ageStatus,15000);
+      if(visible() && valid && (data?.broker_connection || data?.control?.order_recovery))ageTimer=env.setTimeout(ageStatus,15000);
     }
     function startRequest(milliseconds, seq) {
       const controller = new env.AbortController();
@@ -525,8 +557,9 @@
         if (!Object.keys(patch).length) { message('No settings changes to save.'); return; }
         body = {settings: patch};
       }
-      const tracked=['reconcile','preview'].includes(action);
-      if(tracked)localOperations[action]={baseline:data?.control?.operation_receipts?.[action]?.id || null,status:'sending'};
+      const tracked=['reconcile','preview','review-order','resolve-order'].includes(action);
+      if(tracked)localOperations[action]={baseline:data?.control?.operation_receipts?.[action]?.id || null,status:'sending',
+        account:body.account,order_ref:body.order_ref,review_id:body.review_id};
       busy = true; pendingAction=action;
       if (timer) env.clearTimeout(timer); timer = null;
       if (read) { read.abort(); read = null; }

@@ -340,6 +340,10 @@ def assignment(run, stage, state, now):
     times = execution_timings(markers)
     if state.get('failure', {}).get('kind') == 'analytical_validation':
         action = 'resolve_finding'
+    elif state.get('failure', {}).get('kind') == 'malformed_output':
+        action = 'inspect_malformed_output'
+    elif node_presentation(node, run, now) == 'awaiting_reconciliation':
+        action = 'reconcile_delivery'
     elif state.get('reservation', {}).get('phase') == 'reserved' and activation_evidence(run, stage, state):
         action = 'reconcile_delivery'
     elif state.get('reservation', {}).get('release_approved'):

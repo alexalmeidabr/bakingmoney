@@ -88,11 +88,39 @@ def check_outputs(archive, run, stage, files):
         raise RunConflict('Require an exact subscription bundle matching the archived host response') from exc
 
 
-def output_texts(messages, outputs):
+class Hold(ValueError):
+    """Controller diagnostic safe for the console."""
+
+
+class AnalyticalHold(Hold):
+    kind = 'analytical_validation'
+
+
+class MalformedOutput(Hold):
+    kind = 'malformed_output'
+
+
+def display_reason(text):
+    """Bound untrusted console/journal text. The archive retains the exact answer."""
+    clean = ' '.join(''.join(c if c.isprintable() else ' ' for c in text).split())
+    return clean if len(clean) <= 1800 else clean[:1800] + '... (see archived original)'
+
+
+def output_texts(messages, outputs, *, formats=()):
     if not isinstance(messages, list) or not messages or not all(isinstance(s, str) for s in messages):
-        raise ValueError('Missing host messages')
-    files = _json(messages[-1].encode('utf-8'))
-    if (not isinstance(files, dict) or set(files) != {item['path'] for item in outputs}
-            or not all(isinstance(s, str) and s.strip() for s in files.values())):
-        raise ValueError('Require exactly the contracted text originals')
+        raise MalformedOutput('Malformed author return. Missing final message.')
+    final = messages[-1]
+    if re.match(r'^\s*HOLD(?=$|[\s:\-\u2013\u2014])', final):
+        raise AnalyticalHold('Author objection: ' + display_reason(final))
+    try:
+        files = _json(final.encode('utf-8'))
+        if (not isinstance(files, dict) or set(files) != {item['path'] for item in outputs}
+                or not all(isinstance(s, str) and s.strip() for s in files.values())):
+            raise ValueError('Require exactly the contracted text originals')
+        for item in formats:
+            raw = files[item['path']].encode('utf-8')
+            if item['format'] == 'json':
+                _json(raw)
+    except (ValueError, RecursionError) as exc:
+        raise MalformedOutput('Malformed author return. Inspect the archived response and output contract.') from exc
     return files

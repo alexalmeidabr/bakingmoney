@@ -6,6 +6,7 @@ from review_workflow import timing_markers
 
 LABELS = {
     'awaiting_verifier': 'Candidate prepared - awaiting independent verifier',
+    'awaiting_reconciliation': 'Host finished - reconcile original return',
     'awaiting_validation': 'Originals archived - awaiting validation',
     'prepared': 'Prepared – awaiting start',
     'running': 'Running',
@@ -62,6 +63,11 @@ def node_presentation(node, run, now):
             and node.get('output_bundle')):
         return 'awaiting_validation'
     markers = timing_markers(run, node.get('id'))
+    activation = activation_id(node)
+    finish = markers.get('host_finished', {})
+    if (run.get('supervisor_version') and activation and finish.get('source') == 'host_receipt'
+            and finish.get('host_event_id') == activation + '-host_finished' and finish.get('artifacts')):
+        return 'awaiting_reconciliation'
     # A recorded host start is a fresh signal; dispatch/readiness are not.
     host = markers.get('host_started', {}).get('occurred_at')
     progress = node.get('progress_at', node.get('started_at'))
@@ -113,7 +119,8 @@ def presentation(run, now, stage_names, events=None):
             category=failure.get('kind', 'unclassified'),
             reason=failure.get('reason') or node.get('message') or 'Recorded work cannot proceed.',
             affected_stages=sorted(descendants(node['stage'], stage_names)) if node.get('stage') else []))
-    waiting = {node['id'] for node in nodes if node_presentation(node, run, now) == 'awaiting_validation'}
+    waiting = {node['id']: status for node in nodes
+               if (status := node_presentation(node, run, now)) in ('awaiting_validation', 'awaiting_reconciliation')}
     active = [node for node in nodes if node.get('status') == 'running' and node['id'] not in waiting]
     warning = [node['id'] for node in active if node_presentation(node, run, now) == 'running_progress_warning']
     status = run['status']
@@ -133,7 +140,7 @@ def presentation(run, now, stage_names, events=None):
     elif unresolved or any(n.get('status') in {'blocked', 'failed'} for n in nodes):
         state = 'failed' if any(n.get('status') == 'failed' for n in nodes) else 'blocked'
     elif waiting:
-        state = 'awaiting_validation'
+        state = 'awaiting_reconciliation' if 'awaiting_reconciliation' in waiting.values() else 'awaiting_validation'
     elif run.get('supervisor_version') and run.get('stages', {}).get('save', {}).get('status') == 'completed':
         state = 'awaiting_readback'
     elif run.get('stages', {}).get('scenario_validation', {}).get('status') == 'completed':

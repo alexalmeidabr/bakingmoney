@@ -11,15 +11,11 @@ from evaluation_archive import token
 from review_preparation import _json, _read, write_bytes_once, write_once
 from review_recovery import RECOVERABLE_FAILURES, binding, check_archive_identity, pins, same_binding
 from review_workflow import stage_node_id
-from subscription_evidence import output_texts, terminal_event
+from subscription_evidence import AnalyticalHold, Hold, MalformedOutput, check_terminal, output_texts, terminal_event
 from tools.review_control import HTTPStore, transfer
 from tools.review_recovery import get_file, put_file
 from tools.review_run import HTTPStatusError
 from work_supervisor import AUTHOR_STAGES, VERSION, global_hold
-
-
-class Hold(ValueError):
-    """Controller diagnostic safe for the console."""
 
 
 def require(ok, message):
@@ -245,6 +241,17 @@ def verify_bundle(client, run, state, files):
     return bundle['manifest']
 
 
+def block_return(client, run, stage, activation, result, kind, message):
+    """Record a terminal return once, without acknowledging a stop or releasing a lease."""
+    state = run['stages'][stage]
+    require(not state.get('output_bundle'), 'Existing bundle conflicts with host outcome')
+    if state['status'] != 'running' or global_hold(run):
+        return  # Preserve earlier failures and closed reviews.
+    client.update(run['id'], dict(action='block', stage=stage, expected_revision=run['revision'],
+                  event_id=activation+'-return-block', lease_id=state['lease_id'], attempt=state['attempt'],
+                  failure_kind=kind, message=message, artifacts=[result['terminal'], result['response']]))
+
+
 def reconcile(client, host, root, run_id, stage, expected=None, activation_id=None):
     """Read only on the host. A checkpoint never completes an analytical stage."""
     run, state = snapshot(client, run_id, stage)
@@ -255,7 +262,7 @@ def reconcile(client, host, root, run_id, stage, expected=None, activation_id=No
     if turn['status'] == 'inProgress':
         record(client, root, intent, turn)
         raise Hold('Host turn still running. No terminal proof or checkpoint.')
-    messages = [i['text'] for i in turn['items'] if i['type'] == 'agentMessage']
+    messages = [i.get('text') for i in turn['items'] if i['type'] == 'agentMessage']
     clean = not turn.get('error') and all(
         i['type'] in {'userMessage', 'reasoning', 'agentMessage', 'webSearch'} for i in turn['items'])
     original = write_once(root, activation + '-response.json',
@@ -266,11 +273,19 @@ def reconcile(client, host, root, run_id, stage, expected=None, activation_id=No
     result = dict(status=turn['status'], terminal=terminal, response=original)
     run, state = snapshot(client, run_id, stage)
     current(run, stage, intent)
+    check_terminal(run, intent['binding'], _json(get_file(prefix(run), terminal, client.request)))
     if turn['status'] != 'completed':
-        require(not state.get('output_bundle'), 'Existing bundle conflicts with host outcome')
+        block_return(client, run, stage, activation, result, 'infrastructure_interruption',
+                     'Host reported ' + turn['status'] + '. No analytical checkpoint.')
         return result
-    require(clean, 'Unexpected host activity')
-    files = output_texts(messages, state['output_contract']['outputs'])
+    dispatch = _json(get_file(prefix(run), state['package']['dispatch'], client.request))
+    try:
+        if not clean:
+            raise MalformedOutput('Unexpected host activity. Inspect the archived response.')
+        files = output_texts(messages, state['output_contract']['outputs'], formats=dispatch['plan']['outputs'])
+    except (AnalyticalHold, MalformedOutput) as exc:
+        block_return(client, run, stage, activation, result, exc.kind, str(exc))
+        raise
     names = [item['path'] for item in state['output_contract']['outputs']]
     if state.get('output_bundle'):
         result['manifest'] = verify_bundle(client, run, state, files)
@@ -307,12 +322,13 @@ def main(argv=None):
     run, state = snapshot(client, args.run_id, args.stage)
     activation = state.get('reservation', {}).get('activation', {}).get('id')
     if args.coordinate_research:
-        from tools.subscription_research import STAGES, VERSION as research_version
+        from tools.subscription_research import STAGES, VERSION as research_version, check_author_holds
         from subscription_evidence import activation_id
         require(args.command == 'launch' and args.stage in STAGES and args.root and args.execute
                 and run.get('review_kind') == 'full'
                 and run['supervision'].get('research_coordination') == research_version,
                 'Only the second supervised read-only research launch can request coordination')
+        check_author_holds(run)
         peer = next(s for s in STAGES if s != args.stage)
         first = activation_id(run['stages'][peer])
         private = args.coordinate_research.resolve()
@@ -325,8 +341,11 @@ def main(argv=None):
     if args.command == 'plan':
         if args.execute:
             parser.error('Plan cannot execute')
+        node_id = stage_node_id(args.stage, state)
+        node = next((n for n in run.get('workflow', {}).get('nodes', []) if n['id'] == node_id), {})
         print(json.dumps(dict(revision=run['revision'], status=state['status'], activation=activation,
-                              lease=state.get('lease_id'),
+                              presentation_status=node.get('presentation_status', state['status']),
+                              lease=state.get('lease_id'), failure=state.get('failure'),
                               supervision=run['supervision']), indent=2))
         return
     if not args.execute or not args.root or not args.root.is_dir():

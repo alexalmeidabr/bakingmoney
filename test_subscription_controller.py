@@ -328,6 +328,101 @@ class Integration(unittest.TestCase):
         self.assertNotIn('output_bundle', self.state())
         self.assertEqual(len(self.host.sent), 1)
 
+    def returned(self, text):
+        self.host.lose_reply = True
+        self.assertRaises(TimeoutError, self.launch)
+        self.host.threads[self.state()['agent_id']]['items'][-1]['text'] = text
+
+    def test_explicit_hold(self):
+        # Original illustrative FY2022 validation answer.
+        answer = """HOLD — The [specified illustrative financial statements](https://www.grantthornton.global/globalassets/1.-member-firms/global/insights/insight-content-blocks-and-media/ifrs/example-financial-statements-2023/IFRS-Example-Consolidated-Financial-Statements-2023.pdf) contain an unresolved FY2022 profit-before-tax discrepancy.
+
+The consolidated income statement, cash flow statement and segment reconciliation report 16,524 thousand CU. Note 29 reports 17,466 thousand CU. The difference of 942 thousand CU cannot be reconciled through Note 20’s discontinued operations.
+
+The synthetic scope requires a HOLD on real conflicts. I cannot certify the four requested artifacts as complete without resolving this discrepancy."""
+        self.returned(answer)
+        self.assertRaisesRegex(controller.Hold, '942 thousand CU', self.recover)
+        run = self.client.get(self.run_id)
+        state = self.state()
+        self.assertEqual('blocked', state['status'])
+        self.assertEqual('analytical_validation', state['failure']['kind'])
+        self.assertIn('Note 29', state['failure']['reason'])
+        with patch('builtins.print') as output, patch('tools.subscription_host.CodexHost') as host:
+            controller.main(['plan', self.run_id, self.stage, '--api', self.client.url])
+            self.assertEqual(state['failure'], json.loads(output.call_args.args[0])['failure'])
+            host.assert_not_called()
+        self.assertEqual(0, run['active_work_count'])
+        self.assertEqual('blocked', run['presentation_status'])
+        self.assertEqual('resolve_finding', run['supervision']['assignments'][0]['next'])
+        for key in ('output_bundle', 'checkpoint', 'terminal_observation'):
+            self.assertNotIn(key, state)
+        self.assertEqual(1, state['execution_attempts'])
+        from tools.review_recovery import get_file
+        markers, = run['execution_measurements'].values()
+        receipt, = markers['host_finished']['artifacts']
+        def read(pin):
+            return json.loads(get_file(controller.prefix(run), pin, self.client.request))
+        self.assertEqual([answer], read(read(receipt)['response'])['messages'])
+        self.assertRaisesRegex(controller.Hold, '942 thousand CU', self.recover)
+        self.assertEqual(run['revision'], self.client.get(self.run_id)['revision'])
+        self.assertEqual(1, len(self.host.sent))
+
+    def test_finished_before_block(self):
+        self.returned('HOLD: unresolved discrepancy')
+        update = self.client.update
+        def disconnect(run_id, event):
+            if event['action'] == 'block':
+                raise TimeoutError
+            return update(run_id, event)
+        with patch.object(self.client, 'update', disconnect):
+            self.assertRaises(TimeoutError, self.recover)
+        run = self.client.get(self.run_id)
+        self.assertEqual('awaiting_reconciliation', run['presentation_status'])
+        self.assertEqual(0, run['active_work_count'])
+        self.assertEqual('reconcile_delivery', run['supervision']['assignments'][0]['next'])
+        from review_presentation import node_presentation
+        node_id, markers = next(iter(run['execution_measurements'].items()))
+        node = dict(self.state(), id=node_id)
+        for override in (dict(host_event_id='foreign'), dict(source='coordinator'), dict(artifacts=[])):
+            with patch.dict(markers['host_finished'], override):
+                self.assertEqual('running', node_presentation(node, run, run['updated_at']))
+        self.assertRaisesRegex(controller.Hold, 'discrepancy', self.recover)
+        self.assertEqual('blocked', self.state()['status'])
+        self.assertEqual(1, len(self.host.sent))
+
+    def test_malformed(self):
+        self.returned('HOLDER: partial response')
+        self.assertRaisesRegex(controller.Hold, 'Malformed', self.recover)
+        self.assertEqual('malformed_output', self.state()['failure']['kind'])
+        self.assertEqual('blocked', self.state()['status'])
+        self.assertNotIn('output_bundle', self.state())
+
+    def test_bad_nested_json_never_writes_partial_files(self):
+        self.returned('{}')
+        state = self.state()
+        turn = self.host.threads[state['agent_id']]
+        turn['items'][-1]['text'] = json.dumps({o['path']: '{' for o in state['output_contract']['outputs']})
+        self.assertRaisesRegex(controller.Hold, 'Malformed', self.recover)
+        self.assertEqual('inspect_malformed_output', self.client.get(self.run_id)['supervision']['assignments'][0]['next'])
+        for output in state['output_contract']['outputs']:
+            self.assertFalse((self.root/output['path']).exists())
+
+    def test_hold_detection_is_final_and_explicit(self):
+        from subscription_evidence import AnalyticalHold, MalformedOutput, output_texts
+        outputs = [dict(path='note')]
+        files = {'note': 'HOLD is discussed in the note.'}
+        self.assertEqual(files, output_texts(['HOLD', json.dumps(files)], outputs))
+        for text in ['HOLD', '  HOLD\nissue', 'HOLD: objection', 'HOLD - issue', 'HOLD\u2014issue']:
+            with self.subTest(text=text), self.assertRaises(AnalyticalHold):
+                output_texts([text], outputs)
+        for text in ['holdings', 'HOLDER', 'no HOLD', '{"note":"one","note":"two"}', '"HOLD"', '']:
+            with self.subTest(text=text), self.assertRaises(MalformedOutput):
+                output_texts([text], outputs)
+        with self.assertRaises(AnalyticalHold) as issue:
+            output_texts(['HOLD: \x1b[31m'+'x'*5000], outputs)
+        self.assertNotIn('\x1b', str(issue.exception))
+        self.assertLessEqual(len(str(issue.exception)), 2000)
+
     def test_roundtrip(self):
         result = self.launch()
         state = self.state()
@@ -388,10 +483,8 @@ class Integration(unittest.TestCase):
         from types import SimpleNamespace
         from review_proposal import verify_terminal
         run = self.client.get(self.run_id)
-        self.client.update(self.run_id, dict(action='block', stage=self.stage,
-            expected_revision=run['revision'], event_id='block-interrupted',
-            lease_id=self.state()['lease_id'], message='Synthetic interruption'))
-        run = self.client.get(self.run_id)
+        self.assertEqual('blocked', self.state()['status'])
+        self.assertEqual('infrastructure_interruption', self.state()['failure']['kind'])
         store = SimpleNamespace(archive=web.evaluation_archive())
         verify_terminal(store, run, self.stage, result['terminal'])
         from review_continuation import host_stop
@@ -466,6 +559,8 @@ class Integration(unittest.TestCase):
         self.assertRaises(ValueError, self.recover)
         run = self.client.get(self.run_id)
         self.assertFalse(run.get('execution_measurements'))
+        self.assertEqual(0, run['active_work_count'])
+        self.assertEqual('malformed_output', self.state()['failure']['kind'])
         self.assertNotIn('output_bundle', self.state())
         original, = self.root.glob('sub-*-response.json')
         self.assertEqual(json.loads(original.read_text())['messages'], ['{"../unsafe":"rejected"}'])
@@ -552,6 +647,7 @@ class Integration(unittest.TestCase):
         self.assertEqual(self.recover()['status'], 'failed')
         markers, = self.client.get(self.run_id)['execution_measurements'].values()
         self.assertEqual(set(markers), {'host_finished'})
+        self.assertEqual('infrastructure_interruption', self.state()['failure']['kind'])
         self.assertNotIn('output_bundle', self.state())
 
     def test_stale_base_before_activation_blocks_host(self):

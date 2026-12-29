@@ -11,7 +11,7 @@ from agentic_review_provenance import canonical_hash
 from review_preparation import _json, candidate_report, write_once
 from review_recovery import binding, check_archive_identity, same_binding
 from review_workflow import stage_node_id
-from subscription_evidence import check_terminal, output_texts, terminal_event
+from subscription_evidence import AnalyticalHold, check_terminal, display_reason, output_texts, terminal_event
 from subscription_research import VERSION, STAGES, pair, inputs, candidate_for, validate_observations
 from tools.subscription_controller import HTTPStore, Hold, archive, prefix, require
 from tools.review_recovery import get_file
@@ -52,10 +52,20 @@ If both authors discovered the same URL under different IDs, preserve the IDs re
 audit coverage and align only the new candidate anchors. No fences, no verifier verdict."""
 
 
+def check_author_holds(run):
+    for stage in STAGES:
+        state = run['stages'][stage]
+        reason = state.get('failure', {}).get('reason')
+        if state['status'] in ('blocked', 'failed') and reason:
+            raise Hold(stage + ': ' + display_reason(reason))
+
+
 def status(client, run_id, expected=None, *, collect_only=False):
     run = client.get(run_id)
     require(run['id'] == run_id and run.get('supervision', {}).get('research_coordination') == VERSION,
             'Matching local controller and deployed research coordination required')
+    if not collect_only:
+        check_author_holds(run)
     key = pair(run, collect_only=collect_only)
     require(expected is None or expected == key, 'Assignment changed. Inspect the new review state.')
     return run, key
@@ -98,7 +108,8 @@ def wait_for_pair(client, run_id, key, *, seconds=3600, interval=10):
                 require(terminal.get('outcome') == 'completed', 'Author stopped without success. Inspect originals.')
                 response = _json(get_file(prefix(run), terminal['response'], client.request))
                 require(response.get('activity_verified') is True, 'Unexpected author activity')
-                output_texts(response['messages'], state['output_contract']['outputs'])
+                dispatch = _json(get_file(prefix(run), state['package']['dispatch'], client.request))
+                output_texts(response['messages'], state['output_contract']['outputs'], formats=dispatch['plan']['outputs'])
             pending.append(stage)
         if pending != previous:
             print('Waiting for: ' + ', '.join(pending) if pending else 'Both research bundles received.', flush=True)
@@ -249,16 +260,20 @@ def coordinate(client, host, root, run_id, *, reconcile=False, expected=None, co
             require(result['turn']['status']=='completed' and result['clean']
                     and result['messages'], 'Coordinator did not complete source research')
             answer = _json(result['messages'][-1].encode())
+            if isinstance(answer, dict) and answer.get('decision') == 'hold' and isinstance(answer.get('reason'), str):
+                raise AnalyticalHold('Coordinator objection: ' + display_reason(answer['reason']))
             candidate, proof = candidate_for(run, answer, seed, originals, sources, result['searches'])
         except (ValueError,TypeError,KeyError,AttributeError,IndexError) as exc:
             stopped = result['turn']['status'] in ('failed', 'interrupted')
             kind = 'infrastructure_interruption' if stopped else 'analytical_validation'
             reason = ('Coordinator stopped without a successful return.' if stopped else
                       'Research reconciliation held. Inspect the archived response and source checks.')
+            if isinstance(exc, AnalyticalHold):
+                reason = str(exc)
             client.update(run_id, dict(action='activity', expected_revision=run['revision'],
                 event_id=key+'-hold', research_coordination=VERSION, failure_kind=kind, activity=dict(
                     id=key, status='blocked', artifacts=[original], message=reason+' Do not resend.')))
-            raise Hold('Inspect archived coordinator response. No author completion.') from exc
+            raise Hold(reason + ' No author completion.') from exc
         pin = write_once(root, key+'-candidate.json', candidate)
         local = candidate_report(root, pin)
         require(same_binding(local['candidate_receipt'], proof), 'Local candidate readback disagrees')

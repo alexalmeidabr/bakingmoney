@@ -67,6 +67,28 @@ sensitive. Never include credentials.
    mandatory. A HOLD, invalid file, missing companion or insufficient evidence
    needs review. No substitute answer or automatic second turn is generated.
 
+## Reading a stopped return
+
+After verifying the exact thread, prompt, activation and terminal event, the
+controller archives the original response and host receipt. Check the stage
+with `plan` and inspect the graph details. The journal keeps a bounded reason.
+The archived response retains the complete answer.
+
+| Observation | Meaning and operator action |
+| --- | --- |
+| Final author message begins with the standalone token `HOLD` | `analytical_validation`. Inspect the stated objection and preserve contrary evidence. Use the existing explicit resolution procedure. |
+| Invalid file map, invalid contracted JSON or unusable return | `malformed_output`. Inspect the original and contract. Do not repair the answer by hand or treat it as a transport failure. |
+| Verified failed or interrupted turn | `infrastructure_interruption`. Check the original host and existing stop procedure. |
+| Host finished, awaiting reconciliation | A bound finish was recorded before a checkpoint or block. Reconcile only the original activation in its original folder. |
+| Originals archived, awaiting validation | The complete bundle arrived. Continue the required independent review. |
+
+The journal stage can remain open while the graph shows a finished host.
+A missing receipt, a timeout or a lost acknowledgement cannot prove termination.
+A hold creates no candidate, resets no budget and grants no retry. If a peer is
+still working, preserve its own return separately. The research watcher stops
+on the objection and the coordinator cannot accept a partial pair. Historical
+journals are never rewritten by viewing them.
+
 ## Automatic research handoff (optional)
 
 For an explicitly authorized **full, supervised, read-only** review, install
@@ -249,3 +271,30 @@ the CLI and archive, interruption, recovery, overlapping authors and rejection
 paths. They do not establish live model capacity, reading, research quality,
 or deployment readiness. Validate the integrated controller on a separately
 authorized synthetic subscription exercise before company use.
+
+The [Cedar Quay fictional release](../tests/fixtures/subscription_research.json)
+provides two standalone quarters in USD millions. Run the positive handoff
+and the original negative control with
+
+```powershell
+python -B -m unittest test_subscription_research.ResearchTests.test_consistent_synthetic_release test_subscription_controller.Integration.test_explicit_hold
+```
+
+The positive test reconciles segment and consolidated profit, tax, operating
+cash, capex, the restructuring adjustment, owner cash, closing cash and
+dilution. It also checks that changing only the tax note by 0.942 million
+breaks the reconciliation. Two synthetic authors and a synthetic coordinator
+exercise the real loopback handoff and candidate preflight. Success stops at
+`awaiting_verifier`. The test URL and web events are mocks.
+
+For a separately authorized subscription exercise use a **new** disposable
+journal, archive and private folders. Never reuse the previous held exercise.
+Use the release alone as the fictional source, without test answers. Pin the
+exact bytes and a publicly readable URL at the reviewed commit, for example
+`https://raw.githubusercontent.com/alexalmeidabr/bakingmoney/<full-commit-sha>/tests/fixtures/subscription_research.json`.
+Verify accessibility and byte equality first. Use source ID `q3-release`,
+publication date 2026-11-25 and synthetic cutoff 2026-11-30. These dates
+describe the example only. Keep the actual host and tool evidence separate.
+Require independent native web access to the exact source, all eight audit
+topics, complete contracts and both historical companions. Stop if access
+fails or a conflict remains. Never substitute the offline test events.

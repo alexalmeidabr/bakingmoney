@@ -34,7 +34,7 @@ def capabilities(root=None):
             policy_document='docs/infrastructure-recovery.md'),
         policy_version=POLICY, candidate_preflight_version=CANDIDATE_VERSION,
         economic_review_required_for='new_full_v2_work_submissions',
-        methodology_hashes=hashes, features=[*FEATURES, 'economic_contract_coverage_v1'],
+        methodology_hashes=hashes, features=[*FEATURES, 'economic_contract_coverage_v1', 'review_verifier_dispatch_v1'],
         endpoints=dict(candidate_preflight='/api/analysis/{symbol}/core-evidence/candidate-preflight',
                        evidence_preflight='/api/analysis/{symbol}/core-evidence/preflight',
                        economic_context='/api/analysis/{symbol}/economic-review/context',
@@ -51,6 +51,9 @@ def capabilities(root=None):
             additional_author_executions=0, policy_document='docs/evidence-correction.md',
             policy_sha256=hashlib.sha256((root / 'docs' / 'evidence-correction.md').read_bytes()).hexdigest(),
             host_integration='explicit_trusted_adapter_required'),
+        verifier_dispatch=dict(version='review_verifier_dispatch_v1', opt_in=True,
+            policy_document='docs/verifier-dispatch.md',
+            policy_sha256=hashlib.sha256((root / 'docs/verifier-dispatch.md').read_bytes()).hexdigest()),
         compact_status=dict(version='review_status_v1', get_query='summary=1',
                             event_query='compact_receipt=1', opt_in=True),
         scope='Deployment compatibility only; no evidence verification or save authorization.')
@@ -81,7 +84,7 @@ def check_startup(deployed, requirements):
     available = deployed.get('features', [])
     if (not isinstance(required_features,list) or not all(isinstance(x,str) for x in required_features)
             or not isinstance(available,list) or not all(isinstance(x,str) for x in available)
-            or not set(required_features) <= set(FEATURES) | {'economic_contract_coverage_v1'}
+            or not set(required_features) <= set(FEATURES) | {'economic_contract_coverage_v1', 'review_verifier_dispatch_v1'}
             or not set(required_features) <= set(available)):
         raise ValueError('Required Work review features are not deployed')
     return dict(status='compatible', **{field: requirements[field] for field in versions},

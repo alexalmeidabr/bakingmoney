@@ -1,5 +1,13 @@
 # BakingMoney Project Source adoption
 
+For supervised verifier dispatch add `verifier-dispatch.md`, update
+`work-supervisor.md` and this guide, then refresh MCP discovery. Check
+`review_verifier_dispatch_v1` and the advertised policy digest. Preserve the ten
+canonical files and the existing continuation and correction policy pins.
+Archive, read back and explicitly adopt the supplement before new verification.
+For existing blocked read-only work follow its separate compatibility procedure.
+Deployment and adoption alone neither resume a review nor authorize any save.
+
 Optional nonoperating-asset coverage: deploy `economic_contract_coverage_v1` and
 supported `economic_review_v2`, add `economic-review-v2.md`, and replace this
 supporting adoption guide. The default v1 contract, ten canonical hashes and

@@ -71,6 +71,17 @@ def transfer(root, spec, client):
         if not isinstance(spec.get('additional'), list):
             raise ValueError('List every additional role dependency')
         inputs = pins(report['files'] + spec['additional'])
+        cycle = run['supervision'].get('correction')
+        if (stage == 'evidence_verifier' and run.get('verifier_dispatch')
+                and not (cycle and cycle['status'] == 'verifying')):
+            from verifier_dispatch import captures
+            refs = pins(spec.get('source_captures'))
+            if any(pin not in inputs for pin in refs):
+                raise ValueError('Include all source captures in the dispatch files')
+            captures(run, _json(_read(root, plan['input'])), refs, lambda pin: _read(root, pin), set())
+            event['source_captures'] = refs
+        elif 'source_captures' in spec:
+            raise ValueError('Unexpected source captures outside adopted verifier dispatch')
         if len(outputs) >= MAX_FILES:
             raise ValueError('Leave one file slot for the handoff report')
         expanded = assignment_dependencies(run, inputs, [])

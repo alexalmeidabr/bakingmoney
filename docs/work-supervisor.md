@@ -236,6 +236,14 @@ exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
   keys. It must match the archived response. Numeric fields in frozen inputs
   and financial models cannot be replaced with JSON booleans.
 
+## Verifier dispatch
+
+Before assigning a new verifier use [the source capture and correction
+procedure](verifier-dispatch.md). Check the adopted supplement and the host's
+ability to return exact stop evidence. Include the accepted binding in the
+verdict. A missing field in an earlier flat verdict can be reconciled only
+at intake from its exact supervised bundle. Do not edit historical reports.
+
 ## Interruptions and corrections
 
 Read the current run, archive recovery plan and actual saved results first.

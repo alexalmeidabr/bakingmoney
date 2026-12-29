@@ -65,6 +65,13 @@ orchestrator plans by default; execution requires a genuine trusted host adapter
 exact complete original byte readback and durable exclusive dispatch claims.
 Unsupported economic contracts and unresolved analytical/host findings remain held.
 
+For new supervised verifiers follow docs/verifier-dispatch.md. Require the
+advertised review_verifier_dispatch_v1 version and exact policy readback, then
+explicitly adopt after continuation and correction. Pin the cited source text
+before dispatch, give the author the exact accepted binding and collect genuine
+activation-specific terminal proof. Existing blocked read-only assignments need
+the explicit compatibility procedure. Never edit an original or infer a stop.
+
 For explicitly authorized nonoperating-asset coverage and existing-run economic
 compatibility, follow `docs/economic-review-v2.md`. Discover the opt-in feature,
 archive/read the exact policy and bind an explicit adoption manifest to the

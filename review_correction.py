@@ -13,7 +13,7 @@ from review_workflow import receipt, preserve_attempts
 
 VERSION = 'review_evidence_correction_v1'
 MAX_CORRECTIONS = 2
-ACTIONS = {'adopt_evidence_correction', 'verification_finding', 'correction_candidate',
+ACTIONS = {'adopt_evidence_correction', 'adopt_verifier_dispatch', 'verification_finding', 'correction_candidate',
            'correction_verification', 'correction_dispatch', 'correction_dispatch_receipt', 'resume_evidence_correction'}
 LIVE = {'queued', 'verifying'}
 
@@ -40,8 +40,12 @@ def dependencies(run):
     if not p:
         return []
     refs = [p['document']]
+    if run.get('verifier_dispatch'):
+        refs.append(run['verifier_dispatch']['document'])
     for c in p['cycles']:
         refs += [c['candidate'], c['report']]
+        if c.get('source_capture'):
+            refs.append(c['source_capture'])
         refs += [c[k] for k in ('manifest', 'proposed_candidate', 'assessment') if k in c]
         if run.get('supervisor_version'):
             refs.extend(c.get('sources', []))
@@ -75,13 +79,13 @@ def verifier_output(record, *, submitted=False):
         raise RunConflict('Invalid archived verifier original')
     for field in ('checks', 'findings', 'outcome', 'correction_requests', 'correction_id',
                   'material_change', 'contrary_evidence_removed', 'remaining_evidence_sufficient',
-                  'affected_conclusions_supported', 'rationale'):
+                  'affected_conclusions_supported', 'rationale', 'verified_source_capture'):
         if field in record and (field not in output or not same_binding(record[field], output[field])):
             raise RunConflict('Conflicting verifier envelope and output: ' + field)
     return output
 
 
-def _bundle_report(store, run, pin):
+def _bundle_report(store, run, pin, *, intake=False):
     state = run['stages']['evidence_verifier']
     if not state.get('output_bundle'):
         raise ValueError('Independently read-back complete verifier bundle required')
@@ -96,6 +100,7 @@ def _bundle_report(store, run, pin):
     expected = binding(run, 'evidence_verifier')
     if run.get('supervisor_version'):
         output = verifier_output(report)
+        flat = output is report
         if output is not report:
             if (report.get('run_id') != state['agent_id'] or report.get('input_hash') != state['input_hash']
                     or ('binding' in report and not same_binding(report['binding'], expected))):
@@ -103,6 +108,13 @@ def _bundle_report(store, run, pin):
             report = output
         from review_recovery import check_evidence_identity
         check_evidence_identity(report, 'claim_verifier', expected)
+        # Ordinary first verdicts may be flat. Only the exact supervised package
+        # and re-read contract can supply missing identity, never an assessment.
+        if (intake and flat and 'binding' not in report and state.get('package', {}).get('input')
+                and report.get('version') != 'review_evidence_correction_assessment_v1'
+                and state.get('reservation', {}).get('activation')
+                and same_binding(bundle['binding'], expected)):
+            return report
     actual = report.get('binding')
     legacy = {key: value for key, value in expected.items() if key != 'methodology_hashes'}
     legacy.update(evidence_revision=1 + len(run.get('continuation', {}).get('amendments', [])),
@@ -190,6 +202,10 @@ def transition(store, run, event, now, stages):
             reason=event['reason'], coordinator_id=coordinator, input_hashes=copy.deepcopy(run['input_hashes']), cycles=[])
         return
     p = policy(run)
+    if action == 'adopt_verifier_dispatch':
+        from verifier_dispatch import adopt
+        adopt(store, run, event, now)
+        return
     if action in {'correction_dispatch', 'correction_dispatch_receipt'}:
         dispatch(store, run, event, now)
         return
@@ -201,7 +217,11 @@ def transition(store, run, event, now, stages):
         _text(event.get('reason'))
         resume_reconciled_hold(store, run, event, now)
         return
-    _unsaved(store, run)
+    if run.get('supervisor_version') and action in {'verification_finding', 'correction_candidate'}:
+        from work_supervisor import require_current
+        require_current(store, run)
+    else:
+        _unsaved(store, run)
     if action == 'verification_finding':
         check_dispatch_certainty(run)
         old = current(run)
@@ -216,7 +236,10 @@ def transition(store, run, event, now, stages):
         if (candidate_pin not in state['output_contract']['dependencies']
                 or canonical_hash(candidate) != state['input_hash']):
             raise ValueError('Complete original verifier candidate and input hash required')
-        report = _bundle_report(store, run, report_pin)
+        if run.get('supervisor_version'):
+            if candidate_pin != state.get('package', {}).get('input'):
+                raise ValueError('Require the exact assigned verifier input receipt')
+        report = _bundle_report(store, run, report_pin, intake=True)
         path, finding_id = event.get('path'), event.get('finding_id')
         if not isinstance(path, str) or not isinstance(finding_id, str):
             raise ValueError('Explicit claim path and finding ID required')
@@ -241,6 +264,16 @@ def transition(store, run, event, now, stages):
         if coordinator in {state.get('agent_id'), run['stages']['evidence_assembler'].get('agent_id'),
                            run['stages']['omission_auditor'].get('agent_id')}:
             raise ValueError('Coordinator cannot impersonate an independent evidence author')
+        extra = {}
+        adopted = run.get('verifier_dispatch', {})
+        if (adopted.get('original_binding') and same_binding(adopted['original_binding'], binding(run, 'evidence_verifier'))
+                and 'source_capture' not in event):
+            raise ValueError('Include the exact supplemental source and linked finding before intake')
+        if 'source_capture' in event or 'linked_blocker_id' in event:
+            if not run.get('verifier_dispatch') or 'source_capture' not in event:
+                raise ValueError('Explicit verifier dispatch adoption and supplemental capture required')
+            from verifier_dispatch import supplement
+            extra = supplement(store, run, event, candidate, checks, findings)
         key = canonical_hash(dict(candidate=candidate_pin, report=report_pin, path=path, finding_id=finding_id))
         if any(c['finding_key'] == key for c in p['cycles']):
             raise RunConflict('Finding already recorded; no automatic replay or allowance refill')
@@ -258,7 +291,7 @@ def transition(store, run, event, now, stages):
                 reason, hold = str(exc), dict(kind='host_uncertainty', resume_status='queued')
         cycle = dict(id=event['event_id'], finding_key=key, at=now, status='held' if reason else 'queued',
             trigger_event_id=event.get('trigger_event_id', event['event_id']),
-            original_report_binding=copy.deepcopy(report['binding']),
+            original_report_binding=copy.deepcopy(report.get('binding')), **extra,
             reason=reason or 'Independent finding queued for source-backed correction',
             candidate=candidate_pin, report=report_pin, path=path, finding_id=finding_id,
             finding=copy.deepcopy(finding), check=copy.deepcopy(check), prior=claim,
@@ -319,7 +352,10 @@ def transition(store, run, event, now, stages):
         proposed_pin = receipt(m['candidate'])
         proposed, prior = _read(store, run, proposed_pin), _read(store, run, c['candidate'])
         validate_change(prior, proposed, c['path'], m, supervised=bool(run.get('supervisor_version')))
-        # Source bytes must already have been provided to the original verifier.
+        # A late capture is recorded separately, never backdated into the first assignment.
+        capture = c.get('source_capture')
+        if capture and (m['mode'] != 'wording' or m['sources'] != [capture]):
+            raise ValueError('Supplemental wording requires the exact recorded source capture')
         sources = m['sources']
         if not isinstance(sources, list) or not sources or len(sources) > 500:
             raise ValueError('Existing verified source-byte receipts required')
@@ -328,9 +364,15 @@ def transition(store, run, event, now, stages):
             excluded_json = prior_evidence_inputs(store.archive, run)
             excluded_json.update(canonical_hash(doc) for candidate in (prior, proposed)
                                  for doc in (candidate, candidate['core_evidence_pack']))
+        registered = run['stages']['evidence_verifier'].get('package', {}).get('source_captures')
+        if registered:
+            claim = next(row for row in prior['claims'] if row['path'] == c['path'])
+            allowed = [registered[a['source_id']] for a in claim['anchors']]
+            if any(pin not in allowed for pin in sources):
+                raise ValueError('Use the pre-dispatch captures for this exact claim')
         for source in sources:
             source = receipt(source)
-            if source not in run['stages']['evidence_verifier']['output_contract']['dependencies']:
+            if source != capture and source not in run['stages']['evidence_verifier']['output_contract']['dependencies']:
                 raise ValueError('New evidence requires broader material amendment review')
             raw = check_file(store.archive, run, source)
             if run.get('supervisor_version'):
@@ -347,7 +389,20 @@ def transition(store, run, event, now, stages):
             if s.get('reservation', {}).get('phase') == 'reserved':
                 raise RunConflict('Reconcile waiting reservations before correction')
             if requires_stop(s) or (s.get('lease_id') and s['status'] in {'running', 'blocked', 'failed'}):
-                host_stop(_read(store, run, stops.get(name)), binding(run, name), run)
+                proof = stops.get(name)
+                observed = s.get('terminal_observation')
+                if run.get('verifier_dispatch') and name == 'evidence_verifier' and observed:
+                    from review_proposal import verify_terminal
+                    verify_terminal(store, run, name, observed['proof'])
+                    if name not in stops:
+                        continue
+                if run.get('verifier_dispatch') and not proof:
+                    raise ValueError('Original host stop receipt required for ' + name)
+                record = _read(store, run, proof)
+                host_stop(record, binding(run, name), run)
+                if run.get('verifier_dispatch') and name == 'evidence_verifier':
+                    if record.get('activation_id') != s['reservation']['activation']['id']:
+                        raise ValueError('Host stop must identify the exact verifier activation')
                 worker_keys.add(name)
         verify_recovery_validators_stopped(store, run, affected, stops)
         # Active dependent activities must also be positively stopped, not inferred.
@@ -416,7 +471,11 @@ def transition(store, run, event, now, stages):
                           and row['detail'].strip() for row in checks))
         reason = a['rationale']
         if run.get('supervisor_version') and passed:
+            if c.get('source_capture'):
+                check_file(store.archive, run, c['source_capture'])
             issue = _assessment_issue(a)
+            if c.get('source_capture') and not same_binding(a.get('verified_source_capture'), c['source_capture']):
+                issue = 'Fresh independent verification of the exact supplemental source is required'
             if issue:
                 passed, reason = False, issue
             elif state.get('failure', {}).get('kind') == 'analytical_validation':
@@ -553,7 +612,9 @@ def resume_reconciled_hold(store, run, event, now):
             if binding(run, 'evidence_verifier') != c['original_binding']:
                 raise RunConflict('Original correction invocation changed; explicit lineage reconciliation required')
             _unsaved(store, run)
-            _bundle_report(store, run, c['report'])
+            _bundle_report(store, run, c['report'], intake=True)
+            if c.get('source_capture'):
+                check_file(store.archive, run, c['source_capture'])
         except (ValueError, KeyError, OSError, sqlite3.Error) as exc:
             readiness_reason = ('Correction readiness unavailable: ' + str(exc))[:2000]
     if readiness_reason and c['hold'].get('reason') == readiness_reason:
@@ -674,7 +735,10 @@ def check_dispatch_ready(run, c, task, *, store=None):
                 or not same_binding(c.get('verifier_binding'), binding(run, 'evidence_verifier'))):
             raise RunConflict('Reconcile the accepted verifier invocation before continuing')
     # No unrelated analytical or protocol blocker can be dispatched around.
-    if any(b['status'] in {'open', 'amendment_started'} and b['id'] != c['blocker_id']
+    allowed = {c['blocker_id']}
+    if task == 'correct' and c.get('linked_blocker_id'):
+        allowed.add(c['linked_blocker_id'])
+    if any(b['status'] in {'open', 'amendment_started'} and b['id'] not in allowed
            for b in run.get('blockers', {}).values()):
         raise RunConflict('Resolve unrelated blockers before automatic continuation')
 
@@ -736,7 +800,8 @@ def assignment_record(run, task):
     # volatile. Every complete contract, pin, original and finding is retained.
     keys = ('id', 'symbol', 'base_version_id', 'input_hashes', 'save_required', 'revision',
             'review_kind', 'parent_run_id', 'stages', 'activities', 'stage_history',
-            'continuation', 'evidence_correction', 'economic_contract', 'supervisor_version', 'supporting_hashes',
+            'continuation', 'evidence_correction', 'verifier_dispatch', 'economic_contract',
+            'supervisor_version', 'supporting_hashes',
             'blockers', 'execution_measurements',
             'recovery_dispatches', 'reservation_reconciliations', 'challenge_decisions',
             'challenge_decision', 'replaces_run_id', 'restore_reconciliation_required', 'recovery_validator_stops')

@@ -364,7 +364,7 @@ class ReviewRunStore:
                 self._transition(r, event, now)
                 if r.get('supervisor_version') and event['action'] in {
                         'adopt_recovery_policy', 'adopt_evidence_correction', 'adopt_economic_contract',
-                        'evidence_amendment', 'correction_candidate'}:
+                        'adopt_verifier_dispatch', 'evidence_amendment', 'correction_candidate'}:
                     # Reject unusable shared inputs before committing immutable pins or retiring work.
                     from work_supervisor import check_mandatory_dependencies
                     check_mandatory_dependencies(self.archive, r, event['action'])

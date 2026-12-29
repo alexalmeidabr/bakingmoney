@@ -252,6 +252,8 @@ def verify_verdict(run, state, original, author):
                 or report.get('correction_id') != cycle['id']
                 or report.get('input_hash') != cycle['new_input_hash']
                 or cycle['new_input_hash'] != expected['input_hash']
+                or (cycle.get('source_capture') and not same_binding(
+                    report.get('verified_source_capture'), cycle['source_capture']))
                 or cycle['assessment'] not in state['output_bundle']['files']
                 or cycle['assessment']['path'] not in {p['path'] for p in state['output_contract']['outputs']
                                                        if p['kind'] == 'output'}):

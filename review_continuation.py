@@ -101,7 +101,7 @@ def check_gate(run, stage, stages):
     for blocker in run.get('blockers', {}).values():
         from review_correction import current
         correction = current(run)
-        if (correction and blocker['id'] == correction['blocker_id']
+        if (correction and blocker['id'] in (correction['blocker_id'], correction.get('linked_blocker_id'))
                 and correction['status'] == 'verifying' and stage == 'evidence_verifier'):
             continue
         barrier = 'lead' if blocker['status'] == 'amendment_started' else blocker['stage']
@@ -322,6 +322,11 @@ def transition(store, run, event, now, stages):
         correction = current(run)
         if correction and blocker['id'] == correction['blocker_id'] and correction['status'] != 'superseded':
             raise RunConflict('Only independent correction assessment can resolve this finding')
+        if correction and blocker['id'] == correction.get('linked_blocker_id'):
+            if correction['status'] != 'superseded' and (
+                    correction['status'] != 'accepted' or not isinstance(event.get('evidence'), list)
+                    or correction['assessment'] not in event['evidence']):
+                raise RunConflict('Require the accepted independent assessment to resolve the linked finding')
         amendment_required = blocker['category'] == 'evidence_amendment' or blocker['status'] == 'amendment_started'
         if amendment_required:
             if blocker['status'] != 'amendment_started' or run['stages']['evidence_preflight']['status'] != 'completed':

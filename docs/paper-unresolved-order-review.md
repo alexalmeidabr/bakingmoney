@@ -44,6 +44,14 @@ in the page toast behind it. Later missing-order monitoring can update the pause
 reason without replacing the check's failure. An uncertain request is never
 retried automatically.
 
+A completed evidence check is current only while status is available and its
+account, order reference and revision match an unexpired review proposal. After
+restart, changed controls or expiry, the dialog shows **Last checked: [date and
+time] — check again** (or explicitly unavailable time), retaining the completed
+receipt as history. An open dialog ages locally without extra broker requests;
+expiry removes current eligibility and clears the acknowledgements. Failed and
+interrupted check reasons remain visible independently of this history label.
+
 A local SDK cancellation/rejection is not an authoritative order receipt. A
 zero-fill terminal cache entry for this exact unchanged intent can be preserved
 as a diagnostic during explicit review when the completed fresh broker queries

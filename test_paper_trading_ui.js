@@ -103,6 +103,84 @@ test('order review progress and failures remain inside the dialog despite backgr
   assert.doesNotMatch(texts(h.el('paper-order-evidence')),/Dedicated broker evidence check failed/);
 });
 
+const orderReviewData=()=>{
+  const order={ref:'bm-paper-old',cycle_id:'old-cycle',state:'UNCERTAIN',symbol:'NU'};
+  const data=status({orders:[order],open_orders:[order],broker_connection:{state:'connected',age_seconds:0,server_time:'2026-12-29T10:00:00Z'}});
+  data.control.order_recovery={id:'a'.repeat(32),ref:order.ref,account:'DU123',revision:1,eligible:true,
+    expires_at:'2026-12-29T10:02:00Z',evidence:{order,observed_at:'2026-12-29T10:00:00Z',holdings:[],blockers:[]}};
+  data.control.operation_receipts={'review-order':{id:'check1',account:'DU123',order_ref:order.ref,revision:1,
+    status:'completed',finished_at:'2026-12-29T10:00:00Z',message:'Broker evidence check completed.'}};
+  return data;
+};
+
+test('completed check from before restart is dated history when its proposal is gone',async()=>{
+  const data=orderReviewData();data.control.revision=10;data.control.order_recovery=null;
+  const previous='2026-12-28T18:00:00Z';data.control.operation_receipts['review-order'].finished_at=previous;
+  const h=harness(()=>response(data),{now:()=>Date.parse('2026-12-29T10:00:00Z')});await h.app.refresh();
+  h.el('paper-review-order').events.click();const text=texts(h.el('paper-order-evidence'));
+  assert.ok(text.includes(new Date(previous).toLocaleString()));
+  assert.match(text,/Last checked:.*check again/);
+  assert.doesNotMatch(text,/Evidence check: Completed|Eligible for your explicit review/);
+  assert.equal(h.el('paper-resolve-order').disabled,true);
+  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+});
+
+test('changed controls or mismatched proposals cannot make a completed receipt look current',async()=>{
+  for(const change of [data=>data.control.revision++,data=>data.control.order_recovery=null,
+      data=>data.control.order_recovery.ref='bm-paper-other',data=>data.control.order_recovery.account='DU999',
+      data=>data.control.order_recovery.expires_at='invalid',data=>data.control.operation_receipts['review-order'].revision=0]){
+    const data=orderReviewData();change(data);
+    const h=harness(()=>response(data),{now:()=>Date.parse('2026-12-29T10:00:00Z')});await h.app.refresh();
+    h.el('paper-review-order').events.click();
+    assert.match(texts(h.el('paper-order-evidence')),/Last checked:.*check again/);
+    assert.doesNotMatch(texts(h.el('paper-order-evidence')),/Evidence check: Completed/);
+    assert.equal(h.el('paper-resolve-order').disabled,true);
+  }
+});
+
+test('open review ages to historical evidence and clears consent without another request',async()=>{
+  const data=orderReviewData();let now=Date.parse('2026-12-29T10:00:00Z');
+  const h=harness(()=>response(data),{now:()=>now});await h.app.refresh();h.el('paper-review-order').events.click();
+  assert.match(texts(h.el('paper-order-evidence')),/Evidence check: Completed/);
+  h.el('paper-order-attest').checked=true;h.el('paper-order-ack').checked=true;
+  h.el('paper-order-reason').value='Checked TWS Orders, Trades and Portfolio.';h.el('paper-order-reason').events.input();
+  assert.equal(h.el('paper-resolve-order').disabled,false);
+  const count=h.calls.length;now+=120001;
+  const [id,tick]=[...h.timers].find(([,timer])=>timer.ms===15000);h.timers.delete(id);tick.fn();
+  assert.equal(h.calls.length,count);
+  assert.match(texts(h.el('paper-order-evidence')),/Last checked:.*check again/);
+  assert.doesNotMatch(texts(h.el('paper-order-evidence')),/Evidence check: Completed|Eligible for your explicit review/);
+  assert.equal(h.el('paper-resolve-order').disabled,true);assert.equal(h.el('paper-order-attest').checked,false);
+  assert.equal(h.el('paper-order-ack').checked,false);
+  await h.app.mutate('resolve-order');assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+});
+
+test('a fresh matching proposal replaces historical completion without carrying consent',async()=>{
+  const data=orderReviewData(),fresh=data.control.order_recovery;
+  data.control.order_recovery=null;data.control.operation_receipts['review-order'].revision=0;
+  const h=harness(()=>response(data),{now:()=>Date.parse('2026-12-29T10:00:00Z')});await h.app.refresh();
+  h.el('paper-review-order').events.click();assert.match(texts(h.el('paper-order-evidence')),/Last checked:/);
+  data.control.order_recovery=fresh;Object.assign(data.control.operation_receipts['review-order'],{id:'check2',revision:1});
+  await h.app.refresh();
+  assert.match(texts(h.el('paper-order-evidence')),/Evidence check: Completed/);
+  assert.match(texts(h.el('paper-order-evidence')),/Eligible for your explicit review/);
+  assert.doesNotMatch(texts(h.el('paper-order-evidence')),/Last checked:/);
+  assert.equal(h.el('paper-resolve-order').disabled,true);assert.equal(h.el('paper-order-attest').checked,false);
+  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+});
+
+test('unavailable status cannot keep showing current evidence completion',async()=>{
+  const data=orderReviewData();let unavailable=false;
+  const h=harness(()=>{if(unavailable)throw new Error('Status unavailable');return response(data);},
+    {now:()=>Date.parse('2026-12-29T10:00:00Z')});
+  await h.app.refresh();h.el('paper-review-order').events.click();
+  assert.match(texts(h.el('paper-order-evidence')),/Evidence check: Completed/);
+  unavailable=true;await h.app.refresh();
+  assert.match(texts(h.el('paper-order-evidence')),/Last checked:.*check again/);
+  assert.doesNotMatch(texts(h.el('paper-order-evidence')),/Evidence check: Completed|Eligible for your explicit review/);
+  assert.equal(h.el('paper-resolve-order').disabled,true);
+});
+
 test('rejected or network-uncertain evidence requests show their outcome inside the modal',async()=>{
   for(const rejected of [true,false]){
     const order={ref:'bm-paper-old',cycle_id:'old-cycle',state:'UNCERTAIN',symbol:'NU'};

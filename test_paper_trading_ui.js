@@ -113,6 +113,140 @@ const orderReviewData=()=>{
   return data;
 };
 
+const consentToOrderReview=h=>{
+  h.el('paper-order-attest').checked=true;h.el('paper-order-ack').checked=true;
+  h.el('paper-order-reason').value='Reviewed TWS Orders, Trades and Portfolio; removed untransmitted copy.';
+  h.el('paper-order-reason').events.input();
+};
+const commitOrderReview=data=>{
+  const proposal=data.control.order_recovery;
+  data.control.last_order_resolution={ref:proposal.ref,review_id:proposal.id,resolved_at:'2026-12-29T10:00:20Z'};
+  data.control.order_resolution_requires_preview=true;data.control.order_recovery=null;data.control.revision++;
+  data.orders[0].state='REVIEWED_NOT_EXECUTED';data.open_orders=[];
+  data.control.operation_receipts['resolve-order']={id:'resolve1',account:'DU123',order_ref:proposal.ref,
+    review_id:proposal.id,status:'completed',message:'Manual order finding recorded; execution remains paused.'};
+};
+
+test('recorded finding closes only after saved confirmation and leaves persistent next steps without trading',async()=>{
+  const data=orderReviewData();
+  const h=harness((url,opts)=>opts.method==='POST'?{...response({}),status:202}:response(data),
+    {now:()=>Date.parse('2026-12-29T10:00:00Z')});
+  await h.app.refresh();h.el('paper-review-order').events.click();consentToOrderReview(h);
+  await h.app.mutate('resolve-order');
+  assert.equal(h.el('paper-order-dialog').open,true,'queue acceptance is not a recorded finding');
+  assert.equal(h.el('paper-order-result').hidden,true);
+  data.control.operation_receipts['resolve-order']={id:'resolve1',account:'DU123',order_ref:'bm-paper-old',
+    review_id:data.control.order_recovery.id,status:'running'};
+  await h.app.refresh();assert.equal(h.el('paper-order-dialog').open,true);
+  commitOrderReview(data);await h.app.refresh();
+  assert.equal(h.el('paper-order-dialog').open,false);
+  assert.equal(h.el('paper-order-attest').checked,false);assert.equal(h.el('paper-order-ack').checked,false);
+  assert.equal(h.el('paper-order-reason').value,'');
+  assert.equal(h.el('paper-order-result').hidden,false);
+  assert.match(h.el('paper-order-result').textContent,/recorded.*paused.*Sync broker.*Preview plan/);
+  assert.equal(h.el('paper-run').disabled,true);assert.equal(h.el('paper-arm').disabled,true);
+  await h.app.refresh();assert.equal(h.el('paper-order-result').hidden,false);
+  assert.deepEqual(h.calls.filter(([,o])=>o.method==='POST').map(([url])=>url),['/api/paper-trading/resolve-order']);
+  data.control.order_resolution_requires_preview=false;await h.app.refresh();
+  assert.equal(h.el('paper-order-result').hidden,true);
+});
+
+test('lost submission reply reconciles a committed finding without resending the request',async()=>{
+  const data=orderReviewData();
+  const h=harness((url,opts)=>{
+    if(opts.method==='POST'){commitOrderReview(data);throw new Error('Reply lost after commit');}
+    return response(data);
+  },{now:()=>Date.parse('2026-12-29T10:00:00Z')});
+  await h.app.refresh();h.el('paper-review-order').events.click();consentToOrderReview(h);
+  await h.app.mutate('resolve-order');
+  assert.equal(h.el('paper-order-dialog').open,false);
+  assert.equal(h.el('paper-order-result').hidden,false);
+  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,1);
+});
+
+test('failed or unknown recording outcomes keep the dialog and never display saved success',async()=>{
+  for(const kind of ['rejected','unknown','failed','interrupted']){
+    const data=orderReviewData();
+    const h=harness((url,opts)=>{
+      if(opts.method==='POST'){
+        if(kind==='rejected')return {ok:false,status:409,json:async()=>({error:'Evidence changed; check again.'})};
+        if(kind==='unknown')throw new Error('Network unavailable');
+        data.control.operation_receipts['resolve-order']={id:'resolve1',account:'DU123',order_ref:'bm-paper-old',
+          review_id:data.control.order_recovery.id,status:kind,message:'Evidence changed; check again.'};
+        return {...response({}),status:202};
+      }
+      return response(data);
+    },{now:()=>Date.parse('2026-12-29T10:00:00Z')});
+    await h.app.refresh();h.el('paper-review-order').events.click();consentToOrderReview(h);
+    await h.app.mutate('resolve-order');
+    assert.equal(h.el('paper-order-dialog').open,true,kind);
+    assert.equal(h.el('paper-order-result').hidden,true,kind);
+    assert.match(texts(h.el('paper-order-evidence')),/Manual finding: (Failed|Interrupted|Outcome unknown)/);
+    assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,1);
+  }
+});
+
+test('old, mismatched, conflicted or unavailable saved status cannot close a new review',async()=>{
+  for(const kind of ['old','reference','review','account','selected','conflict','still-open','unavailable']){
+    const data=orderReviewData();let unavailable=false;
+    if(kind==='old')data.control.last_order_resolution={ref:'bm-paper-old',review_id:'old-review'};
+    const h=harness((url,opts)=>{
+      if(opts.method==='POST')return {...response({}),status:202};
+      if(unavailable)throw new Error('Status unavailable');
+      return response(data);
+    },{now:()=>Date.parse('2026-12-29T10:00:00Z')});
+    await h.app.refresh();h.el('paper-review-order').events.click();consentToOrderReview(h);
+    await h.app.mutate('resolve-order');
+    assert.equal(h.el('paper-order-dialog').open,true,kind);
+    if(kind==='old')continue;
+    commitOrderReview(data);
+    if(kind==='reference')data.control.last_order_resolution.ref='bm-paper-other';
+    if(kind==='review')data.control.last_order_resolution.review_id='different-review';
+    if(kind==='account')data.control.account='DU999';
+    if(kind==='selected')h.el('paper-order-select').value='bm-paper-other';
+    if(kind==='conflict')data.control.order_resolution_conflict={reason:'Broker evidence reappeared'};
+    if(kind==='still-open')data.open_orders=[{ref:'bm-paper-old',state:'UNCERTAIN'}];
+    if(kind==='unavailable')unavailable=true;
+    await h.app.refresh();
+    // Account changes close all account-bound dialogs but must not report success.
+    if(kind!=='account')assert.equal(h.el('paper-order-dialog').open,true,kind);
+    if(['account','conflict','still-open','unavailable'].includes(kind))assert.equal(h.el('paper-order-result').hidden,true,kind);
+    assert.doesNotMatch(texts(h.el('paper-message')),/Manual finding recorded/);
+    assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,1);
+  }
+});
+
+test('successful review of one order still points to remaining unresolved orders',async()=>{
+  const data=orderReviewData();
+  const h=harness((url,opts)=>{
+    if(opts.method==='POST'){
+      commitOrderReview(data);data.open_orders=[{id:'second',cycle_id:'second-cycle',ref:'bm-paper-second',symbol:'NU',state:'UNCERTAIN'}];
+      return {...response({}),status:202};
+    }
+    return response(data);
+  },{now:()=>Date.parse('2026-12-29T10:00:00Z')});
+  await h.app.refresh();h.el('paper-review-order').events.click();consentToOrderReview(h);
+  await h.app.mutate('resolve-order');
+  assert.equal(h.el('paper-order-dialog').open,false,texts(h.el('paper-message')));
+  assert.match(h.el('paper-order-result').textContent,/remaining unresolved orders/);
+  assert.equal(h.el('paper-review-order').hidden,false);
+  assert.equal(h.el('paper-run').disabled,true);
+});
+
+test('both separate acknowledgements remain required for recording a finding',async()=>{
+  const data=orderReviewData();
+  const h=harness(()=>response(data),{now:()=>Date.parse('2026-12-29T10:00:00Z')});
+  await h.app.refresh();h.el('paper-review-order').events.click();
+  h.el('paper-order-reason').value='Checked TWS Orders, Trades and Portfolio.';
+  for(const id of ['paper-order-attest','paper-order-ack']){
+    h.el('paper-order-attest').checked=false;h.el('paper-order-ack').checked=false;
+    h.el(id).checked=true;h.el('paper-order-reason').events.input();
+    assert.equal(h.el('paper-resolve-order').disabled,true);
+    await h.app.mutate('resolve-order');
+  }
+  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+});
+
 test('completed check from before restart is dated history when its proposal is gone',async()=>{
   const data=orderReviewData();data.control.revision=10;data.control.order_recovery=null;
   const previous='2026-12-28T18:00:00Z';data.control.operation_receipts['review-order'].finished_at=previous;

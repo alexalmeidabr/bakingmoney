@@ -71,6 +71,18 @@ snapshot must still be at most 15 seconds old after that lock wait.
 
 ## Recorded outcome
 
+After the dashboard reads back the matching saved review ID and order reference,
+the review dialog closes and shows a confirmation on the main page. The next-step
+message remains visible until a new preview is completed. A queued request alone
+does not close the dialog; failed, interrupted or unknown outcomes stay available
+for inspection, and no request is retried automatically.
+
+The two checkboxes confirm separate facts: the user personally checked TWS Orders,
+Trades and Portfolio and removed any untransmitted copy; and the user understands
+that the manual finding releases the reservation without a broker cancellation
+or order resend. Both remain required, initially unchecked, and invalidated by
+changed or expired evidence. Only check them if their statements are true.
+
 `REVIEWED_NOT_EXECUTED` is a distinct terminal **manual finding**. The original
 reference, cycle slot, broker IDs, amounts and native diagnostic history remain.
 The append-only `paper_order_resolutions` receipt stores the original row, user

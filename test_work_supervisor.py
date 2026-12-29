@@ -312,6 +312,7 @@ class WorkSupervisorTests(unittest.TestCase):
         self.apply('recovery_dispatch_receipt', **args, host_receipt=self.put('ack.json', json.dumps(ack).encode()))
         with self.subTest(state='accepted'):
             guidance('verify_validator_stop')
+            self.assertFalse(self.get()['execution_clock_running'])
         for action in ('cancel', 'invalidate', 'recover_output'):
             with self.subTest(action=action), self.assertRaisesRegex(ValueError, 'validator'):
                 self.apply(action, lease_id=lease, worker_stopped=True, reason='Recover')
@@ -1352,6 +1353,98 @@ class WorkSupervisorTests(unittest.TestCase):
         with self.assertRaisesRegex(RunConflict, 'variables_preflight'):
             self.setup_proposal()
 
+    def test_stage_metadata_cannot_redirect_the_execution_clock(self):
+        lease = self.active()['lease_id']
+        # A stage event is keyed by its lease even if a client echoes activity metadata.
+        run = self.apply('block', lease_id=lease, message='Offline',
+                         failure_kind='infrastructure_interruption', activity={'id': 'other'})
+        self.assertFalse(run['execution_clock_running'])
+        self.clock += 30
+        self.assertEqual(self.get()['execution_excluded_seconds'], 30)
+
+    def test_historical_non_activity_metadata_keeps_supervised_run_readable(self):
+        self.active()
+        with self.store.connect() as conn:
+            conn.execute("""UPDATE work_review_events SET data=json_set(data,'$.activity.id',42)
+                            WHERE run_id='run' AND json_extract(data,'$.action')='activate'""")
+        self.restart()
+        self.assertTrue(self.get()['execution_clock_running'])
+        self.assertEqual(self.get()['supervision']['author_executions'], 1)
+
+    def test_correction_cannot_change_an_unrelated_anchor_type(self):
+        put = self.put
+        def change(name, raw):
+            if name in {'initial-input.json', 'candidate.json', 'corrected-input.json'}:
+                data = json.loads(raw)
+                data['claims'][0]['anchors'][0]['page'] = 1 if name == 'initial-input.json' else True
+                raw = json.dumps(data).encode()
+            return put(name, raw)
+        self.put = change
+        with self.assertRaisesRegex(ValueError, 'Unchanged facts'):
+            self.setup_proposal(correction=True, evidence_only=True)
+        run = self.get()
+        self.assertEqual(run['evidence_correction']['cycles'][0]['status'], 'queued')
+        self.assertEqual(run['stages']['evidence_verifier']['execution_attempts'], 1)
+
+    def test_rejected_correction_pauses_execution_until_work_resumes(self):
+        run = self.setup_proposal(correction=True, assessment={'outcome': 'rejected'})
+        self.assertEqual(run['stages']['evidence_verifier']['status'], 'blocked')
+        self.assertFalse(run['execution_clock_running'])
+        self.clock += 17
+        self.assertEqual(self.get()['execution_elapsed_seconds'], run['execution_elapsed_seconds'])
+
+    def test_missing_finding_detail_cannot_break_supervised_journal(self):
+        put = self.put
+        def change(name, raw):
+            if name == 'initial-output.JSON':
+                data = json.loads(raw)
+                del data['findings'][0]['detail']
+                raw = json.dumps(data).encode()
+            return put(name, raw)
+        self.put = change
+        with self.assertRaisesRegex(ValueError, 'finding detail'):
+            self.setup_proposal(correction=True, evidence_only=True)
+        self.assertEqual(self.get()['evidence_correction']['cycles'], [])
+        self.assertNotIn('output_bundle', self.get()['stages']['evidence_verifier'])
+
+    def test_prior_acceptance_cannot_dispatch_with_an_unresolved_request(self):
+        import review_correction as correction
+        run = self.setup_proposal(correction=True, assessment=dict(correction_requests=[
+            dict(path='/reporting_context/material_facts/0', finding_id='F2')]))
+        # Older supervised journals could mark this contradictory report accepted.
+        cycle = correction.current(run)
+        cycle['status'] = 'accepted'
+        identity = correction.dispatch_binding(run, cycle, 'continue')
+        assignment = self.put('continue.json', json.dumps(correction.assignment_record(run, 'continue')).encode())
+        stop = self.put('ready.json', json.dumps(dict(receipt_source='host_controller',
+                        binding=identity, state='stopped', host_event_id='ready')).encode())
+        event = self.event('correction_dispatch', task='continue', claimant_id='test',
+                           dispatch_id='correction-' + canonical_hash(identity),
+                           correction_id=cycle['id'], assignment=assignment, host_receipt=stop)
+        with self.assertRaisesRegex(RunConflict, 'still requests correction'):
+            correction.dispatch(self.store, run, event, self.clock)
+        self.assertEqual(cycle['dispatches'], {})
+
+    def test_unresolved_request_prevents_correction_acceptance(self):
+        from tools.review_corrector import orchestrate
+        run = self.setup_proposal(correction=True, assessment=dict(correction_requests=[
+            dict(path='/reporting_context/material_facts/0', finding_id='F2')]))
+        cycle = run['evidence_correction']['cycles'][0]
+        self.assertEqual(cycle['status'], 'held')
+        self.assertEqual(run['blockers'][cycle['blocker_id']]['status'], 'open')
+        self.assertEqual(run['stages']['evidence_verifier']['status'], 'blocked')
+        self.assertEqual(cycle['assessment']['path'], 'corrected-output.JSON')
+        self.assertIsNone(orchestrate('run', lambda route: {'run': run})['task'])
+        self.assertNotIn('evidence_preflight', run['supervision']['ready'])
+        # A missing historical description must not prevent journal or graph readback.
+        with self.store.connect() as conn:
+            conn.execute("""UPDATE work_review_runs
+                            SET data=json_remove(data,'$.evidence_correction.cycles[0].finding.detail')""")
+        reopened = self.get()
+        node = next(n for n in reopened['workflow']['nodes'] if n.get('origin') == 'correction')
+        self.assertIn('unavailable', node['task'])
+        self.assertEqual(reopened['revision'], run['revision'])
+
     def test_correction_stop_requires_exact_typed_host_original(self):
         put = self.put
         def change(name, raw):
@@ -1408,6 +1501,8 @@ class WorkSupervisorTests(unittest.TestCase):
             self.assertEqual(task['next'], expected)
             self.assertEqual(plan['next_action'], expected)
         assert_guidance('reconcile_delivery')
+        self.clock += 12
+        self.assertFalse(self.get()['execution_clock_running'])
         with self.assertRaisesRegex(RunConflict, 'Reconcile committed'):
             self.apply('resolve_blocker', blocker_id='lost', reason='Premature', evidence=files)
         ack = dict(receipt_source='host_controller', binding=identity, validator_host_id='reader',
@@ -1419,6 +1514,12 @@ class WorkSupervisorTests(unittest.TestCase):
         with patch.object(self.store, 'base_validator', side_effect=RunConflict('Base changed')):
             self.apply('recovery_dispatch_receipt', host_receipt=self.put('ack.json', json.dumps(ack).encode()), **args)
         assert_guidance('await_validation')
+        self.clock += 7
+        self.restart()
+        run = self.get()
+        self.assertTrue(run['execution_clock_running'])
+        self.assertEqual(run['execution_elapsed_seconds'], 7)
+        self.assertEqual(run['execution_excluded_seconds'], 12)
 
     def test_reserved_archive_names_rejected_before_assignment(self):
         for index, name in enumerate(('Manifest.json', 'EVALUATION-INDEX.JSON')):
@@ -1976,7 +2077,7 @@ class WorkSupervisorTests(unittest.TestCase):
             self.apply('activate', lease_id=r['stages'][self.stage]['lease_id'], activation_id='a')
         self.assertEqual(self.get()['supervision']['author_executions'], 0)
 
-    def correct_evidence(self, candidate, verifier):
+    def correct_evidence(self, candidate, verifier, assessment=None):
         import review_continuation as continuation
         import review_correction as correction
         from review_recovery import binding
@@ -2035,8 +2136,12 @@ class WorkSupervisorTests(unittest.TestCase):
                       remaining_evidence_sufficient=True, affected_conclusions_supported=True,
                       rationale='Checked every claim and modeling implication',
                       checks=verifier['output']['checks'])
+        if assessment:
+            report.update(assessment)
         files = checkpoint('corrected', fresh, report)
         r = self.apply('correction_verification', correction_id=cycle['id'], assessment=files[0])
+        if assessment:
+            return r
         self.assertEqual(correction.current(r)['status'], 'accepted')
         self.apply('complete', lease_id=fresh['lease_id'], artifacts=files)
 
@@ -2207,7 +2312,7 @@ class WorkSupervisorTests(unittest.TestCase):
         self.assertIn('omission_auditor', self.store.update('run', event)['supervision']['ready'])
 
     def setup_proposal(self, save=True, *, substitute_challenge=False, peer_dependency=False, correction=False,
-                       evidence_only=False, substitute_preview=False):
+                       evidence_only=False, substitute_preview=False, assessment=None):
         from test_agent_scenario_submission import AgentScenarioSubmissionTests
         import web_server as web
         from unittest.mock import patch
@@ -2247,7 +2352,9 @@ class WorkSupervisorTests(unittest.TestCase):
         self.author('evidence_assembler', first, research)
         self.author('omission_auditor', second, research)
         if correction:
-            self.correct_evidence(candidate, verifier)
+            result = self.correct_evidence(candidate, verifier, assessment)
+            if assessment:
+                return result
         else:
             self.author('evidence_verifier', verifier, candidate)
         if evidence_only:

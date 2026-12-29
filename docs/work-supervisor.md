@@ -223,8 +223,13 @@ correction request enters the existing bounded correction workflow. Its limits,
 amendment scope, independence, preflight and host reconciliation rules remain
 in force. The existing corrector includes current economic and amendment
 dependencies. Only the declared verifier JSON output can start a supervised
-correction. The filename extension is case-insensitive. Handoff summaries and
-attachments do not initiate corrections. Without a trusted adapter, continue
+correction. The filename extension is case-insensitive. Each finding needs a
+nonempty description. A wording correction must preserve every unrelated
+claim and source anchor, including the distinction between booleans and numbers.
+An assessment that still requests correction stays on hold even if its outcome
+says `accepted`. Inspect the original verdict before any further work.
+Handoff summaries and attachments do not initiate corrections.
+Without a trusted adapter, continue
 under supervision. Once evidence preflight has started for an accepted
 correction, resume from the current journal. The helper and server decline a
 late automatic continuation even if the original coordinator continued
@@ -425,6 +430,9 @@ establish an infrastructure interruption or authorize a restart.
 When the recovery plan shows `reconcile_delivery` for a committed validation
 dispatch, retrieve its original host acknowledgement. Never resend it.
 After acceptance, `await_validation` means the host still owes a result.
+The execution clock resumes at the recorded acceptance unless that lease
+has already stopped again. A held correction pauses the verifier interval.
+These are journal times. Actual host execution time still requires host evidence.
 If the same lease is interrupted again, `verify_validator_stop` means the
 accepted validator may still be working. Before manual recovery or retirement,
 obtain the actual terminal host receipt and archive it. Supply its file receipt

@@ -145,6 +145,9 @@ def transition(store, run, event, now, stages):
         claim = pack_claims(candidate['core_evidence_pack']).get(path)
         if not finding or not check or check.get('status') not in {'uncertain', 'unsupported'} or not claim:
             raise ValueError('Exact archived unresolved verifier finding, claim and check required')
+        if run.get('supervisor_version') and (not isinstance(finding.get('detail'), str)
+                                               or not finding['detail'].strip()):
+            raise ValueError('A supervised correction requires nonempty verifier finding detail')
         coordinator = _text(event.get('coordinator_id'))
         if coordinator != p['coordinator_id']:
             raise ValueError('Correction coordinator must match explicit policy adoption')
@@ -217,7 +220,7 @@ def transition(store, run, event, now, stages):
         _text(m['rationale'])
         proposed_pin = receipt(m['candidate'])
         proposed, prior = _read(store, run, proposed_pin), _read(store, run, c['candidate'])
-        validate_change(prior, proposed, c['path'], m)
+        validate_change(prior, proposed, c['path'], m, supervised=bool(run.get('supervisor_version')))
         # Source bytes must already have been provided to the original verifier.
         sources = m['sources']
         if not isinstance(sources, list) or not sources or len(sources) > 500:
@@ -290,9 +293,15 @@ def transition(store, run, event, now, stages):
                   and a.get('affected_conclusions_supported') is True
                   and all(row.get('status') == 'supported' and isinstance(row.get('detail'), str)
                           and row['detail'].strip() for row in checks))
+        reason = a['rationale']
+        if run.get('supervisor_version') and passed and a.get('correction_requests'):
+            # Keep the contradictory original as a held assessment. It cannot
+            # close the finding or authorize an automatic continuation.
+            passed = False
+            reason = 'Independent assessment still requests correction. Review the archived verdict.'
         c.update(status='accepted' if passed else 'held', assessment=pin, assessed_at=now,
                  verification_outcome=a['outcome'], verifier_binding=binding(run, 'evidence_verifier'),
-                 reason=a['rationale'])
+                 reason=reason)
         if passed and run.get('supervisor_version'):
             c['preflight_attempt_at_acceptance'] = run['stages']['evidence_preflight']['attempt']
         if passed and c.get('gap'):
@@ -301,15 +310,15 @@ def transition(store, run, event, now, stages):
             run['blockers'][c['blocker_id']].update(status='resolved', resolved_at=now,
                 resolution=dict(reason=a['rationale'], evidence=[pin], verifier_binding=binding(run, 'evidence_verifier')))
         else:
-            state.update(status='blocked', finished_at=now, message=a['rationale'])
-            run['blockers'][c['blocker_id']]['reason'] = a['rationale']
+            state.update(status='blocked', finished_at=now, message=reason)
+            run['blockers'][c['blocker_id']]['reason'] = reason
             if a['outcome'] == 'broader_review' or a.get('material_change') is True or a.get('contrary_evidence_removed') is True:
                 run['blockers'][c['blocker_id']]['category'] = 'evidence_amendment'
         return
     raise ValueError('Unknown correction action')
 
 
-def validate_change(prior, proposed, path, manifest):
+def validate_change(prior, proposed, path, manifest, *, supervised=False):
     """Lossless narrow edit; materiality still belongs to the fresh verifier."""
     if not isinstance(prior, dict) or not isinstance(proposed, dict) or set(prior) != set(proposed):
         raise ValueError('Complete candidate with unchanged schema required')
@@ -348,7 +357,9 @@ def validate_change(prior, proposed, path, manifest):
                 row['path'] = row['path'].rsplit('/', 1)[0] + '/' + str(index - 1)
         rows.append(row)
     expected['claims'] = rows
-    if expected != proposed:
+    # Python equates booleans and numbers. Preserve the JSON types of all
+    # untouched evidence under the same numeric normalization as the input pin.
+    if expected != proposed or (supervised and canonical_hash(expected) != canonical_hash(proposed)):
         raise ValueError('Unchanged facts, anchors, sources and independent first passes required; use broader amendment')
 
 
@@ -544,6 +555,9 @@ def dispatch(store, run, event, now):
     if run.get('supervisor_version'):
         from work_supervisor import require_current
         require_current(store, run)
+        # A previously recorded acceptance may predate the contradiction check.
+        if task == 'continue' and _bundle_report(store, run, c['assessment']).get('correction_requests'):
+            raise RunConflict('Independent assessment still requests correction. Review the archived verdict.')
     # No unrelated analytical or protocol blocker can be dispatched around.
     if any(b['status'] in {'open', 'amendment_started'} and b['id'] != c['blocker_id']
            for b in run.get('blockers', {}).values()):
@@ -719,8 +733,11 @@ def graph_nodes(run):
     for index, c in enumerate(run.get('evidence_correction', {}).get('cycles', []), 1):
         state = 'completed' if c['status'] == 'accepted' else 'blocked' if c['status'] == 'held' else 'pending'
         node_id = 'correction:' + c['id']
+        detail = c['finding'].get('detail')
+        if not isinstance(detail, str) or not detail.strip():
+            detail = 'Finding detail unavailable in the original report'
         nodes.append(dict(id=node_id, kind='coordinator', origin='correction', label='Evidence correction',
-            status=state, attempt=index, message=c['reason'], task=c['finding']['detail'],
+            status=state, attempt=index, message=c['reason'], task=detail,
             correction=copy.deepcopy(c), input_hash=c.get('new_input_hash', c['original_binding']['input_hash']),
             artifacts=[c[k] for k in ('candidate', 'report', 'manifest', 'proposed_candidate', 'assessment') if k in c],
             inputs=[], depends_on=[], created_at=c['at'], finished_at=c.get('assessed_at')))

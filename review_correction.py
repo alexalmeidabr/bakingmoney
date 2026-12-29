@@ -295,6 +295,9 @@ def transition(store, run, event, now, stages):
             raise RunConflict('Only one candidate per correction; retain immutable attempts')
         check_host_certainty(run)
         check_budget(run, 'evidence_verifier')
+        if run.get('supervisor_version'):
+            from review_proposal import verify_archive_originals
+            verify_archive_originals(run, store.archive, store=store)
         manifest_pin = receipt(event.get('manifest'))
         m = _read(store, run, manifest_pin)
         keys = {'version', 'run_id', 'base_version_id', 'input_hashes', 'correction_id',
@@ -329,12 +332,14 @@ def transition(store, run, event, now, stages):
         if not isinstance(stops, dict):
             raise ValueError('Exact affected-invocation stop receipt map required')
         from review_reservations import requires_stop, used
+        worker_keys = set()
         for name in affected:
             s = run['stages'][name]
             if s.get('reservation', {}).get('phase') == 'reserved':
                 raise RunConflict('Reconcile waiting reservations before correction')
             if requires_stop(s) or (s.get('lease_id') and s['status'] in {'running', 'blocked', 'failed'}):
                 host_stop(_read(store, run, stops.get(name)), binding(run, name), run)
+                worker_keys.add(name)
         verify_recovery_validators_stopped(store, run, affected, stops)
         # Active dependent activities must also be positively stopped, not inferred.
         probe = copy.deepcopy(run)
@@ -348,10 +353,15 @@ def transition(store, run, event, now, stages):
                 # A valid activity ID may also be a stage name. Keep the bare
                 # key for existing receipts and allow an unambiguous activity key.
                 key = 'activity:' + aid
-                pin = stops[key] if run.get('supervisor_version') and key in stops else stops.get(aid)
+                if not run.get('supervisor_version') or key not in stops:
+                    key = aid
+                pin = stops.get(key)
                 if run.get('supervisor_version') and (not original.get('agent_id') or not original.get('input_hash')):
                     raise RunConflict('Finish or reconcile the active system activity before correction')
                 host_stop(_read(store, run, pin), binding(run, original.get('stage'), aid), run)
+                worker_keys.add(key)
+        if run.get('supervisor_version'):
+            check_stop_map(run, stops, worker_keys)
         preserve_attempts(run, affected, now)
         for name in affected:
             s = run['stages'][name]
@@ -551,6 +561,16 @@ def resume_reconciled_hold(store, run, event, now):
     run['status'] = 'running'
 
 
+def check_stop_map(run, stops, worker_keys=()):
+    """Journal only worker stops used here or exact verified validator receipts."""
+    verified = run.get('recovery_validator_stops', {})
+    for key, pin in stops.items():
+        if key in worker_keys:
+            continue
+        if key not in verified or receipt(pin) != verified[key]:
+            raise ValueError('Remove unused stops and retain the original verified validator receipts')
+
+
 def verify_recovery_validators_stopped(store, run, affected, stops, *, unfinished_only=False):
     """Accepted recovery delivery never proves its validation worker terminated."""
     for dispatch in run.get('recovery_dispatches', {}).values():
@@ -659,6 +679,8 @@ def dispatch(store, run, event, now):
         from work_supervisor import require_current
         require_current(store, run)
         check_coordinator(run, c['coordinator_id'])
+        from review_proposal import verify_archive_originals
+        verify_archive_originals(run, store.archive, store=store)
         # A previously recorded acceptance may predate the assessment checks.
         if task == 'continue':
             issue = _assessment_issue(_bundle_report(store, run, c['assessment']))

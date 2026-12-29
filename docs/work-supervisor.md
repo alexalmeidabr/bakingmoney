@@ -328,6 +328,12 @@ these stop receipts.
 Existing unambiguous activity IDs remain supported. Include stop receipts
 for affected agents recorded as blocked or failed as well as running agents.
 Reconcile active system tasks without a host identity before correction.
+Supply each activity stop once. The server rejects unused aliases and
+unverified validator receipts before they can enter the journal. It rechecks
+archived originals before retiring a generation for correction and before
+committing either correction or continuation dispatch. Restore any damaged
+originals before trying again. Keep recording real host acknowledgements
+for existing dispatches during recovery.
 
 For ordinary retry and invalidation, confirm that every affected worker
 has stopped, including agents linked through dependencies and handoffs.
@@ -565,6 +571,9 @@ dispatch, retrieve its original host acknowledgement. Never resend it.
 After acceptance, `await_validation` means the host still owes a result.
 The execution clock resumes at the recorded acceptance unless that lease
 has already stopped again. A held correction pauses the verifier interval.
+Closing an interrupted operational activity clears that activity's hold.
+After the next recorded work start, time between stages counts again
+unless another hold applies. Analytical findings still require resolution.
 These are journal times. Actual host execution time still requires host evidence.
 If the same lease is interrupted again, `verify_validator_stop` means the
 accepted validator may still be working. Before manual recovery or retirement,

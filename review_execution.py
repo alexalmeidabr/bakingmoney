@@ -147,6 +147,12 @@ def runtime_accounting(run, now, end, origin, events):
                 if state in {'blocked', 'failed'}:
                     held.add(key); inactive_latch = True
                     if state == 'failed' and not active: failed_at = at
+                elif run.get('supervisor_version'):
+                    # Explicitly closing an operational interruption retires
+                    # its hold. A real work start still has to clear the latch.
+                    activity = run['activities'][event['activity_id']]
+                    if activity.get('failure', {}).get('kind') != 'analytical_validation':
+                        held.discard(key)
         elif action in {'block', 'fail', 'classify_blocker'}:
             active.discard(key); held.add(key); inactive_latch = True
             if event['category'] == 'infrastructure_interruption' or event['failure_kind'] == 'infrastructure_interruption':

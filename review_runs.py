@@ -339,6 +339,14 @@ class ReviewRunStore:
                     # Reject unusable shared inputs before committing immutable pins or retiring work.
                     from work_supervisor import check_mandatory_dependencies
                     check_mandatory_dependencies(self.archive, r, event['action'])
+            if (r.get('supervisor_version') and event['action'] in {
+                    'recover_output', 'retry', 'invalidate', 'cancel', 'evidence_amendment',
+                    'adopt_economic_contract', 'reconcile_save', 'reconcile_readback'}
+                    and isinstance(event.get('host_stops'), dict)):
+                # The full journal is rechecked at approval, including earlier
+                # validator stops. Never record unrelated, unverified receipts.
+                from review_correction import check_stop_map
+                check_stop_map(r, event['host_stops'])
             r['revision'] += 1
             r['updated_at'] = now
             record = {**event, 'event_id': event_id, 'at': now, 'revision': r['revision']}

@@ -131,6 +131,15 @@ def presentation(run, now, stage_names, events=None):
         else:
             decision = run['stages']['scenario_validation'].get('proposal', {}).get('decision', {})
             state = {'approve':'approved', 'reject':'blocked'}.get(decision.get('outcome'), 'awaiting_approval')
+            if run.get('supervisor_version') and state != 'blocked':
+                from work_supervisor import check_proposal_reviews, RunConflict
+                try:
+                    check_proposal_reviews(run)
+                except RunConflict as exc:
+                    state = 'blocked'
+                    unresolved.append(dict(id='proposal_reviews', stage='scenario_validation',
+                        status='blocked', category='analytical_validation', reason=str(exc),
+                        affected_stages=['scenario_validation', 'save', 'readback']))
     elif run.get('execution_status') == 'prepared':
         state = 'prepared'
     else:

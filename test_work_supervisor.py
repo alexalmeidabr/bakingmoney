@@ -609,6 +609,77 @@ class WorkSupervisorTests(unittest.TestCase):
             self.setup_proposal()
         self.assertEqual(self.get()['stages']['evidence_verifier']['attempt'], 0)
 
+    def test_correction_rechecks_original_handoff_before_retirement(self):
+        apply = self.apply
+        def damaged(action, **kwargs):
+            if action == 'correction_candidate':
+                path = self.archive.path('TEST', 'run', 'initial-handoff.json')
+                original = path.read_bytes()
+                revision = self.get()['revision']
+                path.write_bytes(b'{}')
+                with self.assertRaisesRegex(RunConflict, 'initial-handoff.json'):
+                    apply(action, **kwargs)
+                self.assertEqual(self.get()['revision'], revision)
+                path.write_bytes(original)
+            return apply(action, **kwargs)
+        self.apply = damaged
+        self.setup_proposal(correction=True, evidence_only=True)
+
+    def test_continuation_dispatch_rechecks_retired_worker_stop(self):
+        import review_correction as correction
+        apply = self.apply
+        def damaged(action, **kwargs):
+            if action == 'start' and self.stage == 'evidence_preflight':
+                run = self.get()
+                cycle = correction.current(run)
+                identity = correction.dispatch_binding(run, cycle, 'continue')
+                assignment = correction.assignment_record(run, 'continue')
+                host = dict(receipt_source='host_controller', host_event_id='ready',
+                            binding=identity, state='stopped')
+                path = self.archive.path('TEST', 'run', 'host-stop.json')
+                original = path.read_bytes()
+                path.write_bytes(b'{}')
+                with self.assertRaisesRegex(RunConflict, 'host-stop.json'):
+                    apply('correction_dispatch', task='continue', correction_id=cycle['id'],
+                          dispatch_id='correction-'+canonical_hash(identity), claimant_id='test',
+                          assignment=self.put('plan.json', json.dumps(assignment).encode()),
+                          host_receipt=self.put('ready.json', json.dumps(host).encode()))
+                self.assertEqual(self.get()['revision'], run['revision'])
+                path.write_bytes(original)
+                self.checked_dispatch = True
+            return apply(action, **kwargs)
+        self.apply = damaged
+        self.setup_proposal(correction=True)
+        self.assertTrue(self.checked_dispatch)
+
+    def test_pending_review_holds_approval_presentation(self):
+        pid = self.setup_proposal()
+        run = self.apply('activity', activity=dict(id='followup', kind='agent', agent_id='reviewer',
+                         label='Pending independent review', input_hash='5'*64, status='pending'))
+        self.assertIn('outstanding', run['supervision']['summary'])
+        with self.assertRaises(RunConflict):
+            self.store.operator_decision('run', self.event('decide_proposal', operator='test',
+                                         proposal_id=pid, outcome='approve', reason='Reviewed'))
+        self.assertEqual(run['presentation_status'], 'blocked')
+        self.assertIn('outstanding', run['unresolved_blockers'][-1]['reason'])
+
+    def test_resolved_system_hold_does_not_freeze_interstage_time(self):
+        body = dict(id='maintenance', kind='system', label='Maintenance')
+        self.apply('activity', activity=dict(body, status='running'))
+        self.clock += 10
+        self.apply('activity', activity=dict(body, status='blocked', message='Lost connection'),
+                   failure_kind='infrastructure_interruption')
+        self.clock += 10
+        self.apply('activity', activity=dict(body, status='completed'))
+        lease = self.active()['lease_id']
+        files = [self.put('answer.json', b'{"answer":1}'), self.put('handoff.json', b'{}')]
+        self.apply('checkpoint_assignment', files=files, lease_id=lease)
+        done = self.apply('complete', artifacts=files, lease_id=lease)
+        self.clock += 5
+        resumed = self.get()
+        self.assertTrue(resumed['execution_clock_running'])
+        self.assertEqual(resumed['execution_elapsed_seconds'], done['execution_elapsed_seconds'] + 5)
+
     def test_manifest_and_stop_receipts_remain_distinct_after_correction_restart(self):
         from review_recovery import binding
         from review_proposal import verify_archive_originals
@@ -620,6 +691,13 @@ class WorkSupervisorTests(unittest.TestCase):
                 stop = dict(receipt_source='host_controller', binding=binding(run, self.stage, 'dependent'),
                             host_event_id='helper-stop', state='stopped', host_agent_id='helper')
                 kwargs['host_stops']['dependent'] = self.put('helper-stop.json', json.dumps(stop).encode())
+                # A second, shadowed stop must never become a permanent archive dependency.
+                stops = kwargs['host_stops']
+                stops['activity:dependent'] = stops['dependent']
+                stops['dependent'] = dict(stops['dependent'], sha256='0'*64)
+                with self.assertRaisesRegex(ValueError, 'unused'):
+                    apply(action, **kwargs)
+                stops['dependent'] = stops.pop('activity:dependent')
             return apply(action, **kwargs)
         self.apply = with_worker
         self.setup_proposal(correction=True, evidence_only=True)
@@ -1002,6 +1080,11 @@ class WorkSupervisorTests(unittest.TestCase):
         run = self.apply('recover_output', lease_id=lease, worker_stopped=True, reason='Resume')
         self.assertEqual(run['recovery_validator_stops'][dispatch], pin)
         from review_proposal import verify_archive_originals
+        self.stage = 'omission_auditor'
+        with self.assertRaisesRegex(ValueError, 'validator'):
+            self.apply('invalidate', reason='Refresh peer', worker_stopped=True,
+                       host_stops={dispatch:dict(pin, sha256='0'*64)})
+        self.assertEqual(self.get()['revision'], run['revision'])
         verify_archive_originals(run, self.archive, store=self.store)
         for name in ('policy.md', 'stop.json', 'ack.json', 'reader-stop.json'):
             path = self.archive.path('TEST', 'run', name)

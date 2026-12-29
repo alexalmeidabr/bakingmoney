@@ -188,6 +188,11 @@ def current_economic_challenge(run):
     return challenges[0]
 
 
+def check_proposal_reviews(run):
+    check_activities(run)
+    current_economic_challenge(run)
+
+
 def eligible(run, stage):
     hold = global_hold(run)
     if hold:
@@ -207,8 +212,7 @@ def eligible(run, stage):
             b['status'] == 'recovery_started' for b in run.get('blockers', {}).values()):
         raise RunConflict('Resolve recovered blockers with archived evidence first')
     if stage == 'save':
-        check_activities(run)
-        current_economic_challenge(run)
+        check_proposal_reviews(run)
         if not run['save_required']:
             raise RunConflict('Read-only review')
         proposal = states['scenario_validation'].get('proposal', {})
@@ -288,8 +292,7 @@ def plan(run, now):
         summary = 'Fresh post-adoption work required before proposal approval or save'
     elif proposal and not decision:
         try:
-            check_activities(run)
-            current_economic_challenge(run)
+            check_proposal_reviews(run)
         except RunConflict as exc:
             summary = str(exc)
         else:

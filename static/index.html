@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>BakingMoney Dashboard</title>
     <link rel="stylesheet" href="/static/styles.css?v=responsive-graph-20261228" />
-    <link rel="stylesheet" href="/static/paper_trading.css?v=paper-order-review-20261228" />
+    <link rel="stylesheet" href="/static/paper_trading.css?v=paper-order-feedback-20261229" />
   </head>
   <body>
     <p id="review-job-status" class="status" role="status" hidden></p>
@@ -50,14 +50,16 @@
           <div class="paper-freshness"><span id="paper-observed"></span><span id="paper-updated"></span></div>
           <section class="paper-card" aria-label="Paper activity"><div id="paper-history"></div><div class="paper-pagination"><button type="button" id="paper-prev" disabled>Previous</button><span id="paper-page"></span><button type="button" id="paper-next" disabled>Next</button></div></section>
           <dialog id="paper-settings-dialog" class="paper-settings-dialog" aria-labelledby="paper-settings-title"><div class="paper-settings-heading"><div><p class="paper-eyebrow">Paper account</p><h3 id="paper-settings-title">Trading settings</h3></div><button type="button" id="paper-settings-close" aria-label="Close trading settings">&#215;</button></div><div class="paper-settings-body"><div class="paper-settings-layout"><section class="paper-card" id="paper-mode-panel"><h3>Execution mode</h3><p id="paper-mode-summary" class="paper-hint"></p><div id="paper-mode-fields"></div><div id="paper-schedule-fields" class="paper-fields"></div><div class="paper-auto-hours"><span class="paper-tag" id="paper-session-badge">Automatic hours</span><p class="paper-hint">Each instrument uses its open regular session, or a supported extended session for manual execution. Broker holidays, early closes and session breaks are respected. Closed or unknown sessions block new orders.</p></div></section><section class="paper-card" id="paper-sizing-panel"><h3>Trade size &amp; cash</h3><p id="paper-sizing-summary" class="paper-hint"></p><div id="paper-sizing-fields" class="paper-fields"></div></section></div><details class="paper-card paper-advanced"><summary>Market protection &amp; first deployment</summary><div class="paper-settings-layout"><div><h3>Execution safeguards</h3><div id="paper-market-fields" class="paper-fields"></div></div><div><h3>First deployment</h3><div id="paper-initial-fields" class="paper-fields"></div></div></div></details></div><p id="paper-settings-feedback" class="paper-notice" role="status" hidden></p><div class="paper-settings-footer"><span id="paper-unsaved" class="paper-hint" hidden>Unsaved changes — saving pauses execution.</span><button type="button" id="paper-settings-cancel">Cancel</button><button type="button" id="paper-settings" class="paper-primary" disabled>Save settings</button></div></dialog>
+          <p id="paper-order-result" class="paper-order-result" role="status" aria-live="polite" hidden></p>
           <dialog id="paper-order-dialog" class="paper-order-review" aria-labelledby="paper-order-title">
             <h3 id="paper-order-title">Review unresolved paper order</h3>
             <p>This records your manual finding, not a broker cancellation. Review TWS Orders, Trades and Portfolio first. The original intent and evidence remain recorded. Execution stays paused; no order will be transmitted or resent.</p>
             <label for="paper-order-select">Unresolved order</label><select id="paper-order-select"></select>
             <button type="button" id="paper-check-order">Check broker evidence</button>
             <div id="paper-order-evidence" aria-live="polite"></div>
-            <label><input type="checkbox" id="paper-order-attest"> I reviewed TWS Orders, Trades and Portfolio, removed any untransmitted copy, and confirm this order was not executed.</label>
-            <label><input type="checkbox" id="paper-order-ack"> I understand no broker terminal receipt exists. This manual finding releases the reservation and does not transmit or resend the original order.</label>
+            <p id="paper-order-confirm-help">Both confirmations are required because there is no final broker confirmation of this order's outcome. Check each box only if the statement is true.</p>
+            <label class="paper-order-consent"><input type="checkbox" id="paper-order-attest" aria-describedby="paper-order-attest-help"><span><strong>I checked TWS and confirmed this order was not executed.</strong><span id="paper-order-attest-help" class="paper-order-consent-help">I reviewed Orders, Trades and Portfolio, and removed any untransmitted copy from TWS.</span></span></label>
+            <label class="paper-order-consent"><input type="checkbox" id="paper-order-ack" aria-describedby="paper-order-ack-help"><span><strong>I understand this is my manual finding, not a broker cancellation.</strong><span id="paper-order-ack-help" class="paper-order-consent-help">BakingMoney will release the cash and trading limits reserved for this order. It will keep the original record and will not send or resend the order. Trading stays paused.</span></span></label>
             <label for="paper-order-reason">Record what you checked (10–1000 characters)</label><textarea id="paper-order-reason" maxlength="1000" rows="3"></textarea>
             <div class="paper-controls"><button type="button" id="paper-order-close">Close</button><button type="button" id="paper-resolve-order" disabled>Record reviewed finding</button></div>
           </dialog>
@@ -1282,7 +1284,7 @@
     <script src="/static/app.js?v=news-monitor-20261218"></script>
     <script src="/static/system_monitor_report.js?v=monitor-copy-20261222"></script>
     <script src="/static/system_monitor.js?v=monitor-copy-20261222"></script>
-    <script src="/static/paper_trading.js?v=paper-order-review-status-20261229"></script>
+    <script src="/static/paper_trading.js?v=paper-order-feedback-20261229"></script>
   </body>
 </html>
 

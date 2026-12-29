@@ -118,4 +118,8 @@
 
 #paper-trading .paper-order-review{width:min(720px,calc(100vw - 32px));max-height:85vh;overflow:auto;border:1px solid var(--border);border-radius:16px;padding:24px}
 #paper-trading .paper-order-review label{display:block;margin:14px 0 7px;line-height:1.6}
+#paper-trading .paper-order-review .paper-order-consent{display:flex;align-items:flex-start;gap:12px;padding:12px;border:1px solid var(--border);border-radius:8px;cursor:pointer}
+#paper-trading .paper-order-consent input[type=checkbox]{flex-shrink:0;margin:3px 0 0}
+#paper-trading .paper-order-consent-help{display:block;margin-top:5px;font-size:12px;color:var(--muted)}
+#paper-trading .paper-order-result{padding:12px 16px;border:1px solid #cce4de;border-radius:8px;background:#f0faf6;color:#155e50;line-height:1.6}
 #paper-trading .paper-order-review textarea,#paper-trading .paper-order-review select{width:100%;padding:9px;border:1px solid var(--border);border-radius:8px}

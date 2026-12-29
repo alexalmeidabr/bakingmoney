@@ -32,7 +32,7 @@
     const expandedReasons = new Set();
     const terminal = new Set(['FILLED','CANCELLED','REJECTED','REVIEWED_NOT_EXECUTED']);
     const reviewable = new Set(['UNCERTAIN','UNTRANSMITTED','REJECTION_PENDING','SUBMITTING']);
-    let orderReviewKey='';
+    let orderReviewKey='', submittedOrderReview=null;
     Object.assign(actionLabels,{'review-order':'Order evidence check','resolve-order':'Manual order review'});
     const orderLabels = {SUBMITTING:'Submitting',SUBMITTED:'Submitted',PARTIAL:'Partially filled',FILLED:'Filled',CANCELLED:'Cancelled',REJECTED:'Rejected',UNTRANSMITTED:'Awaiting transmission',REJECTION_PENDING:'Rejected — confirmation pending',CANCEL_REQUESTED:'Cancellation requested',UNCERTAIN:'Outcome unknown'};
     const orderTone = state => state==='REVIEWED_NOT_EXECUTED'?'neutral':['UNCERTAIN','REJECTED','UNTRANSMITTED','REJECTION_PENDING'].includes(state) ? 'blocked' : 'submitted';
@@ -164,6 +164,7 @@
     }
     function controls() {
       workflowStatus();
+      renderOrderResolution();
       renderOrderReview();
       actions.forEach(a => { el(`paper-${a}`).disabled = !permitted(a); });
       el('paper-recover').hidden = !data?.control?.baseline_recovery;
@@ -241,6 +242,27 @@
       if(local && saved?.id && saved.id!==local.baseline && saved.account===local.account && saved.order_ref===local.order_ref)delete localOperations[action];
       const result=localOperations[action] || saved;
       return result && result.account===permission().account && result.order_ref===ref?result:null;
+    }
+    function renderOrderResolution(){
+      const c=data?.control,resolution=c?.last_order_resolution;
+      const recorded=valid && !read && !busy && exactAccount() && c.state==='paused' && !c.order_resolution_conflict
+        && resolution?.review_id && !(data.open_orders || []).some(o=>o.ref===resolution.ref);
+      const remaining=(data?.open_orders || []).some(o=>reviewable.has(o.state));
+      const text=remaining
+        ? 'Manual finding recorded. Execution remains paused. Review the remaining unresolved orders, then Sync broker and run a new preview.'
+        : 'Manual finding recorded. Execution remains paused. Next: Sync broker, then run Preview plan.';
+      const banner=el('paper-order-result');
+      banner.hidden=!(recorded && c.order_resolution_requires_preview);
+      banner.textContent=banner.hidden?'':text;
+      if(recorded && submittedOrderReview && submittedOrderReview.account===permission().account
+          && submittedOrderReview.order_ref===resolution.ref && submittedOrderReview.review_id===resolution.review_id
+          && el('paper-order-dialog').open && el('paper-order-select').value===resolution.ref){
+        submittedOrderReview=null;
+        el('paper-order-dialog').close();
+        el('paper-order-attest').checked=false;el('paper-order-ack').checked=false;
+        el('paper-order-reason').value='';
+        message(text,'success');
+      }
     }
     function renderOrderReview(){
       if(!data)return;
@@ -482,7 +504,7 @@
         if (seq !== generation || request.signal.aborted || !visible()) return;
         if (!payload.control || !payload.permission) throw new Error('Incomplete status response');
         const nextKey = `${payload.control.account}|${payload.permission.account}|${payload.csrf_token || ''}`;
-        if (accountKey && accountKey !== nextKey) { closeConfirmation();el('paper-order-dialog').close(); dirty.clear();localOperations={};expandedReasons.clear();if(el('paper-settings-dialog').open)el('paper-settings-dialog').close(); }
+        if (accountKey && accountKey !== nextKey) { closeConfirmation();el('paper-order-dialog').close();submittedOrderReview=null; dirty.clear();localOperations={};expandedReasons.clear();if(el('paper-settings-dialog').open)el('paper-settings-dialog').close(); }
         if (confirmation?.action === 'recover' && confirmation.recovery_id !== payload.control.baseline_recovery?.id) closeConfirmation();
         accountKey = nextKey; data = payload; valid = true; failures = 0;
         connectionReceivedAt=(env.now || Date.now)();render();
@@ -558,6 +580,7 @@
         body = {settings: patch};
       }
       const tracked=['reconcile','preview','review-order','resolve-order'].includes(action);
+      if(action==='resolve-order')submittedOrderReview={account:body.account,order_ref:body.order_ref,review_id:body.review_id};
       if(tracked)localOperations[action]={baseline:data?.control?.operation_receipts?.[action]?.id || null,status:'sending',
         account:body.account,order_ref:body.order_ref,review_id:body.review_id};
       busy = true; pendingAction=action;
@@ -600,7 +623,7 @@
           el('paper-settings-dialog').close(); dirty.clear();
         }
         valid = false; closeConfirmation(); active = false; controls();
-        el('paper-order-dialog').close();el('paper-order-attest').checked=false;el('paper-order-ack').checked=false;
+        el('paper-order-dialog').close();submittedOrderReview=null;el('paper-order-attest').checked=false;el('paper-order-ack').checked=false;
       } else if (!active) { active = true; refresh(); }
     }
 
@@ -623,7 +646,7 @@
       const select=el('paper-order-select');select.replaceChildren();
       const orders=(data.open_orders || []).filter(o=>reviewable.has(o.state));
       orders.forEach(o=>{const option=node('option',`${o.symbol} · ${o.side} ${o.quantity} · order ${o.order_id ?? 'unknown'}`,select);option.value=o.ref;});
-      select.value=orders[0]?.ref || '';orderReviewKey='';
+      select.value=orders[0]?.ref || '';orderReviewKey='';submittedOrderReview=null;
       renderOrderReview();el('paper-order-dialog').showModal();controls();
     });
     el('paper-check-order').addEventListener('click',()=>mutate('review-order'));

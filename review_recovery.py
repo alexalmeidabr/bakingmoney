@@ -304,6 +304,11 @@ def check_preflight_request(record):
         raise RunConflict('Invalid archived preflight request')
     if 'request' in record and 'payload' in record and not same_binding(record['request'], record['payload']):
         raise RunConflict('Conflicting preflight request and payload')
+    request = record.get('request', record.get('payload', {}))
+    for key in ('symbol', 'base_version_id', 'methodology_version', 'core_evidence_pack',
+                'evidence_provenance', 'base_case', 'key_variables', 'removed_variables'):
+        if key in record and key in request and not same_binding(record[key], request[key]):
+            raise RunConflict('Conflicting preflight request field: ' + key)
     response = record.get('response')
     if isinstance(response, dict):
         for key in ('ok', 'status', 'symbol', 'base_version_id', 'core_evidence_pack',

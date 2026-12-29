@@ -86,8 +86,24 @@ def review_document_hashes(run):
 
 
 def prior_evidence_inputs(archive, run):
-    """Retired verifier packets and their embedded packs are still review material."""
+    """Exclude prior inputs and the verifier's own verdicts from source evidence."""
     excluded = set()
+    verifiers = [run['stages']['evidence_verifier']]
+    verifiers.extend(h['state'] for h in run.get('stage_history', []) if h['stage'] == 'evidence_verifier')
+    for state in verifiers:
+        declared = {p['path'] for p in state.get('output_contract', {}).get('outputs', [])
+                    if p['kind'] == 'output' and p['path'].lower().endswith('.json')}
+        for pin in state.get('output_bundle', {}).get('files', []):
+            if pin['path'] in declared:
+                raw = check_file(archive, run, pin)
+                try:
+                    verdict = _json(raw)
+                    excluded.add(canonical_hash(verdict))
+                    if isinstance(verdict, dict) and isinstance(verdict.get('output'), dict):
+                        excluded.add(canonical_hash(verdict['output']))
+                except ValueError:
+                    # A retired malformed original still cannot be cited byte for byte.
+                    excluded.add(pin['sha256'])
     for item in run.get('stage_history', []):
         stage, state = item['stage'], item['state']
         if stage not in SEARCH and stage != 'evidence_verifier':
@@ -112,7 +128,7 @@ def check_source_bytes(run, pin, raw, excluded_json):
     inventory = run['stages']['evidence_assembler'].get('input_hash')
     digest = json_digest(raw, pin, interrupted=True)
     if (pin['sha256'] in documents or supporting_digest(raw) in documents
-            or digest in excluded_json or (inventory and digest == inventory)):
+            or pin['sha256'] in excluded_json or digest in excluded_json or (inventory and digest == inventory)):
         raise ValueError('Review documents and candidate inputs cannot serve as source evidence')
 
 
@@ -405,6 +421,20 @@ def check_author_input(store, run, stage, obj):
 
     def read_pin(pin):
         return check_file(store.archive, run, pin)
+
+    # A handoff can arrive after the receiving author has completed. Recheck
+    # recorded transfers before spending another independent execution.
+    files = None
+    identities = {}
+    for role in SEARCH + VARIABLES + SCENARIOS:
+        state = run['stages'][role]
+        if state['status'] != 'completed':
+            continue
+        refs = author_dependencies(run, role, state['agent_id'], [])
+        if refs:
+            if files is None:
+                files = store.archive.get(run['symbol'], run['id'])['files']
+            check_peer_files(read_pin, refs, files, peer_states(run, role), identities)
 
     if stage in SEARCH:
         check_research_input(run, obj, read_pin)

@@ -538,6 +538,125 @@ class WorkSupervisorTests(unittest.TestCase):
             self.setup_proposal()
         self.assertEqual(self.get()['stages']['variable_evidence']['attempt'], 0)
 
+    def test_paired_variable_preflight_cannot_override_a_different_direct_freeze(self):
+        put = self.put
+        def change(name, raw):
+            if name == 'variables_preflight.json':
+                packet = json.loads(raw)
+                raw = json.dumps(dict(packet, key_variables=packet['key_variables'][:-1],
+                                      request=packet, response=dict(status='ready_for_analyst_review'))).encode()
+            return put(name, raw)
+        self.put = change
+        with self.assertRaisesRegex(RunConflict, 'preflight'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['scenario_a']['attempt'], 0)
+
+    def test_paired_evidence_preflight_cannot_hide_conflicting_direct_proof(self):
+        put = self.put
+        def change(name, raw):
+            if name == 'evidence_preflight.json':
+                record = json.loads(raw)
+                proof = deepcopy(record['payload']['evidence_provenance'])
+                proof['lead']['unresolved_material_count'] = 1
+                raw = json.dumps(dict(record, evidence_provenance=proof)).encode()
+            return put(name, raw)
+        self.put = change
+        with self.assertRaisesRegex(RunConflict, 'preflight'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['variable_evidence']['attempt'], 0)
+
+    def test_variable_reviewer_cannot_claim_a_retired_lease(self):
+        from review_recovery import binding
+        put = self.put
+        def change(name, raw):
+            if name == 'variable_evidence-output.json':
+                stale = dict(binding(self.get(), 'variable_evidence'), lease_id='prior')
+                self.payload['review_provenance']['reviewers'][0]['binding'] = stale
+                raw = json.dumps(dict(json.loads(raw), binding=stale)).encode()
+            return put(name, raw)
+        self.put = change
+        with self.assertRaisesRegex(RunConflict, 'invocation'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['scenario_a']['attempt'], 0)
+
+    def test_scenario_proof_cannot_claim_a_different_assignment(self):
+        from review_recovery import binding
+        validate = self.validate_proposal
+        def change(*args, **kwargs):
+            agents = self.payload['review_provenance']['scenario_agents']
+            agents[0]['binding'] = binding(self.get(), 'scenario_b')
+            return validate(*args, **kwargs)
+        self.validate_proposal = change
+        with self.assertRaisesRegex(RunConflict, 'invocation'):
+            self.setup_proposal()
+        self.assertNotIn('proposal', self.get()['stages']['scenario_validation'])
+
+    def test_amendment_cannot_treat_verdict_as_underlying_source(self):
+        def copied_verdict():
+            original = self.get()['stages']['evidence_verifier']['artifacts'][0]
+            raw = self.archive.read('TEST', 'run', original['path'])[0]
+            return self.put('renamed-checks.json', json.dumps(json.loads(raw), indent=2).encode())
+        self.check_bad_amendment_source(copied_verdict, 'source')
+
+    def test_late_research_peer_handoff_stops_verifier_dispatch(self):
+        from review_workflow import stage_node_id
+        author = self.author
+        def handoff(stage, agent, data, prefix=''):
+            if stage == 'evidence_verifier':
+                states = self.get()['stages']
+                a, b = states['evidence_assembler'], states['omission_auditor']
+                self.apply('activity', activity=dict(id='late-pass', label='First pass', kind='agent',
+                           stage='omission_auditor', agent_id=b['agent_id'], input_hash=b['input_hash'],
+                           status='completed', inputs=[dict(node_id=stage_node_id('evidence_assembler', a),
+                                                            artifacts=[a['artifacts'][0]])]))
+            return author(stage, agent, data, prefix)
+        self.author = handoff
+        with self.assertRaisesRegex(RunConflict, 'peer'):
+            self.setup_proposal(evidence_only=True)
+        self.assertEqual(self.get()['stages']['evidence_verifier']['attempt'], 0)
+        self.assertIn('late-pass', self.get()['activities'])
+
+    def test_current_author_bindings_and_matching_direct_preflights_allow_approval(self):
+        from review_recovery import binding
+        put = self.put
+        def annotate(name, raw):
+            if name == 'variable_evidence-output.json':
+                reviewer = self.payload['review_provenance']['reviewers'][0]
+                reviewer['binding'] = binding(self.get(), 'variable_evidence')
+                raw = json.dumps(reviewer).encode()
+            if name == 'variables_preflight.json':
+                packet = json.loads(raw)
+                raw = json.dumps(dict(packet, request=packet, response=dict(status='ready_for_analyst_review'))).encode()
+            if name == 'evidence_preflight.json':
+                record = json.loads(raw)
+                raw = json.dumps(dict(record, **record['payload'])).encode()
+            return put(name, raw)
+        self.put = annotate
+        validate = self.validate_proposal
+        def with_identity(*args, **kwargs):
+            agents = self.payload['review_provenance']['scenario_agents']
+            agents[0]['binding'] = binding(self.get(), 'scenario_a')
+            return validate(*args, **kwargs)
+        self.validate_proposal = with_identity
+        self.assertEqual(self.approve_and_start(self.setup_proposal())['supervision']['decision'], 'approve')
+
+    def test_late_variable_handoff_stops_scenario_dispatch(self):
+        from review_workflow import stage_node_id
+        apply = self.apply
+        def with_handoff(action, **kwargs):
+            if action == 'start' and self.stage == 'variables_preflight':
+                stages = self.get()['stages']
+                a, b = stages['variable_evidence'], stages['variable_impact']
+                apply('activity', activity=dict(id='late-variable', label='Impact', kind='agent',
+                      stage='variable_impact', agent_id=b['agent_id'], input_hash=b['input_hash'],
+                      status='completed', inputs=[dict(node_id=stage_node_id('variable_evidence', a),
+                                                       artifacts=[a['artifacts'][0]])]))
+            return apply(action, **kwargs)
+        self.apply = with_handoff
+        with self.assertRaisesRegex(RunConflict, 'peer'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['scenario_a']['attempt'], 0)
+
     def test_direct_variable_packet_cannot_hide_a_conflicting_request(self):
         put = self.put
         def change(name, raw):

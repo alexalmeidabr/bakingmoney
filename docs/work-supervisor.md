@@ -205,8 +205,9 @@ exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
   Submitted decisions must agree with the archived lead decisions. If
   a document includes both a direct lead record and a nested one, they
   must agree. The same applies to preflight requests recorded under both
-  `request` and `payload`. Keep any repeated result fields consistent with
-  the response. Even a standalone variable packet cannot carry a failed
+  `request` and `payload`. If a combined record repeats request fields at
+  the top level, they must match the nested request. Keep repeated result
+  fields consistent with the response. A standalone packet cannot carry a failed
   preflight result. Omit both request fields for a standalone record. A null
   request or a variable request without its paired response is invalid.
 
@@ -254,8 +255,9 @@ Each cited source must have nonblank archived content, both for amendments
 and for bounded corrections. Empty JSON records, methodology files, adopted
 policies, review contracts, verifier inputs, research inventories and evidence
 packs cannot serve as source evidence. This includes retired inputs and packs
-from earlier corrections and amendments. Keep the underlying source material
-separate from those documents.
+from earlier corrections and amendments. A verifier's verdict cannot serve as
+source evidence, even under another filename. Keep the underlying source
+material separate from those documents.
 Before retiring a generation, the server
 rechecks its archived originals and the adopted policy. Shared files cannot
 include a peer answer that a new independent author must be isolated from.
@@ -435,8 +437,9 @@ The adopted economic v2 workflow still requires the pair. When using output
 contracts, declare these records as JSON outputs. The supervisor checks them
 against the proposal at validation, approval and publication.
 
-Any binding in the verifier report must match the current invocation. For a
-correction, include the full binding, correction ID and corrected input hash.
+Any explicit `binding` in a reviewer report, scenario author record, response,
+economic model or independent challenge must match the current invocation.
+For a correction, include the full binding, correction ID and corrected input hash.
 If the accepted independent assessment omits `findings`, supply `findings: []`
 in the evidence proof. Keep all checks and any actual findings unchanged.
 Preserve the original assessment exactly as archived.
@@ -572,7 +575,8 @@ paths, file hashes and canonical JSON objects and arrays against current and
 historical peers in each research, variable review and scenario group.
 This includes handoffs and contracted inputs recorded for that author on
 the same stage. Late handoffs remain in the journal and can block publication
-even after approval. Reformatting
+even after approval. Before committing another author attempt, the server
+rechecks handoffs recorded after earlier authors completed. Reformatting
 a JSON response or changing its filename still triggers this check. A downstream
 verifier can still receive the preceding research outputs. Check for paraphrases or embedded answers
 manually because file identity alone cannot detect those.

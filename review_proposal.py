@@ -457,6 +457,13 @@ def _variable_packets(run, archive, expected):
         yield packet
 
 
+def _check_author_binding(record, run, stage, activity_id=None):
+    """An optional explicit invocation must agree with the journal and sealed contract."""
+    if isinstance(record, dict) and 'binding' in record:
+        if not same_binding(record['binding'], binding(run, stage, activity_id)):
+            raise RunConflict(f'{stage} binding differs from the current invocation')
+
+
 def _verify_variable_originals(run, archive, expected):
     from agentic_review_provenance import validate_variable_reviewers
     reviewers = []
@@ -468,6 +475,7 @@ def _verify_variable_originals(run, archive, expected):
         if (not isinstance(original, dict) or original.get('role') != role
                 or original.get('run_id') != state['agent_id'] or state['input_hash'] != input_hash):
             raise RunConflict('Variable reviewer original differs from current assignment')
+        _check_author_binding(original, run, stage)
         reviewers.append(original)
     try:
         validate_variable_reviewers(reviewers, input_hash, expected)
@@ -604,8 +612,10 @@ def verify_authors(run, archive, payload):
             _check_first_pass(run, author['role'], author, author['output'])
             if fingerprint(original) not in (fingerprint(author), fingerprint(author['output'])):
                 raise RunConflict('Reviewer output differs from archived original')
-        elif fingerprint(original) != fingerprint(author):
-            raise RunConflict('Reviewer output differs from archived original')
+        else:
+            _check_author_binding(original, run, roles[author['role']])
+            if fingerprint(original) != fingerprint(author):
+                raise RunConflict('Reviewer output differs from archived original')
     verify_lead(run, archive, payload)
     authors = payload['review_provenance']['scenario_agents']
     models = payload['economic_review']['scenario_models']
@@ -624,6 +634,8 @@ def verify_authors(run, archive, payload):
             raise RunConflict('Submitted author or frozen scenario input changed')
         response = original_document(run, archive, state, 'output')
         model = original_document(run, archive, state, 'companion')
+        for record in (authors[i], response, model):
+            _check_author_binding(record, run, stage)
         try:
             raw = _json(authors[i]['raw_response'].encode('utf-8'))
         except ValueError as exc:
@@ -641,6 +653,7 @@ def verify_authors(run, archive, payload):
     read_bundle(archive, run, 'scenario_validation', reviewer['output_bundle']['manifest'], reviewer['id'])
     check_author_contract(archive, run, 'economic_challenger', reviewer['output_contract'])
     original = original_document(run, archive, reviewer, 'output')
+    _check_author_binding(original, run, 'scenario_validation', reviewer['id'])
     if fingerprint(original) != fingerprint(challenge):
         raise RunConflict('The economic challenge must match its sole declared JSON output')
 

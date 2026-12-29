@@ -286,18 +286,28 @@ def require_current(store, run, *, blind_input=None):
 
 def check_research_input(run, obj, read_pin):
     # The verifier must receive this exact inventory, with no added or removed keys.
-    from evidence_provenance import _iso_date, _records
+    from evidence_provenance import _iso_date, validate_source_inventory
     if (not isinstance(obj, dict) or set(obj) != {'symbol', 'as_of', 'source_manifest'}
             or obj['symbol'] != run['symbol'] or not obj['source_manifest']):
         raise RunConflict('Require the complete research inventory for the pinned company')
-    _iso_date(obj['as_of'], 'Initial research cutoff')
-    _records(obj['source_manifest'], 'source_id', 'Initial research inventory')
+    cutoff = _iso_date(obj['as_of'], 'Initial research cutoff')
+    try:
+        validate_source_inventory(obj['source_manifest'], cutoff)
+    except ValueError as exc:
+        raise RunConflict(f'Invalid research inventory: {exc}') from exc
     amendments = run.get('continuation', {}).get('amendments', [])
     if amendments:
         # The proposal can be revised by independent research. Its cutoff cannot.
         original = _json(read_pin(amendments[0]['prior_pack']))
         if obj['as_of'] != original.get('as_of'):
             raise RunConflict('Fresh research must preserve the original amendment cutoff')
+
+
+def check_verifier_candidate(run, obj, read_pin):
+    from evidence_provenance import validate_evidence_candidate, validate_pack_structure
+    validate_pack_structure(obj.get('core_evidence_pack'), run['symbol'])
+    validate_evidence_candidate(obj)
+    check_research_input(run, obj['research_input'], read_pin)
 
 
 def check_author_input(store, run, stage, obj):
@@ -314,10 +324,8 @@ def check_author_input(store, run, stage, obj):
     if stage in SEARCH:
         check_research_input(run, obj, read_pin)
     elif stage == 'evidence_verifier':
-        from evidence_provenance import validate_evidence_candidate
         from review_proposal import verify_research_inputs
-        validate_evidence_candidate(obj)
-        check_research_input(run, obj['research_input'], read_pin)
+        check_verifier_candidate(run, obj, read_pin)
         verify_research_inputs(run, store.archive, obj)
     elif stage in VARIABLES:
         from review_proposal import verify_variable_evidence

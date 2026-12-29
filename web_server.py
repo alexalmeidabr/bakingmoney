@@ -37,7 +37,7 @@ from agentic_review_provenance import (
     AgenticProvenanceError,
     validate_full_review_provenance,
 )
-from evidence_provenance import validate_evidence_provenance, validate_evidence_candidate
+from evidence_provenance import validate_evidence_provenance, validate_evidence_candidate, validate_pack_structure
 from work_review_preflight import capabilities as work_review_capabilities
 from economic_review import EconomicReviewError, review_context, validate_economic_review
 from legacy_economic_review import verify_original_checkpoint
@@ -7326,86 +7326,8 @@ def build_core_evidence_schema():
     }
 
 
-def _require_string(value, field_name):
-    if not isinstance(value, str):
-        raise AnalysisValidationError(f"Core Evidence Pack field {field_name} must be a string")
-    return value
-
-
-def _require_string_list(value, field_name):
-    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
-        raise AnalysisValidationError(f"Core Evidence Pack field {field_name} must be an array of strings")
-    return list(value)
-
-
-def _reject_unexpected_keys(value, allowed_keys, field_name):
-    extras = sorted(set(value.keys()) - set(allowed_keys))
-    if extras:
-        raise AnalysisValidationError(f"Core Evidence Pack field {field_name} has unexpected key(s): {', '.join(extras)}")
-
-
 def validate_core_evidence_pack(payload, symbol):
-    if not isinstance(payload, dict):
-        raise AnalysisValidationError("Core Evidence Pack must be a JSON object")
-    _reject_unexpected_keys(
-        payload,
-        {
-            "symbol",
-            "as_of",
-            "reporting_context",
-            "guidance_and_outlook",
-            "segment_and_operating_facts",
-            "cash_flow_and_balance_sheet",
-            "capital_structure_and_dilution",
-            "material_recent_developments",
-            "valuation_context",
-            "sources",
-        },
-        "root",
-    )
-    normalized = {
-        "symbol": _require_string(payload.get("symbol"), "symbol"),
-        "as_of": _require_string(payload.get("as_of"), "as_of"),
-    }
-    if normalize_symbol(normalized["symbol"]) != normalize_symbol(symbol):
-        raise AnalysisValidationError("Core Evidence Pack symbol does not match requested symbol")
-    reporting = payload.get("reporting_context")
-    if not isinstance(reporting, dict):
-        raise AnalysisValidationError("Core Evidence Pack reporting_context must be an object")
-    _reject_unexpected_keys(
-        reporting,
-        {"latest_reporting_period", "latest_release_date", "material_facts"},
-        "reporting_context",
-    )
-    normalized["reporting_context"] = {
-        "latest_reporting_period": _require_string(reporting.get("latest_reporting_period"), "reporting_context.latest_reporting_period"),
-        "latest_release_date": _require_string(reporting.get("latest_release_date"), "reporting_context.latest_release_date"),
-        "material_facts": _require_string_list(reporting.get("material_facts"), "reporting_context.material_facts"),
-    }
-    normalized["guidance_and_outlook"] = _require_string_list(payload.get("guidance_and_outlook"), "guidance_and_outlook")
-    normalized["segment_and_operating_facts"] = _require_string_list(payload.get("segment_and_operating_facts"), "segment_and_operating_facts")
-    normalized["cash_flow_and_balance_sheet"] = _require_string_list(payload.get("cash_flow_and_balance_sheet"), "cash_flow_and_balance_sheet")
-    normalized["capital_structure_and_dilution"] = _require_string_list(payload.get("capital_structure_and_dilution"), "capital_structure_and_dilution")
-    normalized["material_recent_developments"] = _require_string_list(payload.get("material_recent_developments"), "material_recent_developments")
-    normalized["valuation_context"] = _require_string_list(payload.get("valuation_context"), "valuation_context")
-    sources = payload.get("sources")
-    if not isinstance(sources, list):
-        raise AnalysisValidationError("Core Evidence Pack sources must be an array")
-    normalized_sources = []
-    for idx, source in enumerate(sources):
-        if not isinstance(source, dict):
-            raise AnalysisValidationError(f"Core Evidence Pack sources[{idx}] must be an object")
-        _reject_unexpected_keys(source, {"title", "date", "source_type", "url"}, f"sources[{idx}]")
-        normalized_sources.append(
-            {
-                "title": _require_string(source.get("title"), f"sources[{idx}].title"),
-                "date": _require_string(source.get("date"), f"sources[{idx}].date"),
-                "source_type": _require_string(source.get("source_type"), f"sources[{idx}].source_type"),
-                "url": _require_string(source.get("url"), f"sources[{idx}].url"),
-            }
-        )
-    normalized["sources"] = normalized_sources
-    return normalized
+    return validate_pack_structure(payload, symbol, normalize_symbol=normalize_symbol)
 
 
 def build_core_evidence_prompt(symbol, current_price=None, template=None, company_name="", business_model="", business_summary=""):

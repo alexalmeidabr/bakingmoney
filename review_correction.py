@@ -175,14 +175,20 @@ def transition(store, run, event, now, stages):
         path, finding_id = event.get('path'), event.get('finding_id')
         if not isinstance(path, str) or not isinstance(finding_id, str):
             raise ValueError('Explicit claim path and finding ID required')
-        finding = next((f for f in report.get('findings', []) if f.get('id') == finding_id), None)
-        check = next((f for f in report.get('checks', []) if f.get('path') == path), None)
+        if run.get('supervisor_version'):
+            from evidence_provenance import _records
+            try:
+                findings = validate_findings(report.get('findings'), 'Verifier')
+            except ValueError as exc:
+                raise ValueError(f'Invalid verifier finding detail: {exc}') from exc
+            checks = _records(report.get('checks'), 'path', 'Verifier checks')
+            finding, check = findings.get(finding_id), checks.get(path)
+        else:
+            finding = next((f for f in report.get('findings', []) if f.get('id') == finding_id), None)
+            check = next((f for f in report.get('checks', []) if f.get('path') == path), None)
         claim = pack_claims(candidate['core_evidence_pack']).get(path)
         if not finding or not check or check.get('status') not in {'uncertain', 'unsupported'} or not claim:
             raise ValueError('Exact archived unresolved verifier finding, claim and check required')
-        if run.get('supervisor_version') and (not isinstance(finding.get('detail'), str)
-                                               or not finding['detail'].strip()):
-            raise ValueError('A supervised correction requires nonempty verifier finding detail')
         coordinator = _text(event.get('coordinator_id'))
         check_coordinator(run, coordinator)
         if coordinator != p['coordinator_id']:
@@ -657,6 +663,8 @@ def validate_preflight(store, run, artifacts):
         if not isinstance(record, dict) or not {'payload', 'response'} <= set(record):
             continue
         payload, response = record['payload'], record['response']
+        if not isinstance(payload, dict) or not isinstance(response, dict):
+            continue
         pack, proof = payload.get('core_evidence_pack'), payload.get('evidence_provenance')
         if pack != candidate['core_evidence_pack'] or not isinstance(proof, dict):
             continue
@@ -672,6 +680,17 @@ def validate_preflight(store, run, artifacts):
         for gap in required_gaps(run, pack):
             if gap not in gaps:
                 raise ValueError('Removed claim research gap and modeling impact must remain disclosed')
+        if run.get('supervisor_version'):
+            from review_proposal import original_document, verify_verdict
+            verifier = run['stages']['evidence_verifier']
+            for role, stage in (('assembler', 'evidence_assembler'), ('omission_auditor', 'omission_auditor'),
+                                ('claim_verifier', 'evidence_verifier')):
+                if agents[role]['run_id'] != run['stages'][stage]['agent_id']:
+                    raise RunConflict('Correction preflight must retain the original evidence authors')
+            original = original_document(run, store.archive, verifier, 'output')
+            verify_verdict(run, verifier, original, agents['claim_verifier'])
+            if not same_binding(response.get('evidence_provenance_receipt'), result):
+                continue
         if (response.get('ok') is True and response.get('symbol') == run['symbol']
                 and response.get('core_evidence_pack') == pack
                 and response.get('evidence_provenance_receipt') == result):

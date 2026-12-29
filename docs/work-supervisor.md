@@ -122,7 +122,13 @@ exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
   and each scenario author's separate raw response and economic model as JSON.
   Both first-pass researchers need the same JSON object containing exactly
   `symbol`, `as_of` (YYYY-MM-DD) and a nonempty `source_manifest` with unique
-  source IDs. Use the pinned company symbol. Keep additional instructions and
+  source IDs. Supply the complete source metadata required by evidence preflight,
+  including document identity, URL, publication and check dates, status and,
+  for accessible sources, the source type and boolean primary designation.
+  The helper and server check these fields before research and require the
+  full Core Evidence Pack schema before verification, even when a missing
+  section would leave no unmatched claims.
+  Use the pinned company symbol. Keep additional instructions and
   supporting documents in the assignment dependencies. At reservation and
   activation, the verifier's research input and both first-pass outputs must
   match the original assignments. Preserve the original source metadata in
@@ -249,7 +255,11 @@ amendment scope, independence, preflight and host reconciliation rules remain
 in force. The existing corrector includes current economic and amendment
 dependencies. Only the declared verifier JSON output can start a supervised
 correction. The filename extension is case-insensitive. Each finding needs a
-nonempty description. A wording correction must preserve every unrelated
+nonempty description. Each requested finding ID and claim path must identify
+one record in the verifier's findings and checks respectively. The corrected
+preflight must retain the current authors and the original verifier's checks
+and reasoning before the journal can mark it complete.
+A wording correction must preserve every unrelated
 claim and source anchor, including the distinction between booleans and numbers.
 An assessment that still requests correction stays on hold even if its outcome
 says `accepted`. Inspect the original verdict before any further work.

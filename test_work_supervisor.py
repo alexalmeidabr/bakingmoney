@@ -12,6 +12,13 @@ from work_review_preflight import capabilities
 from agentic_review_provenance import canonical_hash
 
 
+def research_input(symbol='TEST'):
+    return dict(symbol=symbol, as_of='2026-12-26', source_manifest=[
+        dict(source_id='release', document_id='report', url='https://example.com/release',
+             published_on='2026-12-24', checked_on='2026-12-26', status='accessible',
+             source_type='earnings release', primary=True)])
+
+
 class WorkSupervisorTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -31,7 +38,7 @@ class WorkSupervisorTests(unittest.TestCase):
             if not source.exists():
                 source = source.parent / 'methodology' / name
             self.put(name, source.read_bytes())
-        self.research = dict(symbol='TEST', as_of='2026-12-26', source_manifest=[dict(source_id='release')])
+        self.research = research_input()
         self.changed_research = dict(self.research, as_of='2026-12-27')
         self.inp = self.put('full.json', json.dumps(self.research).encode())
         from review_preparation import DISPATCH_ROLES
@@ -111,8 +118,76 @@ class WorkSupervisorTests(unittest.TestCase):
             event['outputs'][0]['path'] = 'decision.JSON'
             validate_archive_event(self.archive, run, event)
 
+    def test_incomplete_source_metadata_cannot_spend_research_attempts(self):
+        for i, source in enumerate([dict(source_id='release'),
+                                    dict(self.research['source_manifest'][0], checked_on='2027-01-01')]):
+            pin = self.put(f'bad-source-{i}.json', json.dumps(dict(self.research, source_manifest=[source])).encode())
+            with self.subTest(source=source), self.assertRaisesRegex(RunConflict, 'research inventory'):
+                self.store.update('run', dict(self.prepare(), role_input=pin))
+        self.assertEqual(self.get()['revision'], 0)
+
+    def test_verifier_requires_complete_pack_even_with_matching_claims(self):
+        author = self.author
+        def incomplete(stage, agent, data, prefix=''):
+            if stage == 'evidence_verifier':
+                data = deepcopy(data)
+                del data['core_evidence_pack']['valuation_context']
+                data['claims'] = [row for row in data['claims'] if not row['path'].startswith('/valuation_context/')]
+            return author(stage, agent, data, prefix)
+        self.author = incomplete
+        with self.assertRaisesRegex(ValueError, 'valuation_context'):
+            self.setup_proposal(evidence_only=True)
+        self.assertEqual(self.get()['stages']['evidence_verifier']['attempt'], 0)
+
+    def assert_ambiguous_correction_held(self, field, duplicate):
+        put = self.put
+        def changed(name, raw):
+            if name == 'initial-output.JSON':
+                report = json.loads(raw)
+                report[field].append(dict(report[field][0], **duplicate))
+                raw = json.dumps(report).encode()
+            return put(name, raw)
+        self.put = changed
+        with self.assertRaisesRegex(ValueError, 'distinct'):
+            self.setup_proposal(correction=True, evidence_only=True)
+        run = self.get()
+        self.assertEqual(run['evidence_correction']['cycles'], [])
+        self.assertEqual(run['stages']['evidence_verifier']['execution_attempts'], 1)
+
+    def test_correction_request_requires_unambiguous_finding(self):
+        self.assert_ambiguous_correction_held('findings', dict(detail='A different concern'))
+
+    def test_correction_request_requires_unambiguous_check(self):
+        self.assert_ambiguous_correction_held('checks', dict(status='supported'))
+
+    def assert_corrected_preflight_held(self, change):
+        put = self.put
+        def changed(name, raw):
+            if name == 'evidence_preflight.json':
+                doc = json.loads(raw)
+                proof = doc['payload']['evidence_provenance']
+                verifier = next(a for a in proof['agents'] if a['role'] == 'claim_verifier')
+                change(verifier, doc['response']['evidence_provenance_receipt'])
+                raw = json.dumps(doc).encode()
+            return put(name, raw)
+        self.put = changed
+        with self.assertRaises(ValueError):
+            self.setup_proposal(correction=True)
+        self.assertEqual(self.get()['stages']['evidence_preflight']['status'], 'running')
+        self.assertEqual(self.get()['stages']['variable_evidence']['attempt'], 0)
+
+    def test_correction_preflight_must_preserve_verifier_reasoning(self):
+        def rewrite(verifier, receipt):
+            verifier['output']['checks'][0]['detail'] = 'Changed reasoning'
+        self.assert_corrected_preflight_held(rewrite)
+
+    def test_correction_preflight_must_preserve_current_verifier_identity(self):
+        def replace(verifier, receipt):
+            verifier['run_id'] = receipt['agent_run_ids']['claim_verifier'] = 'other-verifier'
+        self.assert_corrected_preflight_held(replace)
+
     def test_first_pass_requires_research_for_this_company(self):
-        research = dict(symbol='TEST', as_of='2026-12-26', source_manifest=[dict(source_id='release')])
+        research = research_input()
         for self.stage in ('evidence_assembler', 'omission_auditor'):
             for i, bad in enumerate([dict(research, symbol='OTHER'), dict(research, source_manifest=[]),
                                      dict(research, as_of='unknown'), dict(research, extra='unbound')]):
@@ -3856,6 +3931,33 @@ class WorkSupervisorTests(unittest.TestCase):
 
 
 class ControlHTTPTests(unittest.TestCase):
+    def test_local_verifier_transfer_requires_complete_pack_before_upload(self):
+        from tools.review_control import transfer
+        from unittest.mock import patch
+        files, client, spec = self.transfer_fixture()
+        run = client.get(spec['run_id'])
+        run['supervision']['ready'] = ['evidence_verifier']
+        for stage in ('evidence_assembler', 'omission_auditor'):
+            run['stages'][stage].update(status='completed', agent_id=stage)
+        spec['stage'] = files.plan['role'] = 'evidence_verifier'
+        files.plan['input'] = files.file('candidate.json', dict(core_evidence_pack=dict(symbol='NVDA')))
+        with patch.object(client, 'get', return_value=run), patch('tools.review_control.preserve_files') as upload, \
+                patch.object(client, 'update', side_effect=AssertionError('Reached reservation before pack validation')):
+            with self.assertRaisesRegex(ValueError, 'Core Evidence Pack'):
+                transfer(files.root, spec, client)
+            upload.assert_not_called()
+        self.assertFalse((files.root / spec['report']).exists())
+
+    def test_local_transfer_checks_sources_before_immutable_upload(self):
+        from tools.review_control import transfer
+        files, client, spec = self.transfer_fixture()
+        files.plan['input'] = files.file('missing.json', dict(symbol='NVDA', as_of='2026-12-26',
+                                           source_manifest=[dict(source_id='missing')]))
+        with self.assertRaisesRegex(RunConflict, 'research inventory'):
+            transfer(files.root, spec, client)
+        self.assertFalse((files.root / spec['report']).exists())
+        self.assertEqual(client.request('/api/evaluations/NVDA/'+spec['run_id'])['evaluation']['files'], {})
+
     def transfer_fixture(self):
         from tools.review_control import HTTPStore
         from test_review_handoffs import DispatchTests
@@ -3876,8 +3978,7 @@ class ControlHTTPTests(unittest.TestCase):
         client.request('/api/evaluations/NVDA/'+run_id, dict(base_version_id=1,
                        research_cutoff='2026-12-26T00:00:00Z', methodology_hashes=methods))
         contract = 'work-review-preflight.md'
-        files.plan['input'] = files.file('research.json', dict(symbol='NVDA', as_of='2026-12-26',
-                                                           source_manifest=[dict(source_id='release')]))
+        files.plan['input'] = files.file('research.json', research_input('NVDA'))
         files.plan.update(role=stage, contracts=[files.raw_file(contract, (files.repo/'docs'/contract).read_bytes())],
                           outputs=[dict(path=x, format='json') for x in ('a.json','h.json')])
         spec = dict(action='prepare_assignment', run_id=run_id, stage=stage, event_id='request-1',
@@ -3988,8 +4089,7 @@ class ControlHTTPTests(unittest.TestCase):
         before = client.request('/api/evaluations/NVDA/'+spec['run_id'])['evaluation']['files']
         plan = dict(files.plan, role='omission_auditor',
                     outputs=[dict(path=x, format='json') for x in ('b.json','b-handoff.json')])
-        plan['input'] = files.file('peer-input.json', dict(symbol='NVDA', as_of='2026-12-25',
-                                                          source_manifest=[dict(source_id='release')]))
+        plan['input'] = files.file('peer-input.json', dict(research_input('NVDA'), as_of='2026-12-25'))
         other = dict(spec, stage=plan['role'], dispatch=plan, agent_id='peer', expected_revision=1,
                      event_id='peer', report='peer.json', kinds={'b.json':'output','b-handoff.json':'handoff'})
         with self.assertRaisesRegex(ValueError, 'same frozen input'):

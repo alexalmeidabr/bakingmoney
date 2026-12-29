@@ -410,6 +410,12 @@ def transition(store, run, event, now, stages):
             issue = _assessment_issue(a)
             if issue:
                 passed, reason = False, issue
+            elif state.get('failure', {}).get('kind') == 'analytical_validation':
+                # Keep the original verdict for review. It cannot clear a later
+                # analytical finding, which needs an explicit disposition.
+                passed, reason = False, state['failure']['reason']
+            elif state['status'] != 'running':
+                raise RunConflict('Recover the interrupted verifier before accepting its assessment')
         c.update(status='accepted' if passed else 'held', assessment=pin, assessed_at=now,
                  verification_outcome=a['outcome'], verifier_binding=binding(run, 'evidence_verifier'),
                  reason=reason)
@@ -636,7 +642,7 @@ def continuation_already_started(run):
     return preflight['status'] != 'pending' or preflight['attempt'] > baseline
 
 
-def check_dispatch_ready(run, c, task):
+def check_dispatch_ready(run, c, task, *, store=None):
     """Check the journal before host contact and again under the server writer lock."""
     from review_runs import RunConflict
     if run.get('evidence_correction', {}).get('escalation'):
@@ -646,6 +652,18 @@ def check_dispatch_ready(run, c, task):
         raise RunConflict('Correction phase is not ready for host continuation')
     if task == 'continue' and continuation_already_started(run):
         raise RunConflict('Evidence preflight already started. Do not duplicate continuation.')
+    if task == 'continue' and run.get('supervisor_version'):
+        # When the archive is available, surface the original unresolved
+        # finding before a generic hold on an older, inconsistent journal.
+        if store is not None:
+            issue = _assessment_issue(_bundle_report(store, run, c['assessment']))
+            if issue:
+                raise RunConflict(issue)
+        # An interruption can arrive between acceptance and stage completion.
+        verifier = run['stages']['evidence_verifier']
+        if (verifier['status'] not in {'running', 'completed'}
+                or not same_binding(c.get('verifier_binding'), binding(run, 'evidence_verifier'))):
+            raise RunConflict('Reconcile the accepted verifier invocation before continuing')
     # No unrelated analytical or protocol blocker can be dispatched around.
     if any(b['status'] in {'open', 'amendment_started'} and b['id'] != c['blocker_id']
            for b in run.get('blockers', {}).values()):
@@ -684,18 +702,13 @@ def dispatch(store, run, event, now):
         return
     if old:
         raise RunConflict('Correction phase already claimed; reconcile, never resend')
-    check_dispatch_ready(run, c, task)
+    check_dispatch_ready(run, c, task, store=store)
     if run.get('supervisor_version'):
         from work_supervisor import require_current
         require_current(store, run)
         check_coordinator(run, c['coordinator_id'])
         from review_proposal import verify_archive_originals
         verify_archive_originals(run, store.archive, store=store)
-        # A previously recorded acceptance may predate the assessment checks.
-        if task == 'continue':
-            issue = _assessment_issue(_bundle_report(store, run, c['assessment']))
-            if issue:
-                raise RunConflict(issue)
     pin = receipt(event.get('assignment'))
     assignment = _read(store, run, pin)
     expected = assignment_record(run, task)

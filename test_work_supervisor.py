@@ -433,6 +433,21 @@ class WorkSupervisorTests(unittest.TestCase):
         run = self.store.update('run', dict(release, expected_revision=self.get()['revision']))
         self.assertTrue(run['activities']['independent']['historical'])
 
+    def test_amendment_cannot_renew_allowances_by_copying_an_existing_fact(self):
+        event, manifest, candidate = self.amendment_request()
+        proposed = deepcopy(candidate['core_evidence_pack'])
+        facts = proposed['reporting_context']['material_facts']
+        facts.append('  ' + facts[0] + '  ')
+        manifest['proposed_pack'] = self.put('duplicate.json', json.dumps(proposed).encode())
+        manifest['changes'][0].update(path=f'/reporting_context/material_facts/{len(facts)-1}',
+                                      prior=None, new=facts[-1])
+        pin = self.put('duplicate-manifest.json', json.dumps(manifest).encode())
+        with self.assertRaisesRegex(ValueError, 'claim change'):
+            self.store.update('run', dict(event, manifest=pin))
+        self.assertEqual(self.get()['revision'], event['expected_revision'])
+        self.assertEqual(self.get()['continuation']['amendments'], [])
+        self.assertEqual(len(self.store.update('run', event)['continuation']['amendments']), 1)
+
     def test_amendment_cannot_renew_allowances_by_reordering_facts(self):
         from unittest.mock import patch
         import test_agent_scenario_submission as fixtures
@@ -3034,6 +3049,65 @@ class WorkSupervisorTests(unittest.TestCase):
         ack = dict(receipt_source='host_controller', binding=identity, validator_host_id='reader2',
                    dispatch_id=args['dispatch_id'], status='accepted', host_event_id='ack')
         return dict(args, host_receipt=self.put('ack.json', json.dumps(ack).encode()))
+
+    def test_blocked_corrected_verifier_must_resume_before_acceptance(self):
+        apply = self.apply
+
+        def interrupt(action, **args):
+            if action == 'correction_verification':
+                lease = self.get()['stages'][self.stage]['lease_id']
+                paused = apply('block', lease_id=lease, failure_kind='infrastructure_interruption',
+                               message='Lost host before verification')
+                cycle = paused['evidence_correction']['cycles'][-1]
+                with self.assertRaises(RunConflict):
+                    apply(action, **args)
+                self.assertEqual(self.get()['blockers'][cycle['blocker_id']]['status'], 'open')
+                apply('recover_output', lease_id=lease, worker_stopped=True, reason='Verified original host stop')
+            return apply(action, **args)
+
+        self.apply = interrupt
+        self.setup_proposal(correction=True, evidence_only=True)
+        self.assertEqual(self.get()['evidence_correction']['cycles'][-1]['status'], 'accepted')
+
+    def test_conflicting_analytical_block_keeps_corrected_verdict_on_hold(self):
+        apply = self.apply
+
+        def interrupt(action, **args):
+            if action == 'correction_verification':
+                lease = self.get()['stages'][self.stage]['lease_id']
+                apply('block', lease_id=lease, failure_kind='analytical_validation',
+                      message='New evidence contradicts the archived assessment')
+            return apply(action, **args)
+
+        self.apply = interrupt
+        run = self.setup_proposal(correction=True, assessment=dict(outcome='accepted'))
+        cycle = run['evidence_correction']['cycles'][-1]
+        self.assertEqual(cycle['status'], 'held')
+        self.assertEqual(cycle['verification_outcome'], 'accepted')
+        self.assertEqual(run['blockers'][cycle['blocker_id']]['status'], 'open')
+        self.assertEqual(run['stages']['evidence_verifier']['failure']['kind'], 'analytical_validation')
+
+    def test_continuation_waits_for_recovery_after_correction_acceptance(self):
+        from review_correction import check_dispatch_ready, current
+        from tools.review_corrector import orchestrate
+        apply = self.apply
+
+        def interrupt(action, **args):
+            run = apply(action, **args)
+            if action == 'correction_verification':
+                lease = run['stages'][self.stage]['lease_id']
+                paused = apply('block', lease_id=lease, failure_kind='infrastructure_interruption',
+                               message='Host lost before verifier completion')
+                with self.subTest(step='plan'):
+                    self.assertIsNone(orchestrate('run', lambda path: dict(run=paused))['task'])
+                with self.subTest(step='server'), self.assertRaises(RunConflict):
+                    check_dispatch_ready(paused, current(paused), 'continue')
+                return apply('recover_output', lease_id=lease, worker_stopped=True, reason='Verified stop')
+            return run
+
+        self.apply = interrupt
+        self.setup_proposal(correction=True, evidence_only=True)
+        self.assertEqual(orchestrate('run', lambda path: dict(run=self.get()))['task'], 'continue')
 
     def test_recover_interrupted_corrected_verifier_without_clearing_finding(self):
         from review_recovery import binding, recovery_plan

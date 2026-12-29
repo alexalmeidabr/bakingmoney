@@ -201,12 +201,12 @@ def _amendment(store, run, event, now, stages):
     old, new = pack_claims(prior), pack_claims(proposed)
     changed = {p for p in old.keys() | new.keys() if old.get(p) != new.get(p)}
     if run.get('supervisor_version') and changed:
-        # List positions change when a coordinator sorts facts. Compare the
-        # text within each section, preserving multiplicity and scalar fields.
+        # Reordering or repeating a claim in its section changes the ledger
+        # positions but supplies no new fact to justify another execution.
         def facts(claims):
-            return sorted((re.sub(r'/[0-9]+$', '', path), text.split()) for path, text in claims.items())
+            return {(re.sub(r'/[0-9]+$', '', path), tuple(text.split())) for path, text in claims.items()}
         if facts(old) == facts(new):
-            raise ValueError('Whitespace and ordering alone cannot establish a factual claim change')
+            raise ValueError('Whitespace, ordering or duplication alone cannot establish a factual claim change')
     changes = record['changes']
     if (not changed or not isinstance(changes, list) or not changes or len(changes) > 500
             or any(not isinstance(c, dict) or set(c) != {'path','prior','new','reason','sources'} for c in changes)

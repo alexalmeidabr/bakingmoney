@@ -234,9 +234,10 @@ For a material evidence amendment, follow the explicitly adopted
 `review-continuation.md` policy. Use the original integer Base ID in the
 manifest. The proposed pack must follow the Core Evidence Pack schema.
 Every claim needs nonblank text. Administrative notes and changes to whitespace
-alone cannot establish a factual change. Reordering a list of facts also
-leaves the execution allowance unchanged. Each cited source must have nonblank
-archived content, both for amendments and for bounded corrections. Empty JSON
+alone cannot establish a factual change. Reordering a list or repeating an
+existing fact within the same section leaves the execution allowance unchanged.
+Each cited source must have nonblank archived content, both for amendments
+and for bounded corrections. Empty JSON
 records, methodology files, adopted policies, review contracts, verifier
 inputs and the packs under review cannot serve as source evidence. Keep
 the underlying source material separate from those documents.
@@ -564,8 +565,10 @@ identical bytes remain excluded from peer inputs even when parsing is
 impossible. Current JSON inputs still require strict parsing.
 
 If the fresh correction verifier is interrupted after checkpointing, recover
-only that invocation's complete bundle. The original finding remains open
-until the independent assessment passes. Reconcile any outstanding host
+only that invocation's complete bundle. A blocked verifier cannot release
+the correction for continuation. If the verifier reports an analytical
+failure after checkpointing, preserve the assessment and keep the finding
+open for review. Reconcile any outstanding host
 acknowledgement before recording the verdict. No new attempt is granted.
 
 Before restarting analytical validation, the supervisor checks for a committed

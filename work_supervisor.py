@@ -411,7 +411,9 @@ def plan(run, now):
                             dispatch_wait_seconds=spans['dispatch_to_host_start']['seconds'],
                             package_bytes=state.get('package', {}).get('dependency_bytes'),
                             output_bytes=state.get('checkpoint', {}).get('bytes'))
+    from subscription_research import VERSION as research_version
     return dict(version=VERSION, revision=run['revision'], ready=ready, held=held,
+                research_coordination=research_version,
                 current_author_measurements=timings,
                 assignments=tasks, summary=summary, proposal_id=proposal.get('id'),
                 decision=decision, correction=cycle and dict(id=cycle['id'],status=cycle['status']),
@@ -527,6 +529,14 @@ def check_publication_findings(run, stage, action):
 
 def before(store, run, e):
     action, stage = e.get('action'), e.get('stage')
+    if 'research_coordination' in e:
+        from subscription_research import check_event
+        check_event(store, run, e)
+    elif action == 'activity' and isinstance(e.get('activity'), dict):
+        body = e['activity']
+        if (isinstance(body.get('id'), str) and body['id'] in run.get('research_claims', {})
+                and body.get('status') not in ('blocked', 'failed', 'cancelled')):
+            raise RunConflict('Committed research review requires a checked coordinator response')
     if stage is not None and not isinstance(stage, str):
         raise ValueError('Stage must be a string when supplied')
     if not e.get('event_id') or not e['event_id'].strip():
@@ -849,6 +859,8 @@ def check_assignment(run, stage, agent, digest):
         raise RunConflict('Reservation must retain the pinned stage input')
     if not isinstance(agent, str) or not agent or agent != agent.strip():
         raise ValueError('Require the exact nonblank author ID without surrounding whitespace')
+    if any(intent['thread'] == agent for intent in run.get('research_claims', {}).values()):
+        raise RunConflict('Research coordinator cannot author an independent assignment')
     if run.get('evidence_correction'):
         from review_correction import check_coordinator
         check_coordinator(run, run['evidence_correction']['coordinator_id'], stage=stage, agent=agent)

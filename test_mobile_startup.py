@@ -152,6 +152,11 @@ class ControllerTests(unittest.TestCase):
         self.failure('listener')
         self.spawn.assert_not_called()
 
+    def test_connection_timeout_is_unknown_not_proof_of_an_occupied_or_free_port(self):
+        self.probe.side_effect = ['probe_timeout']
+        self.failure('probe_timeout')
+        self.spawn.assert_not_called()
+
     def test_backend_guard_unavailable_does_not_start_or_restart_a_gateway(self):
         self.backend.return_value = False
         self.failure('backend')
@@ -234,6 +239,48 @@ class ControllerTests(unittest.TestCase):
         with mock.patch.object(mobile, 'tls_context', return_value=context), mock.patch.object(mobile, 'serve') as serve:
             self.assertEqual(startup.serve_child(), 0)
             serve.assert_called_once_with(self.store, context=context, announce=False)
+
+
+class RefusalClassificationTests(unittest.TestCase):
+    def test_delayed_windows_refusal_is_detected_before_connect_timeout(self):
+        # Observed Windows 10061 receipt takes about two seconds. Simulate
+        # that boundary without sleeping; the old .75s budget times out first.
+        class DelayedRefusal:
+            def __init__(self, host, port, *, context, timeout):
+                self.timeout = timeout
+            def connect(self):
+                if self.timeout < 2:
+                    raise TimeoutError('Still awaiting Windows refusal')
+                raise ConnectionRefusedError(10061, 'Synthetic Windows refusal')
+            def close(self):
+                pass
+        with mock.patch.object(startup, 'HTTPSConnection', DelayedRefusal):
+            self.assertEqual(startup.probe(mobile, {'bind': '127.0.0.1', 'port': 8443}, None, b'pin'), 'absent')
+
+    def test_genuine_timeout_stays_fail_closed_without_claiming_port_ownership(self):
+        connection = mock.Mock()
+        connection.connect.side_effect = TimeoutError('Synthetic timeout')
+        with mock.patch.object(startup, 'HTTPSConnection', return_value=connection):
+            self.assertEqual(startup.probe(mobile, {'bind': '127.0.0.1', 'port': 8443}, None, b'pin'), 'probe_timeout')
+        connection.request.assert_not_called()
+        connection.close.assert_called_once()
+
+    def test_http_reads_keep_the_short_budget_and_require_the_same_leaf_pin(self):
+        connection = mock.Mock()
+        connection.sock.getpeercert.return_value = b'wrong-pin'
+        with mock.patch.object(startup, 'HTTPSConnection', return_value=connection):
+            self.assertEqual(startup.probe(mobile, {'bind': '127.0.0.1', 'port': 8443}, None, b'pin'), 'occupied')
+        connection.sock.settimeout.assert_called_once_with(startup.PROBE_TIMEOUT)
+        connection.request.assert_not_called()
+
+    @unittest.skipUnless(os.name == 'nt', 'Real Windows closed-port behavior')
+    def test_unused_loopback_port_is_absent_with_production_timeouts(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reservation:
+            reservation.bind(('127.0.0.1', 0))
+            port = reservation.getsockname()[1]
+        # This port has no listener. No app, LAN interface or live state is used.
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        self.assertEqual(startup.probe(mobile, {'bind': '127.0.0.1', 'port': port}, context, b'pin'), 'absent')
 
 
 class LocalTLSReadinessTests(unittest.TestCase):

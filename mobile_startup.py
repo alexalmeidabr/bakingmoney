@@ -19,6 +19,9 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parent
+# Windows can take about two seconds to surface WSAECONNREFUSED for a closed
+# local port. A shorter connect timeout must not be mistaken for a listener.
+CONNECT_TIMEOUT = 3.0
 PROBE_TIMEOUT = 0.75
 READY_TIMEOUT = 5.0
 CONTROLLER_TIMEOUT = 12.0
@@ -34,6 +37,7 @@ MESSAGES = {
     'key': f'Mobile HTTPS private key could not be loaded. Run as the Windows user who configured it; if necessary follow this PC\'s protected-key setup in {GUIDE}.',
     'address': f'Mobile HTTPS local IP is not assigned to this PC. Connect to the intended private Wi-Fi and run .\\tools\\mobile_access.ps1 -Action Inspect; follow the address-renewal steps in {GUIDE} if it changed.',
     'listener': f'Mobile HTTPS port is occupied or its gateway identity could not be verified. Leave other services running. Check only the mobile gateway; {COMMAND} mobile_access.py serve provides a foreground diagnostic.',
+    'probe_timeout': f'Mobile HTTPS connection or sign-in verification timed out; port ownership is unknown. No extra gateway was launched. Check the configured local IP/private-network firewall and retry start.py, or run {COMMAND} mobile_access.py serve for a foreground diagnostic. Desktop and MCP continue.',
     'pin_record': f'Mobile PIN attempt record is unavailable or invalid. Run {COMMAND} mobile_access.py revoke locally to choose a credential again, then explicitly enable access. Attempts were not reset.',
     'backend': 'Mobile HTTPS data support is unavailable or busy. Wait and rerun start.py. If the desktop lacks the mobile read-only guard, update/restart only when all evaluations are idle; no service was restarted.',
     'changed': 'Mobile configuration changed during startup. No retry or re-enable was performed. Rerun start.py to check its current state.',
@@ -170,9 +174,12 @@ def local_address(state):
 
 
 def probe(mobile, state, context, der):
-    connection = HTTPSConnection(state['bind'], state['port'], context=context, timeout=PROBE_TIMEOUT)
+    connection = HTTPSConnection(state['bind'], state['port'], context=context, timeout=CONNECT_TIMEOUT)
     try:
         connection.connect()
+        # Connection establishment includes TLS. Keep the existing shorter
+        # budget for the sign-in request/body, and never skip certificate pins.
+        connection.sock.settimeout(PROBE_TIMEOUT)
         if not hmac.compare_digest(connection.sock.getpeercert(binary_form=True), der):
             return 'occupied'
         connection.request('GET', '/mobile/login', headers={
@@ -185,6 +192,8 @@ def probe(mobile, state, context, der):
         return 'occupied'
     except ConnectionRefusedError:
         return 'absent'
+    except TimeoutError:
+        return 'probe_timeout'
     except (OSError, ValueError, HTTPException):
         return 'occupied'
     finally:
@@ -221,6 +230,8 @@ def controller():
         raise StartupProblem('changed')
     if status == 'occupied':
         raise StartupProblem('listener')
+    if status == 'probe_timeout':
+        raise StartupProblem('probe_timeout')
     if not backend_ready():
         raise StartupProblem('backend')
     reused = status == 'ready'

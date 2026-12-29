@@ -247,6 +247,15 @@ tunnel-discovery paths. It never changes their exit status, stops their processe
 or restarts them. An isolated stdlib controller has a 12-second parent deadline;
 an uncertain gateway start is reported without killing or retrying a process.
 Repeating `start.py` checks for the existing gateway before launching another.
+TCP/TLS connection establishment has a separate three-second budget because
+Windows may take about two seconds to report a refused local connection. The
+sign-in request/body and loopback backend probe retain their 0.75-second socket
+timeouts; the controller's 12-second parent deadline is unchanged. An actual
+connection refusal means no listener was found and permits the normal startup
+path. A genuine connection/sign-in timeout remains unverified, produces a
+specific timeout instruction and does not launch another gateway. It is never
+treated as proof that the port is free or occupied. Certificate verification,
+the exact leaf pin and sign-in identity checks remain mandatory.
 The gateway keeps its original listener binding rules, so competing launchers
 cannot create two listeners on the same configured address/port.
 

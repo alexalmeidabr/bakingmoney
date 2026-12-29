@@ -59,8 +59,9 @@ def now():
 
 
 class EvaluationArchive:
-    def __init__(self, root):
+    def __init__(self, root, *, validate_create=None):
         self.root = Path(root)
+        self.validate_create = validate_create
 
     def path(self, *parts):
         p = self.root
@@ -78,14 +79,16 @@ class EvaluationArchive:
             raise KeyError('Evaluation not found')
         return json.loads(path.read_text(encoding='utf-8'))
 
+    def check_run_name(self, symbol, run_id):
+        company = self.path(symbol)
+        if company.exists() and any(p.name.casefold() == run_id.casefold() and p.name != run_id for p in company.iterdir()):
+            raise ArchiveConflict('Managed archive run IDs must be unique ignoring case')
+
     def create(self, symbol, run_id, base_version_id, research_cutoff, methodology_hashes=None, historical=False):
         symbol = token(symbol.upper())
         token(run_id)
         if run_id.casefold() == 'evaluation-index.json':
             raise ValueError('Run ID conflicts with company metadata')
-        company = self.path(symbol)
-        if company.exists() and any(p.name.casefold() == run_id.casefold() and p.name != run_id for p in company.iterdir()):
-            raise ArchiveConflict('Run IDs must be unique ignoring case')
         if not isinstance(base_version_id, int) or isinstance(base_version_id, bool) or base_version_id < 1:
             raise ValueError('Positive starting version ID required')
         if not isinstance(research_cutoff, str):
@@ -107,6 +110,7 @@ class EvaluationArchive:
         if date_only:
             pins['research_cutoff_precision'] = 'date'
         with LOCK:
+            self.check_run_name(symbol, run_id)
             try:
                 old = self.get(symbol, run_id)
             except KeyError:
@@ -115,6 +119,8 @@ class EvaluationArchive:
                 if any(old.get(k) != v for k, v in pins.items()):
                     raise ArchiveConflict('Evaluation ID already has different pins')
                 return old
+            if self.validate_create:
+                self.validate_create(pins)
             manifest = dict(schema_version=1, **pins, created_at=now(), status='historical' if historical else 'in_progress', files={})
             atomic_json(self.path(symbol, run_id, 'manifest.json'), manifest)
             return manifest
@@ -214,7 +220,10 @@ class EvaluationArchive:
                     raise ValueError('Reuse requires an accepted source and continued-validity explanation')
                 if ref['run_id'] != run_id and verify_source:
                     verify_source(source, source['saved_version_id'], source['submission_hash'])
-            verify_version(m, saved_version_id, submission_hash)
+            # Expose proposed references for supervised validation before freezing
+            # the archive. A replay must always verify the original manifest.
+            candidate = m if m['status'] == 'accepted' else dict(m, components=components)
+            verify_version(candidate, saved_version_id, submission_hash)
             accepted = dict(saved_version_id=saved_version_id, submission_hash=submission_hash, components=components)
             if m['status'] == 'accepted':
                 if any(m[k] != v for k, v in accepted.items()):

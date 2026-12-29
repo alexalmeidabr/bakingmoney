@@ -19,7 +19,11 @@ wake a disconnected chat. A trusted host or the user must resume Work.
    valuations are unchanged. This first version covers full new-version
    proposals. Scenario-only overlays use the existing workflow.
 3. Create the normal managed evaluation archive with the same symbol, run ID,
-   latest Base and canonical hashes. Follow the separate explicit adoption
+   latest Base and canonical hashes. Use a distinct ID even on systems with
+   case-sensitive filenames. The server checks existing archive metadata
+   before opening a supervised journal and checks the journal before
+   creating a new archive. An incompatible manifest cannot be overwritten.
+   Follow the separate explicit adoption
    procedures for continuation, evidence correction and economic review v2.
    The server records separate `supporting_hashes` for the deployed
    `work-review-preflight.md`, `agentic-review-provenance.md` and
@@ -471,7 +475,10 @@ submission. Before acceptance, the server rechecks the saved analysis,
 archive pins, current and retired stage records, activity artifacts, host
 receipts and bundled originals, including the save and readback records.
 It also verifies supplementary files in the manifest before freezing the
-archive, even if no journal event references them.
+archive, even if no journal event references them. Each of the four selected
+components must have content. For a reused component, provide a nonblank
+text explanation in `continued_validity`. The coordinator remains responsible
+for assessing the document and the reason for reuse.
 This includes past and current interruption reports, readiness and resolution
 evidence, validator stops, dispatch acknowledgements and adopted policies.
 Restore any missing or damaged originals before retrying

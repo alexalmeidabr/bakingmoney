@@ -1145,6 +1145,54 @@ class WorkSupervisorTests(unittest.TestCase):
         state['output_contract']['outputs'][0]['path'] = actual['path']
         validate_preflight(self.store, run, [actual])
 
+    def test_supervised_run_reserves_portable_archive_name_before_first_upload(self):
+        args = dict(self.args, symbol='LATE', run_id='First')
+        self.store.create(**args)
+        self.store.update('First', dict(action='cancel', reason='Not started', event_id='close',
+                                        expected_revision=0))
+        with self.assertRaisesRegex(RunConflict, 'archive'):
+            self.store.create(**dict(args, run_id='FIRST'))
+        self.assertEqual(self.store.list('LATE', status='active'), [])
+
+    def test_supervised_admission_checks_existing_archive_before_claiming_company(self):
+        for symbol, run_id, base, historical in [('CASE', 'Run1', 1, False), ('STALE', 'run2', 2, False),
+                                                  ('OLD', 'run3', 1, True)]:
+            self.archive.create(symbol, run_id, base, '2026-12-26T00:00:00Z', self.pins, historical=historical)
+            args = dict(self.args, symbol=symbol, run_id=run_id.lower())
+            with self.subTest(symbol=symbol), self.assertRaisesRegex(ValueError, 'archive'):
+                self.store.create(**args)
+            self.assertEqual(self.store.list(symbol), [])
+            self.store.create(**dict(args, run_id='fresh-'+symbol))
+
+    def test_supervised_acceptance_requires_nonempty_component(self):
+        receipt = self.save_for_archive()
+        self.finish_readback(receipt)
+        refs = self.archive_components('run')
+        raw = b'\xef\xbb\xbf  {}\n'
+        digest = hashlib.sha256(raw).hexdigest()
+        self.archive.upload('TEST', 'run', 'empty-report.json', digest, len(raw), 0,
+                            base64.b64encode(raw).decode(), 'report')
+        blank = dict(run_id='run', path='empty-report.json', sha256=digest)
+        with self.assertRaisesRegex(ValueError, 'report'):
+            self.accept_components('run', receipt, dict(refs, report=blank))
+        self.assertEqual(self.archive.get('TEST', 'run')['status'], 'in_progress')
+        self.assertEqual(self.accept_components('run', receipt, refs)['status'], 'accepted')
+
+    def test_supervised_reuse_needs_text_explaining_continued_validity(self):
+        self.archive.create('TEST', 'prior', 1, '2026-12-26T00:00:00Z', self.pins)
+        prior = self.archive_components('prior')
+        self.archive.accept('TEST', 'prior', 9, 'a'*64, prior, lambda *args: None)
+        receipt = self.save_for_archive()
+        self.finish_readback(receipt)
+        refs = self.archive_components('run')
+        for invalid in (None, False, [], {}):
+            reused = dict(prior['report'], continued_validity=invalid)
+            with self.subTest(reason=invalid), self.assertRaisesRegex(ValueError, 'continued.validity'):
+                self.accept_components('run', receipt, dict(refs, report=reused))
+        self.assertEqual(self.archive.get('TEST', 'run')['status'], 'in_progress')
+        reused = dict(prior['report'], continued_validity='The original report still covers this date.')
+        self.accept_components('run', receipt, dict(refs, report=reused))
+
     def test_supervised_admission_requires_portable_archive_identity(self):
         for run_id, symbol in [('_run', 'DEMO'), ('CON', 'DEMO2'), ('other', '.TEST')]:
             with self.subTest(run=run_id, symbol=symbol), self.assertRaises(ValueError):
@@ -4918,6 +4966,26 @@ class WorkSupervisorTests(unittest.TestCase):
 
 
 class ControlHTTPTests(unittest.TestCase):
+    def test_supervised_archive_creation_rejects_mismatched_immutable_pins(self):
+        from test_evaluation_archive_http import ArchiveHTTPTests
+        server = ArchiveHTTPTests()
+        server.setUp()
+        self.addCleanup(server.doCleanups)
+        self.addCleanup(server.tearDown)
+        pins = capabilities()['methodology_hashes']
+        request = dict(symbol='NVDA', base_version_id=1, run_id='original', supervised=True,
+                       input_hashes=pins, save_required=False)
+        self.assertEqual(server.request('/api/review-runs', request)[0], 201)
+        url = '/api/evaluations/NVDA/original'
+        valid = dict(base_version_id=1, research_cutoff='2026-12-26T00:00:00Z', methodology_hashes=pins)
+        for path, spec in [(url, dict(valid, methodology_hashes={})), (url, dict(valid, historical=True)),
+                           (url.replace('original', 'ORIGINAL'), valid)]:
+            with self.subTest(path=path):
+                self.assertIn(server.request(path, spec)[0], (400, 409))
+                self.assertEqual(server.request(path)[0], 404)
+        self.assertEqual(server.request(url, valid)[0], 201)
+        self.assertEqual(server.request(url, valid)[0], 201)
+
     def test_local_verifier_transfer_requires_complete_pack_before_upload(self):
         from tools.review_control import transfer
         from unittest.mock import patch

@@ -99,7 +99,8 @@ class ReviewRunStore:
             r['supervisor_version'] = VERSION
             r['supporting_hashes'] = supporting_hashes()
         run_id = r['id']; now = r['created_at']
-        with self.connect() as c:
+        # Serialize new supervised journals with archive creation in either order.
+        with ARCHIVE_LOCK if supervised else nullcontext(), self.connect() as c:
             old = c.execute('SELECT data FROM work_review_runs WHERE id=?', (run_id,)).fetchone()
             if old:
                 data = json.loads(old[0])
@@ -108,6 +109,20 @@ class ReviewRunStore:
                 if data.get('supervisor_version') != r.get('supervisor_version') or data.get('review_kind', 'full') != review_kind or data.get('parent_run_id') != parent_run_id:
                     raise RunConflict('Run ID already belongs to a different request')
                 return self.get(run_id)
+            if supervised and c.execute('SELECT 1 FROM work_review_runs WHERE symbol=? AND id=? COLLATE NOCASE',
+                                        (r['symbol'], run_id)).fetchone():
+                raise RunConflict('Choose a distinct archive run ID ignoring case')
+            if supervised and self.archive:
+                from review_recovery import check_archive_identity
+                self.archive.check_run_name(r['symbol'], run_id)
+                try:
+                    manifest = self.archive.get(r['symbol'], run_id)
+                except KeyError:
+                    pass  # The coordinator may create the archive after the journal.
+                else:
+                    check_archive_identity(r, manifest)
+                    if manifest['status'] != 'in_progress':
+                        raise RunConflict('A new supervised review requires a writable archive')
             try:
                 c.execute('INSERT INTO work_review_runs VALUES(?,?,?,?,?)', (run_id, r['symbol'], 0, now, json.dumps(r)))
             except sqlite3.IntegrityError as e:

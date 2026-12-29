@@ -644,8 +644,24 @@ def validate_review_readback(run, saved_version_id):
         conn.close()
 
 
+def validate_new_review_archive(pins):
+    """An incompatible first manifest would permanently strand a supervised run."""
+    from review_recovery import check_archive_identity
+    if not operational_db_path().exists():
+        return
+    with ReviewRunStore(operational_db_path()).connect() as operations:
+        # Prefer the exact journal for older installations with case aliases.
+        row = operations.execute("""SELECT data FROM work_review_runs
+            WHERE symbol=? AND id=? COLLATE NOCASE
+              AND json_extract(data, '$.supervisor_version') IS NOT NULL
+            ORDER BY id=? DESC LIMIT 1""",
+            (pins['symbol'], pins['run_id'], pins['run_id'])).fetchone()
+        if row:
+            check_archive_identity(json.loads(row[0]), pins)
+
+
 def evaluation_archive():
-    return EvaluationArchive(Path(DB_PATH).parent / 'Evaluations')
+    return EvaluationArchive(Path(DB_PATH).parent / 'Evaluations', validate_create=validate_new_review_archive)
 
 
 def evaluation_latest_version(symbol):
@@ -717,7 +733,18 @@ def _verify_supervised_archive(store, conn, manifest, run, row, preview):
     from review_proposal import verify_archive_originals
     # The trace includes every registered file, including supplementary
     # uploads without journal references. Check them before freezing the folder.
-    verify_archive_originals(run, evaluation_archive(), store=store, trace_files=_archive_trace_files(manifest))
+    archive = evaluation_archive()
+    if manifest['status'] != 'accepted':
+        from work_supervisor import has_record_content
+        for role, ref in manifest['components'].items():
+            if ref['run_id'] != run['id']:
+                reason = ref.get('continued_validity')
+                if not isinstance(reason, str) or not reason.strip():
+                    raise ValueError('Reuse requires a continued-validity explanation in text')
+            raw, _ = archive.read(run['symbol'], ref['run_id'], ref['path'])
+            if not has_record_content(raw):
+                raise ValueError('Nonempty accepted component required for ' + role)
+    verify_archive_originals(run, archive, store=store, trace_files=_archive_trace_files(manifest))
 
 
 def verify_archive_version(manifest, version_id, submission_hash, require_latest=True):

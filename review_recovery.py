@@ -32,6 +32,18 @@ def same_binding(actual, expected):
         expected, sort_keys=True, allow_nan=False)
 
 
+def check_evidence_identity(record, role, expected):
+    """A flat report may omit author metadata but cannot contradict the assignment."""
+    from review_runs import RunConflict
+    fields = dict(role=role, run_id=expected['agent_id'], input_hash=expected['input_hash'],
+                  binding=expected)
+    if role in ('assembler', 'omission_auditor'):
+        fields['independent_first_pass'] = True
+    for name, value in fields.items():
+        if name in record and not same_binding(record[name], value):
+            raise RunConflict(f'{role} {name} conflicts with the current invocation')
+
+
 def pins(values):
     if not isinstance(values, list) or not values or len(values)>MAX_FILES:
         raise ValueError(f'Nonempty complete file receipt list required (maximum {MAX_FILES})')

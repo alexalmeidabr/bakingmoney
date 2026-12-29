@@ -5,7 +5,7 @@ import json
 from agentic_review_provenance import canonical_hash, matches_reviewed_variable
 from review_continuation import check_host_certainty
 from review_preparation import _json
-from review_recovery import check_file, read_bundle, binding, same_binding
+from review_recovery import check_file, read_bundle, binding, same_binding, check_evidence_identity
 from review_runs import RunConflict, STAGES
 from review_workflow import receipt
 
@@ -182,10 +182,13 @@ def _check_source_inventory(candidate):
         raise RunConflict('Final source metadata differs from the verified research inventory')
 
 
-def _check_first_pass(role, record, output):
+def _check_first_pass(run, role, record, output):
     """A repeated first-pass ledger must agree with the one sent to the verifier."""
     if not isinstance(output, dict) or 'output' in output:
         raise RunConflict('Ambiguous ' + role + ' output')
+    identity = binding(run, 'evidence_assembler' if role == 'assembler' else 'omission_auditor')
+    check_evidence_identity(record, role, identity)
+    check_evidence_identity(output, role, identity)
     fields = ('draft_pack', 'draft_claims', 'findings') if role == 'assembler' else ('coverage', 'findings')
     for field in fields:
         if field in record and (field not in output or not same_binding(record[field], output[field])):
@@ -209,7 +212,7 @@ def verify_research_inputs(run, archive, candidate):
                     or original.get('independent_first_pass') is not True
                     or fingerprint(original.get('output')) != fingerprint(output)):
                 raise RunConflict('Verifier candidate differs from the original ' + role + ' output')
-        _check_first_pass(role, original, output)
+        _check_first_pass(run, role, original, output)
 
 
 def verify_verdict(run, state, original, author):
@@ -226,9 +229,7 @@ def verify_verdict(run, state, original, author):
         raise RunConflict('Invalid archived verifier original')
     expected = binding(run, 'evidence_verifier')
     for record in (original, report, author or {}):
-        if (record.get('input_hash', expected['input_hash']) != expected['input_hash']
-                or 'binding' in record and not same_binding(record['binding'], expected)):
-            raise RunConflict('Verifier report must bind exact current invocation')
+        check_evidence_identity(record, 'claim_verifier', expected)
         if record.get('correction_requests') or record.get('outcome') in ('rejected', 'broader_review'):
             raise RunConflict('Unresolved verifier verdict in archived original')
     verifier_output(original)
@@ -351,7 +352,10 @@ def _current_evidence_receipt(run, pack, request, receipt, inventory, original, 
     if fingerprint(receipt) != fingerprint(expected):
         return False
     verifier = stages['evidence_verifier']
-    author = next(a for a in request['evidence_provenance']['agents'] if a['role'] == 'claim_verifier')
+    authors = {a['role']: a for a in request['evidence_provenance']['agents']}
+    for role in ('assembler', 'omission_auditor'):
+        _check_first_pass(run, role, authors[role], authors[role]['output'])
+    author = authors['claim_verifier']
     if author['input_hash'] != verifier['input_hash']:
         return False
     verify_verdict(run, verifier, original, author)
@@ -475,6 +479,24 @@ def check_scenario_identity(run, common):
     identity = dict(symbol=run['symbol'], base_version_id=run['base_version_id'], work_review_run_id=run['id'])
     if any(k in common and not same_binding(common[k], v) for k, v in identity.items()):
         raise RunConflict('Scenario input identity conflicts with the current review')
+    # JSON number normalization in the final-set hash permits 1.0 for 1.
+    # The saved-version lineage contract requires integer predecessor IDs.
+    for key in ('key_variables', 'removed_variables'):
+        rows = common.get(key)
+        if not isinstance(rows, list):
+            continue  # The complete packet check handles absent or malformed lists.
+        for row in rows:
+            if not isinstance(row, dict):
+                raise RunConflict('Invalid scenario variable record')
+            if key == 'removed_variables':
+                ids = [row.get('source_variable_id')]
+            else:
+                ids = row.get('source_variable_ids', [])
+                single = row.get('source_variable_id')
+                if single is not None and (type(single) is not int or ids != [single]):
+                    raise RunConflict('Conflicting scenario variable predecessor IDs')
+            if not isinstance(ids, list) or any(type(value) is not int for value in ids):
+                raise RunConflict('Scenario variable predecessor IDs must be integers')
 
 
 def verify_scenario_inputs(run, archive, common):
@@ -577,7 +599,7 @@ def verify_authors(run, archive, payload):
         if author['role'] == 'claim_verifier':
             verify_verdict(run, state, original, author)
         elif author['role'] in ('assembler', 'omission_auditor'):
-            _check_first_pass(author['role'], author, author['output'])
+            _check_first_pass(run, author['role'], author, author['output'])
             if fingerprint(original) not in (fingerprint(author), fingerprint(author['output'])):
                 raise RunConflict('Reviewer output differs from archived original')
         elif fingerprint(original) != fingerprint(author):

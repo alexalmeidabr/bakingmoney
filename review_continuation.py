@@ -214,7 +214,9 @@ def _amendment(store, run, event, now, stages):
         raise ValueError('Actual changed factual claims required; hash-only changes cannot grant an allowance')
     excluded_json = None
     if run.get('supervisor_version'):
-        excluded_json = {verifier['input_hash'], canonical_hash(prior), canonical_hash(proposed)}
+        from work_supervisor import prior_evidence_inputs
+        excluded_json = prior_evidence_inputs(store.archive, run)
+        excluded_json.update((verifier['input_hash'], canonical_hash(prior), canonical_hash(proposed)))
     for change in changes:
         p = change['path']
         if change['prior'] != old.get(p) or change['new'] != new.get(p):

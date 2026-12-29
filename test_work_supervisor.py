@@ -3573,11 +3573,110 @@ class WorkSupervisorTests(unittest.TestCase):
         self.apply('checkpoint_assignment', files=files, lease_id=lease)
         self.apply('complete', artifacts=files, lease_id=lease)
 
-    def amendment_request(self):
+    def test_first_pass_cannot_disavow_independence_inside_the_original(self):
+        author = self.author
+        def change(stage, agent, data, prefix=''):
+            if stage == 'evidence_assembler':
+                agent['output']['independent_first_pass'] = False
+            return author(stage, agent, data, prefix)
+        self.author = change
+        with self.assertRaisesRegex(RunConflict, 'assembler'):
+            self.setup_proposal(evidence_only=True)
+        self.assertEqual(self.get()['stages']['evidence_verifier']['attempt'], 0)
+
+    def test_auditor_envelope_cannot_override_a_stale_original_input_hash(self):
+        author, put = self.author, self.put
+        def change(stage, agent, data, prefix=''):
+            if stage == 'omission_auditor':
+                agent['output']['input_hash'] = '0' * 64
+            return author(stage, agent, data, prefix)
+        def wrap(name, raw):
+            if name == 'omission_auditor-output.json':
+                raw = json.dumps(self.payload['evidence_provenance']['agents'][1]).encode()
+            return put(name, raw)
+        self.author, self.put = change, wrap
+        with self.assertRaisesRegex(RunConflict, 'omission_auditor'):
+            self.setup_proposal(evidence_only=True)
+        self.assertEqual(self.get()['stages']['evidence_verifier']['attempt'], 0)
+
+    def test_verifier_cannot_reassign_a_different_role_under_a_valid_envelope(self):
+        author = self.author
+        def change(stage, agent, data, prefix=''):
+            if stage == 'evidence_verifier':
+                agent['output']['role'] = 'assembler'
+            return author(stage, agent, data, prefix)
+        self.author = change
+        with self.assertRaisesRegex(RunConflict, 'erifier'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['variable_evidence']['attempt'], 0)
+
+    def test_correction_cannot_accept_an_assessment_naming_another_verifier(self):
+        with self.assertRaisesRegex(ValueError, 'erifier'):
+            self.setup_proposal(correction=True, evidence_only=True, assessment=dict(run_id='original-verifier'))
+        run = self.get()
+        cycle, = run['evidence_correction']['cycles']
+        self.assertEqual(cycle['status'], 'verifying')
+        self.assertEqual(run['blockers'][cycle['blocker_id']]['status'], 'open')
+
+    def test_pinned_review_instructions_are_not_a_challenge_report(self):
+        ids = self.challenge_reviewers()
+        raw = self.archive.read('TEST', 'run', 'economic-review.md')[0]
+        copy = self.put('impact-review.md', raw.replace(b'\r\n', b'\n'))
+        self.apply('activity', activity=dict(id='copy', label='Impact', kind='agent', agent_id='four',
+                   input_hash='3'*64, status='completed', artifacts=[copy]))
+        event = self.event('challenge_decision', decision='no_change', reviewers=ids[:2]+['copy'],
+                           reason='No change', artifacts=[self.inp])
+        with self.assertRaisesRegex(RunConflict, 'independent'):
+            self.store.update('run', event)
+        self.assertEqual(self.get()['revision'], event['expected_revision'])
+        self.store.update('run', dict(event, reviewers=ids))
+
+    def test_pinned_methodology_is_not_a_challenge_disposition(self):
+        ids = self.challenge_reviewers()
+        raw = self.archive.read('TEST', 'run', next(iter(self.pins)))[0]
+        copied = self.put('disposition.md', raw)
+        event = self.event('challenge_decision', decision='no_change', reviewers=ids,
+                           reason='No change', artifacts=[copied])
+        with self.assertRaisesRegex(RunConflict, 'disposition'):
+            self.store.update('run', event)
+        self.assertEqual(self.get()['revision'], event['expected_revision'])
+        self.store.update('run', dict(event, artifacts=[copied, self.inp]))
+
+    def test_scenario_freeze_requires_integer_variable_lineage_before_dispatch(self):
+        put = self.put
+        def change(name, raw):
+            if name == 'common.json':
+                common = json.loads(raw)
+                sources = common['key_variables'][0]['source_variable_ids']
+                sources[0] = float(sources[0])
+                raw = json.dumps(common).encode()
+            return put(name, raw)
+        self.put = change
+        with self.assertRaisesRegex(RunConflict, 'variable'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['scenario_a']['attempt'], 0)
+
+    def test_amendment_cannot_use_the_superseded_verifier_candidate_as_its_source(self):
+        candidate = self.setup_proposal(correction=True, evidence_only=True)
+        event, manifest, _ = self.amendment_request(candidate)
+        cycle, = self.get()['evidence_correction']['cycles']
+        raw = self.archive.read('TEST', 'run', cycle['candidate']['path'])[0]
+        prior = json.loads(raw)
+        for index, document in enumerate((prior, prior['core_evidence_pack'])):
+            source = self.put(f'filing-{index}.json', json.dumps(document, indent=2).encode())
+            manifest['changes'][0]['sources'] = [source]
+            pin = self.put(f'changed-{index}.json', json.dumps(manifest).encode())
+            with self.subTest(index=index), self.assertRaisesRegex(ValueError, 'source'):
+                self.store.update('run', dict(event, manifest=pin))
+            self.assertEqual(self.get()['revision'], event['expected_revision'])
+        self.assertEqual(self.store.update('run', event)['supervision']['author_executions'], 4)
+
+    def amendment_request(self, candidate=None):
         import review_continuation as continuation
-        candidate = self.setup_proposal(evidence_only=True)
-        self.apply('adopt_recovery_policy', policy_version=continuation.VERSION,
-                   document=self.put('continuation.md', continuation.policy_document()), reason='Adopt')
+        if candidate is None:
+            candidate = self.setup_proposal(evidence_only=True)
+            self.apply('adopt_recovery_policy', policy_version=continuation.VERSION,
+                       document=self.put('continuation.md', continuation.policy_document()), reason='Adopt')
         self.stage = 'evidence_preflight'
         lease = self.apply('start', input_hash='2'*64, agent_id='lead')['stages'][self.stage]['lease_id']
         prior = candidate['core_evidence_pack']
@@ -3595,7 +3694,7 @@ class WorkSupervisorTests(unittest.TestCase):
                         input_hashes=self.get()['input_hashes'], prior_pack=prior_pin,
                         proposed_pack=self.put('proposed.json', json.dumps(proposed).encode()), changes=[change])
         event = self.event('evidence_amendment', reason='Material update', worker_stopped=True,
-                           blocker_id='late', manifest=self.put('amendment.json', json.dumps(manifest).encode()))
+                           blocker_id='late', manifest=self.put('material-amendment.json', json.dumps(manifest).encode()))
         return event, manifest, candidate
 
     def test_amendment_retires_all_stage_holds_even_with_coordinator_stage(self):

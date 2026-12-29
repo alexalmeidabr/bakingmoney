@@ -75,17 +75,40 @@ def has_record_content(raw):
     return True
 
 
+def review_document_hashes(run):
+    documents = {run['input_hashes'][name] for name in METHOD_FILES}
+    support = run.get('supporting_hashes')
+    documents.update((support if support is not None else supporting_hashes()).values())
+    for key in ('continuation', 'evidence_correction', 'economic_contract'):
+        if run.get(key):
+            documents.add(run[key]['document']['sha256'])
+    return documents
+
+
+def prior_evidence_inputs(archive, run):
+    """Retired verifier packets and their embedded packs are still review material."""
+    excluded = set()
+    for item in run.get('stage_history', []):
+        stage, state = item['stage'], item['state']
+        if stage not in SEARCH and stage != 'evidence_verifier':
+            continue
+        if state.get('input_hash'):
+            excluded.add(state['input_hash'])
+        pin = state.get('package', {}).get('input')
+        if stage == 'evidence_verifier' and pin:
+            candidate = _json(check_file(archive, run, pin))
+            excluded.add(canonical_hash(candidate['core_evidence_pack']))
+    for amendment in run.get('continuation', {}).get('amendments', []):
+        for key in ('prior_pack', 'proposed_pack'):
+            excluded.add(canonical_hash(_json(check_file(archive, run, amendment[key]))))
+    return excluded
+
+
 def check_source_bytes(run, pin, raw, excluded_json):
     """Exclude known review inputs without claiming to verify the source's facts."""
     if not has_record_content(raw):
         raise ValueError('Nonempty archived source bytes required for each factual change')
-    documents = {run['input_hashes'][name] for name in METHOD_FILES}
-    documents.update(run.get('supporting_hashes', {}).values())
-    for key in ('continuation', 'evidence_correction', 'economic_contract'):
-        if run.get(key):
-            documents.add(run[key]['document']['sha256'])
-    # A research inventory lists where to look. It is not the underlying
-    # document, including when copied to a differently formatted file.
+    documents = review_document_hashes(run)
     inventory = run['stages']['evidence_assembler'].get('input_hash')
     digest = json_digest(raw, pin, interrupted=True)
     if (pin['sha256'] in documents or supporting_digest(raw) in documents
@@ -93,11 +116,14 @@ def check_source_bytes(run, pin, raw, excluded_json):
         raise ValueError('Review documents and candidate inputs cannot serve as source evidence')
 
 
-def check_record(archive, run, artifacts, label):
+def check_record(archive, run, artifacts, label, *, exclude_documents=False):
     # Verify every receipt even after finding a usable document.
     found = False
+    documents = review_document_hashes(run) if exclude_documents else set()
     for pin in artifacts:
         raw = check_file(archive, run, pin)
+        if documents and (pin['sha256'] in documents or supporting_digest(raw) in documents):
+            continue
         found = found or has_record_content(raw)
     if not found:
         raise RunConflict(f'Nonempty {label} required')
@@ -122,7 +148,7 @@ def check_challenge_decision(store, run, reviewers, artifacts, decision):
             if reviewer.get('output_contract'):
                 read_bundle(store.archive, run, reviewer.get('stage'),
                             reviewer['output_bundle']['manifest'], reviewer['id'])
-        check_record(store.archive, run, artifacts, 'challenge disposition evidence')
+        check_record(store.archive, run, artifacts, 'challenge disposition evidence', exclude_documents=True)
     except RunConflict:
         raise
     except (KeyError, OSError, ValueError) as exc:
@@ -134,6 +160,7 @@ def check_impact_independence(archive, run, reviewers, files):
     def read_pin(pin):
         return check_file(archive, run, pin)
 
+    documents = review_document_hashes(run)
     cache, owners, reports = {}, {}, {}
     for reviewer in reviewers:
         contract = reviewer.get('output_contract')
@@ -141,7 +168,8 @@ def check_impact_independence(archive, run, reviewers, files):
         reports[reviewer['id']] = set()
         for pin in reviewer['artifacts']:
             raw = read_pin(pin)
-            if not has_record_content(raw):
+            if (not has_record_content(raw) or pin['sha256'] in documents
+                    or supporting_digest(raw) in documents):
                 continue
             key = (pin['path'], pin['sha256'], pin['bytes'])
             cache[key] = json_digest(raw, pin)

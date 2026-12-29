@@ -101,8 +101,8 @@ def _bundle_report(store, run, pin):
                     or ('binding' in report and not same_binding(report['binding'], expected))):
                 raise ValueError('Correction verifier envelope differs from current invocation')
             report = output
-    if run.get('supervisor_version') and report.get('input_hash', expected['input_hash']) != expected['input_hash']:
-        raise ValueError('Verifier input hash differs from current invocation')
+        from review_recovery import check_evidence_identity
+        check_evidence_identity(report, 'claim_verifier', expected)
     actual = report.get('binding')
     legacy = {key: value for key, value in expected.items() if key != 'methodology_hashes'}
     legacy.update(evidence_revision=1 + len(run.get('continuation', {}).get('amendments', [])),
@@ -324,9 +324,10 @@ def transition(store, run, event, now, stages):
         if not isinstance(sources, list) or not sources or len(sources) > 500:
             raise ValueError('Existing verified source-byte receipts required')
         if run.get('supervisor_version'):
-            from work_supervisor import check_source_bytes
-            excluded_json = {canonical_hash(doc) for candidate in (prior, proposed)
-                             for doc in (candidate, candidate['core_evidence_pack'])}
+            from work_supervisor import check_source_bytes, prior_evidence_inputs
+            excluded_json = prior_evidence_inputs(store.archive, run)
+            excluded_json.update(canonical_hash(doc) for candidate in (prior, proposed)
+                                 for doc in (candidate, candidate['core_evidence_pack']))
         for source in sources:
             source = receipt(source)
             if source not in run['stages']['evidence_verifier']['output_contract']['dependencies']:
@@ -792,7 +793,9 @@ def validate_preflight(store, run, artifacts):
             if gap not in gaps:
                 raise ValueError('Removed claim research gap and modeling impact must remain disclosed')
         if run.get('supervisor_version'):
-            from review_proposal import original_document, verify_verdict
+            from review_proposal import _check_first_pass, original_document, verify_verdict
+            for role in ('assembler', 'omission_auditor'):
+                _check_first_pass(run, role, agents[role], agents[role]['output'])
             verifier = run['stages']['evidence_verifier']
             for role, stage in (('assembler', 'evidence_assembler'), ('omission_auditor', 'omission_auditor'),
                                 ('claim_verifier', 'evidence_verifier')):

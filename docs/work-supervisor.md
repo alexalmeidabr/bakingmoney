@@ -58,6 +58,8 @@ Contracted reports must be declared outputs. A copy of the common input,
 an incoming handoff or a contracted dependency cannot serve as the reviewer's
 report. Archive a nonblank disposition document as well. Blank text and
 empty JSON records do not count as evidence for either requirement.
+Copies of the pinned methodology, supporting contracts or adopted policies
+also cannot serve as a review or disposition.
 A recorded handoff from another selected reviewer or a dependency containing
 a peer answer invalidates the first pass. For contracted reviewers, the server
 also reads the complete bundle manifest and original dependencies. Reviewers
@@ -153,7 +155,11 @@ exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
   activation, the verifier's research input and both first-pass outputs must
   match the original assignments. When an author record repeats findings,
   draft evidence, claims or audit coverage outside its output, both copies
-  must agree. Preserve the original source metadata in
+  must agree. Flat and nested evidence reports may omit optional identity
+  fields. If present, `role`, author `run_id`, `input_hash` and `binding`
+  must agree with the assignment. The review ID belongs in `binding.run_id`.
+  An explicit first-pass attestation must be true.
+  Preserve the original source metadata in
   the final manifest, including the boolean primary-source designation.
   The three variable
   reviewers must receive the score-blind packet for the pinned company and
@@ -161,7 +167,9 @@ exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
   the same evidence pack as the verifier and successful evidence preflight.
   The common scenario input includes `core_evidence_pack`, `key_variables`,
   `removed_variables` and `base_case`. If supplied, `symbol`, `base_version_id`
-  and `work_review_run_id` must match the journal exactly. Before reserving each scenario author
+  and `work_review_run_id` must match the journal exactly. Use integers for
+  predecessor IDs, including removals. A singular ID must agree with the
+  sole ID in the predecessor list. Before reserving each scenario author
   and again at activation, the supervisor checks these inputs against the
   archived evidence preflight, blind review Base, variable packet and lead
   decision. It compares the blind predecessor list with the saved rows again
@@ -239,10 +247,11 @@ Every claim needs nonblank text. Administrative notes and changes to whitespace
 alone cannot establish a factual change. Reordering a list or repeating an
 existing fact within the same section leaves the execution allowance unchanged.
 Each cited source must have nonblank archived content, both for amendments
-and for bounded corrections. Empty JSON
-records, methodology files, adopted policies, review contracts, verifier
-inputs, research inventories and the packs under review cannot serve as source evidence. Keep
-the underlying source material separate from those documents.
+and for bounded corrections. Empty JSON records, methodology files, adopted
+policies, review contracts, verifier inputs, research inventories and evidence
+packs cannot serve as source evidence. This includes retired inputs and packs
+from earlier corrections and amendments. Keep the underlying source material
+separate from those documents.
 Before retiring a generation, the server
 rechecks its archived originals and the adopted policy. Shared files cannot
 include a peer answer that a new independent author must be isolated from.

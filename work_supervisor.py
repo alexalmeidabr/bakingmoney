@@ -57,6 +57,34 @@ def check_activities(run):
             raise RunConflict('Complete or resolve outstanding review activities first')
 
 
+def has_record_content(raw):
+    """Exclude blank documents and empty JSON placeholders without imposing a report schema."""
+    try:
+        text = raw.decode('utf-8-sig').strip()
+    except UnicodeDecodeError:
+        return bool(raw.strip())  # Binary supporting documents retain their exact receipt.
+    if not text or text == 'null':
+        return False
+    if (text[0], text[-1]) in {('{', '}'), ('[', ']')}:
+        return bool(text[1:-1].strip())
+    if text.startswith('"'):
+        try:
+            return bool(json.loads(text).strip())
+        except json.JSONDecodeError:
+            pass  # A plain text report can start with a quotation.
+    return True
+
+
+def check_record(archive, run, artifacts, label):
+    # Verify every receipt even after finding a usable document.
+    found = False
+    for pin in artifacts:
+        raw = check_file(archive, run, pin)
+        found = found or has_record_content(raw)
+    if not found:
+        raise RunConflict(f'Nonempty {label} required')
+
+
 def check_challenge_decision(store, run, reviewers, artifacts, decision):
     """Check durable reviewer evidence at the irreversible disposition boundary."""
     hold = global_hold(run, deciding_challenge=True)
@@ -76,8 +104,7 @@ def check_challenge_decision(store, run, reviewers, artifacts, decision):
             if reviewer.get('output_contract'):
                 read_bundle(store.archive, run, reviewer.get('stage'),
                             reviewer['output_bundle']['manifest'], reviewer['id'])
-        for pin in artifacts:
-            check_file(store.archive, run, pin)
+        check_record(store.archive, run, artifacts, 'challenge disposition evidence')
     except RunConflict:
         raise
     except (KeyError, OSError, ValueError) as exc:
@@ -96,25 +123,33 @@ def check_impact_independence(archive, run, reviewers, files):
         reports[reviewer['id']] = set()
         for pin in reviewer['artifacts']:
             raw = read_pin(pin)
-            if not raw.strip():
+            if not has_record_content(raw):
                 continue
             key = (pin['path'], pin['sha256'], pin['bytes'])
             cache[key] = json_digest(raw, pin)
             identity = cache[key] or pin['sha256']
             owners.setdefault(identity, set()).add(reviewer['id'])
-            if declared is None or pin['path'] in declared:
+            if ((declared is None or pin['path'] in declared)
+                    and reviewer['input_hash'] not in (identity, pin['sha256'])):
                 reports[reviewer['id']].add(identity)
     for reviewer in reviewers:
         peers = [other for other in reviewers if other['id'] != reviewer['id']]
         contract = reviewer.get('output_contract')
-        if not any(len(owners[key]) == 1 for key in reports[reviewer['id']]):
-            raise RunConflict('Each independent challenge reviewer needs a separate nonempty report')
         inputs = reviewer.get('inputs', [])
         if any(ref['node_id'] == peer['id'] for ref in inputs for peer in peers):
             raise RunConflict('An independent challenge reviewer cannot receive a peer handoff')
         dependencies = [pin for ref in inputs for pin in ref['artifacts']]
         if contract:
             dependencies.extend(contract['dependencies'])
+        # A brief or incoming handoff remains an input even under a new output name.
+        candidates = reports[reviewer['id']]
+        for pin in dependencies:
+            key = (pin['path'], pin['sha256'], pin['bytes'])
+            if key not in cache:
+                cache[key] = json_digest(read_pin(pin), pin)
+            candidates.discard(cache[key] or pin['sha256'])
+        if not any(len(owners[key]) == 1 for key in candidates):
+            raise RunConflict('Each independent challenge reviewer needs a separate nonempty report')
         if dependencies:
             check_peer_files(read_pin, dependencies, files, [(peer, False) for peer in peers], cache)
 
@@ -478,15 +513,19 @@ def peer_states(run, stage):
 def json_digest(raw, pin, interrupted=False):
     try:
         value = _json(raw)
-    except ValueError as exc:
-        # A retired worker can leave a truncated original. Keep its path
-        # and byte digest blocked without requiring valid JSON.
-        if interrupted and isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError)):
+    except ValueError:
+        # Rejected originals can be truncated, ambiguous or nonfinite.
+        # Never reinterpret them with a permissive parser. Their paths and
+        # raw digests remain excluded, even when no JSON identity exists.
+        if interrupted or not pin['path'].lower().endswith('.json'):
             return None
-        if pin['path'].lower().endswith('.json'):
-            raise
-        return None  # Text and binary documents still use the raw digest.
-    return canonical_hash(value) if isinstance(value, (dict, list)) else None
+        raise
+    try:
+        return canonical_hash(value) if isinstance(value, (dict, list)) else None
+    except ValueError:
+        if interrupted:  # e.g. a numeric exponent overflowing to infinity
+            return None
+        raise
 
 
 def check_peer_files(read_pin, dependencies, files, states, cache=None):
@@ -537,6 +576,8 @@ def check_assignment(run, stage, agent, digest):
     if run.get('evidence_correction'):
         from review_correction import check_coordinator
         check_coordinator(run, run['evidence_correction']['coordinator_id'], stage=stage, agent=agent)
+        if stage == 'evidence_verifier':
+            correction_gate(run, stage, 'reserve', dict(agent_id=agent))
     # Only a committed activation counts here. A cancelled reservation can
     # carry forward earlier attempts by a different author.
     family = next(g for g in (SEARCH + ('evidence_verifier',), VARIABLES, SCENARIOS) if stage in g)

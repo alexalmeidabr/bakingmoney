@@ -124,6 +124,18 @@ def check_coordinator(run, coordinator, *, stage=None, agent=None):
         raise RunConflict('Correction coordinator cannot serve as an independent evidence author')
 
 
+def _excluded_verifiers(run, cycle, *, include_hosts):
+    excluded = {cycle['coordinator_id'], cycle['original_binding']['agent_id'],
+                run['stages']['evidence_assembler'].get('agent_id'),
+                run['stages']['omission_auditor'].get('agent_id')}
+    if include_hosts:
+        excluded.update(d.get('coordinator_host_id') for c in run['evidence_correction']['cycles']
+                        for d in c['dispatches'].values())
+    if run.get('supervisor_version'):
+        excluded.update({name.strip() for name in excluded if isinstance(name, str)})
+    return excluded
+
+
 def transition(store, run, event, now, stages):
     from review_runs import RunConflict
     _id(event.get('event_id'))
@@ -318,10 +330,7 @@ def transition(store, run, event, now, stages):
         if run.get('supervisor_version'):
             check_host_certainty(run, {'evidence_verifier'})
         check_coordinator(run, c['coordinator_id'])
-        banned = {c['coordinator_id'], c['original_binding']['agent_id'],
-                  run['stages']['evidence_assembler'].get('agent_id'), run['stages']['omission_auditor'].get('agent_id')}
-        banned.update(d.get('coordinator_host_id') for cycle in p['cycles'] for d in cycle['dispatches'].values())
-        if state.get('agent_id') in banned:
+        if state.get('agent_id') in _excluded_verifiers(run, c, include_hosts=True):
             raise RunConflict('Distinct independent verifier required; coordinator cannot self-approve')
         pin = receipt(event.get('assessment'))
         a = _bundle_report(store, run, pin)
@@ -435,9 +444,9 @@ def check_gate(run, stage, action=None, event=None):
     if c['status'] == 'verifying' and stage == 'evidence_verifier' and action != 'complete':
         if action in {'reserve', 'activate'} and event:
             author = event.get('agent_id') if action == 'reserve' else run['stages'][stage].get('agent_id')
-            banned = {c['coordinator_id'], c['original_binding']['agent_id'],
-                      run['stages']['evidence_assembler'].get('agent_id'), run['stages']['omission_auditor'].get('agent_id')}
-            if author in banned:
+            # A rejected dispatch can name a different host from the coordinator.
+            # Apply the final assessment exclusions before spending a supervised attempt.
+            if author in _excluded_verifiers(run, c, include_hosts=bool(run.get('supervisor_version'))):
                 raise RunConflict('Reserve a distinct independent verifier before consuming execution budget')
         return
     raise RunConflict('Independent evidence correction acceptance required before evidence freeze')

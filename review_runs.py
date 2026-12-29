@@ -620,7 +620,9 @@ class ReviewRunStore:
                         # The database commit can outlive a partial archive restore.
                         # Recheck the approved preview and the previous save evidence
                         # before closing the journal, even on a reconciliation event.
-                        required = [proposal['preview'], *artifacts]
+                        from work_supervisor import check_record
+                        check_record(self.archive, r, artifacts, stage + ' receipt')
+                        required = [proposal['preview']]
                         if stage == 'readback':
                             saved = r['stages']['save']
                             required.extend(saved['artifacts'])
@@ -628,6 +630,8 @@ class ReviewRunStore:
                                 read_bundle(self.archive, r, 'save', saved['output_bundle']['manifest'])
                         for pin in required:
                             check_file(self.archive, r, pin)
+                    except RunConflict:
+                        raise
                     except (KeyError, OSError, ValueError) as exc:
                         raise RunConflict('Restore missing or damaged supervised completion artifacts first') from exc
                     if e.get('submission_hash') != proposal['submission_hash']:

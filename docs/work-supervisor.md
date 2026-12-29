@@ -46,7 +46,10 @@ outputs and the disposition artifacts again. Each reviewer must record a
 separate nonblank report. Renaming a copy or reformatting an identical JSON
 object or array does not establish a separate review. Reviewers may agree on
 the disposition. Retain each original assessment and its reasoning.
-Contracted reports must be declared outputs.
+Contracted reports must be declared outputs. A copy of the common input,
+an incoming handoff or a contracted dependency cannot serve as the reviewer's
+report. Archive a nonblank disposition document as well. Blank text and
+empty JSON records do not count as evidence for either requirement.
 A recorded handoff from another selected reviewer or a dependency containing
 a peer answer invalidates the first pass. For contracted reviewers, the server
 also reads the complete bundle manifest and original dependencies. Reviewers
@@ -253,8 +256,10 @@ Use the exact correction coordinator ID without surrounding whitespace at
 policy adoption. The coordinator must be distinct from both research authors
 and the original and replacement verifiers, including activated authors
 from retired attempts. A reservation released without activation does not
-count as authorship. Previously recorded identities
-remain unchanged. A conflicting identity holds approval and publication.
+count as authorship. The fresh verifier must also be distinct from every
+recorded correction coordinator host, including hosts that rejected delivery.
+The helper and server check this before activation. Previously recorded
+identities remain unchanged. A conflicting identity holds approval and publication.
 
 After explicit policy adoption, a verifier bundle containing a supported
 correction request enters the existing bounded correction workflow. Its limits,
@@ -463,8 +468,10 @@ a JSON response or changing its filename still triggers this check. A downstream
 verifier can still receive the preceding research outputs. Check for paraphrases or embedded answers
 manually because file identity alone cannot detect those.
 If an interrupted or cancelled activity leaves a truncated JSON file, retire
-the activity through the normal workflow. The original path and identical
-bytes remain excluded from peer inputs even when parsing is impossible.
+the activity through the normal workflow. The same procedure applies to
+a rejected original with duplicate keys or nonfinite numbers. Its path and
+identical bytes remain excluded from peer inputs even when parsing is
+impossible. Current JSON inputs still require strict parsing.
 
 If the fresh correction verifier is interrupted after checkpointing, recover
 only that invocation's complete bundle. The original finding remains open
@@ -529,7 +536,8 @@ dispatch ID on `reconcile_save` or `reconcile_readback`. Reuse an existing
 verified stop for that dispatch. Never resend the valuation.
 
 Supervised save and readback completion require a readable managed archive
-and verified artifact receipts. Both steps recheck the archived approved
+and verified artifact receipts. Include at least one nonblank record at
+each step. Both steps recheck the archived approved
 preview. Readback also rechecks the saved commit artifacts and any registered
 save bundle. If the archive is unavailable, restore it
 and retry the same event after checking the journal revision. The legacy

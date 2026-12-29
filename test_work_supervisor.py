@@ -365,6 +365,30 @@ class WorkSupervisorTests(unittest.TestCase):
         with self.assertRaisesRegex(RunConflict, 'Unresolved verifier verdict'):
             self.setup_proposal()
 
+    def test_correction_host_cannot_consume_the_last_verifier_attempt(self):
+        import review_correction as correction
+        from work_supervisor import check_assignment
+        run = self.get()
+        stage = 'evidence_verifier'
+        run['stages']['evidence_assembler']['agent_id'] = 'assembler'
+        run['stages']['omission_auditor']['agent_id'] = 'auditor'
+        cycle = dict(id='cycle', coordinator_id='lead', status='verifying',
+                     original_binding=dict(agent_id='original'), dispatches={
+                         'correct': dict(state='rejected', coordinator_host_id='host')})
+        run['evidence_correction'] = dict(cycles=[cycle], coordinator_id='lead')
+        state = run['stages'][stage]
+        state.update(required_input_hash='1'*64, execution_attempts=1)
+        for author in ('original', 'host'):
+            state['agent_id'] = author
+            with self.subTest(author=author, step='prepare'), self.assertRaises(RunConflict):
+                check_assignment(run, stage, author, '1'*64)
+            for action in ('reserve', 'activate'):
+                with self.subTest(author=author, step=action), self.assertRaises(RunConflict):
+                    correction.check_gate(run, stage, action, dict(agent_id=author))
+        self.assertEqual(state['execution_attempts'], 1)
+        check_assignment(run, stage, 'independent', '1'*64)
+        correction.check_gate(run, stage, 'reserve', dict(agent_id='independent'))
+
     def test_malformed_rejection_does_not_release_committed_correction(self):
         import review_correction as correction
         run = self.get()
@@ -2769,6 +2793,114 @@ class WorkSupervisorTests(unittest.TestCase):
                          document=self.put('correct.md', correction.policy_document()),
                          reason='Adopt', coordinator_id='worker')
         self.assertEqual(run['supervision']['author_executions'], 0)
+
+    def test_challenge_report_cannot_be_the_common_input(self):
+        ids = self.challenge_reviewers(canonical_hash(self.research))
+        report = self.put('echo.json', json.dumps(self.research, indent=2).encode())
+        self.apply('activity', activity=dict(id='echo', kind='agent', label='Impact', agent_id='echo',
+                   input_hash=canonical_hash(self.research), status='completed', artifacts=[report]))
+        revision = self.get()['revision']
+        with self.assertRaisesRegex(RunConflict, 'independent'):
+            self.apply('challenge_decision', decision='no_change', reviewers=ids[:2]+['echo'],
+                       reason='Checked', artifacts=[self.inp])
+        self.assertEqual(self.get()['revision'], revision)
+
+    def test_challenge_report_cannot_repackage_a_contracted_dependency(self):
+        ids = self.challenge_reviewers(canonical_hash(self.research))
+        brief = self.put('brief.json', b'{"context": "before review"}')
+        lease = self.contracted_impact_review(None, [brief])
+        files = [self.put('impact.json', b'{"context":"before review"}'),
+                 self.put('notes.json', b'{"handoff":true}')]
+        self.apply('checkpoint_assignment', **lease, files=files)
+        run = self.apply('activity', activity=dict(id='impact', status='completed', artifacts=files))
+        with self.assertRaisesRegex(RunConflict, 'independent'):
+            self.apply('challenge_decision', decision='re_evaluate', reviewers=ids[:2]+['impact'],
+                       reason='Material', artifacts=[self.inp])
+        self.assertEqual(self.get()['revision'], run['revision'])
+
+    def test_challenge_report_cannot_be_an_incoming_handoff(self):
+        ids = self.challenge_reviewers()
+        brief = self.put('brief.md', b'Context for the reviewers')
+        self.apply('activity', activity=dict(id='prep', kind='system', label='Prepare',
+                   status='completed', artifacts=[brief]))
+        self.apply('activity', activity=dict(id='echo', kind='agent', label='Impact', agent_id='echo',
+                   input_hash='3'*64, status='completed', artifacts=[brief],
+                   inputs=[dict(node_id='prep', artifacts=[brief])]))
+        with self.assertRaisesRegex(RunConflict, 'independent'):
+            self.apply('challenge_decision', decision='supplement_only', reviewers=ids[:2]+['echo'],
+                       reason='Checked', artifacts=[self.inp])
+
+    def test_challenge_empty_records_do_not_count_as_reports(self):
+        ids = self.challenge_reviewers()
+        for i, raw in enumerate([b'{}', b' [ ] ', b'null', b'"  "', b'\xef\xbb\xbf \n']):
+            name = 'empty'+str(i)
+            self.apply('activity', activity=dict(id=name, label='Impact', kind='agent', agent_id=name,
+                       input_hash='3'*64, status='completed', artifacts=[self.put(name+'.txt', raw)]))
+            with self.subTest(raw=raw), self.assertRaisesRegex(RunConflict, 'independent'):
+                self.apply('challenge_decision', decision='re_evaluate', reviewers=ids[:2]+[name],
+                           reason='Material', artifacts=[self.inp])
+        self.apply('challenge_decision', decision='no_change', reviewers=ids,
+                   reason='Checked', artifacts=[self.inp])
+
+    def test_challenge_requires_nonblank_disposition_evidence(self):
+        ids = self.challenge_reviewers()
+        empty = [self.put('blank.md', b' \r\n'), self.put('empty.json', b'{}')]
+        event = self.event('challenge_decision', decision='no_change', reviewers=ids,
+                           reason='No change', artifacts=empty)
+        with self.assertRaisesRegex(RunConflict, 'disposition'):
+            self.store.update('run', event)
+        self.assertEqual(self.get()['revision'], event['expected_revision'])
+        status = self.store.update('run', dict(event, artifacts=empty+[self.put('lead.md', b'Covered by Base')]))
+        self.assertEqual(status['status'], 'completed')
+
+    def test_blank_receipts_cannot_complete_save_or_readback(self):
+        run = self.approve_and_start(self.setup_proposal())
+        result = self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
+        empty = [self.put('blank.md', b' \t\n'), self.put('placeholder.json', b'[]')]
+        for stage in ('save', 'readback'):
+            self.stage = stage
+            if stage == 'readback':
+                run = self.apply('start', agent_id='reader', input_hash='3'*64)
+            event = self.event('complete', lease_id=run['stages'][stage]['lease_id'],
+                               saved_version_id=result['version_id'], submission_hash=result['submission_hash'],
+                               artifacts=empty)
+            with self.subTest(stage=stage), self.assertRaisesRegex(RunConflict, 'receipt'):
+                self.store.update('run', event)
+            self.assertEqual(self.get()['revision'], run['revision'])
+            record = self.put(stage+'.json', json.dumps(result).encode())
+            run = self.store.update('run', dict(event, artifacts=[record, *empty]))
+        self.assertEqual(run['status'], 'completed')
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0], 2)
+
+    def test_only_retired_malformed_peer_json_can_use_byte_identity(self):
+        from work_supervisor import json_digest
+        pin = dict(path='answer.json')
+        for raw in (b'{"v":NaN}', b'{"v":1e999}', b'{"v":1,"v":2}'):
+            with self.subTest(raw=raw):
+                with self.assertRaises(ValueError):
+                    json_digest(raw, pin)
+                self.assertIsNone(json_digest(raw, pin, interrupted=True))
+        self.assertEqual(json_digest(b'{ "v":1.0 }', pin, interrupted=True), canonical_hash({'v':1}))
+
+    def test_rejected_nonfinite_original_does_not_strand_clean_peer(self):
+        state = self.active()
+        raw = b'{"amount":NaN}'
+        self.apply('checkpoint_assignment', lease_id=state['lease_id'],
+                   files=[self.put('answer.json', raw), self.put('handoff.json', b'{}')])
+        self.apply('fail', lease_id=state['lease_id'], message='Rejected nonfinite JSON',
+                   failure_kind='analytical_validation')
+        self.apply('retry', worker_stopped=True, reason='Rejected original')
+        self.check_clean_peer(raw)
+
+    def test_rejected_duplicate_keys_do_not_strand_clean_peer(self):
+        state = self.active()
+        raw = b'{"amount":0,"amount":10}'
+        self.apply('checkpoint_assignment', lease_id=state['lease_id'],
+                   files=[self.put('answer.json', raw), self.put('handoff.json', b'{}')])
+        self.apply('fail', lease_id=state['lease_id'], message='Rejected ambiguous JSON',
+                   failure_kind='analytical_validation')
+        self.apply('retry', worker_stopped=True, reason='Rejected original')
+        self.check_clean_peer(raw)
 
     def test_amendment_needs_exact_integer_base(self):
         event, manifest, _ = self.amendment_request()

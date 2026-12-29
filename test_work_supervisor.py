@@ -470,6 +470,102 @@ class WorkSupervisorTests(unittest.TestCase):
         self.assertEqual(self.get()['revision'], event['expected_revision'])
         self.assertEqual(len(self.store.update('run', event)['continuation']['amendments']), 1)
 
+    def test_correction_preserves_an_existing_host_blocker_with_the_generated_id(self):
+        import review_correction as correction
+        apply = self.apply
+
+        class Checkpointed(Exception):
+            pass
+
+        def intercept(action, **args):
+            if action != 'checkpoint_assignment' or self.stage != 'evidence_verifier':
+                return apply(action, **args)
+            key = canonical_hash(dict(candidate=self.inp, report=args['files'][0],
+                                      path='/reporting_context/material_facts/0', finding_id='F1'))
+            blocker_id = 'correction-' + canonical_hash(key)[:32]
+            prior = apply('classify_blocker', lease_id=args['lease_id'], blocker=dict(
+                id=blocker_id, category='host_uncertain', owner='lead', reason='Unknown delivery',
+                remediation='Inspect', completion_criteria='Confirmed stopped', evidence=[self.inp]))
+            run = apply(action, **args)
+            cycle = correction.current(run)
+            self.assertEqual(run['blockers'][blocker_id], prior['blockers'][blocker_id])
+            self.assertEqual(run['blockers'][cycle['blocker_id']]['category'], 'analytical_validation')
+            self.assertEqual(cycle['status'], 'held')
+            resumed = apply('resume_evidence_correction', correction_id=cycle['id'], reason='Still unknown')
+            self.assertEqual(correction.current(resumed)['status'], 'held')
+            raise Checkpointed
+
+        self.apply = intercept
+        with self.assertRaises(Checkpointed):
+            self.setup_proposal(correction=True, evidence_only=True)
+
+    def test_scenario_input_cannot_identify_another_company_base_or_review(self):
+        from review_proposal import verify_scenario_inputs
+        self.setup_proposal()
+        run = self.get()
+        common = json.loads(self.archive.read('TEST', 'run', 'common.json')[0])
+        common.update(symbol='TEST', base_version_id=1, work_review_run_id='run')
+        verify_scenario_inputs(run, self.archive, common)
+        for change in (dict(symbol='OTHER'), dict(base_version_id=True), dict(base_version_id=2),
+                       dict(work_review_run_id='other')):
+            with self.subTest(change=change), self.assertRaisesRegex(RunConflict, 'identity'):
+                verify_scenario_inputs(run, self.archive, dict(common, **change))
+
+    def test_direct_bundle_cannot_claim_an_unrelated_mandatory_document(self):
+        from review_recovery import binding
+        self.active()
+        run = self.get()
+        identity = binding(run, self.stage)
+        contract = run['stages'][self.stage]['output_contract']
+        files = [self.put('answer.json', b'{"answer":1}'), self.put('handoff.json', b'{}')]
+        extra = self.contracts['economic-review.md']
+        self.assertNotIn(extra, contract['dependencies'])
+        bundle = dict(version='review_output_bundle_v1', binding=identity, contract=contract, files=files+[extra])
+        manifest = self.put('direct.json', json.dumps(bundle).encode())
+        with self.assertRaisesRegex(ValueError, 'reserved'):
+            self.apply('output_bundle', manifest=manifest, lease_id=identity['lease_id'])
+        self.assertEqual(self.get()['revision'], run['revision'])
+        self.apply('checkpoint_assignment', files=files, lease_id=identity['lease_id'])
+
+    def test_null_evidence_request_cannot_pass_as_standalone_preflight(self):
+        put = self.put
+        def change(name, raw):
+            if name == 'evidence_preflight.json':
+                raw = json.dumps(dict(json.loads(raw), payload=None)).encode()
+            return put(name, raw)
+        self.put = change
+        with self.assertRaisesRegex(RunConflict, 'preflight'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['variable_evidence']['attempt'], 0)
+
+    def test_direct_variable_packet_cannot_hide_a_conflicting_request(self):
+        put = self.put
+        def change(name, raw):
+            if name == 'variables_preflight.json':
+                packet = json.loads(raw)
+                raw = json.dumps(dict(packet, request=dict(packet, base_version_id=2))).encode()
+            return put(name, raw)
+        self.put = change
+        with self.assertRaisesRegex(RunConflict, 'preflight'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['scenario_a']['attempt'], 0)
+
+    def test_amendment_cannot_cite_the_research_inventory_as_underlying_source(self):
+        self.check_bad_amendment_source(
+            lambda: self.get()['stages']['evidence_assembler']['package']['input'], 'source')
+
+    def test_correction_cannot_cite_a_copy_of_the_research_inventory(self):
+        put = self.put
+        def change(name, raw):
+            if name == 'release.txt':
+                data = self.archive.read('TEST', 'run', 'evidence_assembler-input.json')[0]
+                raw = json.dumps(json.loads(data), indent=4).encode()
+            return put(name, raw)
+        self.put = change
+        with self.assertRaisesRegex(ValueError, 'source'):
+            self.setup_proposal(correction=True, evidence_only=True)
+        self.assertEqual(self.get()['evidence_correction']['cycles'][0]['status'], 'queued')
+
     def test_correction_cannot_use_the_verifier_input_as_source_evidence(self):
         put = self.put
         def change(name, raw):
@@ -5387,6 +5483,24 @@ class ControlHTTPTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Core Evidence Pack'):
                 transfer(files.root, spec, client)
             upload.assert_not_called()
+        self.assertFalse((files.root / spec['report']).exists())
+
+    def test_local_scenario_identity_is_checked_before_immutable_upload(self):
+        from tools.review_control import transfer
+        from unittest.mock import patch
+        files, client, spec = self.transfer_fixture()
+        run = client.get(spec['run_id'])
+        run['supervision']['ready'] = ['scenario_a']
+        spec['stage'] = files.plan['role'] = 'scenario_a'
+        name = 'economic-review.md'
+        files.plan['contracts'] = [files.raw_file(name, (files.repo/'docs'/name).read_bytes())]
+        files.plan['input'] = files.file('common.json', dict(symbol='OTHER'))
+        files.plan['outputs'].append(dict(path='model.json', format='json'))
+        spec['kinds']['model.json'] = 'companion'
+        with patch.object(client, 'get', return_value=run), \
+                patch('tools.review_control.preserve_files', side_effect=AssertionError('Tried to upload')):
+            with self.assertRaisesRegex(RunConflict, 'identity'):
+                transfer(files.root, spec, client)
         self.assertFalse((files.root / spec['report']).exists())
 
     def test_local_transfer_checks_sources_before_immutable_upload(self):

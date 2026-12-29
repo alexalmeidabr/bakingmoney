@@ -13,7 +13,7 @@ from economic_review import METHOD_FILES
 from tools.evaluation_transfer import preserve_files
 from tools.review_recovery import get_file
 from tools.review_run import HTTPStore
-from work_supervisor import (AUTHOR_STAGES, SEARCH, VERSION, assignment_dependencies,
+from work_supervisor import (AUTHOR_STAGES, SCENARIOS, SEARCH, VERSION, assignment_dependencies,
                              check_assignment, check_author_outputs, check_research_input,
                              check_peer_files, check_supporting_document, check_verifier_candidate, peer_states,
                              reserved_document_check)
@@ -52,7 +52,10 @@ def transfer(root, spec, client):
         if not plan['input']['path'].lower().endswith('.json'):
             raise ValueError('Complete JSON role input required')
         check_assignment(run, stage, agent, report['input_hash'])
-        if stage in SEARCH or stage == 'evidence_verifier':
+        if stage in SCENARIOS:
+            from review_proposal import check_scenario_identity
+            check_scenario_identity(run, _json(_read(root, plan['input'])))
+        elif stage in SEARCH or stage == 'evidence_verifier':
             check_input = check_research_input if stage in SEARCH else check_verifier_candidate
             check_input(run, _json(_read(root, plan['input'])), lambda pin: get_file(prefix, pin, client.request))
         # Reject invalid instructions before uploading an immutable archive entry.

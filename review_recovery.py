@@ -155,6 +155,9 @@ def read_bundle(archive, run, stage, manifest, activity_id=None):
     if not matches:
         raise ValueError('Bundle does not match exact registered contract')
     files=pins(b['files'])
+    # Direct bundle registration must enforce the same reserved names
+    # as checkpoint_assignment, including supplementary attachments.
+    check_output_names(run, [manifest['path'], *(p['path'] for p in files)])
     check_ownership(run,b['binding'],files,new_destinations=False)
     if not {x['path'] for x in c['outputs']} <= {x['path'] for x in files}:
         raise ValueError('Missing mandatory output companions')
@@ -281,9 +284,11 @@ def record_output(archive, run, event, now):
 
 
 def check_preflight_request(record):
-    """The two accepted names must identify one exact preflight request."""
+    """An explicit request must be an object, even when a standalone receipt is allowed."""
+    from review_runs import RunConflict
+    if any(k in record and not isinstance(record[k], dict) for k in ('request', 'payload')):
+        raise RunConflict('Invalid archived preflight request')
     if 'request' in record and 'payload' in record and not same_binding(record['request'], record['payload']):
-        from review_runs import RunConflict
         raise RunConflict('Conflicting preflight request and payload')
 
 

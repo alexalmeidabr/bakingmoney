@@ -160,7 +160,8 @@ exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
   version, with the saved predecessor IDs, texts, types and categories and
   the same evidence pack as the verifier and successful evidence preflight.
   The common scenario input includes `core_evidence_pack`, `key_variables`,
-  `removed_variables` and `base_case`. Before reserving each scenario author
+  `removed_variables` and `base_case`. If supplied, `symbol`, `base_version_id`
+  and `work_review_run_id` must match the journal exactly. Before reserving each scenario author
   and again at activation, the supervisor checks these inputs against the
   archived evidence preflight, blind review Base, variable packet and lead
   decision. It compares the blind predecessor list with the saved rows again
@@ -196,7 +197,8 @@ exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
   Submitted decisions must agree with the archived lead decisions. If
   a document includes both a direct lead record and a nested one, they
   must agree. The same applies to preflight requests recorded under both
-  `request` and `payload`.
+  `request` and `payload`. Omit both fields for a standalone record. A null
+  request or a variable request without its paired response is invalid.
 
   After economic v2 adoption, rebuild the affected stages under their fresh
   contracts before assigning dependent work. A prior proposal and its decision
@@ -239,7 +241,7 @@ existing fact within the same section leaves the execution allowance unchanged.
 Each cited source must have nonblank archived content, both for amendments
 and for bounded corrections. Empty JSON
 records, methodology files, adopted policies, review contracts, verifier
-inputs and the packs under review cannot serve as source evidence. Keep
+inputs, research inventories and the packs under review cannot serve as source evidence. Keep
 the underlying source material separate from those documents.
 Before retiring a generation, the server
 rechecks its archived originals and the adopted policy. Shared files cannot

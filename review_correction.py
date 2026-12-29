@@ -276,9 +276,17 @@ def transition(store, run, event, now, stages):
             run['status'] = 'blocked'
             return
         p['cycles'].append(cycle)
-        blocker_id = 'correction-' + canonical_hash(key)[:32]
+        # Operator-supplied IDs share this namespace. Recording a verifier
+        # finding must never replace a previous blocker or its resolution.
+        blockers = run.setdefault('blockers', {})
+        prefix = 'correction-' + canonical_hash(key)[:32]
+        blocker_id = prefix
+        suffix = 1
+        while blocker_id in blockers:
+            suffix += 1
+            blocker_id = f'{prefix}-{suffix}'
         cycle['blocker_id'] = blocker_id
-        run.setdefault('blockers', {})[blocker_id] = dict(id=blocker_id,
+        blockers[blocker_id] = dict(id=blocker_id,
             category='analytical_validation', owner=coordinator, reason=cycle['reason'],
             remediation='Correct exact claim and independently verify the complete candidate',
             completion_criteria='Independent correction assessment and ordinary evidence preflight',

@@ -425,7 +425,8 @@ def _blind_packet(run, archive):
 def _variable_packets(run, archive, expected):
     from key_variable_review_preflight import review_key_variable_packet
     for doc in _stage_documents(run, archive, 'variables_preflight'):
-        if 'key_variables' in doc and 'response' not in doc and not run.get('economic_contract'):
+        if ('key_variables' in doc and not {'request', 'payload', 'response'}.intersection(doc)
+                and not run.get('economic_contract')):
             packet, response = doc, None
         else:
             response = doc.get('response')
@@ -468,6 +469,14 @@ def _verify_variable_originals(run, archive, expected):
         raise RunConflict(f'Invalid variable reviewer original: {exc}') from exc
 
 
+def check_scenario_identity(run, common):
+    # Older freezes carry only the four analytical inputs. If the author
+    # was given explicit identifiers they must describe this review.
+    identity = dict(symbol=run['symbol'], base_version_id=run['base_version_id'], work_review_run_id=run['id'])
+    if any(k in common and not same_binding(common[k], v) for k, v in identity.items()):
+        raise RunConflict('Scenario input identity conflicts with the current review')
+
+
 def verify_scenario_inputs(run, archive, common):
     """Check the shared freeze before reservation and again before spending an execution."""
     from agentic_review_provenance import _matching_hash, validate_lead_adjudication
@@ -476,6 +485,7 @@ def verify_scenario_inputs(run, archive, common):
             or not common['base_case'] or not isinstance(common.get('key_variables'), list)
             or len(common['key_variables']) < 6 or not isinstance(common.get('removed_variables'), list)):
         raise RunConflict('Complete frozen scenario inputs required')
+    check_scenario_identity(run, common)
     if run.get('economic_contract'):
         from economic_contract_compatibility import marker
         if not same_binding(common.get('economic_contract_adoption'), marker(run)):
@@ -584,6 +594,7 @@ def verify_authors(run, archive, payload):
     for i, stage in enumerate(SCENARIOS):
         state = run['stages'][stage]
         common = _json(check_file(archive, run, state['package']['input']))
+        check_scenario_identity(run, common)
         if (authors[i]['run_id'] != state['agent_id']
                 or any(canonical_hash(common.get(k)) != canonical_hash(v) for k, v in expected.items())):
             raise RunConflict('Submitted author or frozen scenario input changed')

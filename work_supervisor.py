@@ -84,8 +84,12 @@ def check_source_bytes(run, pin, raw, excluded_json):
     for key in ('continuation', 'evidence_correction', 'economic_contract'):
         if run.get(key):
             documents.add(run[key]['document']['sha256'])
+    # A research inventory lists where to look. It is not the underlying
+    # document, including when copied to a differently formatted file.
+    inventory = run['stages']['evidence_assembler'].get('input_hash')
+    digest = json_digest(raw, pin, interrupted=True)
     if (pin['sha256'] in documents or supporting_digest(raw) in documents
-            or json_digest(raw, pin, interrupted=True) in excluded_json):
+            or digest in excluded_json or (inventory and digest == inventory)):
         raise ValueError('Review documents and candidate inputs cannot serve as source evidence')
 
 

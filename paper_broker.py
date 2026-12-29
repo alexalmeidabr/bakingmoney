@@ -164,6 +164,7 @@ class PaperBroker:
         self._submission_rejections = set()
         self._quote_evidence = {}
         self._quote_failures = {}
+        self._pending_quote_misses = {}
         self._quote_age_limit = 10
         self._refresh_cancelled = lambda: False
         self._quote_wave = False
@@ -243,6 +244,7 @@ class PaperBroker:
         old.openOrderEvent -= self._submission_open_order
         # Keep the qualified contract identities and submission journal bindings,
         # including sent refs. No price, fee or account cache crosses connections.
+        # Undelivered misses count against this cycle even after reconnecting.
         self._quote_evidence.clear()
         self._quote_failures.clear()
         self._detail_cache.clear()
@@ -548,6 +550,7 @@ class PaperBroker:
         self._detail_cache, self._rule_cache, self._rule_tasks = {}, {}, {}
         self._quote_evidence.clear()
         self._quote_failures.clear()
+        self._pending_quote_misses.clear()
         self._quote_age_limit = progress.max_quote_age_seconds
         # Execution follows preparation on this same dedicated owner.
         if progress.quote_timeout_seconds is not None:
@@ -714,7 +717,7 @@ class PaperBroker:
             if (stream.ticker.marketDataType == 1 and getattr(stream.ticker, 'halted', None) not in (1, 2)
                     and requested and requested.get('session_allowed')
                     and requested == self._session_fields(details, trading_session)):
-                raise MissingQuote(message, int(c.conId), requested)
+                raise MissingQuote(message, int(c.conId), requested, failed_at=utcnow())
             raise ValueError(message)
         if getattr(stream.ticker, 'halted', None) != 0:
             raise ValueError('Halt status unknown or halted')
@@ -737,18 +740,17 @@ class PaperBroker:
         self._identity()
         c = self._selected_contract(row, snapshot)
         self._check_preparation()
+        key = (c.conId, trading_session)
+        missed = self._pending_quote_misses.pop(key, None)
+        if missed is not None:
+            raise missed
         details = self._details(c)
         fields = self._session_fields(details, trading_session)
-        key = (c.conId, trading_session)
         if fresh:
             self._quote_failures.pop(key, None)
             self._quote_evidence.pop(c.conId, None)
         cached = self._quote_evidence.get(c.conId)
         failure = self._quote_failures.get(key)
-        if failure and isinstance(failure[1], MissingQuote):
-            # Deliver the wave failure once. The engine owns the retry budget.
-            self._quote_failures.pop(key)
-            raise failure[1]
         if failure and 0 <= time.monotonic() - failure[0] <= self.QUOTE_TIMEOUT_SECONDS:
             raise ValueError(failure[1])
         if (cached and cached['live'] and not cached['halted']
@@ -782,6 +784,10 @@ class PaperBroker:
             try:
                 self._check_preparation()
                 c = self._selected_contract(row, snapshot)
+                # The previous wave may have filled the last order slot before
+                # this row was checked. Only the engine can authorise a retry.
+                if (c.conId, trading_session) in self._pending_quote_misses:
+                    return
                 details = self._detail_cache.get(c.conId) if self._preparation is not None else None
                 if details is None:
                     result = await asyncio.wait_for(self.ib.reqContractDetailsAsync(c), 15)
@@ -795,8 +801,11 @@ class PaperBroker:
             except Exception as exc:
                 if c is not None:
                     self._quote_evidence.pop(c.conId, None)
-                    failure = exc.with_traceback(None) if isinstance(exc, MissingQuote) else str(exc)
-                    self._quote_failures[(c.conId, trading_session)] = (time.monotonic(), failure)
+                    key = (c.conId, trading_session)
+                    if isinstance(exc, MissingQuote):
+                        self._pending_quote_misses[key] = exc.with_traceback(None)
+                    else:
+                        self._quote_failures[key] = (time.monotonic(), str(exc))
         async def run_wave():
             tasks = [asyncio.create_task(collect(r)) for r in rows[:self.PREPARATION_CONCURRENCY]
                      if not r.get('execution_blocked_reason')]

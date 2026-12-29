@@ -83,9 +83,10 @@ def quote_binding(quote):
 
 class MissingQuote(TradingBlocked):
     """Only raised for missing sides on a live-data request before submission."""
-    def __init__(self, message, conid, session):
+    def __init__(self, message, conid, session, *, failed_at=None):
         super().__init__(message)
         self.binding = quote_binding(dict(session, conid=conid))
+        self.failed_at = failed_at
 
 
 def quote_exhausted(exc, attempts):
@@ -531,7 +532,7 @@ class PaperStore:
         return identity
     @staticmethod
     def _advance(c, cycle, retry, block=None):
-        # The first pass owns the cursor. Subsequent spread checks use the
+        # The first pass owns the cursor. Quote and spread retries use the
         # original row and replace only their waiting record, in the same
         # transaction as a claim. Never rewind or append duplicate plan rows.
         blocked = cycle['blocked'].copy()
@@ -1164,11 +1165,11 @@ class PaperEngine:
                     while ready or waiting:
                         self._preparation.check()
                         retry = None
-                        if ready:
+                        index = min(waiting, key=lambda i:date(waiting[i]['retry_at']), default=None)
+                        if ready and (index is None or self.clock() < date(waiting[index]['retry_at'])):
                             index, item = ready.popleft()
                             if index % 6 == 0: self._warm_quotes(cycle, data, index)
                         else:
-                            index = min(waiting, key=lambda i:date(waiting[i]['retry_at']))
                             remaining = (date(waiting[index]['retry_at']) - self.clock()).total_seconds()
                             if remaining > 0:
                                 self.broker.pump(min(.1, remaining))
@@ -1258,6 +1259,7 @@ class PaperEngine:
         if retry and (quote.get('trading_session') != retry.get('trading_session','regular') or not quote.get('session_allowed')
                       or quote.get('session_start') != retry['session_start']
                       or quote.get('session_end') != retry['session_end'] or quote.get('conid') != retry['conid']
+                      or (retry.get('trade_date') and broker_trade_date(self.clock()) != retry['trade_date'])
                       or not date(retry['retry_at']) <= date(quote.get('observed_at')) <= self.clock()):
             raise TradingBlocked('Recheck needs a new quote for the same contract and session.')
         if retry and self.clock() >= retry_deadline(cycle, retry):
@@ -1319,9 +1321,15 @@ class PaperEngine:
         while True:
             if retry and self.clock() >= retry_deadline(cycle, retry):
                 raise TradingBlocked(expiry_reason(retry))
-            intent, quote, reserve = self._intent(cycle, item, preflight.snapshot, row_index=index, retry=retry)
-            binding = (intent['conid'], intent['trading_session'], intent['trade_date'],
-                       quote.get('session_start'), quote.get('session_end'))
+            try:
+                intent, quote, reserve = self._intent(cycle, item, preflight.snapshot, row_index=index, retry=retry)
+            except (MissingQuote, WideSpread) as exc:
+                # A deferred row must pass the same reconnect check as a usable quote.
+                binding = exc.binding if isinstance(exc, MissingQuote) else quote_binding(exc.quote)
+                if original is not None and (binding, broker_trade_date(self.clock())) != original:
+                    raise RuntimeError('Contract or session changed during snapshot recovery. Preview again.') from exc
+                raise
+            binding = (quote_binding(quote), intent['trade_date'])
             if original is not None and binding != original:
                 raise RuntimeError('Contract or session changed during snapshot recovery. Preview again.')
             original = binding
@@ -1351,17 +1359,20 @@ class PaperEngine:
         if used >= settings['quote_retries']:
             return None, quote_exhausted(exc, used)
         binding = exc.binding
+        now = self.clock()
+        failed_at = exc.failed_at or now
+        day = broker_trade_date(failed_at)
         expected = (item.get('execution_contract') or {}).get('conid')
         if (not binding['conid'] or (expected and binding['conid'] != expected)
                 or binding['trading_session'] not in {'regular','extended'}
                 or quote_session(settings) not in ('auto', binding['trading_session'])
-                or (retry and binding != quote_binding(retry))):
+                or day != broker_trade_date(now)
+                or (retry and (binding != quote_binding(retry) or day != retry.get('trade_date', day)))):
             return None, 'Quote retry requires the same qualified contract and session.'
-        now = self.clock()
-        due = now + timedelta(seconds=settings['quote_retry_seconds'])
-        if not date(binding['session_start']) <= now < due < date(binding['session_end']):
+        due = failed_at + timedelta(seconds=settings['quote_retry_seconds'])
+        if not date(binding['session_start']) <= failed_at <= now or due >= date(binding['session_end']):
             return None, 'No time for another live quote before the session ends.'
-        pending = dict(binding, kind='quote', quote_attempts=used+1, retry_at=stamp(due),
+        pending = dict(binding, kind='quote', trade_date=day, quote_attempts=used+1, retry_at=stamp(due),
                        attempt=retry['attempt'] if retry else 0, snapshot_attempts=snapshot_attempts)
         # Never turn a short market data retry into a late submission after
         # sleep or prolonged slot contention. Keep any earlier spread cutoff.
@@ -1371,6 +1382,7 @@ class PaperEngine:
             if due >= deadline: return None, SPREAD_EXPIRED
             pending['spread_expires_at'] = stamp(deadline)
             expires = min(expires, deadline)
+        if now >= expires: return None, QUOTE_EXPIRED
         pending['quote_expires_at'] = stamp(expires)
         return pending, str(exc)
 
@@ -1384,6 +1396,7 @@ class PaperEngine:
         due = self.clock() + timedelta(minutes=settings['spread_retry_minutes'])
         if not date(quote['session_start']) <= self.clock() < due < date(quote['session_end']): return None
         return dict(attempt=attempt, snapshot_attempts=budget.attempts, trading_session='regular',
+                    trade_date=broker_trade_date(self.clock()),
                     quote_attempts=(retry or item).get('quote_attempts', 0),
                     retry_at=stamp(due), session_start=quote['session_start'],
                     session_end=quote['session_end'], conid=quote['conid'])
@@ -1420,16 +1433,21 @@ class PaperEngine:
             settings = cycle['plan']['settings']
             while True:
                 index = cycle['next_index']
-                retry = None
-                if index >= len(cycle['plan']['rows']):
-                    retry = min((b for b in cycle['blocked'] if b.get('retry_at')),
-                                key=lambda b:date(b['retry_at']), default=None)
-                    if not retry: break
-                    if self.clock() < date(retry['retry_at']):
-                        if retry.get('kind') == 'quote':
-                            self.next_quote_due = date(retry['retry_at'])
-                        return
+                # Short quote windows can expire during a long first pass.
+                # Keep the existing spread rechecks behind first-pass rows.
+                first_pass = index < len(cycle['plan']['rows'])
+                retry = min((b for b in cycle['blocked'] if b.get('retry_at')
+                             and (not first_pass or b.get('kind') == 'quote')),
+                            key=lambda b:date(b['retry_at']), default=None)
+                if retry and self.clock() >= date(retry['retry_at']):
                     index = retry['row_index']
+                elif first_pass:
+                    retry = None
+                else:
+                    if not retry: break
+                    if retry.get('kind') == 'quote':
+                        self.next_quote_due = date(retry['retry_at'])
+                    return
                 current = self.store.control()
                 if current['revision'] != cycle['revision'] or current['state'] not in EXECUTING:
                     raise PreparationSuperseded('A newer control change stopped order dispatch.')

@@ -1,6 +1,6 @@
 """Disposable paper journal, simulated market data, no live socket."""
 import asyncio
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 import tempfile
 import unittest
@@ -9,10 +9,11 @@ from ib_insync import Stock
 
 import paper_execution as pe
 from paper_preparation import Preparation, PreparationCancelled
+from paper_sessions import automatic_session
 from test_paper_broker import BrokerFixture
 from test_paper_performance import ConcurrentIB
 from test_paper_working_orders import WorkingBroker
-from test_paper_execution import NOW, quote
+from test_paper_execution import NOW, quote, row
 
 
 class QuoteRetryTests(unittest.TestCase):
@@ -90,6 +91,35 @@ class QuoteRetryTests(unittest.TestCase):
         self.tick()
         self.assertEqual(self.plan()['state'], 'completed')
         self.assertEqual(len(self.b.sent), 2)
+
+    def _slow_plan(self, mode):
+        self.b.rows = self.b.rows[:1] + [dict(self.b.rows[1], symbol=f'STK{i}') for i in range(2, 10)]
+        self.store.configure({'max_order_pct': 1})
+        def pricing(item, data, **options):
+            if item['symbol'] == 'BKNG':
+                return self.price(item, data, **options)
+            return quote(conid=int(item['symbol'][3:]), symbol=item['symbol'], observed_at=self.b.now.isoformat())
+        def estimate(intent):
+            self.estimates.append(intent['symbol'])
+            self.advance_clock(5)
+        self.b.quote = pricing
+        self.b.before_preview = estimate
+        self.b.after_submit = lambda intent:self.b.fill_order(len(self.b.sent)-1)
+        self.engine.command(mode, account=self.b.account)
+        if mode == 'run':
+            self.engine.step()
+        self.assertEqual(self.reads, [('BKNG',False), ('BKNG',True)])
+        self.assertEqual(self.estimates[:2], ['STK2','BKNG'])
+        self.assertFalse(self.plan()['blocked'])
+
+    def test_preview_services_due_quote_between_slow_commission_checks(self):
+        self._slow_plan('preview')
+        self.assertEqual([r['row_index'] for r in self.plan()['preview_results']], list(range(9)))
+        self.assertFalse(self.b.sent)
+
+    def test_execution_services_due_quote_without_advancing_first_pass_cursor(self):
+        self._slow_plan('run')
+        self.assertEqual([o['row_index'] for o in self.b.sent], [1,0,2,3,4,5,6,7,8])
 
     def test_execution_exhaustion_and_no_auto_rearm(self):
         self.failures = 10
@@ -202,6 +232,48 @@ class QuoteRetryTests(unittest.TestCase):
         self.assertIn('exhausted',self.plan()['interruption_reason'])
         self.assertFalse(self.store.orders())
 
+    def _snapshot_binding_change(self, cross_open):
+        self.b.rows = self.b.rows[:1]
+        if cross_open:
+            self.b.now = NOW.replace(hour=14, minute=29, second=50)
+        plan = self.b.plan
+        self.b.plan = lambda *a,**kw:dict(plan(*a,**kw), observed_at=self.b.now.isoformat())
+        def pricing(item, data, **options):
+            mode, window = automatic_session('20261216:0930-20261216:1600',
+                '20261216:0400-20261216:2000', 'America/New_York', self.b.now)
+            fields = dict(trading_session=mode, session_start=window[0].isoformat(),
+                          session_end=window[1].isoformat(), session_allowed=True)
+            conid = 1 if cross_open or not self.reads else 2
+            self.reads.append((conid, mode))
+            if len(self.reads) == 2:
+                raise pe.MissingQuote('missing sides: bid,ask', conid, fields)
+            return quote(symbol='BKNG', conid=conid, observed_at=self.b.now.isoformat(),
+                         regular_hours=mode=='regular', **fields)
+        snapshot = self.b.snapshot
+        def read():
+            if len(self.reads) == 1 and not self.b.reconnect_for_snapshot.called:
+                self.advance_clock(15)
+                raise TimeoutError()
+            return snapshot()
+        self.b.quote = pricing
+        self.b.snapshot = read
+        self.b.reconnect_for_snapshot = Mock()
+        self.engine._wait_for_snapshot = lambda seconds,revision:self.advance_clock(seconds)
+        self.execute()
+        self.tick()
+        self.b.reconnect_for_snapshot.assert_called_once()
+        self.assertFalse(self.b.sent)
+        self.assertFalse(self.plan()['quote_retries'])
+        self.assertIn('Contract or session changed', self.plan()['interruption_reason'])
+
+    def test_missing_quote_after_reconnect_cannot_switch_to_regular_hours(self):
+        self._snapshot_binding_change(cross_open=True)
+        self.assertEqual(self.reads, [(1,'extended'), (1,'regular')])
+
+    def test_missing_quote_after_reconnect_cannot_switch_contract(self):
+        self._snapshot_binding_change(cross_open=False)
+        self.assertEqual(self.reads, [(1,'regular'), (2,'regular')])
+
     def test_new_controls_and_restart_never_rearm(self):
         self.b.rows = self.b.rows[:1]
         for stop in (lambda:self.engine.command('stop'),self.engine.startup,
@@ -302,8 +374,9 @@ class StreamTests(BrokerFixture):
         asyncio.set_event_loop(self.loop)
         self.addCleanup(self.loop.close)
         self.addCleanup(asyncio.set_event_loop, None)
-        self.b = self.broker()
-        self.b.ib = self.ib = ConcurrentIB()
+        self.ib = ConcurrentIB()
+        with patch('ib_insync.IB', return_value=self.ib):
+            self.b = self.broker()
         self.b.QUOTE_TIMEOUT_SECONDS = .06
         self.snapshot = dict(account='DU123',positions={})
         self.requests = []
@@ -311,7 +384,7 @@ class StreamTests(BrokerFixture):
         def request(c,*args):
             ticker = original(c,*args)
             self.requests.append(ticker)
-            if c.symbol=='S00' and len(self.requests)==1:
+            if c.symbol=='S00' and not any(t.contract.symbol=='S00' for t in self.requests[:-1]):
                 # The first stream never produces an eligible receipt.
                 self.ib.live_streams.pop(c.conId)
             return ticker
@@ -346,6 +419,84 @@ class StreamTests(BrokerFixture):
         self.assertTrue(self.b.quote(item,self.snapshot,fresh=True)['live'])
         self.assertEqual(len(self.requests),2)
         self.assertFalse(self.ib.live_streams)
+
+    def test_unconsumed_miss_survives_snapshot_reconnect(self):
+        self.b._contracts[1000] = self.ib.detail(Stock('S00','SMART','USD')).contract
+        item = dict(symbol='S00', execution_contract={'conid':1000})
+        self.b.refresh_quotes([item], self.snapshot)
+        replacement = ConcurrentIB()
+        with patch('ib_insync.IB', return_value=replacement):
+            self.b.reconnect_for_snapshot()
+        self.b.refresh_quotes([item], self.snapshot)
+        with self.assertRaises(pe.MissingQuote):
+            self.b.quote(item, self.snapshot)
+        self.assertEqual(replacement.stream_calls, 0)
+
+    def test_new_preparation_discards_unconsumed_misses(self):
+        self.b._contracts[1000] = self.ib.detail(Stock('S00','SMART','USD')).contract
+        item = dict(symbol='S00', execution_contract={'conid':1000})
+        self.b.refresh_quotes([item], self.snapshot)
+        with self.b.preparation(self.p):
+            self.b.refresh_quotes([item], self.snapshot)
+            self.assertTrue(self.b.quote(item, self.snapshot)['live'])
+        self.assertEqual(len(self.requests), 2)
+
+    def _release_only_slot(self, retries, elapsed=5):
+        broker = WorkingBroker()
+        broker.account = broker.data['account'] = 'DU123'
+        broker.rows = []
+        for symbol in ('S01','S00'):
+            c = self.ib.detail(Stock(symbol,'SMART','USD')).contract
+            self.b._contracts[c.conId] = c
+            broker.rows.append(dict(row(), symbol=symbol, execution_contract={'conid':c.conId,'symbol':symbol}))
+        broker.quote = self.b.quote
+        broker.refresh_quotes = self.b.refresh_quotes
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        store = pe.PaperStore(Path(temp.name)/'journal.db')
+        engine = pe.PaperEngine(store, broker, clock=lambda:broker.now)
+        engine.startup()
+        store.configure(dict(schedule_mode='manual', max_working_orders=1, quote_retries=retries,
+                             quote_retry_seconds=10, daily_turnover_pct=100))
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return broker.now
+        for target, value in [('test_paper_broker.datetime',Clock), ('test_paper_performance.datetime',Clock),
+                              ('paper_broker.utcnow',lambda:broker.now)]:
+            mock = patch(target, value)
+            mock.start()
+            self.addCleanup(mock.stop)
+        engine.command('run', account=broker.account)
+        engine.step()
+        self.assertEqual([o['symbol'] for o in broker.sent], ['S01'])
+        self.assertEqual([t.contract.symbol for t in self.requests], ['S01','S00'])
+        broker.fill_order(0)
+        broker.now += timedelta(seconds=elapsed)
+        engine.step()
+        self.assertEqual(len(self.requests), 2)
+        self.assertEqual(len(broker.sent), 1)
+        return engine, broker, store
+
+    def test_full_slot_does_not_bypass_disabled_retries_on_next_pass(self):
+        _, _, store = self._release_only_slot(0)
+        plan = store.status()['current_plan']
+        self.assertFalse(plan['quote_retries'])
+        self.assertIn('missing sides', plan['blocked'][0]['reason'])
+
+    def test_full_slot_preserves_retry_delay_and_attempt_count(self):
+        engine, broker, store = self._release_only_slot(1)
+        wait = store.status()['current_plan']['quote_retries'][0]
+        self.assertEqual(pe.date(wait['retry_at']), NOW + timedelta(seconds=10))
+        broker.now += timedelta(seconds=5)
+        engine.step()
+        self.assertEqual([t.contract.symbol for t in self.requests], ['S01','S00','S00'])
+        self.assertEqual([o['symbol'] for o in broker.sent], ['S01','S00'])
+        self.assertEqual(store.status()['current_plan']['checks']['1']['quote_attempts'], 1)
+
+    def test_full_slot_cannot_restart_an_expired_retry_window(self):
+        _, _, store = self._release_only_slot(1, elapsed=40)
+        self.assertIn('expired', store.status()['current_plan']['blocked'][0]['reason'])
 
     def test_cancel_during_universe_backoff_drains_streams(self):
         self.p.quote_retry_seconds = 3

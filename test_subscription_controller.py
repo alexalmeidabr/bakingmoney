@@ -1,0 +1,684 @@
+"""Disposable HTTP review journal and archive, synthetic host only."""
+import json
+import time
+import unittest
+import uuid
+from unittest.mock import patch
+
+import test_work_supervisor
+from tools import subscription_controller as controller
+
+
+class Host:
+    def __init__(self):
+        self.threads = {}
+        self.sent = []
+        self.status = 'completed'
+        self.lose_reply = False
+
+    def open_thread(self):
+        return str(uuid.uuid4()), 'synthetic'
+
+    def start(self, thread, prompt):
+        assert thread not in self.threads
+        self.sent.append(thread)
+        package = json.loads(prompt)
+        assert package['binding']['agent_id'] == thread
+        files = {item['path']: json.dumps({'author': thread}) for item in package['outputs']}
+        now = time.time()
+        turn = dict(id=str(uuid.uuid4()), status=self.status, startedAt=now, completedAt=now,
+                    items=[dict(type='userMessage', content=[dict(type='text', text=prompt)])])
+        if self.status == 'completed':
+            turn['items'].append(dict(type='agentMessage', text=json.dumps(files)))
+        turn.update(rootTurnId=turn['id'], itemsView='full')
+        self.threads[thread] = turn
+        if self.lose_reply:
+            raise TimeoutError('Lost delivery acknowledgement')
+        return turn['id']
+
+    def resume_empty(self, thread, model):
+        assert thread not in self.threads and model == 'synthetic'
+
+    def started(self, thread, turn):
+        value = self.threads[thread]
+        assert value['id'] == turn
+        return dict(id=turn, status='inProgress', startedAt=value['startedAt'])
+
+    def wait(self, thread, turn):
+        return self.threads[thread]['status']
+
+    def read(self, thread):
+        turn = self.threads[thread]
+        if turn['status'] != 'inProgress':
+            turn['terminal_event'] = dict(thread_id=thread, turn_id=turn['id'], status=turn['status'],
+                                          started_at=turn.get('startedAt'), completed_at=turn.get('completedAt'))
+        return turn
+
+
+class Integration(unittest.TestCase):
+    transfer_fixture = test_work_supervisor.ControlHTTPTests.transfer_fixture
+
+    def setUp(self):
+        files, self.client, self.spec = self.transfer_fixture()
+        self.root = files.root
+        self.run_id = self.spec['run_id']
+        self.stage = self.spec['stage']
+        del self.spec['agent_id']
+        self.host = Host()
+
+    def launch(self):
+        return controller.launch(self.client, self.host, self.root, self.spec)
+
+    def state(self):
+        return self.client.get(self.run_id)['stages'][self.stage]
+
+    def recover(self):
+        return controller.reconcile(self.client, self.host, self.root, self.run_id, self.stage)
+
+    def test_controller_response_cannot_be_a_peer_dependency(self):
+        from copy import deepcopy
+        from shutil import copytree, copy2
+        from work_supervisor import check_peer_dependencies
+        import web_server as web
+
+        peer = Host()
+        folder = self.root / 'peer'
+        copytree(self.root, folder)
+        pin = self.launch()['response']
+        copy2(self.root / pin['path'], folder / pin['path'])
+        raw = json.loads((folder / pin['path']).read_bytes())
+        renamed = controller.write_bytes_once(folder, 'context.json', json.dumps(raw).encode())
+        run = self.client.get(self.run_id)
+        spec = dict(deepcopy(self.spec), stage='omission_auditor', event_id='request-2',
+                    expected_revision=run['revision'], report='other.json',
+                    kinds={'b.json':'output', 'b-handoff.json':'handoff'})
+        spec['dispatch'].update(role=spec['stage'], outputs=[
+            dict(path=name, format='json') for name in spec['kinds']])
+        answer = raw['messages'][-1]
+        extracted = controller.write_bytes_once(folder, 'answer.json', answer.encode())
+        reformatted = controller.write_bytes_once(folder, 'context.txt',
+            json.dumps(json.loads(answer), indent=2).encode())
+        wrapped = controller.write_bytes_once(folder, 'attached.json',
+            json.dumps({'inputs': [json.loads(answer)]}).encode())
+        for receipt in [pin, renamed, extracted, reformatted, wrapped]:
+            with self.subTest(path=receipt['path']), self.assertRaisesRegex(ValueError, 'peer'):
+                controller.launch(self.client, peer, folder, dict(spec, additional=[receipt]))
+        self.assertFalse(peer.sent)
+        # Shared server check must also exclude the original after retirement.
+        archive = web.evaluation_archive()
+        run.setdefault('stage_history', []).append(dict(stage=self.stage, state=run['stages'][self.stage]))
+        run['stages'][self.stage] = dict(status='pending')
+        # The local preflight rejected these before upload. Simulate a later
+        # producer adding them to the shared archive for the server-side check.
+        for receipt in [extracted, wrapped]:
+            controller.archive(folder, self.client, run, receipt)
+        for receipt in [pin, extracted, wrapped]:
+            with self.subTest(retired=receipt['path']), self.assertRaisesRegex(ValueError, 'peer'):
+                check_peer_dependencies(archive, run, spec['stage'], [receipt],
+                                        archive.get(run['symbol'], self.run_id)['files'], agent='other')
+
+    def test_unsealed_peer_messages_remain_private_but_shared_research_is_allowed(self):
+        from work_supervisor import check_peer_files
+        from hashlib import sha256
+        activation = 'sub-' + 'a' * 64
+        peer = dict(reservation=dict(activation=dict(id=activation)),
+                    output_contract=dict(outputs=[dict(path='a.json')]), status='running')
+        raw = {}
+        def put(name, data):
+            raw[name] = data
+            return dict(path=name, bytes=len(data), sha256=sha256(data).hexdigest())
+        first = '{"author":"independent", "research":{"date":"2026-12-29"}}'
+        message = json.dumps({'a.json': first})
+        envelope = dict(messages=['partial answer', message, 'truncated {'])
+        name = activation + '-response.json'
+        files = {name: put(name, json.dumps(envelope).encode())}
+        def check(data):
+            check_peer_files(lambda p: raw[p['path']], [put('input.txt', data)], files, [(peer, False)])
+        for data in [b'partial answer', b'truncated {', first.encode(),
+                     json.dumps(dict(answer=message)).encode(), json.dumps(json.loads(first), indent=2).encode()]:
+            with self.subTest(data=data), self.assertRaisesRegex(ValueError, 'peer'):
+                check(data)
+        check(b'{"date":"2026-12-29"}')
+
+    def test_inferred_interrupt_cannot_seal_a_stop_or_poison_later_delivery(self):
+        self.host.lose_reply = True
+        self.assertRaises(TimeoutError, self.launch)
+        original = self.host.read(self.host.sent[0])
+        reader = Host()
+        reader.threads.update(self.host.threads)
+        with patch.object(reader, 'read', return_value=dict(original, status='interrupted',
+                completedAt=None, items=original['items'][:1], terminal_event=None)):
+            with self.assertRaises(ValueError):
+                controller.reconcile(self.client, reader, self.root, self.run_id, self.stage)
+        self.assertFalse(list(self.root.glob('sub-*-host_finished.json')))
+        self.assertFalse(list(self.root.glob('sub-*-response.json')))
+        self.assertNotIn('output_bundle', self.state())
+        self.recover()
+        self.assertIn('output_bundle', self.state())
+        self.assertEqual(len(self.host.sent), 1)
+
+    def test_missing_host_response_blocks_manual_checkpoint(self):
+        self.host.lose_reply = True
+        self.assertRaises(TimeoutError, self.launch)
+        with self.assertRaises(ValueError):
+            self.manual_checkpoint()
+        self.assertNotIn('output_bundle', self.state())
+
+    def test_checkpoint_compares_against_archived_answer_even_without_controller(self):
+        self.host.lose_reply = True
+        self.assertRaises(TimeoutError, self.launch)
+        # Simulate the controller disconnecting after archiving the response and receipt.
+        with patch.object(controller, 'transfer', side_effect=TimeoutError):
+            self.assertRaises(TimeoutError, self.recover)
+        with self.assertRaises(ValueError):
+            self.manual_checkpoint()
+        self.assertNotIn('output_bundle', self.state())
+
+    def manual_checkpoint(self):
+        run, state = self.client.get(self.run_id), self.state()
+        files = [controller.write_bytes_once(self.root, name, b'{"answer":"different"}')
+                 for name in self.spec['kinds']]
+        handoff = dict(version='review_handoff_v1', dispatch=state['package']['dispatch'], outputs=files)
+        return controller.transfer(self.root, dict(action='checkpoint_assignment', run_id=self.run_id,
+            stage=self.stage, event_id='manual', expected_revision=run['revision'],
+            binding=state['output_contract']['binding'], handoff=handoff,
+            report=state['reservation']['activation']['id']+'-handoff.json'), self.client)
+
+    def test_restored_conflicting_bundle_blocks_completion_and_consumption(self):
+        import sqlite3
+        import web_server as web
+        from work_supervisor import check_completed_transfers
+        from types import SimpleNamespace
+        self.host.lose_reply = True
+        self.assertRaises(TimeoutError, self.launch)
+        # Seed the old, pre-enforcement state using an ordinary legacy activation.
+        def activation(value):
+            db = sqlite3.connect(web.operational_db_path())
+            try:
+                with db:
+                    run = json.loads(db.execute('SELECT data FROM work_review_runs WHERE id=?',
+                                               (self.run_id,)).fetchone()[0])
+                    run['stages'][self.stage]['reservation']['activation']['id'] = value
+                    db.execute('UPDATE work_review_runs SET data=? WHERE id=?', (json.dumps(run), self.run_id))
+            finally:
+                db.close()
+        original = self.state()['reservation']['activation']['id']
+        activation('legacy-activation')
+        self.manual_checkpoint()
+        activation(original)
+        before = self.state()['output_bundle']
+        with self.assertRaisesRegex(ValueError, 'bundle'):
+            self.recover()
+        run = self.client.get(self.run_id)
+        event = dict(action='complete', stage=self.stage, expected_revision=run['revision'],
+                     event_id='manual-complete', lease_id=self.state()['lease_id'],
+                     artifacts=before['files'], message='Synthetic completion attempt')
+        with self.subTest(gate='completion'), self.assertRaises(ValueError):
+            self.client.update(self.run_id, event)
+        run['stages'][self.stage]['status'] = 'completed'
+        with self.subTest(gate='consumption'), self.assertRaises(ValueError):
+            check_completed_transfers(SimpleNamespace(archive=web.evaluation_archive()), run)
+        self.assertEqual(self.state()['output_bundle'], before)
+        self.assertEqual(len(self.host.sent), 1)
+
+    def test_invalid_text_fails_before_reserving(self):
+        pin = controller.write_bytes_once(self.root, 'extra.txt', b'\xff\xfeD\x00')
+        self.spec['additional'] = [pin]
+        self.assertRaises(ValueError, self.launch)
+        self.assertEqual(self.state()['status'], 'pending')
+        self.assertFalse(self.host.sent)
+
+    def test_conflict_before_activation_can_continue_only_original_waiting_lease(self):
+        update = self.client.update
+
+        def race(run_id, event):
+            if event['action'] == 'activate':
+                update(run_id, dict(action='measurement', source='coordinator_observation',
+                       event_id='other-event', milestone='dependencies_ready',
+                       node_id='stage:'+self.stage+':'+event['lease_id'],
+                       expected_revision=event['expected_revision']))
+            return update(run_id, event)
+
+        with patch.object(self.client, 'update', race):
+            self.assertRaises(ValueError, self.launch)
+        waiting = self.state()
+        self.assertEqual(waiting['status'], 'reserved')
+        self.assertEqual(waiting['execution_attempts'], 0)
+        self.assertFalse(self.host.sent)
+        args = [self.client, self.host, self.root, self.run_id, self.stage]
+        lease = waiting['lease_id']
+        self.assertRaises(ValueError, controller.continue_waiting, *args, 'wrong')
+        with patch.object(self.host, 'resume_empty', side_effect=ValueError('not idle')):
+            self.assertRaises(ValueError, controller.continue_waiting, *args, lease)
+        self.assertFalse(self.host.sent)
+        from contextlib import nullcontext
+        with patch('tools.subscription_host.CodexHost', return_value=nullcontext(self.host)), patch('builtins.print'):
+            controller.main(['continue-waiting', self.run_id, self.stage, '--root', str(self.root),
+                             '--api', self.client.url, '--lease', lease, '--execute'])
+        self.assertEqual(self.host.sent, [waiting['agent_id']])
+        self.assertRaises(ValueError, controller.continue_waiting, *args, lease)
+        self.assertEqual(self.state()['execution_attempts'], 1)
+
+    def late_result(self, action, kind):
+        self.host.lose_reply = True
+        self.assertRaises(TimeoutError, self.launch)
+        self.client.update(self.run_id, dict(action=action, stage=self.stage, lease_id=self.state()['lease_id'],
+            message='Synthetic hold', failure_kind=kind, event_id='hold',
+            expected_revision=self.client.get(self.run_id)['revision']))
+
+    def test_late_result_checkpoints_without_releasing_block(self):
+        self.late_result('block', 'infrastructure_interruption')
+        self.recover()
+        self.assertIn('output_bundle', self.state())
+        self.assertEqual(self.state()['status'], 'blocked')
+        self.assertEqual(self.state()['failure']['kind'], 'infrastructure_interruption')
+        self.assertEqual(len(self.host.sent), 1)
+
+    def test_late_result_preserves_recoverable_failure(self):
+        self.late_result('fail', 'missing_artifacts')
+        self.recover()
+        self.assertIn('output_bundle', self.state())
+        self.assertEqual(self.state()['status'], 'failed')
+
+    def test_analytical_block_is_not_recoverable(self):
+        self.late_result('block', 'analytical_validation')
+        self.assertRaises(ValueError, self.recover)
+        self.assertNotIn('output_bundle', self.state())
+
+    def test_start_journaled_while_active_then_reconciled_once(self):
+        self.host.status = 'inProgress'
+        with patch.object(self.host, 'wait', side_effect=TimeoutError):
+            self.assertRaises(TimeoutError, self.launch)
+        run = self.client.get(self.run_id)
+        markers, = run['execution_measurements'].values()
+        self.assertEqual(set(markers), {'host_started'})
+        self.assertEqual(run['supervision']['assignments'][0]['next'], 'await_originals')
+        turn = self.host.read(self.host.sent[0])
+        self.assertEqual(markers['host_started']['occurred_at'], turn['startedAt'])
+        turn['status'] = 'interrupted'
+        self.recover()
+        after, = self.client.get(self.run_id)['execution_measurements'].values()
+        self.assertEqual(after['host_started'], markers['host_started'])
+        self.assertEqual(set(after), {'host_started', 'host_finished'})
+
+    def test_lost_start_measurement_reply_does_not_interrupt_author(self):
+        update = self.client.update
+        starts = []
+
+        def lost(run_id, event):
+            response = update(run_id, event)
+            if event.get('milestone') == 'host_started':
+                starts.append(event['event_id'])
+                raise TimeoutError('Lost measurement reply')
+            return response
+
+        with patch.object(self.client, 'update', lost):
+            self.launch()
+        self.assertIn('output_bundle', self.state())
+        self.assertEqual(len(starts), 1)
+        self.assertEqual(len(self.host.sent), 1)
+
+    def test_lost_start_reply_in_progress_only_records_start(self):
+        self.host.status = 'inProgress'
+        self.host.lose_reply = True
+        self.assertRaises(TimeoutError, self.launch)
+        self.assertRaises(ValueError, self.recover)
+        markers, = self.client.get(self.run_id)['execution_measurements'].values()
+        self.assertEqual(set(markers), {'host_started'})
+        self.assertNotIn('output_bundle', self.state())
+        self.assertEqual(len(self.host.sent), 1)
+
+    def test_roundtrip(self):
+        result = self.launch()
+        state = self.state()
+        self.assertEqual(state['execution_attempts'], 1)
+        self.assertIn('output_bundle', state)
+        self.assertEqual(state['status'], 'running')  # no analytical approval
+        run = self.client.get(self.run_id)
+        markers = run['execution_measurements']['stage:'+self.stage+':'+state['lease_id']]
+        self.assertEqual(set(markers), {'host_started', 'host_finished'})
+        self.assertNotEqual(markers['host_started']['host_event_id'], markers['host_finished']['host_event_id'])
+        self.assertEqual(markers['host_finished']['artifacts'], [result['terminal']])
+        self.assertEqual(json.loads((self.root/'a.json').read_bytes())['author'], state['agent_id'])
+        self.assertRaises(ValueError, self.launch)
+        self.recover()
+        self.assertEqual(len(self.host.sent), 1)
+        self.assertEqual(self.client.get(self.run_id)['revision'], run['revision'])
+
+    def test_exact_bundle_can_complete_after_validation(self):
+        self.launch()
+        state = self.state()
+        run = self.client.get(self.run_id)
+        self.client.update(self.run_id, dict(action='complete', stage=self.stage,
+            expected_revision=run['revision'], event_id='validated', lease_id=state['lease_id'],
+            artifacts=state['output_bundle']['files'], message='Synthetic validation control'))
+        self.assertEqual(self.state()['status'], 'completed')
+
+    def test_lost_reply_reconciles_exact_prompt_without_reexecution(self):
+        self.host.lose_reply = True
+        self.assertRaises(TimeoutError, self.launch)
+        self.assertRaises(ValueError, self.launch)
+        turn = self.host.threads[self.state()['agent_id']]
+        item = turn['items'][0]['content'][0]
+        original = item['text']
+        item['text'] = original + 'other input'
+        self.assertRaises(ValueError, self.recover)
+        item['text'] = original
+        self.recover()
+        self.assertIn('output_bundle', self.state())
+        self.assertEqual(len(self.host.sent), 1)
+
+    def test_unresolved_then_interrupted(self):
+        self.host.status = 'inProgress'
+        self.assertRaises(ValueError, self.launch)
+        turn = self.host.threads[self.state()['agent_id']]
+        with patch.dict(turn, id='unrelated', status='completed'):
+            self.assertRaises(ValueError, self.recover)
+        turn['status'] = 'interrupted'
+        result = self.recover()
+        from tools.review_recovery import get_file
+        proof = json.loads(get_file('/api/evaluations/NVDA/'+self.run_id,
+                                    result['terminal'], self.client.request))
+        self.assertEqual(proof['activation_id'], self.state()['reservation']['activation']['id'])
+        self.assertEqual(proof['state'], 'stopped')
+        self.assertEqual(proof['host_agent_id'], self.state()['agent_id'])
+        self.assertNotIn('output_bundle', self.state())
+        self.assertNotIn('terminal_observation', self.state())
+        import web_server as web
+        from types import SimpleNamespace
+        from review_proposal import verify_terminal
+        run = self.client.get(self.run_id)
+        self.client.update(self.run_id, dict(action='block', stage=self.stage,
+            expected_revision=run['revision'], event_id='block-interrupted',
+            lease_id=self.state()['lease_id'], message='Synthetic interruption'))
+        run = self.client.get(self.run_id)
+        store = SimpleNamespace(archive=web.evaluation_archive())
+        verify_terminal(store, run, self.stage, result['terminal'])
+        from review_continuation import host_stop
+        host_stop(proof, proof['binding'], run)
+        legacy = dict(proof)
+        del legacy['terminal_event']
+        pin = controller.archive(self.root, self.client, run,
+                                 controller.write_once(self.root, 'unconfirmed.json', legacy))
+        self.assertRaises(ValueError, verify_terminal, store, run, self.stage, pin)
+        self.assertRaises(ValueError, host_stop, legacy, proof['binding'], run)
+        foreign = dict(proof, terminal_event=dict(proof['terminal_event'], turn_id='foreign'))
+        self.assertRaises(ValueError, host_stop, foreign, proof['binding'], run)
+        run['stages'][self.stage]['reservation']['activation']['id'] = 'another-activation'
+        self.assertRaises(ValueError, verify_terminal, store, run, self.stage, result['terminal'])
+        self.assertEqual(len(self.host.sent), 1)
+
+
+    def test_overlapping_authors_have_separate_threads_and_no_peer_output(self):
+        from copy import deepcopy
+        from shutil import copytree
+        other = deepcopy(self.spec)
+        other_root = self.root / 'peer'
+        copytree(self.root, other_root)
+        other.update(stage='omission_auditor', event_id='request-2', report='other.json',
+                     kinds={'b.json':'output', 'b-handoff.json':'handoff'})
+        other['dispatch'].update(role=other['stage'], outputs=[
+            dict(path=name, format='json') for name in other['kinds']])
+        peer = Host()
+
+        def during_wait(thread, turn):
+            run = self.client.get(self.run_id)
+            other['expected_revision'] = run['revision']
+            self.assertEqual(self.state()['status'], 'running')
+            with patch.object(peer, 'open_thread', return_value=(thread, 'synthetic')):
+                self.assertRaises(ValueError, controller.launch, self.client, peer, other_root, other)
+            self.assertEqual(peer.sent, [])
+            controller.launch(self.client, peer, other_root, other)
+            text = peer.threads[peer.sent[0]]['items'][0]['content'][0]['text']
+            self.assertNotIn(thread, text)
+            self.assertNotIn('a.json', json.loads(text)['documents'])
+            return 'completed'
+
+        with patch.object(self.host, 'wait', during_wait):
+            self.launch()
+        self.assertNotEqual(peer.sent, self.host.sent)
+        self.assertNotIn(peer.sent[0], (self.root/'a.json').read_text())
+        for key in (self.stage, other['stage']):
+            self.assertIn('output_bundle', self.client.get(self.run_id)['stages'][key])
+
+    def test_lost_activation_response_never_sends(self):
+        update = self.client.update
+
+        def lost(run_id, event):
+            response = update(run_id, event)
+            if event['action'] == 'activate':
+                raise TimeoutError
+            return response
+
+        with patch.object(self.client, 'update', lost):
+            self.assertRaises(TimeoutError, self.launch)
+        self.assertRaises(ValueError, self.launch)
+        self.assertEqual(self.host.sent, [])
+        self.assertEqual(self.state()['execution_attempts'], 1)
+
+    def test_missing_times_and_malformed_output_keep_original(self):
+        self.host.lose_reply = True
+        self.assertRaises(TimeoutError, self.launch)
+        thread = self.state()['agent_id']
+        turn = self.host.threads[thread]
+        turn.update(startedAt=None, completedAt=None)
+        turn['items'][-1]['text'] = '{"../unsafe":"rejected"}'
+        self.assertRaises(ValueError, self.recover)
+        run = self.client.get(self.run_id)
+        self.assertFalse(run.get('execution_measurements'))
+        self.assertNotIn('output_bundle', self.state())
+        original, = self.root.glob('sub-*-response.json')
+        self.assertEqual(json.loads(original.read_text())['messages'], ['{"../unsafe":"rejected"}'])
+        self.assertFalse((self.root/'a.json').exists())
+
+    def test_cli_plan_and_wrong_scope_do_not_open_a_host(self):
+        with patch('tools.subscription_host.CodexHost') as host, patch('builtins.print'):
+            args = ['plan', self.run_id, self.stage, '--api', self.client.url]
+            controller.main(args)
+            for change in (dict(save_required=True), dict(supervisor_version=None),
+                           dict(abandonment={'reason':'retired'})):
+                run = dict(self.client.get(self.run_id), **change)
+                with patch.object(self.client, 'get', return_value=run):
+                    self.assertRaises(ValueError, self.launch)
+            host.assert_not_called()
+        self.assertFalse(self.host.sent)
+
+
+    def test_cli_completion_then_fresh_host_read_is_idempotent(self):
+        from tools.subscription_host import CodexHost, DISABLED
+        filename = self.root / 'prepare.json'
+        filename.write_text(json.dumps(self.spec), encoding='utf-8')
+        args = [self.run_id, self.stage, '--root', str(self.root), '--api', self.client.url, '--execute']
+        calls = []
+        thread = str(uuid.uuid4())
+
+        def rpc(host, method, params, notify=False):
+            calls.append(method)
+            if method in ('initialize', 'initialized'):
+                return {}
+            if method == 'account/read':
+                return {'account': {'type': 'chatgpt'}}
+            if method == 'config/read':
+                return dict(config=dict(features=dict.fromkeys(DISABLED, False),
+                            mcp_servers={}, project_doc_max_bytes=0, web_search='live'))
+            if method == 'model/list':
+                return dict(data=[dict(isDefault=True, hidden=False, model='synthetic')])
+            if method == 'thread/start':
+                self.assertEqual(params['model'], 'synthetic')
+                return dict(modelProvider='openai', model='synthetic', sandbox=dict(type='readOnly',
+                            networkAccess=False), approvalPolicy='never',
+                            thread=dict(id=thread, turns=[], ephemeral=False))
+            if method == 'turn/start':
+                self.assertEqual(self.state()['reservation']['phase'], 'activation_committed')
+                uid = self.host.start(params['threadId'], params['input'][0]['text'])
+                host.pending = [dict(method='turn/'+name, params=dict(threadId=thread,
+                                turn=dict(id=uid, status=status, startedAt=self.host.read(thread)['startedAt'],
+                                          completedAt=self.host.read(thread)['completedAt'])))
+                                for name, status in [('started','inProgress'), ('completed','completed')]]
+                return dict(turn=dict(id=uid))
+            if method == 'thread/read':
+                turn = self.host.read(params['threadId'])
+                path = self.root / 'sessions' / ('rollout-test-' + thread + '.jsonl')
+                path.parent.mkdir(exist_ok=True)
+                records = [dict(type='session_meta', payload=dict(id=thread)),
+                           dict(type='event_msg', payload=dict(type='task_started', turn_id=turn['id'],
+                                                               started_at=turn['startedAt'])),
+                           dict(type='event_msg', payload=dict(type='task_complete', turn_id=turn['id'],
+                                                               completed_at=turn['completedAt']))]
+                path.write_bytes(b''.join(json.dumps(r).encode() + b'\n' for r in records))
+                return dict(thread=dict(id=thread, path=str(path), turns=[turn]))
+            raise AssertionError(method)
+
+        with patch.object(CodexHost, 'connect'), patch.object(CodexHost, 'send', rpc), \
+                patch('tools.subscription_host.profile_home', return_value=self.root), patch('builtins.print'):
+            controller.main(['launch', *args, '--file', str(filename)])
+            activation = self.state()['reservation']['activation']['id']
+            with patch('sys.stderr'), self.assertRaises(SystemExit) as ex:
+                controller.main(['reconcile', *args, '--activation', 'wrong'])
+            self.assertEqual(ex.exception.code, 2)
+            controller.main(['reconcile', *args, '--activation', activation])
+        self.assertEqual(calls.count('turn/start'), 1)
+        self.assertEqual(calls.count('thread/read'), 2)
+        self.assertEqual(calls.count('model/list'), 1)
+        self.assertIn('output_bundle', self.state())
+
+    def test_failed_turn_and_coarse_clock_preserve_terminal_without_fake_time(self):
+        self.host.status = 'failed'
+        self.host.lose_reply = True
+        self.assertRaises(TimeoutError, self.launch)
+        run = self.client.get(self.run_id)
+        turn = self.host.threads[self.state()['agent_id']]
+        turn['startedAt'] = run['created_at'] - 0.1
+        self.assertEqual(self.recover()['status'], 'failed')
+        markers, = self.client.get(self.run_id)['execution_measurements'].values()
+        self.assertEqual(set(markers), {'host_finished'})
+        self.assertNotIn('output_bundle', self.state())
+
+    def test_stale_base_before_activation_blocks_host(self):
+        import web_server as web
+        from contextlib import closing
+        with closing(web.get_db_connection()) as db, db:
+            db.execute("INSERT INTO analysis_versions(id,analysis_root_id,version_number,symbol,expected_price,"
+                       "created_at) VALUES(2,1,2,'NVDA',100,'test')")
+        self.assertRaises(ValueError, self.launch)
+        self.assertFalse(self.host.sent)
+
+
+class TransportTests(unittest.TestCase):
+    def test_other_process_interruption_is_not_a_terminal_event(self):
+        from tools.subscription_host import CodexHost
+        host = CodexHost()
+        self.addCleanup(host.close)
+        turn = dict(id='u', rootTurnId='u', itemsView='full', status='interrupted',
+                    startedAt=12, completedAt=None, items=[])
+        with patch.object(host, 'send', return_value=dict(thread=dict(id='t', turns=[turn]))):
+            with self.assertRaises(RuntimeError):
+                host.read('t')
+
+    def test_restart_requires_one_matching_lifecycle_even_with_a_finish_time(self):
+        from tools.subscription_host import CodexHost
+        host = CodexHost()
+        self.addCleanup(host.close)
+        path = host.root / 'sessions' / 'rollout-test-t.jsonl'
+        path.parent.mkdir()
+        turn = dict(id='u', rootTurnId='u', itemsView='full', status='interrupted',
+                    startedAt=12, completedAt=13, items=[])
+        saved = dict(id='t', turns=[turn], path=str(path))
+        meta = dict(type='session_meta', payload=dict(id='t'))
+        started = dict(type='event_msg', payload=dict(type='task_started', turn_id='u', started_at=12))
+        end = dict(type='event_msg', payload=dict(type='turn_aborted', turn_id='u', started_at=12,
+                                                  completed_at=13, reason='interrupted'))
+        def read(*records):
+            path.write_bytes(b''.join(json.dumps(r).encode() + b'\n' for r in records))
+            return host.read('t')
+        with patch.object(host, 'send', return_value=dict(thread=saved)), \
+                patch('tools.subscription_host.profile_home', return_value=host.root):
+            for change in (dict(turn_id='other'), dict(completed_at=14), dict(reason='unknown'),
+                           dict(type='task_complete')):
+                with self.subTest(change=change), self.assertRaises(RuntimeError):
+                    read(meta, started, dict(end, payload=dict(end['payload'], **change)))
+            self.assertRaises(RuntimeError, read, meta, started)
+            self.assertRaises(RuntimeError, read, meta, started, end, end)
+            self.assertRaises(RuntimeError, read, dict(meta, payload=dict(id='other')), started, end)
+            self.assertEqual(read(meta, started, end)['terminal_event']['turn_id'], 'u')
+
+    def test_profile_instructions_stop_before_server_launch(self):
+        import os
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from tools.subscription_host import mcp_overrides
+        with TemporaryDirectory() as directory:
+            home = Path(directory)
+            env = dict(os.environ, CODEX_HOME=directory)
+            self.assertEqual(mcp_overrides(env), [])
+            for name in ('AGENTS.md', 'AGENTS.override.md'):
+                path = home / name
+                path.write_text('Unpinned author context')
+                with self.subTest(name=name), self.assertRaises(RuntimeError):
+                    mcp_overrides(env)
+                path.unlink()
+            self.assertEqual(mcp_overrides(env), [])
+
+    def test_wrong_profile_and_unsafe_overrides_fail_closed(self):
+        from tools.subscription_host import CodexHost, check_config, DISABLED
+        for account in (None, {'type':'apiKey'}):
+            with patch.object(CodexHost, 'connect'), patch.object(
+                    CodexHost, 'send', side_effect=[{}, None, {'account':account}]):
+                with self.assertRaises(RuntimeError), CodexHost():
+                    self.fail('accepted non-subscription account')
+        cfg = dict(mcp_servers={'local': {'enabled':False}}, features=dict.fromkeys(DISABLED, False),
+                   project_doc_max_bytes=0, web_search='live')
+        check_config(cfg)
+        for override in (dict(mcp_servers={'local':{}}), dict(features=dict(cfg['features'], memories=True)),
+                         dict(developer_instructions='unapproved'), dict(model_instructions_file='other.md'),
+                         dict(model_provider='custom'), dict(openai_base_url='https://example.invalid')):
+            self.assertRaises(RuntimeError, check_config, dict(cfg, **override))
+
+    def test_interruption_needs_bound_terminal_notification(self):
+        from tools.subscription_host import CodexHost
+        host = CodexHost()
+        self.addCleanup(host.close)
+        host.pending = []
+        completed = dict(method='turn/completed', params=dict(
+            threadId='t', turn=dict(id='u', status='interrupted')))
+        started = dict(method='turn/started', params=dict(threadId='t', turn=dict(id='u', status='inProgress')))
+        for end in (dict(completed, params=dict(completed['params'], threadId='foreign')), completed):
+            with patch.object(host, 'recv', side_effect=[started, KeyboardInterrupt, end]), \
+                    patch.object(host, 'send', return_value={}) as send:
+                self.assertEqual(host.started('t','u')['status'], 'inProgress')
+                if end == completed:
+                    self.assertEqual(host.wait('t','u'), 'interrupted')
+                else:
+                    self.assertRaises(RuntimeError, host.wait, 't','u')
+                send.assert_called_once_with('turn/interrupt', dict(threadId='t', turnId='u'))
+
+    def test_resume_rechecks_empty_identity_before_and_after_attach(self):
+        from tools.subscription_host import CodexHost
+        host = CodexHost()
+        self.addCleanup(host.close)
+        saved = dict(id='original', turns=[], status=dict(type='notLoaded'))
+        idle = dict(saved, ephemeral=False, status=dict(type='idle'))
+        ready = dict(sandbox=dict(type='readOnly', networkAccess=False), approvalPolicy='never',
+                     modelProvider='openai', model='synthetic', thread=idle)
+        with patch.object(host, 'default_model', return_value='synthetic'), \
+                patch('tools.subscription_host.profile_home'):
+            for previous in [dict(saved, turns=[{}]), dict(saved, id='other'), idle]:
+                with patch.object(host, 'send', return_value=dict(thread=previous)) as send:
+                    self.assertRaises(RuntimeError, host.resume_empty, 'original', 'synthetic')
+                    self.assertEqual(send.call_count, 1)
+            for changed in [dict(idle, turns=[{}]), dict(idle, id='other'), dict(idle, parentThreadId='peer')]:
+                with patch.object(host, 'send', side_effect=[dict(thread=saved), dict(ready, thread=changed)]):
+                    self.assertRaises(RuntimeError, host.resume_empty, 'original', 'synthetic')
+            with patch.object(host, 'send', side_effect=[dict(thread=saved), ready]) as send:
+                host.resume_empty('original', 'synthetic')
+                self.assertEqual([call.args[0] for call in send.call_args_list], ['thread/read', 'thread/resume'])
+
+    def test_thread_read_requires_one_exact_turn(self):
+        from tools.subscription_host import CodexHost
+        host = CodexHost()
+        self.addCleanup(host.close)
+        for record in [dict(id='other', turns=[{}]), dict(id='t', turns=[]), dict(id='t', turns=[{},{}]),
+                       dict(id='t', turns=[dict(id='a', rootTurnId='b', itemsView='full')]),
+                       dict(id='t', turns=[dict(id='a', rootTurnId='a', itemsView='summary')])]:
+            with patch.object(host, 'send', return_value={'thread':record}):
+                self.assertRaises(RuntimeError, host.read, 't')

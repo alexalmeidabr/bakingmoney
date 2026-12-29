@@ -165,6 +165,9 @@ def clear_for_proposal(run, archive, store):
 
 
 def original_document(run, archive, state, kind):
+    from subscription_evidence import activation_id, check_outputs
+    if activation_id(state):
+        check_outputs(archive, run, state['output_contract']['binding']['stage'], state['output_bundle']['files'])
     declared = {p['path'] for p in state['output_contract']['outputs']
                 if p['kind'] == kind and p['path'].lower().endswith('.json')}
     pins = [pin for pin in state['output_bundle']['files'] if pin['path'] in declared]
@@ -740,6 +743,8 @@ def verify_terminal(store, run, stage, proof):
             or record.get('receipt_source') != 'host_controller' or record.get('state') != 'stopped'
             or not isinstance(record.get('host_event_id'), str) or not record['host_event_id'].strip()):
         raise RunConflict('Require exact original stopped host evidence for this blocked activation')
+    from subscription_evidence import check_terminal
+    check_terminal(run, binding(run, stage), record)
 
 
 def local_decision(store, run, event, now):

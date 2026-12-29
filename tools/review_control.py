@@ -19,7 +19,7 @@ from work_supervisor import (AUTHOR_STAGES, SCENARIOS, SEARCH, VERSION, assignme
                              reserved_document_check)
 
 
-def transfer(root, spec, client):
+def transfer(root, spec, client, *, require_utf8=False):
     root = Path(root).resolve()
     run = client.get(spec['run_id'])
     stage = spec['stage']
@@ -115,6 +115,10 @@ def transfer(root, spec, client):
         refs = author_dependencies(run, stage, agent, expanded, report['input_hash'])
         check_peer_files(read_pin, refs, existing['files'], peer_states(run, stage))
         for pin in expanded:
+            if require_utf8:
+                # The subscription transport embeds every dependency as text.
+                # Fail while the assignment is still pending, before any upload.
+                read_pin(pin).decode('utf-8')
             check = reserved_document_check(run, pin['path'], pin['sha256'])
             if check:
                 check(read_pin(pin))

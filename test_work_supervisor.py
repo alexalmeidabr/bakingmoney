@@ -2028,6 +2028,169 @@ class WorkSupervisorTests(unittest.TestCase):
         self.assertEqual(plan['output_state'], 'bundle_verified')
         self.assertEqual(plan['next_action'], 'historical_only')
 
+    def test_waiting_release_retires_associated_runtime_during_pause(self):
+        from review_reservations import approve_stop
+        from review_recovery import linked_execution
+        release = self.waiting_release()
+        self.apply('activity', activity=dict(id='prep', kind='coordinator', stage=self.stage, label='Prep',
+                       agent_id='lead', input_hash='4'*64, status='running'))
+        self.clock += 10
+        run = self.apply('block', lease_id=release['lease_id'], message='Awaiting release')
+        approve_stop(self.store, 'run', self.stage, release, 'admin')
+        self.clock += 10
+        self.store.update('run', dict(release, event_id='release', expected_revision=run['revision']))
+        self.clock += 80
+        self.restart()
+        run = self.get()
+        self.assertTrue(run['activities']['prep']['historical'])
+        self.assertEqual(run['active_work_count'], 0)
+        with self.store.connect() as c:
+            linked = linked_execution(c, 'TEST', 'run')
+        for view in (run, linked):
+            self.assertFalse(view['execution_clock_running'])
+            self.assertEqual(view['execution_elapsed_seconds'], 20)
+
+    def test_active_author_cannot_be_named_correction_coordinator(self):
+        import review_continuation as continuation
+        import review_correction as correction
+        self.active()
+        self.apply('adopt_recovery_policy', policy_version=continuation.VERSION,
+                   document=self.put('policy.md', continuation.policy_document()), reason='Adopt')
+        args = dict(policy_version=correction.VERSION, document=self.put('correct.md', correction.policy_document()),
+                    reason='Adopt', coordinator_id='worker')
+        with self.assertRaisesRegex(RunConflict, 'coordinator'):
+            self.apply('adopt_evidence_correction', **args)
+        self.apply('adopt_evidence_correction', **dict(args, coordinator_id='lead'))
+        with self.assertRaisesRegex(RunConflict, 'immutable'):
+            self.apply('adopt_evidence_correction', **dict(args, coordinator_id='another'))
+
+    def interrupted_final_stage(self, stage, *, classify=False):
+        import review_continuation as continuation
+        from review_recovery import binding
+        pid = self.setup_proposal()
+        self.store.operator_decision('run', self.event('decide_proposal', operator='fixture',
+            proposal_id=pid, outcome='approve', reason='Reviewed'))
+        self.stage = 'save'
+        run = self.apply('start', agent_id='coordinator', input_hash=canonical_hash(self.payload))
+        result = self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
+        receipt = dict(saved_version_id=result['version_id'], submission_hash=result['submission_hash'])
+        if stage == 'readback':
+            self.apply('complete', lease_id=run['stages']['save']['lease_id'], **receipt,
+                       artifacts=[self.put('saved.json', json.dumps(result).encode())])
+            self.stage = stage
+            run = self.apply('start', agent_id='reader', input_hash=canonical_hash(receipt))
+        policy = self.put('policy.md', continuation.policy_document())
+        self.apply('adopt_recovery_policy', policy_version=continuation.VERSION, document=policy, reason='Resume')
+        identity = binding(run, stage)
+        refs = [dict(path=n, sha256=h, bytes=self.archive.get('TEST','run')['files'][n]['bytes'])
+                for n,h in self.pins.items()]
+        refs.extend([policy, self.put('approved.json', json.dumps(self.payload).encode()), self.put('committed.json', json.dumps(receipt).encode())])
+        lease = identity['lease_id']
+        self.apply('output_contract', lease_id=lease, dependencies=refs,
+                   outputs=[dict(path='result.json', kind='output'), dict(path='notes.json', kind='handoff')])
+        files = [self.put('result.json', json.dumps(result).encode()), self.put('notes.json', b'{}')]
+        self.apply('checkpoint_assignment', lease_id=lease, files=files)
+        if classify:
+            self.apply('classify_blocker', lease_id=lease, blocker=dict(id='offline',
+                category='infrastructure_interruption', owner='coordinator', reason='Lost connection',
+                remediation='Read originals', completion_criteria='Output verified', evidence=files))
+        else:
+            self.apply('block', lease_id=lease, failure_kind='infrastructure_interruption', message='Offline')
+        return dict(receipt, lease_id=lease, artifacts=files), identity
+
+    def dispatch_final_validation(self, identity):
+        from review_continuation import dispatch_identity
+        args = dict(lease_id=identity['lease_id'], dispatch_id=dispatch_identity(identity))
+        stop = dict(receipt_source='host_controller', binding=identity, host_agent_id=identity['agent_id'],
+                    state='stopped', host_event_id='confirmed')
+        self.apply('recovery_dispatch', **args, reason='Resume', claimant_id='test',
+                   host_receipt=self.put('stop.json', json.dumps(stop).encode()))
+        ack = dict(receipt_source='host_controller', binding=identity, validator_host_id='reader2',
+                   dispatch_id=args['dispatch_id'], status='accepted', host_event_id='ack')
+        return dict(args, host_receipt=self.put('ack.json', json.dumps(ack).encode()))
+
+    def test_recovery_ack_required_before_readback_completion(self):
+        receipt, identity = self.interrupted_final_stage('readback')
+        ack = self.dispatch_final_validation(identity)
+        with self.assertRaisesRegex(RunConflict, 'committed host'):
+            self.apply('complete', **receipt)
+        self.apply('recovery_dispatch_receipt', **ack)
+        self.assertEqual(self.apply('complete', **receipt)['status'], 'completed')
+
+    def test_recovered_blocker_cannot_be_stranded_by_readback(self):
+        receipt, identity = self.interrupted_final_stage('readback', classify=True)
+        self.apply('recover_output', lease_id=identity['lease_id'], worker_stopped=True, reason='Restore')
+        with self.assertRaisesRegex(RunConflict, 'blocker'):
+            self.apply('complete', **receipt)
+        self.assertEqual(self.get()['supervision']['assignments'][0]['next'], 'resolve_blocker')
+        self.apply('resolve_blocker', blocker_id='offline', reason='Originals verified', evidence=receipt['artifacts'])
+        self.assertEqual(self.apply('complete', **receipt)['status'], 'completed')
+
+    def test_reconcile_save_requires_original_validator_stop(self):
+        self.check_final_validator('save', 'reconcile_save')
+
+    def test_reconcile_readback_requires_original_validator_stop(self):
+        self.check_final_validator('readback', 'reconcile_readback')
+
+    def check_final_validator(self, stage, action):
+        from review_recovery import recovery_plan
+        receipt, identity = self.interrupted_final_stage(stage)
+        ack = self.dispatch_final_validation(identity)
+        self.apply('block', lease_id=identity['lease_id'], failure_kind='infrastructure_interruption',
+                   message='Offline again')
+        with self.assertRaisesRegex(RunConflict, 'committed host'):
+            self.apply(action, **receipt)
+        self.assertEqual(self.get()['supervision']['assignments'][0]['next'], 'reconcile_delivery')
+        run = self.apply('recovery_dispatch_receipt', **ack)
+        with self.assertRaisesRegex(ValueError, 'validator'):
+            self.apply(action, **receipt)
+        self.assertEqual(run['supervision']['assignments'][0]['next'], 'verify_validator_stop')
+        self.assertEqual(recovery_plan(self.archive, run)['stages'][stage]['next_action'], 'verify_validator_stop')
+        key = ack['dispatch_id']
+        proof = dict(receipt_source='host_controller', binding=identity, dispatch_id=key,
+                     host_agent_id='reader2', state='stopped', host_event_id='reader2-stopped')
+        pin = self.put('validator-stop.json', json.dumps(proof).encode())
+        done = self.apply(action, host_stops={key:pin}, **receipt)
+        self.assertEqual(done['stages'][stage]['status'], 'completed')
+        self.assertEqual(done['recovery_validator_stops'][key], pin)
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0], 2)
+
+    def test_correction_coordinator_cannot_self_verify_with_padded_identity(self):
+        apply = self.apply
+        def padded(action, **args):
+            if action == 'adopt_evidence_correction':
+                verifier = self.payload['evidence_provenance']['agents'][2]['run_id']
+                args['coordinator_id'] = ' ' + verifier + ' '
+            return apply(action, **args)
+        self.apply = padded
+        with self.assertRaisesRegex(ValueError, 'coordinator'):
+            self.setup_proposal(correction=True)
+        self.assertNotIn('evidence_correction', self.get())
+
+    def test_prior_correction_with_coordinator_as_verifier_cannot_publish(self):
+        self.approve_and_start(self.setup_proposal(correction=True))
+        coordinator = ' ' + self.get()['stages']['evidence_verifier']['agent_id'] + ' '
+        with self.store.connect() as c:
+            c.execute("""UPDATE work_review_runs SET data=json_set(data,
+                '$.evidence_correction.coordinator_id',?, '$.evidence_correction.cycles[0].coordinator_id',?)""",
+                (coordinator, coordinator))
+        with self.assertRaisesRegex(self.web.AnalysisConflictError, 'coordinator'):
+            self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0], 1)
+
+    def test_correction_coordinator_cannot_be_assigned_independent_research(self):
+        import review_continuation as continuation
+        import review_correction as correction
+        self.apply('adopt_recovery_policy', policy_version=continuation.VERSION,
+                   document=self.put('policy.md', continuation.policy_document()), reason='Adopt')
+        event = dict(policy_version=correction.VERSION, document=self.put('correct.md', correction.policy_document()),
+                     reason='Adopt', coordinator_id='worker')
+        run = self.apply('adopt_evidence_correction', **event)
+        with self.assertRaisesRegex(RunConflict, 'coordinator'):
+            self.store.update('run', self.prepare())
+        self.assertEqual(self.get()['revision'], run['revision'])
+        self.store.update('run', dict(self.prepare(), agent_id='independent'))
+
     def test_readback_requires_intact_approval_and_save_receipts(self):
         receipt = self.save_for_archive()
         self.stage = 'readback'

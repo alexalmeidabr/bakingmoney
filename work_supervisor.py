@@ -169,6 +169,7 @@ def eligible(run, stage):
 
 def assignment(run, stage, state, now):
     from review_presentation import node_presentation
+    from review_recovery import validation_guidance
     node = dict(state, id=stage_node_id(stage, state))
     activation = state.get('reservation', {}).get('activation')
     bundle = state.get('output_bundle')
@@ -181,17 +182,15 @@ def assignment(run, stage, state, now):
     elif state.get('reservation', {}).get('release_approved'):
         action = 'cancel_reservation'
     elif stage == 'save':
-        action = 'reconcile_commit'
+        action = validation_guidance(run, stage, 'reconcile_commit') if bundle else 'reconcile_commit'
     elif state['status'] in {'blocked','failed'}:
         if state.get('reservation', {}).get('phase') == 'reserved':
             action = 'verify_never_activated'
         elif stage == 'readback' and state.get('failure', {}).get('kind') in RECOVERABLE_FAILURES:
-            action = 'reconcile_readback'
+            action = validation_guidance(run, stage, 'reconcile_readback') if bundle else 'reconcile_readback'
         else:
-            from review_recovery import validation_guidance
             action = validation_guidance(run, stage, 'inspect_recovery') if bundle else 'reconcile_delivery'
     elif bundle:
-        from review_recovery import validation_guidance
         action = validation_guidance(run, stage, 'validate_originals')
     elif activation:
         action = 'await_originals' if 'host_started' in markers else 'reconcile_delivery'
@@ -331,6 +330,17 @@ def before(store, run, e):
         raise ValueError('Stage must be a string when supplied')
     if not e.get('event_id') or not e['event_id'].strip():
         raise ValueError('Stable event_id required for supervised work')
+    if action in {'complete', 'reconcile_save', 'reconcile_readback'} and stage in STAGES:
+        # A dispatch claim leaves the original lease running while delivery is
+        # unknown. Don't let completion retire that lease before its receipt.
+        if stage in {'save', 'readback'}:
+            check_host_certainty(run)
+        elif any(d['state'] == 'committed' and d['binding']['stage'] == stage
+                 for d in run.get('recovery_dispatches', {}).values()):
+            raise RunConflict('Reconcile committed host dispatch before stage completion')
+        if stage == 'readback' and any(b['status'] == 'recovery_started'
+                                       for b in run.get('blockers', {}).values()):
+            raise RunConflict('Resolve recovered blockers with archived evidence before closing readback')
     if action == 'challenge_decision' and run.get('challenge_decision'):
         raise RunConflict('Challenge disposition already recorded. Continue the required re-evaluation.')
     if (run.get('recovery_dispatches') and action in {'cancel', 'retry', 'invalidate', 'evidence_amendment',
@@ -516,6 +526,9 @@ def check_assignment(run, stage, agent, digest):
         raise RunConflict('Reservation must retain the pinned stage input')
     if not isinstance(agent, str) or not agent or agent != agent.strip():
         raise ValueError('Require the exact nonblank author ID without surrounding whitespace')
+    if run.get('evidence_correction'):
+        from review_correction import check_coordinator
+        check_coordinator(run, run['evidence_correction']['coordinator_id'], stage=stage, agent=agent)
     # Only a committed activation counts here. A cancelled reservation can
     # carry forward earlier attempts by a different author.
     family = next(g for g in (SEARCH + ('evidence_verifier',), VARIABLES, SCENARIOS) if stage in g)

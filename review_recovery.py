@@ -304,6 +304,9 @@ def validation_guidance(run, stage, default):
         default = 'classify_failure'
     else:
         default = validation_hold(run, stage) or default
+    if run.get('supervisor_version') and stage == 'readback' and any(
+            b['status'] == 'recovery_started' for b in run.get('blockers', {}).values()):
+        default = 'resolve_blocker'
     if not dispatches or (status != 'running' and not interrupted):
         return default
     from review_continuation import dispatch_identity

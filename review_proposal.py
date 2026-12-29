@@ -71,7 +71,8 @@ def journal_stop_receipts(store, run):
             SELECT data FROM work_review_events WHERE run_id=? AND revision<=?
               AND json_type(data, '$.host_stops')='object'
               AND json_extract(data, '$.action') IN ('correction_candidate', 'recover_output',
-                  'retry', 'invalidate', 'cancel', 'evidence_amendment', 'adopt_economic_contract')
+                  'retry', 'invalidate', 'cancel', 'evidence_amendment', 'adopt_economic_contract',
+                  'reconcile_save', 'reconcile_readback')
         """, (run['id'], run['revision']))
         for (raw,) in rows:
             event = json.loads(raw)
@@ -117,11 +118,14 @@ def verify_archive_originals(run, archive, *, store, checked_bundles=()):
 def clear_for_proposal(run, archive, store):
     from work_supervisor import global_hold, check_activities, check_author_contract, check_peer_dependencies
     from review_reservations import AUTHOR_STAGES
-    from review_correction import check_gate
+    from review_correction import check_coordinator, check_gate, current
     hold = global_hold(run)
     if hold:
         raise RunConflict(hold)
     check_gate(run, 'scenario_validation', 'complete')
+    cycle = current(run)
+    if cycle and cycle['status'] == 'accepted':
+        check_coordinator(run, cycle['coordinator_id'])
     check_host_certainty(run)
     if any(b['status'] in {'open', 'amendment_started', 'recovery_started'} for b in run.get('blockers', {}).values()):
         raise RunConflict('Resolve material findings first')
@@ -704,6 +708,13 @@ def reconcile_commit(store, run, event, now):
             raise RunConflict('Require an interrupted readback of the exact committed version')
     if not store.readback_validator:
         raise RunConflict('Actual committed-result verification required')
+    # Manual reconciliation takes over from the dispatched validator. A
+    # verified database commit alone cannot establish that worker's stop.
+    from review_correction import verify_recovery_validators_stopped
+    stops = event.get('host_stops', {})
+    if not isinstance(stops, dict):
+        raise ValueError('Exact recovery-validator stop receipt map required')
+    verify_recovery_validators_stopped(store, run, {stage}, stops, unfinished_only=True)
     prior = dict(status=state['status'], failure=state.get('failure'),
                  finished_at=state.get('finished_at'))
     state['status'] = 'running'

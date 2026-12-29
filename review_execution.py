@@ -162,12 +162,13 @@ def runtime_accounting(run, now, end, origin, events):
             # records a coordinator execution interval. Only explicit running
             # work, activation or verified output recovery can resume that clock.
             pass
-        elif action in {'retry', 'invalidate', 'evidence_amendment', 'correction_candidate'}:
+        elif (action in {'retry', 'invalidate', 'evidence_amendment', 'correction_candidate'}
+              or run.get('supervisor_version') and action == 'cancel_reservation'):
             from review_continuation import descendants
             from review_runs import STAGES
             affected = (descendants('evidence_verifier', STAGES) if action == 'correction_candidate' else
                         set(STAGES) if stage in (None, 'all') else
-                        {stage} if action == 'retry' else descendants(stage, STAGES))
+                        {stage} if action in {'retry', 'cancel_reservation'} else descendants(stage, STAGES))
             if approval and 'scenario_validation' in affected:
                 # The previous validated candidate no longer awaits approval.
                 # Retain the pause until actual execution resumes; subsequent

@@ -229,6 +229,15 @@ recording the stop and again before retiring the assignment. No
 author output is due before activation. A recorded host start counts as a fresh
 progress signal in both the assignment list and the workflow graph.
 
+When releasing an unactivated reservation, the runtime calculation also
+retires its associated historical activities. Time spent paused after release
+stays excluded until work resumes.
+
+Use the exact correction coordinator ID without surrounding whitespace at
+policy adoption. The coordinator must be distinct from both research authors
+and the original and replacement verifiers. Previously recorded identities
+remain unchanged. A conflicting identity holds approval and publication.
+
 After explicit policy adoption, a verifier bundle containing a supported
 correction request enters the existing bounded correction workflow. Its limits,
 amendment scope, independence, preflight and host reconciliation rules remain
@@ -472,7 +481,14 @@ recorded hold before resuming validation.
 Resolve each `recovery_started` blocker with `resolve_blocker`, the blocker ID,
 a reason and archived evidence once the interruption has been addressed.
 Reconcile uncertain delivery first. Outstanding recovery blockers hold
-proposal validation and publication.
+proposal validation, publication and final readback closure.
+
+Record the original host acknowledgement before completing a stage with a
+pending validation dispatch. This includes save and readback. If the host
+accepted validation and manual reconciliation is required, obtain the bound
+terminal validator receipt first. Supply it in `host_stops` keyed by the
+dispatch ID on `reconcile_save` or `reconcile_readback`. Reuse an existing
+verified stop for that dispatch. Never resend the valuation.
 
 Supervised save and readback completion require a readable managed archive
 and verified artifact receipts. Both steps recheck the archived approved

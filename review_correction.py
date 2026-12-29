@@ -90,6 +90,25 @@ def _unsaved(store, run):
     store.unsaved_validator(run)
 
 
+def check_coordinator(run, coordinator, *, stage=None, agent=None):
+    """Keep correction coordination independent on both sides of policy adoption."""
+    from review_runs import RunConflict
+    if not run.get('supervisor_version'):
+        return
+    roles = ('evidence_assembler', 'omission_auditor', 'evidence_verifier')
+    authors = [run['stages'][name] for name in roles]
+    active = {s['agent_id'].strip() for s in authors if s.get('reservation', {}).get('activation')}
+    cycle = current(run)
+    if cycle and cycle['status'] != 'superseded':
+        active.add(cycle['original_binding']['agent_id'].strip())
+    if stage in roles:
+        active.add(agent.strip())
+    # Older journals can contain surrounding whitespace. Compare without
+    # changing the archived coordinator ID or any existing binding.
+    if coordinator.strip() in active:
+        raise RunConflict('Correction coordinator cannot serve as an independent evidence author')
+
+
 def transition(store, run, event, now, stages):
     from review_runs import RunConflict
     _id(event.get('event_id'))
@@ -102,8 +121,12 @@ def transition(store, run, event, now, stages):
             raise ValueError('Archive exact supported correction policy bytes before adoption')
         _text(event.get('reason'))
         coordinator = _text(event.get('coordinator_id'))
+        if run.get('supervisor_version') and coordinator != coordinator.strip():
+            raise ValueError('Exact correction coordinator ID without surrounding whitespace required')
+        check_coordinator(run, coordinator)
         if run.get('evidence_correction'):
-            if run['evidence_correction']['document'] != pin:
+            if run['evidence_correction']['document'] != pin or (
+                    run.get('supervisor_version') and run['evidence_correction']['coordinator_id'] != coordinator):
                 raise RunConflict('Correction policy adoption is immutable')
             return
         run['evidence_correction'] = dict(version=VERSION, document=pin, adopted_at=now,
@@ -149,6 +172,7 @@ def transition(store, run, event, now, stages):
                                                or not finding['detail'].strip()):
             raise ValueError('A supervised correction requires nonempty verifier finding detail')
         coordinator = _text(event.get('coordinator_id'))
+        check_coordinator(run, coordinator)
         if coordinator != p['coordinator_id']:
             raise ValueError('Correction coordinator must match explicit policy adoption')
         if coordinator in {state.get('agent_id'), run['stages']['evidence_assembler'].get('agent_id'),
@@ -268,6 +292,7 @@ def transition(store, run, event, now, stages):
         state = run['stages']['evidence_verifier']
         if state['status'] not in {'running', 'blocked'} or state.get('input_hash') != c['new_input_hash']:
             raise RunConflict('Current corrected input must have a fresh verifier invocation')
+        check_coordinator(run, c['coordinator_id'])
         banned = {c['coordinator_id'], c['original_binding']['agent_id'],
                   run['stages']['evidence_assembler'].get('agent_id'), run['stages']['omission_auditor'].get('agent_id')}
         banned.update(d.get('coordinator_host_id') for cycle in p['cycles'] for d in cycle['dispatches'].values())
@@ -555,6 +580,7 @@ def dispatch(store, run, event, now):
     if run.get('supervisor_version'):
         from work_supervisor import require_current
         require_current(store, run)
+        check_coordinator(run, c['coordinator_id'])
         # A previously recorded acceptance may predate the contradiction check.
         if task == 'continue' and _bundle_report(store, run, c['assessment']).get('correction_requests'):
             raise RunConflict('Independent assessment still requests correction. Review the archived verdict.')

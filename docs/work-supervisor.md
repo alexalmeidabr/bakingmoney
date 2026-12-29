@@ -42,7 +42,10 @@ wake a disconnected chat. A trusted host or the user must resume Work.
 A supervised challenge records its disposition once. Before accepting it,
 the server verifies the current Base and the archive's run and methodology
 pins, checks for a committed save and reads the three reviewers' archived
-outputs and the disposition artifacts again.
+outputs and the disposition artifacts again. For contracted reviewers it also
+reads the complete bundle manifest and original dependencies. Reviewers
+recorded before a stage is assigned retain their activity ID and a null stage
+in the binding. Use that ID for both `activity_id` and `lease_id`.
 An active infrastructure hold prevents a decision. Resolve outstanding
 analytical findings before closing with `no_change` or `supplement_only`.
 Replay the original event
@@ -68,6 +71,8 @@ run folder. Match the exact spelling and case of every reserved output.
 The archive reserves `manifest.json` and `evaluation-index.json` in all
 letter cases. Each local transfer needs a slot for its generated report
 within the 500-file limit. Plan at most 499 outputs including companions.
+The restore helper checks the 500-file dependency and output limits
+separately and rejects name collisions across both groups and the manifest.
 Use a fresh name for each generation. Supply real receipts with
 exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
 
@@ -78,12 +83,15 @@ exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
   of other pinned role dependencies and a `kinds` map from each planned
   filename to its archive contract kind. Include at least an output and a
   handoff. Plan every mandatory companion. The helper validates the files,
-  checks output kinds and filename collisions before uploading, generates
+  checks output kinds, filename collisions, pinned input hashes and peer
+  assignments before uploading, generates
   the dispatch report, transfers the originals and checks a separate download. The server verifies the role input and expands common
   and adopted dependencies, then commits the reservation and output contract
   in one journal revision. Direct journal callers supply `role_input`, full
   `dependencies` including the named role contract and `outputs` with path
-  and kind. Preserve the returned contract and dispatch report receipt.
+  and kind. Role inputs require a JSON filename. The extension is
+  case-insensitive, but every receipt must use the original spelling.
+  Preserve the returned contract and dispatch report receipt.
 - Check the complete package, real agent readiness and mandatory reading
   instructions. Commit the existing `activate` event once with the exact
   lease and unique activation ID before sending analytical work through
@@ -234,7 +242,10 @@ the existing execution count and all amendment and correction requirements.
 Complete the normal full economic review and submit a bound dry run with
 `work_review_run_id`. Archive the complete JSON request and response. Include
 both receipts in the scenario_validation completion artifacts and in
-`proposal` under `request` and `preview`. BakingMoney rechecks the Base, original
+`proposal` under `request` and `preview`. When using an output contract, declare
+the request and preview as JSON outputs and include them in the sealed
+bundle. A handoff or extra attachment cannot replace a declared record.
+BakingMoney rechecks the Base, original
 bundles, reviewer identities, ordered aggregate price midpoints, economic
 models and recalculated preview. A read-only run ends here.
 

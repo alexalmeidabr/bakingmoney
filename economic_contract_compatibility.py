@@ -152,7 +152,7 @@ def _documents(archive, run, stage):
 def _input(archive, run, stage):
     state = run['stages'][stage]
     for pin in state['output_contract']['dependencies']:
-        if pin['path'].endswith('.json'):
+        if (pin['path'].lower() if run.get('supervisor_version') else pin['path']).endswith('.json'):
             data = _json(check_file(archive, run, pin))
             if canonical_hash(data) == state['input_hash']:
                 return data

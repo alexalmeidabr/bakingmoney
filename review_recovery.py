@@ -168,7 +168,7 @@ def check_archive_identity(run, manifest):
 
 
 def validate_archive_event(archive, run, event):
-    stage=event['stage']; aid=event.get('activity_id'); s=target(run,stage,aid)
+    stage=event.get('stage'); aid=event.get('activity_id'); s=target(run,stage,aid)
     if event['action']=='output_contract':
         c=contract(run,stage,event.get('dependencies'),event.get('outputs'),aid)
         m=archive.get(run['symbol'],run['id'])
@@ -310,7 +310,7 @@ def recovery_plan(archive, run):
         except (KeyError, OSError, ValueError) as exc:
             archive_error = str(exc)
     invocations=[(stage,None,s) for stage,s in run['stages'].items()]
-    invocations += [(s['stage'],aid,s) for aid,s in run.get('activities',{}).items()
+    invocations += [(s.get('stage'),aid,s) for aid,s in run.get('activities',{}).items()
                     if s.get('output_contract') and not s.get('historical')]
     for stage,aid,s in invocations:
         from review_reservations import used

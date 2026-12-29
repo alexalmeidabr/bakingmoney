@@ -433,7 +433,7 @@ class ReviewRunStore:
                 from review_recovery import read_bundle
                 if not self.archive or not old.get('output_bundle'):
                     raise RunConflict('Complete independently verified activity output bundle required')
-                bundle=read_bundle(self.archive,r,old['stage'],old['output_bundle']['manifest'],old['id'])
+                bundle=read_bundle(self.archive,r,old.get('stage'),old['output_bundle']['manifest'],old['id'])
                 if any(pin not in body.get('artifacts',[]) for pin in bundle['files']):
                     raise ValueError('Activity completion must retain every original bundle artifact')
             record_activity(r, e, now, STAGES)

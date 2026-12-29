@@ -13,7 +13,7 @@ from economic_review import METHOD_FILES
 from tools.evaluation_transfer import preserve_files
 from tools.review_recovery import get_file
 from tools.review_run import HTTPStore
-from work_supervisor import (AUTHOR_STAGES, SEARCH, VERSION, check_author_outputs,
+from work_supervisor import (AUTHOR_STAGES, SEARCH, VERSION, check_assignment, check_author_outputs,
                              check_research_input, check_supporting_document)
 
 
@@ -39,6 +39,9 @@ def transfer(root, spec, client):
                 or plan['run_id'] != run['id'] or not isinstance(agent, str) or not agent or agent != agent.strip()):
             raise ValueError('Require eligible stage, exact dispatch plan and waiting author')
         report = dispatch_report(root, plan)
+        if not plan['input']['path'].lower().endswith('.json'):
+            raise ValueError('Complete JSON role input required')
+        check_assignment(run, stage, agent, report['input_hash'])
         if stage in SEARCH:
             check_research_input(run, _json(_read(root, plan['input'])),
                                  lambda pin: get_file(prefix, pin, client.request))

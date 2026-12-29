@@ -626,7 +626,7 @@ def final_candidate(archive, run):
         return _json(check_file(archive, run, c['proposed_candidate']))
     state = run['stages']['evidence_verifier']
     for pin in state.get('output_contract', {}).get('dependencies', []):
-        if pin['path'].endswith('.json'):
+        if (pin['path'].lower() if run.get('supervisor_version') else pin['path']).endswith('.json'):
             data = _json(check_file(archive, run, pin))
             if canonical_hash(data) == state.get('input_hash'):
                 validate_evidence_candidate(data)
@@ -697,7 +697,8 @@ def observe_bundle(store, run, stage, now, stages, event):
             raise ValueError('One explicit independent correction request required per bounded cycle')
         candidate = None
         for dep in state['output_contract']['dependencies']:
-            if dep['path'].endswith('.json') and canonical_hash(_read(store, run, dep)) == state['input_hash']:
+            path = dep['path'].lower() if run.get('supervisor_version') else dep['path']
+            if path.endswith('.json') and canonical_hash(_read(store, run, dep)) == state['input_hash']:
                 candidate = dep
                 break
         if candidate is None:

@@ -477,6 +477,21 @@ def verify_authors(run, archive, payload):
         raise RunConflict('The economic challenge must match its sole declared JSON output')
 
 
+def _check_proposal_records(state, request, preview):
+    contract = state.get('output_contract')
+    if not contract:
+        return
+    # The request may already be pinned as an input. The dry-run result
+    # must come from this invocation, never a handoff or extra attachment.
+    declared = {item['path'] for item in contract['outputs']
+                if item['kind'] in {'output', 'companion'} and item['path'].lower().endswith('.json')}
+    files = state['output_bundle']['files']
+    if (preview['path'] not in declared or preview not in files
+            or (request not in contract['dependencies']
+                and (request['path'] not in declared or request not in files))):
+        raise RunConflict('Use the declared validation request and preview originals')
+
+
 def capture(store, run, event):
     from work_supervisor import require_current
     require_current(store, run)
@@ -487,6 +502,7 @@ def capture(store, run, event):
     request, preview = receipt(data['request']), receipt(data['preview'])
     if any(p not in event['artifacts'] for p in (request, preview)):
         raise ValueError('Retain request and preview as separate validation artifacts')
+    _check_proposal_records(run['stages']['scenario_validation'], request, preview)
     payload, result = [_json(check_file(store.archive, run, p)) for p in (request, preview)]
     if (not isinstance(payload, dict) or payload.get('dry_run') is not True
             or payload.get('work_review_run_id') != run['id']
@@ -584,6 +600,7 @@ def check_publication(run, payload, preview, archive):
             or p['submission_hash'] != preview.get('submission_hash')
             or p['result_hash'] != fingerprint(dict(preview, dry_run=True))):
         raise RunConflict('Approved dry run and current preview must match before publication')
+    _check_proposal_records(validation, p['request'], p['preview'])
     verify_authors(run, archive, payload)
     verify_preflights(run, archive, payload, preview)
     original = _json(check_file(archive, run, p['request']))

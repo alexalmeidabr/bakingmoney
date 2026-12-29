@@ -67,10 +67,13 @@ def check_challenge_decision(store, run, reviewers, artifacts, decision):
         check_activities(run)
     if any(a['agent_id'] != a['agent_id'].strip() for a in reviewers):
         raise RunConflict('Require exact independent challenge reviewer IDs')
-    from review_recovery import check_archive_identity
+    from review_recovery import check_archive_identity, read_bundle
     try:
         check_archive_identity(run, store.archive.get(run['symbol'], run['id']))
         for reviewer in reviewers:
+            if reviewer.get('output_contract'):
+                read_bundle(store.archive, run, reviewer.get('stage'),
+                            reviewer['output_bundle']['manifest'], reviewer['id'])
             for pin in reviewer['artifacts']:
                 check_file(store.archive, run, pin)
         for pin in artifacts:
@@ -453,23 +456,11 @@ def check_peer_dependencies(archive, run, stage, dependencies, files, cache=None
         raise RunConflict('Independent author dependencies cannot include peer outputs or copies')
 
 
-def prepare(store, run, event, now):
-    """Expand immutable common pins without exposing other authors' work."""
-    stage = event.get('stage')
-    if stage not in AUTHOR_STAGES or event.get('activity_id') is not None:
-        raise ValueError('Tracked author required')
-    eligible(run, stage)
-    if not store.archive:
-        raise RunConflict('Managed archive required for supervised assignments')
-    role = receipt(event.get('role_input'))
-    if not role['path'].endswith('.json'):
-        raise ValueError('Complete JSON role input required')
-    obj = _json(check_file(store.archive, run, role))
-    if not isinstance(obj, dict) or not obj:
-        raise ValueError('Complete role input object required')
-    check_author_input(store, run, stage, obj)
-    digest = canonical_hash(obj)
-    agent = event.get('agent_id')
+def check_assignment(run, stage, agent, digest):
+    """Reject stale or non-independent assignments before transfer and again under lock."""
+    required = run['stages'][stage].get('required_input_hash')
+    if required and required != digest:
+        raise RunConflict('Reservation must retain the pinned stage input')
     if not isinstance(agent, str) or not agent or agent != agent.strip():
         raise ValueError('Require the exact nonblank author ID without surrounding whitespace')
     # Only a committed activation counts here. A cancelled reservation can
@@ -491,6 +482,25 @@ def prepare(store, run, event, now):
     if stage == 'evidence_verifier' and agent in {
             run['stages'][s]['agent_id'].strip() for s in SEARCH}:
         raise RunConflict('Independent verifier required')
+
+
+def prepare(store, run, event, now):
+    """Expand immutable common pins without exposing other authors' work."""
+    stage = event.get('stage')
+    if stage not in AUTHOR_STAGES or event.get('activity_id') is not None:
+        raise ValueError('Tracked author required')
+    eligible(run, stage)
+    if not store.archive:
+        raise RunConflict('Managed archive required for supervised assignments')
+    role = receipt(event.get('role_input'))
+    if not role['path'].lower().endswith('.json'):
+        raise ValueError('Complete JSON role input required')
+    obj = _json(check_file(store.archive, run, role))
+    if not isinstance(obj, dict) or not obj:
+        raise ValueError('Complete role input object required')
+    check_author_input(store, run, stage, obj)
+    digest = canonical_hash(obj)
+    check_assignment(run, stage, event.get('agent_id'), digest)
     m = store.archive.get(run['symbol'], run['id'])
     if not set(METHOD_FILES) <= set(m['files']):
         raise RunConflict('Archive all ten original methodology files first')
@@ -520,7 +530,7 @@ def prepare(store, run, event, now):
 def checkpoint(store, run, event, now):
     """Seal producer receipts using a deterministic, retryable manifest."""
     stage, aid = event.get('stage'), event.get('activity_id')
-    if stage not in STAGES:
+    if stage not in STAGES and not (aid and stage is None):
         raise ValueError('Unknown stage')
     from review_recovery import target, check_archive_identity
     check_archive_identity(run, store.archive.get(run['symbol'], run['id']))

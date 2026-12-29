@@ -139,7 +139,11 @@ def restore(run_id,stage,root,request,activity_id=None):
     raw=get_file(prefix,p['manifest'],request); manifest=_json(raw)
     root=Path(root).resolve();root.mkdir(parents=True,exist_ok=True)
     extra=[manifest['host_receipt']] if p['output_state']=='legacy_originals_verified' else []
-    files=pins([*p['dependencies'],*manifest['files'],*extra,p['manifest']])
+    # Contracts and bundles each have their own receipt limit. Check all
+    # destination names together before writing any recovered originals.
+    files = pins(p['dependencies']) + pins(manifest['files']) + pins(extra + [p['manifest']])
+    if len({pin['path'].casefold() for pin in files}) != len(files):
+        raise ValueError('Duplicate archive filename across restore groups')
     for pin in files:
         data=get_file(prefix,pin,request)
         path=root/token(pin['path'])

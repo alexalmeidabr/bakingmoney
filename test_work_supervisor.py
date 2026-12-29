@@ -72,7 +72,7 @@ class WorkSupervisorTests(unittest.TestCase):
         self.apply('activate', lease_id=s['lease_id'], activation_id='only-once')
         return s
 
-    def challenge_reviewers(self):
+    def challenge_reviewers(self, input_hash=None):
         self.store = ReviewRunStore(self.root / 'challenge.db', lambda: self.clock,
                                     self.archive, lambda r: None, lambda symbol, base: None)
         self.store.create(**self.args, review_kind='challenge')
@@ -80,7 +80,7 @@ class WorkSupervisorTests(unittest.TestCase):
         for agent in ids:
             report = self.put(agent+'.json', json.dumps(dict(reviewer=agent)).encode())
             self.apply('activity', activity=dict(id=agent, label='Impact', kind='agent', agent_id=agent,
-                       input_hash='3'*64, status='completed', artifacts=[report]))
+                       input_hash=input_hash or '3'*64, status='completed', artifacts=[report]))
         return ids
 
     def test_handoff_cannot_substitute_for_a_contracted_lead_decision(self):
@@ -399,6 +399,92 @@ class WorkSupervisorTests(unittest.TestCase):
             self.assertEqual(self.get()['revision'], event['expected_revision'])
         self.archive = self.store.archive = original
         self.assertEqual(self.store.update('run', event)['status'], 'completed')
+
+    def contracted_impact_review(self, stage):
+        self.stage = stage
+        body = dict(id='impact', kind='agent', agent_id='fourth', label='Impact',
+                    input_hash=canonical_hash(self.research), status='running')
+        if stage is not None:
+            body['stage'] = stage
+        self.apply('activity', activity=body)
+        refs = [dict(path=n, sha256=h, bytes=self.archive.get('TEST','run')['files'][n]['bytes'])
+                for n,h in self.pins.items()]
+        lease = dict(activity_id='impact', lease_id='impact')
+        event = self.event('output_contract', **lease, dependencies=refs + [self.inp],
+                           outputs=[dict(path='impact.json', kind='output'), dict(path='notes.json', kind='handoff')])
+        if stage is None:
+            del event['stage']
+        self.store.update('run', event)
+        return lease
+
+    def test_unstaged_impact_review_can_checkpoint_and_recover(self):
+        from review_recovery import recovery_plan
+        self.challenge_reviewers(canonical_hash(self.research))
+        lease = self.contracted_impact_review(None)
+        self.assertIn('impact', recovery_plan(self.archive, self.get())['activities'])
+        files = [self.put('impact.json', b'{"result":1}'), self.put('notes.json', b'{}')]
+        self.apply('checkpoint_assignment', **lease, files=files)
+        run = self.apply('activity', activity=dict(id='impact', status='completed', artifacts=files))
+        restored = recovery_plan(self.archive, run)['activities']['impact']
+        self.assertEqual(restored['output_state'], 'bundle_verified')
+        self.assertEqual(restored['next_action'], 'retain_completed')
+
+    def test_challenge_cannot_close_with_damaged_reviewer_bundle(self):
+        ids = self.challenge_reviewers(canonical_hash(self.research))
+        lease = self.contracted_impact_review(self.stage)
+        files = [self.put('impact.json', b'{"result":1}'), self.put('notes.json', b'{}')]
+        self.apply('checkpoint_assignment', **lease, files=files)
+        run = self.apply('activity', activity=dict(id='impact', status='completed', artifacts=files))
+        event = self.event('challenge_decision', reviewers=ids[:2]+['impact'], decision='no_change',
+                           reason='Checked all three originals', artifacts=[self.inp])
+        manifest = run['activities']['impact']['output_bundle']['manifest']
+        path = self.archive.path('TEST', 'run', manifest['path'])
+        original = path.read_bytes()
+        path.write_bytes(b'{}')
+        with self.assertRaisesRegex(RunConflict, 'challenge'):
+            self.store.update('run', event)
+        self.assertEqual(self.get()['revision'], run['revision'])
+        path.write_bytes(original)
+        self.assertEqual(self.store.update('run', event)['status'], 'completed')
+
+    def test_restore_limits_apply_separately_to_dependencies_and_outputs(self):
+        from unittest.mock import patch
+        from tools.review_recovery import restore
+        from review_recovery import MAX_FILES
+        self.active()
+        run = self.get()
+        contract = run['stages'][self.stage]['output_contract']
+        outputs = [dict(path=name, sha256=hashlib.sha256(b'{}').hexdigest(), bytes=2)
+                   for name in ['answer.json', 'handoff.json'] + [f'detail-{i}.json' for i in range(MAX_FILES-2)]]
+        manifest = dict(version='review_output_bundle_v1', contract=contract,
+                        binding=contract['binding'], files=outputs)
+        raw = json.dumps(manifest).encode()
+        pin = self.put('bundle.json', raw)
+        record = dict(output_state='bundle_verified', dependencies=contract['dependencies'],
+                      manifest=pin, binding=contract['binding'])
+        def request(path):
+            if path.endswith('/recovery'):
+                return dict(recovery=dict(symbol='TEST', stages={self.stage:record}))
+            return dict(run=run)
+        def read(prefix, ref, request):
+            return b'{}' if ref in outputs else self.archive.read('TEST', 'run', ref['path'])[0]
+        with patch('tools.review_recovery.get_file', read), patch('tools.review_recovery.write_bytes_once') as write:
+            result = restore('run', self.stage, self.root/'fresh', request)
+            self.assertEqual(write.call_count, len(contract['dependencies']) + MAX_FILES + 1)
+            self.assertEqual(result['files'], contract['dependencies'] + outputs + [pin])
+            for name, group in [('oversized', outputs + [dict(outputs[0], path='extra.json')]),
+                                ('alias', outputs[:-1] + [dict(outputs[0], path='FULL.json')])]:
+                raw = json.dumps(dict(manifest, files=group)).encode()
+                record['manifest'] = self.put(name+'-bundle.json', raw)
+                write.reset_mock()
+                with self.subTest(case=name), self.assertRaises(ValueError):
+                    restore('run', self.stage, self.root/'fresh', request)
+                write.assert_not_called()
+
+    def test_proposal_cannot_substitute_attachments_for_contracted_outputs(self):
+        with self.assertRaisesRegex(RunConflict, 'declared'):
+            self.setup_proposal(substitute_preview=True)
+        self.assertNotIn('proposal', self.get()['stages']['scenario_validation'])
 
     def test_challenge_cannot_close_under_infrastructure_hold(self):
         ids = self.challenge_reviewers()
@@ -1813,7 +1899,7 @@ class WorkSupervisorTests(unittest.TestCase):
         self.assertIn('omission_auditor', self.store.update('run', event)['supervision']['ready'])
 
     def setup_proposal(self, save=True, *, substitute_challenge=False, peer_dependency=False, correction=False,
-                       evidence_only=False):
+                       evidence_only=False, substitute_preview=False):
         from test_agent_scenario_submission import AgentScenarioSubmissionTests
         import web_server as web
         from unittest.mock import patch
@@ -1888,9 +1974,9 @@ class WorkSupervisorTests(unittest.TestCase):
             files = [self.put(item['path'], json.dumps(doc).encode()) for item,doc in zip(outputs,docs)]
             self.apply('checkpoint_assignment', files=files, lease_id=lease)
             self.apply('complete', artifacts=files, lease_id=lease)
-        return self.validate_proposal(substitute_challenge, correction)
+        return self.validate_proposal(substitute_challenge, correction, substitute_preview=substitute_preview)
 
-    def validate_proposal(self, substitute_challenge=False, correction=False, prefix=''):
+    def validate_proposal(self, substitute_challenge=False, correction=False, prefix='', substitute_preview=False):
         payload = self.payload
         self.stage = 'scenario_validation'
         challenge = payload['economic_review']['challenge']
@@ -1918,10 +2004,23 @@ class WorkSupervisorTests(unittest.TestCase):
         if substitute_challenge:
             files.append(self.put(prefix+'extra-challenge.json',json.dumps(challenge).encode()))
         self.apply('activity', activity=dict(body, status='completed',artifacts=files))
-        r = self.apply('start', input_hash='2'*64, agent_id='validator')
+        if substitute_preview:
+            r = self.apply('start', input_hash=canonical_hash(self.research), agent_id='validator')
+            lease = r['stages'][self.stage]['lease_id']
+            self.apply('output_contract', lease_id=lease, dependencies=refs+[self.put('validator-input.json',
+                       json.dumps(self.research).encode())], outputs=[
+                       dict(path='request.json', kind='output'), dict(path='declared.json', kind='output'),
+                       dict(path='validation-notes.json', kind='handoff')])
+        else:
+            r = self.apply('start', input_hash='2'*64, agent_id='validator')
         preview = self.web.submit_agent_scenarios(self.conn, 'TEST', payload)
         request = self.put(prefix+'request.json', json.dumps(payload).encode())
         response = self.put(prefix+'preview.json', json.dumps(dict(ok=True, **preview)).encode())
+        if substitute_preview:
+            files = [request, self.put('declared.json', b'{"ok":false}'), self.put('validation-notes.json', b'{}')]
+            self.apply('checkpoint_assignment', lease_id=lease, files=files)
+            return self.apply('complete', lease_id=lease, artifacts=files+[response],
+                              proposal=dict(request=request, preview=response))
         event = self.event('complete', lease_id=r['stages'][self.stage]['lease_id'],
                            artifacts=[request,response], proposal=dict(request=request,preview=response))
         bad = self.put(prefix+'bad.json', json.dumps(dict(preview, submission_hash='0'*64)).encode())
@@ -2457,10 +2556,10 @@ class WorkSupervisorTests(unittest.TestCase):
 
     def test_scenario_author_cannot_be_own_economic_challenger_with_padded_id(self):
         validate = self.validate_proposal
-        def padded(*args):
+        def padded(*args, **kwargs):
             author = self.get()['stages']['scenario_a']['agent_id']
             self.payload['economic_review']['challenge']['reviewer_id'] = ' ' + author
-            return validate(*args)
+            return validate(*args, **kwargs)
         self.validate_proposal = padded
         with self.assertRaisesRegex(RunConflict, 'independent economic'):
             self.setup_proposal()
@@ -2816,8 +2915,8 @@ class WorkSupervisorTests(unittest.TestCase):
 
 
 class ControlHTTPTests(unittest.TestCase):
-    def test_roundtrip_transfer_and_recovery(self):
-        from tools.review_control import transfer, HTTPStore
+    def transfer_fixture(self):
+        from tools.review_control import HTTPStore
         from test_review_handoffs import DispatchTests
         from test_evaluation_archive_http import ArchiveHTTPTests
         server = ArchiveHTTPTests()
@@ -2843,6 +2942,37 @@ class ControlHTTPTests(unittest.TestCase):
         spec = dict(action='prepare_assignment', run_id=run_id, stage=stage, event_id='request-1',
                     expected_revision=0, report='dispatch.json', agent_id='test', dispatch=files.plan,
                     additional=[], kinds={'a.json':'output','h.json':'handoff'})
+        return files, client, spec
+
+    def test_transfer_accepts_uppercase_json_role_input(self):
+        from tools.review_control import transfer
+        files, client, spec = self.transfer_fixture()
+        files.plan['input'] = files.raw_file('role.JSON', (files.root/'research.json').read_bytes())
+        result = transfer(files.root, spec, client)
+        self.assertIn(files.plan['input'], result['contract']['dependencies'])
+
+    def test_transfer_rejects_inconsistent_peer_before_immutable_upload(self):
+        from tools.review_control import transfer
+        files, client, spec = self.transfer_fixture()
+        transfer(files.root, spec, client)
+        before = client.request('/api/evaluations/NVDA/'+spec['run_id'])['evaluation']['files']
+        plan = dict(files.plan, role='omission_auditor',
+                    outputs=[dict(path=x, format='json') for x in ('b.json','b-handoff.json')])
+        plan['input'] = files.file('peer-input.json', dict(symbol='NVDA', as_of='2026-12-25',
+                                                          source_manifest=[dict(source_id='release')]))
+        other = dict(spec, stage=plan['role'], dispatch=plan, agent_id='peer', expected_revision=1,
+                     event_id='peer', report='peer.json', kinds={'b.json':'output','b-handoff.json':'handoff'})
+        with self.assertRaisesRegex(ValueError, 'same frozen input'):
+            transfer(files.root, other, client)
+        self.assertEqual(client.request('/api/evaluations/NVDA/'+spec['run_id'])['evaluation']['files'], before)
+        self.assertFalse((files.root/'peer.json').exists())
+
+    def test_roundtrip_transfer_and_recovery(self):
+        from tools.review_control import transfer
+        files, client, spec = self.transfer_fixture()
+        stage, run_id = spec['stage'], spec['run_id']
+        contract = files.plan['contracts'][0]['path']
+        methods = dict(capabilities()['methodology_hashes'], research_cutoff='1' * 64)
         wrong = files.file('wrong.json', dict(symbol='OTHER', as_of='2026-12-26',
                                                source_manifest=[dict(source_id='release')]))
         with self.assertRaisesRegex(RunConflict, 'research'):

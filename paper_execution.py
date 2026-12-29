@@ -1,5 +1,6 @@
 """Durable, fail-closed paper order engine. No broker or web imports here."""
 from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_FLOOR, ROUND_CEILING
 import hashlib
@@ -28,18 +29,27 @@ DEFAULTS = dict(schedule_mode='daily', minutes_after_open=30, interval_minutes=3
                 min_trade_usd=300., max_order_pct=10., max_position_pct=10., daily_turnover_pct=20.,
                 initial_deployment_enabled=False, initial_turnover_pct=100., cash_buffer_usd=100.,
                 max_spread_pct=.5, regular_max_spread_pct=None, spread_retries=0, spread_retry_minutes=2,
+                snapshot_retries=3, snapshot_retry_seconds=2,
                 max_quote_age_seconds=10., max_price_drift_pct=1.,
                 limit_buffer_pct=.1, order_timeout_seconds=120., max_working_orders=5)
 BOUNDS = dict(minutes_after_open=(0, 300), interval_minutes=(15, 240), min_trade_usd=(1, 100000),
               max_order_pct=(.1, 10), max_position_pct=(.1, 10), daily_turnover_pct=(.1, 100),
               initial_turnover_pct=(.1, 100), cash_buffer_usd=(100, 1000000), max_spread_pct=(.01, 1),
               regular_max_spread_pct=(.01, 1), spread_retries=(0, 5), spread_retry_minutes=(1, 30),
+              snapshot_retries=(0, 3), snapshot_retry_seconds=(1, 10),
               max_quote_age_seconds=(1, 10), max_price_drift_pct=(.01, 2),
               limit_buffer_pct=(0, .25), order_timeout_seconds=(30, 600), max_working_orders=(1, 10))
 
 
 class TradingBlocked(ValueError):
     pass
+
+
+@dataclass
+class SnapshotBudget:
+    """One budget per reconciliation, including any repeated order preflight."""
+    context: str = 'Broker reconciliation'
+    attempts: int = 0
 
 
 class WideSpread(TradingBlocked):
@@ -109,7 +119,7 @@ def settings_patch(current, patch):
         if not low <= value <= high: raise TradingBlocked(f'{key} must be between {low} and {high}.')
         if key in {'minutes_after_open', 'interval_minutes', 'spread_retry_minutes'} and int(value) != value:
             raise TradingBlocked(f'{key} must be whole minutes.')
-        if key in {'max_working_orders', 'spread_retries'} and int(value) != value:
+        if key in {'max_working_orders', 'spread_retries', 'snapshot_retries', 'snapshot_retry_seconds'} and int(value) != value:
             raise TradingBlocked(f'{key} must be a whole number.')
         result[key] = value
     return result
@@ -321,6 +331,7 @@ class PaperStore:
         if not force and not inflight and current['state'] == 'paused' and current['reason'] == reason and current.get('command') is None: return
         def revoke(v):
             v.update(state='paused', reason=reason, command=None, baseline_recovery=None, order_recovery=None)
+            v.pop('snapshot_retry', None)
             for receipt in v.setdefault('operation_receipts', {}).values():
                 if receipt['status'] in {'queued', 'running'}:
                     receipt.update(status='failed' if failure else 'interrupted', message=str(reason), finished_at=stamp())
@@ -402,7 +413,7 @@ class PaperStore:
             return dict(control=control, cycles=cycles, current_plan=current,
                         open_orders=self._order_rows(c, c.execute("SELECT * FROM paper_orders WHERE state NOT IN ('FILLED','CANCELLED','REJECTED','REVIEWED_NOT_EXECUTED') ORDER BY created_at,id")),
                         activity=dict(pending_orders=pending, active_cycles=active_cycles,
-                                      working=bool(pending or active_cycles or control.get('busy') or control.get('command') or
+                                      working=bool(pending or active_cycles or control.get('snapshot_retry') or control.get('busy') or control.get('command') or
                                                    (control.get('preparation') or {}).get('status') == 'running')),
                         orders=self._order_rows(c, c.execute('SELECT * FROM paper_orders ORDER BY created_at DESC,rowid DESC LIMIT ? OFFSET ?', (limit, offset))),
                         fills=[dict(r) for r in c.execute('SELECT * FROM paper_fills ORDER BY time DESC,exec_id DESC LIMIT ? OFFSET ?', (limit, offset))],
@@ -434,6 +445,11 @@ class PaperStore:
             prior = checks.get(str(row_index))
             if prior and prior.get('wide_spread'):
                 check['previous_spreads'] = prior.pop('previous_spreads', []) + [prior]
+            elif prior:
+                # A preflight repeated after a snapshot timeout supersedes its
+                # inputs for trading, but retains the original fee/quote evidence.
+                check['previous_spreads'] = prior.pop('previous_spreads', [])
+                check['previous_preflights'] = prior.pop('previous_preflights', []) + [prior]
             checks[str(row_index)] = check
             c.execute('UPDATE paper_cycles SET plan=? WHERE id=?', (encode(plan), cycle_id))
     def record_preview(self, cycle_id, result=None, status=None, metrics=None):
@@ -602,7 +618,9 @@ def submission_state(remote, filled, quantity, *, verified_filled=0):
 
 
 class PaperEngine:
-    def __init__(self, store, broker, clock=now_utc, action_lock=None):
+    def __init__(self, store, broker, clock=now_utc, action_lock=None, stop_event=None, invalidate_connection=None):
+        self.stop_event = stop_event or threading.Event()
+        self.invalidate_connection = invalidate_connection
         self.store, self.broker, self.clock = store, broker, clock
         self.action_lock = action_lock or threading.RLock()
         if hasattr(broker, 'set_submission_recorder'):
@@ -626,8 +644,82 @@ class PaperEngine:
         return digest(dict(account=data['account'], positions=positions, execution_totals=totals,
                            executions=self.store.execution_identity()))
 
-    def reconcile(self, strict=True, recovery_id=None, expected_revision=None):
+    def _check_retry_controls(self, revision):
+        if self.store.control()['revision'] != revision:
+            raise PreparationSuperseded('Newer paper controls stopped snapshot recovery.')
+        if self.stop_event.is_set():
+            raise RuntimeError('Paper monitor stopped during snapshot recovery.')
+
+    def _wait_for_snapshot(self, seconds, revision):
+        # No action lock during the delay or IB calls. Pause and Stop still
+        # revoke the cycle immediately, including while TWS is unavailable.
+        deadline = monotonic() + seconds
+        while True:
+            self._check_retry_controls(revision)
+            remaining = deadline - monotonic()
+            if remaining <= 0: return
+            self.stop_event.wait(min(.25, remaining))
+
+    def _read_snapshot(self, control, budget):
+        revision = control['revision']
+        settings = control['settings']
+        limit = int(settings['snapshot_retries'])
+        delay = int(settings['snapshot_retry_seconds'])
+        identity = (self.broker.account, self.broker.client_id, self.broker.allowed)
+        day = broker_trade_date(self.clock())
+        reconnect = False
+        while True:
+            try:
+                if reconnect:
+                    self.broker.reconnect_for_snapshot()
+                    self._check_retry_controls(revision)
+                    if identity != (self.broker.account, self.broker.client_id, self.broker.allowed):
+                        raise RuntimeError('Paper account, client or permission changed during reconnect.')
+                data = self.broker.snapshot()
+                if reconnect:
+                    self._check_retry_controls(revision)
+                    if broker_trade_date(self.clock()) != day:
+                        raise RuntimeError('Trading date changed during snapshot recovery. Preview again.')
+                return data
+            except (TimeoutError, ConnectionError) as exc:
+                self._check_retry_controls(revision)
+                if (not budget or not limit or control.get('cancel_requested')
+                        or control.get('order_resolution_conflict') or not hasattr(self.broker, 'reconnect_for_snapshot')):
+                    raise
+                detail = str(exc).strip() or ('TWS snapshot timed out.' if isinstance(exc, TimeoutError)
+                                              else 'TWS connection interrupted.')
+                if budget.attempts >= limit:
+                    unit = 'retry' if limit == 1 else 'retries'
+                    raise TimeoutError(f'{detail} Snapshot recovery exhausted after {limit} {unit}.') from exc
+                budget.attempts += 1
+                progress = dict(attempt=budget.attempts, limit=limit, context=budget.context,
+                                reason=detail, revision=revision, started_at=stamp(self.clock()))
+                def publish(v):
+                    if v['revision'] != revision:
+                        raise PreparationSuperseded('Newer controls stopped snapshot recovery.')
+                    v['snapshot_retry'] = progress
+                self.store.change(publish)
+                self.store.event('snapshot_retry', f'{budget.context}: {detail} Retry {budget.attempts} of {limit}.')
+                if self.invalidate_connection: self.invalidate_connection()
+                self._wait_for_snapshot(delay, revision)
+                self._check_retry_controls(revision)
+                reconnect = True
+
+    def reconcile(self, strict=True, recovery_id=None, expected_revision=None, *, budget=None):
         control = self.store.control()
+        budget = None if recovery_id is not None else (budget or SnapshotBudget())
+        start = budget.attempts if budget else 0
+        try:
+            data = self._reconcile(control, strict, recovery_id, expected_revision, budget)
+            if budget and budget.attempts > start and self.store.control()['revision'] == control['revision']:
+                self.store.event('snapshot_recovered', f'{budget.context}: fresh broker snapshot reconciled.')
+            return data
+        finally:
+            if budget and budget.attempts > start:
+                self.store.change(lambda v: v.pop('snapshot_retry', None)
+                                  if v['revision'] == control['revision'] else None)
+
+    def _reconcile(self, control, strict, recovery_id, expected_revision, budget):
         revision = control['revision']
         allow_settling = strict or control['state'] in EXECUTING
         deadline = monotonic() + 5
@@ -636,7 +728,7 @@ class PaperEngine:
                 raise PreparationSuperseded('A newer control change superseded broker reconciliation.')
             if expected_revision is not None and revision != expected_revision:
                 raise PreparationSuperseded('A newer control change superseded broker reconciliation.')
-            try: data = self.broker.snapshot()
+            try: data = self._read_snapshot(control, budget)
             except Exception:
                 if self.store.control()['revision'] != revision:
                     raise PreparationSuperseded('A newer control change superseded broker reconciliation.') from None
@@ -886,7 +978,7 @@ class PaperEngine:
                     or not recovery_id or (control.get('baseline_recovery') or {}).get('id') != recovery_id):
                 raise TradingBlocked('A current local review of the exact paper account baseline is required.')
             return self.reconcile(recovery_id=recovery_id, expected_revision=expected_revision)
-        data = self.reconcile(expected_revision=revision)
+        data = self.reconcile(expected_revision=revision, budget=SnapshotBudget(name.capitalize()))
         if name == 'reconcile':
             with self.action_lock:
                 self.store.change(lambda v: v.update(reason='Broker sync completed; execution remains paused.')
@@ -1111,6 +1203,37 @@ class PaperEngine:
             raise PreparationSuperseded('A newer control change superseded order cancellation monitoring.')
         return active
 
+    def _preflight_row(self, cycle, item, data, index, retry):
+        budget = SnapshotBudget(f"Before submitting {item['symbol']}")
+        original = None
+        while True:
+            intent, quote, reserve = self._intent(cycle, item, data, row_index=index, retry=retry)
+            binding = (intent['conid'], intent['trading_session'], intent['trade_date'],
+                       quote.get('session_start'), quote.get('session_end'))
+            if original is not None and binding != original:
+                raise RuntimeError('Contract or session changed during snapshot recovery. Preview again.')
+            original = binding
+            before = budget.attempts
+            try:
+                fresh = self.reconcile(expected_revision=cycle['revision'], budget=budget)
+                self._cancel_due_orders(cycle['revision'])
+            except (TimeoutError, ConnectionError, ValueError) as exc:
+                # A failed account check is never a row-local spread block.
+                if self.store.control()['revision'] != cycle['revision']:
+                    raise PreparationSuperseded('Broker check superseded by newer controls.') from exc
+                fallback = 'Broker snapshot timed out.' if isinstance(exc, TimeoutError) else 'Invalid broker evidence.'
+                detail = str(exc).strip() or fallback
+                raise RuntimeError(f"{item['symbol']} was not submitted. {detail} Sync broker and preview again.") from exc
+            if budget.attempts == before:
+                return intent, quote, reserve, fresh
+            # The recovered snapshot is a new starting point, never authority
+            # to submit with the quote and fee from the discarded connection.
+            if cycle['plan']['fingerprint'] != self.broker.fingerprint():
+                raise RuntimeError('Plan changed during snapshot recovery. Preview again.')
+            if quote.get('session_end') and self.clock() >= date(quote['session_end']):
+                raise RuntimeError('Trading session ended during snapshot recovery. Preview again.')
+            data = fresh
+
     def _spread_wait(self, settings, exc, retry):
         quote = exc.quote
         attempt = (retry['attempt'] if retry else 0) + 1
@@ -1184,20 +1307,8 @@ class PaperEngine:
                         if self.clock() >= expires:
                             raise TradingBlocked('Spread recheck window expired. Run a new preview.')
                         self.store.event('spread_recheck', f"{item['symbol']}: checking spread again ({retry['attempt']}).")
-                    intent, quote, reserve = self._intent(cycle, item, data, row_index=index, retry=retry)
-                    # What-if can wait on the network. Refresh cash, positions and
-                    # all open orders again before committing any broker instruction.
-                    try:
-                        fresh = self.reconcile(expected_revision=cycle['revision'])
-                        self._cancel_due_orders(cycle['revision'])
-                    except (TimeoutError, ValueError) as exc:
-                        # Account-wide failures must never look like a local
-                        # spread block, or allow the next row to be submitted.
-                        if self.store.control()['revision'] != cycle['revision']:
-                            raise PreparationSuperseded('Broker check superseded by newer controls.') from exc
-                        fallback = 'Broker snapshot timed out.' if isinstance(exc, TimeoutError) else 'Invalid broker evidence.'
-                        detail = str(exc).strip() or fallback
-                        raise RuntimeError(f"{item['symbol']} was not submitted. {detail} Sync broker and preview again.") from exc
+                    intent, quote, reserve, fresh = self._preflight_row(cycle, item, data, index, retry)
+                    data = fresh
                     if retry and self.clock() >= expires:
                         raise TradingBlocked('Spread recheck window expired. Run a new preview.')
                     updated = evaluate_order(item, quote, fresh, cycle['plan']['settings'],
@@ -1224,6 +1335,8 @@ class PaperEngine:
                     current = self.store.control()
                     if current['revision'] != cycle['revision'] or current['state'] not in EXECUTING:
                         raise PreparationSuperseded('A newer control change stopped order dispatch.')
+                    if self.stop_event.is_set():
+                        raise RuntimeError('Paper monitor stopped before order submission.')
                     intent = self.store.claim(cycle, intent, self.clock(), retry)
                     try:
                         remote = self.broker.submit(intent)
@@ -1247,7 +1360,8 @@ class PaperEngine:
                 # Submit distinct orders without waiting for earlier fills. All
                 # broker calls still belong to this single owner thread. Refresh
                 # holdings/cash and prove executions before using the next slot.
-                data = self.reconcile()
+                data = self.reconcile(expected_revision=cycle['revision'],
+                                      budget=SnapshotBudget(f"After submitting {intent['symbol']}"))
                 self._cancel_due_orders(cycle['revision'])
                 cycle = self.store.cycle(cycle['id'])
             if self.store.orders(active=True): return
@@ -1398,7 +1512,8 @@ class PaperService:
                                 if needed and engine is None:
                                     broker = self.factory()
                                     self._observe_connection(broker)
-                                    engine = PaperEngine(self.store, broker, action_lock=self.actions)
+                                    engine = PaperEngine(self.store, broker, action_lock=self.actions,
+                                        stop_event=self.stop_event, invalidate_connection=lambda:self._observe_connection(None))
                                 if command:
                                     claimed = [False]
                                     def claim_command(value):

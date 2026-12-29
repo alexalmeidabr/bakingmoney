@@ -147,6 +147,7 @@ class SpreadChecks(unittest.TestCase):
         self.assertEqual(len(self.b.sent), 1)
 
     def test_blank_snapshot_timeout_after_what_if_is_a_named_pause(self):
+        self.store.configure({"snapshot_retries":0})
         self.wide.clear()
         def fail():
             raise TimeoutError()
@@ -227,7 +228,7 @@ class SpreadChecks(unittest.TestCase):
     def test_cycle_timeout_after_five_fills_leaves_two_unsent_and_preserves_spread_block(self):
         self.b.rows = [dict(self.b.rows[0], symbol=f"STK{i}") for i in range(1,9)]
         self.wide = {"STK5"}
-        self.store.configure({"spread_retries":0, "max_order_pct":1, "daily_turnover_pct":100})
+        self.store.configure({"spread_retries":0, "max_order_pct":1, "daily_turnover_pct":100, "snapshot_retries":0})
         self.b.after_submit = lambda order: self.b.fill_order(len(self.b.sent)-1)
         def fail():
             raise TimeoutError("TWS timed out while reading open orders.")

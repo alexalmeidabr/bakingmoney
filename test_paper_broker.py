@@ -661,6 +661,65 @@ class DispatchTests(BrokerFixture):
         self.ib.completed=[Trade(self.ib.contract,o,OrderStatus(status='Filled',filled=0))]
         s=self.broker().snapshot(); self.assertEqual(len(s['orders']),1)
         self.assertEqual((s['orders'][0]['status'],s['orders'][0]['filled']),('Filled',7))
+    def test_reconnect_discards_timed_out_client_and_quotes_but_keeps_claims(self):
+        old = self.ib
+        broker = self.broker()
+        broker._contracts[123] = old.contract
+        broker._quote_evidence[123] = {"live":True}
+        broker._quote_failures[(123,"regular")] = (0,"prior failure")
+        broker._last_snapshot = {"account":broker.account}
+        broker._sent_refs.add("bm-paper-kept")
+        replacement = FakeIB()
+        with patch("ib_insync.IB", return_value=replacement):
+            broker.reconnect_for_snapshot()
+        self.assertIn(("disconnect",),old.calls)
+        self.assertIs(broker.ib,replacement)
+        self.assertEqual(len(old.orderStatusEvent),0)
+        self.assertEqual(len(replacement.orderStatusEvent),1)
+        self.assertIsNone(broker._last_snapshot)
+        self.assertFalse(broker._quote_evidence)
+        self.assertFalse(broker._quote_failures)
+        self.assertIn("bm-paper-kept",broker._sent_refs)
+        data = broker.snapshot()
+        self.assertEqual(data["account"],"DU123")
+        self.assertIs(broker._selected_contract({"symbol":"ABC","execution_contract":{"conid":123}},data),old.contract)
+        self.assertTrue(any(c[0]=="accountUpdates" for c in replacement.calls))
+
+    def test_snapshot_reconnect_refuses_permission_or_account_changes(self):
+        broker = self.broker()
+        with patch.dict(os.environ, {"IB_PAPER_TRADING_ALLOWED":"true"}), self.assertRaisesRegex(ValueError,"permission"):
+            broker.reconnect_for_snapshot()
+        profiles = self.web.get_ib_profiles()
+        profiles["paper"].port = 7498
+        with patch.object(self.web, "get_ib_profiles", return_value=profiles), self.assertRaisesRegex(ValueError, "endpoint"):
+            broker.reconnect_for_snapshot()
+        bad = FakeIB()
+        bad.accounts = ["DU999"]
+        with patch("ib_insync.IB", return_value=bad), self.assertRaisesRegex(ValueError,"managed account"):
+            broker.reconnect_for_snapshot()
+        self.assertIn(("disconnect",),bad.calls)
+
+    def test_timed_out_execution_read_restarts_from_positions_on_new_connection(self):
+        from paper_execution import PaperEngine, PaperStore
+        broker = self.broker()
+        store = PaperStore(self.db)
+        seen = []
+        engine = PaperEngine(store, broker, invalidate_connection=lambda:seen.append("invalidate"))
+        replacement = FakeIB()
+        with patch.object(self.ib, "reqExecutions", side_effect=TimeoutError()), \
+                patch("ib_insync.IB", return_value=replacement), \
+                patch.object(engine, "_wait_for_snapshot"), \
+                patch.object(replacement, "reqPositions", wraps=replacement.reqPositions) as positions, \
+                patch.object(replacement, "reqExecutions", wraps=replacement.reqExecutions) as fills:
+            engine.command("reconcile")
+        positions.assert_called_once()
+        fills.assert_called_once()
+        self.assertEqual(seen, ["invalidate"])
+        self.assertIs(broker.ib, replacement)
+        self.assertEqual(store.control()["state"], "paused")
+        self.assertEqual(store.control()["last_snapshot"]["account"], "DU123")
+        self.assertEqual(store.orders(), [])
+
     def test_blank_snapshot_timeouts_name_the_failed_read(self):
         broker = self.broker()
         for method, label in [('reqPositions', 'positions'), ('reqAccountUpdates', 'account balances'),

@@ -977,7 +977,7 @@ test('every parameter has keyboard-accessible explanatory help', async () => {
       info.events.keydown({key:'Escape'});assert.equal(target.hidden,true);
     }
   }
-  assert.equal(helpButtons.length,19);
+  assert.equal(helpButtons.length,21);
 });
 
 test('hours are automatic without a selector and are explained before execution',async()=>{
@@ -1246,4 +1246,38 @@ test('spread settings support explicit opt-in and clearing the regular override'
   await h.app.mutate('settings');
   const post=h.calls.find(([,o])=>o.method==='POST');
   assert.deepEqual(JSON.parse(post[1].body).settings,{regular_max_spread_pct:null,spread_retries:0,spread_retry_minutes:4});
+});
+
+test('broker read recovery displays current progress without disabling local stop or submitting',async()=>{
+  const data=status();
+  data.control.state='manual';
+  data.control.snapshot_retry={revision:1,attempt:2,limit:3,context:'Before submitting CRM',reason:'TWS timed out while reading positions.'};
+  const h=harness(()=>response(data));await h.app.refresh();
+  assert.match(texts(h.el('paper-summary')),/Broker retry 2 of 3/);
+  assert.match(h.el('paper-readiness').textContent,/CRM.*timed out.*positions.*Retrying broker snapshot 2 of 3/);
+  assert.equal(h.el('paper-reconcile').disabled,true);
+  assert.equal(h.el('paper-run').disabled,true);
+  assert.equal(h.el('paper-stop').disabled,false);
+  assert.equal(h.el('paper-pause').disabled,false);
+  assert.ok([...h.timers.values()].some(t=>t.ms===1000));
+  data.control.revision++;data.control.state='paused';await h.app.refresh();
+  assert.doesNotMatch(texts(h.el('paper-summary')),/Broker retry/);
+  assert.doesNotMatch(h.el('paper-readiness').textContent,/Retrying/);
+  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+});
+
+test('broker retries are separate from minute-based spread checks and can be disabled',async()=>{
+  const data=status();
+  Object.assign(data.control.settings,{snapshot_retries:3,snapshot_retry_seconds:2,spread_retries:2,spread_retry_minutes:4});
+  const h=harness(()=>response(data));await h.app.refresh();
+  await h.app.mutate('run');
+  assert.match(h.el('paper-confirm-description').textContent,/broker read may retry up to 3 times.*2 extra checks per trade, 4 min/);
+  h.el('paper-confirm-cancel').events.click();
+  for(const [key,val] of [['snapshot_retries','0'],['snapshot_retry_seconds','7']]){
+    const f=h.el('paper-setting-'+key);
+    assert.equal(f.step,'1');f.value=val;f.events.input();
+  }
+  await h.app.mutate('settings');
+  const post=h.calls.find(([,o])=>o.method==='POST');
+  assert.deepEqual(JSON.parse(post[1].body).settings,{snapshot_retries:0,snapshot_retry_seconds:7});
 });

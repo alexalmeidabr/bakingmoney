@@ -15,6 +15,16 @@ The default manual control executes the full eligible Linear v2 action plan once
 - Restore is blocked during manual execution, including before the first order. Backups continue to defer and resume monitoring through the existing maintenance gate.
 - DU and DUR numeric paper IDs are accepted consistently in API, engine, adapter and browser. This syntax check does not replace persisted profile, exact managed-account, endpoint or client isolation.
 
+## Disconnected TWS
+
+When paper TWS is closed, expected connection-refused retry messages are kept
+at DEBUG level rather than repeatedly printed in the terminal. The paper
+connection status and operation failures remain available in the app. Automatic
+reconnection uses the existing cadence; no trading is enabled by reconnecting.
+Successful connections and unexpected connection errors retain their normal
+logging. This applies only to the dedicated paper execution client and does not
+change shared logger settings or hide errors from other broker clients.
+
 ## Verification
 
 Use isolated databases, a fake broker and native callback fixtures. Reproduce rejected DUR IDs and the paused Run once/restore gaps before implementation. Cover one-off fill completion, return to paused without scheduling, regular-hours blocks, exact account/environment permission, Stop during plan preparation, restart, existing automatic mode, restore protection and browser request bodies/readiness. Run the full Python and JavaScript suites and obtain independent review before publishing the new PR. Do not merge or activate trading.

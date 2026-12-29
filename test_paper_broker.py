@@ -1,5 +1,6 @@
 import os
 import asyncio
+import logging
 import sqlite3
 import tempfile
 import threading
@@ -108,6 +109,16 @@ class BrokerFixture(unittest.TestCase):
 
 
 class BrokerTests(BrokerFixture):
+    def test_closed_tws_retries_are_quiet_and_still_propagate(self):
+        # Exercise the native SDK's actual four-message refusal path without IO.
+        with patch('ib_insync.IB', side_effect=NativeIB), patch('ib_insync.connection.Connection.connectAsync',
+                   side_effect=ConnectionRefusedError(22, 'Connection refused')) as connect:
+            with self.assertNoLogs('ib_insync.client', level=logging.INFO):
+                for _ in range(3):
+                    with self.assertRaises(ConnectionRefusedError):
+                        self.broker()
+        self.assertEqual(connect.call_count, 3)
+
     def test_quote_returns_scoped_broker_error_without_waiting_for_missing_ticks(self):
         b = self.broker(); b._contracts[123] = self.ib.contract
         polls = []

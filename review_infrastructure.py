@@ -117,7 +117,9 @@ def transition(store, run, event, now):
             raise ValueError('Managed archive access required for executor observations')
         if run.get('supervisor_version'):
             check_archive_identity(run, store.archive.get(run['symbol'], run['id']))
-        record = json.loads(check_file(store.archive, run, pin))
+        from review_preparation import _json
+        raw = check_file(store.archive, run, pin)
+        record = _json(raw) if run.get('supervisor_version') else json.loads(raw)
         if (not isinstance(record, dict) or record.get('source') != 'work_tool_error'
                 or record.get('code') not in {'environment_offline', 'exec_server_disconnected'}
                 or not isinstance(record.get('environment_id'), str) or not record['environment_id'].strip()

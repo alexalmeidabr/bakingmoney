@@ -178,6 +178,16 @@ def _check_source_inventory(candidate):
         raise RunConflict('Final source metadata differs from the verified research inventory')
 
 
+def _check_first_pass(role, record, output):
+    """A repeated first-pass ledger must agree with the one sent to the verifier."""
+    if not isinstance(output, dict) or 'output' in output:
+        raise RunConflict('Ambiguous ' + role + ' output')
+    fields = ('draft_pack', 'draft_claims', 'findings') if role == 'assembler' else ('coverage', 'findings')
+    for field in fields:
+        if field in record and (field not in output or not same_binding(record[field], output[field])):
+            raise RunConflict('Conflicting ' + role + ' record and output: ' + field)
+
+
 def verify_research_inputs(run, archive, candidate):
     """Bind the verifier's candidate to both independent first passes."""
     _check_source_inventory(candidate)
@@ -186,15 +196,16 @@ def verify_research_inputs(run, archive, candidate):
         if canonical_hash(candidate['research_input']) != state['input_hash']:
             raise RunConflict('Verifier research input differs from the original assignment')
         original = original_document(run, archive, state, 'output')
-        if fingerprint(original) == fingerprint(candidate[role]):
-            continue
         # Both the original output and its complete provenance envelope are supported.
-        if (not isinstance(original, dict) or original.get('role') != role
-                or original.get('run_id') != state['agent_id']
-                or original.get('input_hash') != state['input_hash']
-                or original.get('independent_first_pass') is not True
-                or fingerprint(original.get('output')) != fingerprint(candidate[role])):
-            raise RunConflict('Verifier candidate differs from the original ' + role + ' output')
+        output = candidate[role]
+        if fingerprint(original) != fingerprint(output):
+            if (not isinstance(original, dict) or original.get('role') != role
+                    or original.get('run_id') != state['agent_id']
+                    or original.get('input_hash') != state['input_hash']
+                    or original.get('independent_first_pass') is not True
+                    or fingerprint(original.get('output')) != fingerprint(output)):
+                raise RunConflict('Verifier candidate differs from the original ' + role + ' output')
+        _check_first_pass(role, original, output)
 
 
 def verify_verdict(run, state, original, author):
@@ -218,7 +229,7 @@ def verify_verdict(run, state, original, author):
             raise RunConflict('Unresolved verifier verdict in archived original')
     verifier_output(original)
     if author is not None:
-        verifier_output(author)
+        verifier_output(author, submitted=True)
     output = author['output'] if author is not None else None
     assessment = report.get('version') == 'review_evidence_correction_assessment_v1'
     if envelope and author is not None:
@@ -348,7 +359,7 @@ def _evidence_records(run, archive, pack):
                                      validate_supervised_pack, validate_verifier_checks)
     verifier = run['stages']['evidence_verifier']
     candidate = _json(check_file(archive, run, verifier['package']['input']))
-    _check_source_inventory(candidate)
+    verify_research_inputs(run, archive, candidate)
     if canonical_hash(pack) != canonical_hash(candidate['core_evidence_pack']):
         return
     # Earlier supervised assignments could predate the full pack check.
@@ -552,6 +563,7 @@ def verify_authors(run, archive, payload):
         if author['role'] == 'claim_verifier':
             verify_verdict(run, state, original, author)
         elif author['role'] in ('assembler', 'omission_auditor'):
+            _check_first_pass(author['role'], author, author['output'])
             if fingerprint(original) not in (fingerprint(author), fingerprint(author['output'])):
                 raise RunConflict('Reviewer output differs from archived original')
         elif fingerprint(original) != fingerprint(author):

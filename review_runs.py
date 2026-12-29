@@ -476,9 +476,10 @@ class ReviewRunStore:
                     raise RunConflict('Managed archive required for measurement evidence')
                 try:
                     check_archive_identity(r, self.archive.get(r['symbol'], r['id']))
+                    from work_supervisor import has_record_content
                     nonempty = False
                     for pin in e['artifacts']:
-                        if check_file(self.archive, r, pin).strip():
+                        if has_record_content(check_file(self.archive, r, pin)):
                             nonempty = True
                     if e['source'] != 'coordinator_observation' and not nonempty:
                         raise ValueError('Empty measurement receipt')

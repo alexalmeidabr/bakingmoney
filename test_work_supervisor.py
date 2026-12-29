@@ -552,6 +552,88 @@ class WorkSupervisorTests(unittest.TestCase):
             self.setup_proposal()
         self.assertEqual(self.get()['stages']['variable_evidence']['attempt'], 0)
 
+    def test_flat_verifier_cannot_hide_another_verdict_in_output(self):
+        author = self.author
+        def conflicting(stage, agent, data, prefix=''):
+            if stage == 'evidence_verifier':
+                agent['output']['output'] = dict(outcome='rejected',
+                    correction_requests=[dict(path='/reporting_context/material_facts/0', finding_id='F1')])
+            return author(stage, agent, data, prefix)
+        self.author = conflicting
+        with self.assertRaisesRegex(RunConflict, 'verifier'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['variable_evidence']['attempt'], 0)
+
+    def test_correction_assessment_cannot_hide_unlabelled_nested_rejection(self):
+        with self.assertRaisesRegex(ValueError, 'verifier'):
+            self.setup_proposal(correction=True, evidence_only=True,
+                                assessment=dict(output=dict(outcome='rejected', material_change=True)))
+        run = self.get()
+        cycle, = run['evidence_correction']['cycles']
+        self.assertNotEqual(cycle['status'], 'accepted')
+        self.assertEqual(run['blockers'][cycle['blocker_id']]['status'], 'open')
+
+    def test_first_pass_envelopes_can_repeat_matching_draft_and_coverage(self):
+        put = self.put
+        def wrap(name, raw):
+            for index, role in enumerate(('evidence_assembler', 'omission_auditor')):
+                if name == role + '-output.json':
+                    agent = self.payload['evidence_provenance']['agents'][index]
+                    agent.update(deepcopy(agent['output']))
+                    raw = json.dumps(agent).encode()
+            return put(name, raw)
+        self.put = wrap
+        self.assertTrue(self.setup_proposal())
+
+    def test_proposal_cannot_append_contradictory_assembler_draft_to_raw_original(self):
+        author = self.author
+        def conflict(stage, agent, data, prefix=''):
+            if stage == 'evidence_assembler':
+                agent['draft_claims'] = []
+            return author(stage, agent, data, prefix)
+        self.author = conflict
+        with self.assertRaisesRegex(RunConflict, 'assembler'):
+            self.setup_proposal()
+        self.assertNotIn('proposal', self.get()['stages']['scenario_validation'])
+
+    def test_research_envelope_cannot_hide_an_omission_finding(self):
+        put = self.put
+        def conflict(name, raw):
+            if name == 'omission_auditor-output.json':
+                agent = self.payload['evidence_provenance']['agents'][1]
+                agent['findings'] = [dict(id='missed', detail='Material omitted source')]
+                raw = json.dumps(agent).encode()
+            return put(name, raw)
+        self.put = conflict
+        with self.assertRaisesRegex(RunConflict, 'omission_auditor'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['evidence_verifier']['attempt'], 0)
+
+    def test_manifest_and_stop_receipts_remain_distinct_after_correction_restart(self):
+        from review_recovery import binding
+        from review_proposal import verify_archive_originals
+        apply = self.apply
+        def with_worker(action, **kwargs):
+            if action == 'correction_candidate':
+                run = apply('activity', activity=dict(id='dependent', kind='agent', stage=self.stage,
+                            label='Follow-up', agent_id='helper', input_hash='3'*64, status='running'))
+                stop = dict(receipt_source='host_controller', binding=binding(run, self.stage, 'dependent'),
+                            host_event_id='helper-stop', state='stopped', host_agent_id='helper')
+                kwargs['host_stops']['dependent'] = self.put('helper-stop.json', json.dumps(stop).encode())
+            return apply(action, **kwargs)
+        self.apply = with_worker
+        self.setup_proposal(correction=True, evidence_only=True)
+        self.restart()
+        run = self.get()
+        cycle, = run['evidence_correction']['cycles']
+        self.assertEqual(cycle['manifest']['path'], 'amendment.json')
+        deps = run['stages']['evidence_verifier']['output_contract']['dependencies']
+        self.assertIn(cycle['manifest'], deps)
+        self.assertNotIn('helper-stop.json', {pin['path'] for pin in deps})
+        self.archive.path('TEST', 'run', 'amendment.json').write_bytes(b'{}')
+        with self.assertRaisesRegex(RunConflict, 'amendment.json'):
+            verify_archive_originals(run, self.archive, store=self.store)
+
     def test_correction_assessment_cannot_hide_nested_rejection(self):
         put = self.put
         def wrap(name, raw):
@@ -1075,6 +1157,47 @@ class WorkSupervisorTests(unittest.TestCase):
         self.assertEqual(run['supervision']['author_executions'], 0)
         self.assertEqual(run['supervision']['assignments'][0]['next'], 'reconcile_delivery')
         self.assertEqual(recovery_plan(self.archive, run)['stages'][self.stage]['next_action'], 'reconcile_delivery')
+
+    def test_placeholder_receipts_cannot_establish_host_start(self):
+        from review_workflow import stage_node_id
+        state = self.active()
+        node = stage_node_id(self.stage, state)
+        event = self.event('measurement', node_id=node, milestone='host_started',
+                           source='host_receipt', occurred_at=self.clock)
+        event.pop('stage')
+        for i, raw in enumerate((b'{}', b'[  ]', b'null', b'""', b'\xef\xbb\xbf ')):
+            pin = self.put(f'placeholder-{i}.json', raw)
+            with self.subTest(raw=raw), self.assertRaisesRegex(RunConflict, 'measurement'):
+                self.store.update('run', dict(event, artifacts=[pin]))
+            self.assertEqual(self.get()['revision'], event['expected_revision'])
+        self.assertEqual(self.get()['supervision']['assignments'][0]['next'], 'reconcile_delivery')
+
+    def test_verified_output_milestone_holds_waiting_reservation(self):
+        from review_recovery import recovery_plan
+        from review_reservations import approve_stop
+        from review_workflow import stage_node_id
+        release = self.waiting_release()
+        state = self.get()['stages'][self.stage]
+        event = self.event('measurement', node_id=stage_node_id(self.stage, state),
+                           milestone='archive_verified', source='tool_receipt', occurred_at=self.clock,
+                           artifacts=[self.put('verified.json', b'{"verified":"answer.json"}')])
+        event.pop('stage')
+        run = self.store.update('run', event)
+        with self.assertRaises(RunConflict):
+            self.apply('activate', lease_id=state['lease_id'], activation_id='second-delivery')
+        with self.assertRaises(RunConflict):
+            approve_stop(self.store, 'run', self.stage, release, 'fixture')
+        self.assertEqual(run['supervision']['assignments'][0]['next'], 'reconcile_delivery')
+        self.assertEqual(recovery_plan(self.archive, run)['stages'][self.stage]['next_action'], 'reconcile_delivery')
+        self.assertEqual(self.get()['supervision']['author_executions'], 0)
+
+    def test_contradictory_outage_receipt_cannot_pause_supervised_review(self):
+        raw = (b'{"source":"work_tool_error","code":"progress_warning","code":"environment_offline",'
+               b'"environment_id":"fixture","tool_call_id":"call"}')
+        observation = dict(kind='executor_unavailable', receipt=self.put('outage.json', raw))
+        with self.assertRaises(ValueError):
+            self.apply('infrastructure_pause', reason='Reported outage', observation=observation)
+        self.assertNotIn('infrastructure_recovery', self.get())
 
     def test_empty_file_does_not_establish_host_delivery(self):
         from review_workflow import stage_node_id

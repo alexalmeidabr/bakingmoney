@@ -34,6 +34,10 @@ def activation_evidence(run, stage, state):
     markers=run.get('execution_measurements',{}).get(stage_node_id(stage,state),{})
     if set(markers)&{'dispatch_requested','host_started','host_finished','output_written','local_validated','delivered'}:
         return True
+    # archive_verified records verification of a produced original, unlike
+    # dependencies_ready. Reconcile that evidence before activation or release.
+    if run.get('supervisor_version') and 'archive_verified' in markers:
+        return True
     if not state.get('reservation'):
         if state.get('progress_at')!=state.get('started_at'): return True
         if any(u.get('status')=='running' and u.get('at')!=state.get('started_at') for u in state.get('updates',[])): return True

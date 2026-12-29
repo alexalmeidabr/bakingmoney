@@ -143,7 +143,9 @@ exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
   Use the pinned company symbol. Keep additional instructions and
   supporting documents in the assignment dependencies. At reservation and
   activation, the verifier's research input and both first-pass outputs must
-  match the original assignments. Preserve the original source metadata in
+  match the original assignments. When an author record repeats findings,
+  draft evidence, claims or audit coverage outside its output, both copies
+  must agree. Preserve the original source metadata in
   the final manifest, including the boolean primary-source designation.
   The three variable
   reviewers must receive the score-blind packet for the pinned company and
@@ -244,6 +246,7 @@ the verifier's candidate and verdict. Restore damaged originals before retrying.
 
 For a confirmed executor outage, follow `infrastructure-recovery.md`.
 Keep the original interruption receipt in the same managed archive.
+Use unambiguous JSON with each field recorded once.
 Manual resolution verifies both again at local approval and when the
 journal records the resolution, even if no stage has completed. Authors
 may still deliver originals during the pause. Both checks include bundles
@@ -275,7 +278,10 @@ If the pins disagree, reconcile them before committing any execution.
 An activated worker requires the separate stop procedure below. Both
 procedures recheck the archive generation, Base and methodology pins when
 recording the stop and again before retiring the assignment. No
-author output is due before activation. A recorded host start counts as a fresh
+author output is due before activation. Reconcile an `archive_verified`
+milestone on a waiting assignment before activation or release. Empty JSON
+placeholders cannot establish receipt-backed timings.
+A recorded host start counts as a fresh
 progress signal in both the assignment list and the workflow graph.
 
 When releasing an unactivated reservation, the runtime calculation also
@@ -310,12 +316,15 @@ says `accepted`. Inspect the original verdict before any further work.
 Handoff summaries and attachments do not initiate corrections.
 A verifier can archive the bound report directly or inside the `output`
 of the matching `claim_verifier` author record. Keep the full invocation
-binding and correction request inside that report. Any repeated checks,
+binding and correction request inside that report. A flat verdict cannot
+contain a second verdict in `output`. Any repeated checks,
 findings or decisions in the surrounding record must agree with it.
 
 When retiring a correction's dependent activities, use `activity:<id>` in
 `host_stops` if an activity ID duplicates a stage name. Keep the stage
 receipt under the stage name. Each receipt must bind its own invocation.
+The corrected assignment retains the candidate manifest separately from
+these stop receipts.
 Existing unambiguous activity IDs remain supported. Include stop receipts
 for affected agents recorded as blocked or failed as well as running agents.
 Reconcile active system tasks without a host identity before correction.

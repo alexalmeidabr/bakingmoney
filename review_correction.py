@@ -60,13 +60,18 @@ def _declared_verdict(state):
     return declared[0]
 
 
-def verifier_output(record):
+def verifier_output(record, *, submitted=False):
     """Read one authoritative verdict, preserving flat reports and full author records."""
     from review_runs import RunConflict
-    if record.get('role') != 'claim_verifier' or 'output' not in record:
+    if 'output' not in record:
         return record
     output = record['output']
-    if not isinstance(output, dict):
+    # A verdict is either flat or wrapped once in the matching author record.
+    # Never discard an inner rejection by interpreting its wrapper as a pass.
+    # A submitted proof can already have been selected by role. An archived
+    # wrapper must identify itself without relying on the proposed submission.
+    identified = record.get('role') == 'claim_verifier' or (submitted and 'role' not in record)
+    if not identified or not isinstance(output, dict) or 'output' in output:
         raise RunConflict('Invalid archived verifier original')
     for field in ('checks', 'findings', 'outcome', 'correction_requests', 'correction_id',
                   'material_change', 'contrary_evidence_removed', 'remaining_evidence_sufficient',
@@ -290,8 +295,8 @@ def transition(store, run, event, now, stages):
             raise RunConflict('Only one candidate per correction; retain immutable attempts')
         check_host_certainty(run)
         check_budget(run, 'evidence_verifier')
-        pin = receipt(event.get('manifest'))
-        m = _read(store, run, pin)
+        manifest_pin = receipt(event.get('manifest'))
+        m = _read(store, run, manifest_pin)
         keys = {'version', 'run_id', 'base_version_id', 'input_hashes', 'correction_id',
                 'candidate', 'mode', 'rationale', 'sources', 'gap'}
         if (not isinstance(m, dict) or set(m) != keys or m['version'] != 'review_evidence_correction_candidate_v1'
@@ -353,7 +358,7 @@ def transition(store, run, event, now, stages):
             run['stages'][name] = dict(status='pending', attempt=s['attempt'], execution_attempts=used(s))
         new_hash = canonical_hash(proposed)
         run['stages']['evidence_verifier']['required_input_hash'] = new_hash
-        c.update(status='verifying', manifest=pin, proposed_candidate=proposed_pin,
+        c.update(status='verifying', manifest=manifest_pin, proposed_candidate=proposed_pin,
                  new_input_hash=new_hash, mode=m['mode'], rationale=m['rationale'], gap=copy.deepcopy(m['gap']),
                  new=pack_claims(proposed['core_evidence_pack']).get(c['path']) if m['mode'] == 'wording' else None,
                  sources=copy.deepcopy(sources), affected_stages=sorted(affected), proposed_at=now)

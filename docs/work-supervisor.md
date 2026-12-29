@@ -199,8 +199,13 @@ resend or release the reservation on conflicting evidence.
 
 For a material evidence amendment, follow the explicitly adopted
 `review-continuation.md` policy. Use the original integer Base ID in the
-manifest. Before retiring a generation, the server rechecks its archived
-originals and the adopted policy. The new research inventory must retain
+manifest. The proposed pack must follow the Core Evidence Pack schema.
+Administrative notes cannot establish a factual change. Each cited source
+must have nonblank archived content, both for amendments and for bounded
+corrections. Before retiring a generation, the server rechecks its archived
+originals and the adopted policy. It also checks that the mandatory files
+for downstream authors can fit within the dependency limit. Keep room
+for any additional instructions, supporting files and local transfer reports. The new research inventory must retain
 the first prior pack's `as_of` date. Keep any findings open until the fresh
 independent evidence work and preflight succeed. At resolution, the server
 reads the current evidence bundles and checks the preflight response against
@@ -246,14 +251,18 @@ stays excluded until work resumes.
 
 Use the exact correction coordinator ID without surrounding whitespace at
 policy adoption. The coordinator must be distinct from both research authors
-and the original and replacement verifiers. Previously recorded identities
+and the original and replacement verifiers, including activated authors
+from retired attempts. A reservation released without activation does not
+count as authorship. Previously recorded identities
 remain unchanged. A conflicting identity holds approval and publication.
 
 After explicit policy adoption, a verifier bundle containing a supported
 correction request enters the existing bounded correction workflow. Its limits,
 amendment scope, independence, preflight and host reconciliation rules remain
 in force. The existing corrector includes current economic and amendment
-dependencies. Only the declared verifier JSON output can start a supervised
+dependencies. Subsequent author contracts include the original correction
+source files alongside the correction manifest. Identical receipts count once.
+Only the declared verifier JSON output can start a supervised
 correction. The filename extension is case-insensitive. Each finding needs a
 nonempty description. Each requested finding ID and claim path must identify
 one record in the verifier's findings and checks respectively. The corrected

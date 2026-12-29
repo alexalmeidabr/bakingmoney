@@ -43,6 +43,8 @@ def dependencies(run):
     for c in p['cycles']:
         refs += [c['candidate'], c['report']]
         refs += [c[k] for k in ('manifest', 'proposed_candidate', 'assessment') if k in c]
+        if run.get('supervisor_version'):
+            refs.extend(c.get('sources', []))
     return list({pin['path']: pin for pin in refs}.values())
 
 
@@ -109,6 +111,7 @@ def check_coordinator(run, coordinator, *, stage=None, agent=None):
         return
     roles = ('evidence_assembler', 'omission_auditor', 'evidence_verifier')
     authors = [run['stages'][name] for name in roles]
+    authors.extend(item['state'] for item in run.get('stage_history', []) if item['stage'] in roles)
     active = {s['agent_id'].strip() for s in authors if s.get('reservation', {}).get('activation')}
     cycle = current(run)
     if cycle and cycle['status'] != 'superseded':
@@ -271,7 +274,9 @@ def transition(store, run, event, now, stages):
             source = receipt(source)
             if source not in run['stages']['evidence_verifier']['output_contract']['dependencies']:
                 raise ValueError('New evidence requires broader material amendment review')
-            check_file(store.archive, run, source)
+            raw = check_file(store.archive, run, source)
+            if run.get('supervisor_version') and not raw.strip():
+                raise ValueError('Nonempty archived source bytes required for correction')
         affected = descendants('evidence_verifier', stages)
         check_host_certainty(run, affected)
         stops = event.get('host_stops', {})

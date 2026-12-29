@@ -44,7 +44,6 @@ def recovery_originals(run):
     dispatches = list(run.get('recovery_dispatches', {}).values())
     for cycle in run.get('evidence_correction', {}).get('cycles', []):
         dispatches.extend(cycle['dispatches'].values())
-        yield from cycle.get('sources', [])
     for record in dispatches:
         for field in ('assignment', 'host_receipt', 'acknowledgement'):
             if field in record:

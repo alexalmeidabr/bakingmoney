@@ -566,6 +566,19 @@ def adopted_dependencies(run):
     return policies + required_dependencies(run) + economic_dependencies(run)
 
 
+def check_dependency_capacity(run):
+    """Reject a transition that would make a mandatory author contract impossible."""
+    from review_recovery import MAX_FILES
+    common = set(METHOD_FILES) | {pin['path'] for pin in adopted_dependencies(run)}
+    cycle = current(run)
+    # A fresh verifier's assessment will become a new dependency before
+    # variable and scenario work. Allow for the distinct role input as well.
+    assessment = int(bool(cycle and cycle['status'] == 'verifying'))
+    for role in VARIABLES + SCENARIOS:
+        if len(common | {DISPATCH_ROLES[role]}) + assessment + 1 > MAX_FILES:
+            raise RunConflict(f'Mandatory {role} files would exceed the {MAX_FILES}-file dependency limit')
+
+
 def waiting_package_issue(run, stage, state):
     """Use the same current policy and peer pins for guidance and activation."""
     contract = state.get('output_contract')

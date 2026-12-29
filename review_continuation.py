@@ -33,9 +33,12 @@ def _id(value):
     return value
 
 
-def _evidence(archive, run, values):
+def _evidence(archive, run, values, *, sources=False):
     result = pins(values)
-    for pin in result: check_file(archive, run, pin)
+    for pin in result:
+        raw = check_file(archive, run, pin)
+        if sources and run.get('supervisor_version') and not raw.strip():
+            raise ValueError('Nonempty archived source bytes required for each factual change')
     return result
 
 
@@ -185,6 +188,11 @@ def _amendment(store, run, event, now, stages):
                 anchored = True
     if not anchored:
         raise ValueError('Prior pack must match current verifier archived input; historical or unrelated packs cannot refill budgets')
+    if run.get('supervisor_version'):
+        # pack_claims indexes arbitrary arrays. Only fields in the submission
+        # schema may establish a factual change and renew the stage allowance.
+        from evidence_provenance import validate_pack_structure
+        validate_pack_structure(proposed, run['symbol'])
     old, new = pack_claims(prior), pack_claims(proposed)
     changed = {p for p in old.keys() | new.keys() if old.get(p) != new.get(p)}
     changes = record['changes']
@@ -196,7 +204,8 @@ def _amendment(store, run, event, now, stages):
         p = change['path']
         if change['prior'] != old.get(p) or change['new'] != new.get(p):
             raise ValueError('Amendment claim text differs from archived packs')
-        _text(change['reason']); _evidence(store.archive, run, change['sources'])
+        _text(change['reason'])
+        _evidence(store.archive, run, change['sources'], sources=True)
     if sum(_used(run['stages'][s]) for s in AUTHOR_STAGES) >= MAX_EXECUTIONS:
         raise RunConflict('Run author execution budget exhausted')
     if run.get('supervisor_version'):

@@ -2673,6 +2673,103 @@ class WorkSupervisorTests(unittest.TestCase):
                            blocker_id='late', manifest=self.put('amendment.json', json.dumps(manifest).encode()))
         return event, manifest, candidate
 
+    def test_nonclaim_amendment_cannot_grant_an_execution_allowance(self):
+        event, manifest, candidate = self.amendment_request()
+        # A list of administrative notes must not become a factual claim ledger.
+        proposed = dict(candidate['core_evidence_pack'], notes=['Administrative update'])
+        manifest['proposed_pack'] = self.put('notes-pack.json', json.dumps(proposed).encode())
+        manifest['changes'][0].update(path='/notes/0', prior=None, new=proposed['notes'][0])
+        pin = self.put('notes-change.json', json.dumps(manifest).encode())
+        with self.assertRaisesRegex(ValueError, 'Core Evidence Pack'):
+            self.store.update('run', dict(event, manifest=pin))
+        self.assertEqual(self.get()['revision'], event['expected_revision'])
+        self.assertEqual(self.get()['continuation']['amendments'], [])
+
+    def test_amendment_requires_nonempty_source_bytes(self):
+        event, manifest, _ = self.amendment_request()
+        manifest['changes'][0]['sources'] = [self.put('blank.txt', b'  ')]
+        pin = self.put('blank-amendment.json', json.dumps(manifest).encode())
+        with self.assertRaisesRegex(ValueError, 'source'):
+            self.store.update('run', dict(event, manifest=pin))
+        self.assertEqual(self.get()['blockers']['late']['status'], 'open')
+        self.assertEqual(self.store.update('run', event)['supervision']['author_executions'], 3)
+
+    def test_correction_rejects_empty_source_before_retiring_verifier(self):
+        put = self.put
+        self.put = lambda name, raw: put(name, b'' if name == 'release.txt' else raw)
+        with self.assertRaisesRegex(ValueError, 'source'):
+            self.setup_proposal(correction=True, evidence_only=True)
+        run = self.get()
+        self.assertEqual(run['evidence_correction']['cycles'][0]['status'], 'queued')
+        self.assertEqual(run['stages']['evidence_verifier']['execution_attempts'], 1)
+
+    def test_correction_source_reaches_downstream_contracts_once(self):
+        self.setup_proposal(correction=True)
+        self.restart()
+        run = self.get()
+        source, = run['evidence_correction']['cycles'][0]['sources']
+        for stage in ('evidence_verifier', 'variable_evidence', 'scenario_a', 'scenario_e'):
+            with self.subTest(stage=stage):
+                self.assertEqual(run['stages'][stage]['output_contract']['dependencies'].count(source), 1)
+        self.assertIn(source, run['activities']['economic-check']['output_contract']['dependencies'])
+
+    def test_amendment_cannot_retire_work_if_mandatory_dependencies_will_not_fit(self):
+        from unittest.mock import patch
+        event, _, _ = self.amendment_request()
+        before = self.get()
+        # Ten methods, policy, manifest, both packs and one source already fill
+        # fifteen slots, leaving no room for the supporting document or role input.
+        with patch('review_recovery.MAX_FILES', 15), self.assertRaisesRegex(RunConflict, 'dependency limit'):
+            self.store.update('run', event)
+        self.assertEqual(self.get()['revision'], before['revision'])
+        self.assertEqual(self.get()['stages'], before['stages'])
+        self.assertEqual(len(self.store.update('run', event)['continuation']['amendments']), 1)
+
+    def test_retired_evidence_authors_cannot_coordinate_corrections(self):
+        import review_correction as correction
+        event, _, _ = self.amendment_request()
+        roles = ('evidence_assembler', 'omission_auditor', 'evidence_verifier')
+        authors = [self.get()['stages'][stage]['agent_id'] for stage in roles]
+        self.store.update('run', event)
+        self.restart()
+        args = dict(policy_version=correction.VERSION, document=self.put('correction.md', correction.policy_document()),
+                    reason='Adopt')
+        for author in authors:
+            with self.assertRaisesRegex(RunConflict, 'coordinator'):
+                self.apply('adopt_evidence_correction', coordinator_id=author, **args)
+        self.apply('adopt_evidence_correction', coordinator_id='independent-lead', **args)
+
+    def test_correction_cannot_leave_no_room_for_independent_assessment(self):
+        from unittest.mock import patch
+        apply = self.apply
+        def bounded(action, **args):
+            if action == 'correction_candidate':
+                # Ten methods, two policies, four correction records, one source
+                # and one supporting contract leave no room for the assessment.
+                with patch('review_recovery.MAX_FILES', 18):
+                    return apply(action, **args)
+            return apply(action, **args)
+        self.apply = bounded
+        with self.assertRaisesRegex(RunConflict, 'dependency limit'):
+            self.setup_proposal(correction=True, evidence_only=True)
+        run = self.get()
+        self.assertEqual(run['evidence_correction']['cycles'][0]['status'], 'queued')
+        self.assertEqual(run['stages']['evidence_verifier']['execution_attempts'], 1)
+
+    def test_never_activated_author_remains_eligible_to_coordinate_corrections(self):
+        import review_continuation as continuation
+        import review_correction as correction
+        from review_reservations import approve_stop
+        release = self.waiting_release()
+        approve_stop(self.store, 'run', self.stage, release, 'admin')
+        self.store.update('run', release)
+        self.apply('adopt_recovery_policy', policy_version=continuation.VERSION,
+                   document=self.put('policy.md', continuation.policy_document()), reason='Adopt')
+        run = self.apply('adopt_evidence_correction', policy_version=correction.VERSION,
+                         document=self.put('correct.md', correction.policy_document()),
+                         reason='Adopt', coordinator_id='worker')
+        self.assertEqual(run['supervision']['author_executions'], 0)
+
     def test_amendment_needs_exact_integer_base(self):
         event, manifest, _ = self.amendment_request()
         for i, invalid in enumerate((True, 1.0)):

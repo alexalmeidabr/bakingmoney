@@ -333,6 +333,10 @@ class ReviewRunStore:
                 local_decision(self, r, event, now)
             else:
                 self._transition(r, event, now)
+                if r.get('supervisor_version') and event['action'] in {'evidence_amendment', 'correction_candidate'}:
+                    # Check the expanded pins before committing any retirements or budget changes.
+                    from work_supervisor import check_dependency_capacity
+                    check_dependency_capacity(r)
             r['revision'] += 1
             r['updated_at'] = now
             record = {**event, 'event_id': event_id, 'at': now, 'revision': r['revision']}

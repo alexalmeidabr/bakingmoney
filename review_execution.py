@@ -234,7 +234,7 @@ def execution_state(run, now, end, stage_names, closed_activity_updates=None):
             # Older running activity records may predate the update history.
             records.append((node.get('started_at') if not updates else None, True))
         elif (status in {'completed', 'failed', 'blocked'}
-              and (node.get('kind') == 'agent' or node.get('stage') in stage_names)):
+              and (node.get('kind') == 'agent' or (isinstance(node.get('stage'), str) and node['stage'] in stage_names))):
             records.append((None, True))  # Work recorded; original start unknown.
         # A never-running pending/cancelled activity and standalone administrative
         # completion are not execution, even if the producer assigned started_at.

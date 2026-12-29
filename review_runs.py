@@ -340,6 +340,21 @@ class ReviewRunStore:
             c.execute('UPDATE work_review_runs SET data=?,updated=?,terminal=? WHERE id=?', (json.dumps(r), now, int(r['status'] in TERMINAL), run_id))
         return self.get(run_id)
 
+    def _verify_artifacts(self, run, artifacts, verified=()):
+        """Check additional receipts under the same lock as the journal update."""
+        if not run.get('supervisor_version') or not artifacts:
+            return
+        from review_recovery import check_archive_identity, check_file
+        if not self.archive:
+            raise RunConflict('Managed archive required for supervised artifacts')
+        try:
+            check_archive_identity(run, self.archive.get(run['symbol'], run['id']))
+            for pin in artifacts:
+                if pin not in verified:
+                    check_file(self.archive, run, pin)
+        except (KeyError, OSError, ValueError) as exc:
+            raise RunConflict('Restore missing or damaged supervised artifacts first') from exc
+
     def _transition(self, r, e, now):
         action = e.get('action')
         if r.get('abandonment'):
@@ -429,6 +444,7 @@ class ReviewRunStore:
                 prior = dict(old)
                 record_failure(prior,dict(e,message=body.get('message','')),now,r)
                 failure = prior.get('failure')
+            verified = ()
             if old.get('output_contract') and body.get('status')=='completed':
                 from review_recovery import read_bundle
                 if not self.archive or not old.get('output_bundle'):
@@ -436,7 +452,9 @@ class ReviewRunStore:
                 bundle=read_bundle(self.archive,r,old.get('stage'),old['output_bundle']['manifest'],old['id'])
                 if any(pin not in body.get('artifacts',[]) for pin in bundle['files']):
                     raise ValueError('Activity completion must retain every original bundle artifact')
+                verified = bundle['files']
             record_activity(r, e, now, STAGES)
+            self._verify_artifacts(r, body.get('artifacts'), verified)
             if failure:
                 r['activities'][body['id']]['failure'] = failure
             if not old:
@@ -567,6 +585,7 @@ class ReviewRunStore:
                     if not isinstance(a, dict) or not valid_hash(a.get('sha256')) or type(a.get('bytes')) is not int or (a['bytes'] < 0):
                         raise ValueError('Artifact digest/size required')
                     relative_artifact(a.get('path'))
+                verified = ()
                 if s.get('output_contract'):
                     from review_recovery import read_bundle
                     if not self.archive or not s.get('output_bundle'):
@@ -574,6 +593,9 @@ class ReviewRunStore:
                     b=read_bundle(self.archive,r,stage,s['output_bundle']['manifest'])
                     if any(pin not in artifacts for pin in b['files']):
                         raise ValueError('Completion must retain every original bundle artifact')
+                    verified = b['files']
+                if stage not in {'save', 'readback'}:
+                    self._verify_artifacts(r, artifacts, verified)
                 if s.get('legacy_output_recovery'):
                     from legacy_review_recovery import verify
                     pin=s['legacy_output_recovery']['manifest']

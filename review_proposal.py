@@ -80,9 +80,10 @@ def journal_stop_receipts(store, run):
                     yield receipt(pin)
 
 
-def verify_archive_originals(run, archive, *, store):
-    """Recheck all journal originals before retiring a generation or freezing its archive."""
-    verified = set()
+def verify_archive_originals(run, archive, *, store, checked_bundles=()):
+    """Require all originals needed for eventual acceptance, including retired work."""
+    # Only reuse bundle reads performed by this caller under the same archive lock.
+    verified = {(pin['path'], pin['sha256'], pin['bytes']) for pin in checked_bundles}
     states = list(run['stages'].values())
     states.extend(h['state'] for h in run.get('stage_history', []))
     states.extend(run.get('activities', {}).values())
@@ -113,7 +114,7 @@ def verify_archive_originals(run, archive, *, store):
                 verified.add(key)
 
 
-def clear_for_proposal(run, archive):
+def clear_for_proposal(run, archive, store):
     from work_supervisor import global_hold, check_activities, check_author_contract, check_peer_dependencies
     from review_reservations import AUTHOR_STAGES
     from review_correction import check_gate
@@ -130,6 +131,7 @@ def clear_for_proposal(run, archive):
     check_archive_identity(run, manifest)
     files = manifest['files']
     identities = {}
+    checked = []
     for stage in STAGES:
         state = run['stages'][stage]
         if stage in ('save', 'readback') or (stage == 'scenario_validation' and state['status'] == 'running'):
@@ -141,16 +143,14 @@ def clear_for_proposal(run, archive):
                 raise RunConflict('Complete archived author bundle required for ' + stage)
             check_author_contract(archive, run, stage, state['output_contract'])
             check_peer_dependencies(archive, run, stage, state['output_contract']['dependencies'], files, identities)
-        try:
-            verified = []
-            if state.get('output_contract'):
+        if state.get('output_contract'):
+            try:
                 manifest = state['output_bundle']['manifest']
-                verified = read_bundle(archive, run, stage, manifest)['files']
-            for pin in state['artifacts']:
-                if pin not in verified:
-                    check_file(archive, run, pin)
-        except (KeyError, OSError, ValueError) as exc:
-            raise RunConflict('Restore the original archived artifacts for ' + stage) from exc
+                bundle = read_bundle(archive, run, stage, manifest)
+            except (KeyError, OSError, ValueError) as exc:
+                raise RunConflict('Restore the original archived artifacts for ' + stage) from exc
+            checked.extend([manifest, *bundle['files'], *bundle['contract']['dependencies']])
+    verify_archive_originals(run, archive, store=store, checked_bundles=checked)
 
 
 def original_document(run, archive, state, kind):
@@ -562,7 +562,7 @@ def _check_proposal_records(state, request, preview):
 def capture(store, run, event):
     from work_supervisor import require_current
     require_current(store, run)
-    clear_for_proposal(run, store.archive)
+    clear_for_proposal(run, store.archive, store)
     data = event.get('proposal')
     if not isinstance(data, dict) or set(data) != {'request', 'preview'}:
         raise ValueError('Provide the archived dry-run request and preview receipts')
@@ -655,10 +655,10 @@ def local_decision(store, run, event, now):
                          reason=event['reason'], at=now)
 
 
-def check_publication(run, payload, preview, archive):
+def check_publication(run, payload, preview, archive, store):
     if not run.get('save_required'):
         raise RunConflict('Read-only supervised run')
-    clear_for_proposal(run, archive)
+    clear_for_proposal(run, archive, store)
     validation = run['stages']['scenario_validation']
     p = validation.get('proposal', {})
     if (payload.get('dry_run') is not False or payload.get('mode') != 'new_version'

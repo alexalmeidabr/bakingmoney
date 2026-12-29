@@ -334,8 +334,10 @@ name, business model and summary. Check these values even if the request
 inherits them from the Base. If an unsaved preview predates this field, retain
 it and validate a fresh proposal through the normal approval process.
 Start the save stage explicitly and submit the approved request changing only
-`dry_run` to false. The server rechecks the preview and originals under the
-submission lock. It recalculates the preview inside the valuation write
+`dry_run` to false. At approval and again under the submission lock, the server rechecks
+the preview and the journal originals required for archive acceptance.
+This includes retired work, activity evidence and host stop receipts from
+earlier journal events. Restore missing originals before proceeding. It recalculates the preview inside the valuation write
 transaction so a concurrent edit cannot change the inputs after validation.
 Reconcile any uncertain commit before retrying. Complete save
 and readback with explicit `saved_version_id` and `submission_hash` fields.
@@ -369,6 +371,14 @@ evidence, validator stops, dispatch acknowledgements and adopted policies.
 Restore any missing or damaged originals before retrying
 acceptance. All ten methodology hashes must match. Additional archive
 dependencies must match the journal, which may contain further contextual pins.
+
+A supervised activity must name a known stage or leave it unassigned.
+Upload and verify every file before recording it, including additional
+attachments outside a bundle. The server checks those receipts during
+the journal update. For accepted archives larger than 500 files, the system
+records the receipts in groups of up to 500. Only the final group records
+`archive-acceptance`. Repeating the same acceptance after a lost response
+continues the trace without duplicating completed groups.
 
 ### Publication and recovery checks
 

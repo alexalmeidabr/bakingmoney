@@ -453,7 +453,7 @@ def peer_states(run, stage):
     states = [(run['stages'][name], False) for name in peers]
     states.extend((h['state'], True) for h in run.get('stage_history', []) if h['stage'] in peers)
     states.extend((a, False) for a in run.get('activities', {}).values()
-                  if a.get('kind') == 'agent' and a.get('stage') in peers)
+                  if a.get('kind') == 'agent' and isinstance(a.get('stage'), str) and a['stage'] in peers)
     return states
 
 

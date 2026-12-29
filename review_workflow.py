@@ -144,6 +144,9 @@ def record_activity(run, event, now, stages):
         raise ValueError('Activity requires label, kind and status')
     if node['kind'] != 'system' and (not node.get('agent_id') or not re.fullmatch('[a-f0-9]{64}', node.get('input_hash', ''))):
         raise ValueError('Agent/coordinator activity requires real agent_id and input_hash')
+    stage = body.get('stage')
+    if run.get('supervisor_version') and stage is not None and (not isinstance(stage, str) or stage not in stages):
+        raise ValueError('Use a known stage or omit it for an unassigned activity')
     if node.get('stage') and node['stage'] not in stages:
         raise ValueError('Unknown activity stage')
     if 'phase' in node and (node['phase'] not in VALIDATION_PHASES or node.get('stage') != 'scenario_validation'):
@@ -219,7 +222,7 @@ def preserve_attempts(run, names, now, retire_all=False):
         additions = set()
         for node in run.get('activities', {}).values():
             sources = set(node.get('depends_on', [])) | {x['node_id'] for x in node.get('inputs', [])}
-            if retire_all or node.get('stage') in names or sources & retired:
+            if retire_all or (isinstance(node.get('stage'), str) and node['stage'] in names) or sources & retired:
                 if not node.get('historical'):
                     node['historical'] = True
                     node['retired_at'] = now

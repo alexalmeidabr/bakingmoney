@@ -781,7 +781,8 @@ def validate_review_output_upload(symbol, run_id, body, identity):
 
 def record_archive_acceptance(manifest):
     """Record an observed system operation without reopening analytical stages."""
-    store = ReviewRunStore(operational_db_path())
+    from review_recovery import MAX_FILES
+    store = ReviewRunStore(operational_db_path(), archive=evaluation_archive())
     try:
         run = store.get(manifest['run_id'])
     except KeyError:
@@ -792,14 +793,29 @@ def record_archive_acceptance(manifest):
         raise ValueError('Archive trace does not match the recorded saved version')
     if 'archive-acceptance' in run.get('activities', {}):
         return
-    store.update(run['id'], dict(expected_revision=run['revision'], action='activity',
-        event_id='archive-acceptance-' + manifest['submission_hash'], activity=dict(
-            id='archive-acceptance', label='Archive acceptance', kind='system', status='completed',
-            depends_on=[n['id'] for n in run['workflow']['nodes'] if n.get('stage') == 'readback'
-                        and n.get('lease_id') and not n.get('historical')],
-            task='Bind verified evaluation documents to the independently read-back saved version.',
-            message='Accepted version ID ' + str(manifest['saved_version_id']),
-            artifacts=[{k: f[k] for k in ('path', 'sha256', 'bytes')} for f in manifest['files'].values()])))
+    # A run can contain multiple full bundles. Record bounded parts first so
+    # replay can resume after interruption without claiming a complete trace.
+    files = [{k: f[k] for k in ('path', 'sha256', 'bytes')} for f in manifest['files'].values()]
+    if len(files) > MAX_FILES:
+        files.sort(key=lambda pin: pin['path'])
+    parents = [n['id'] for n in run['workflow']['nodes'] if n.get('stage') == 'readback'
+               and n.get('lease_id') and not n.get('historical')]
+    for offset in range(0, max(1, len(files)), MAX_FILES):
+        final = offset + MAX_FILES >= len(files)
+        name = 'archive-acceptance' if final else 'archive-acceptance-' + str(offset // MAX_FILES + 1)
+        part = files[offset:offset + MAX_FILES]
+        prior = run.get('activities', {}).get(name)
+        if prior:
+            if prior['kind'] != 'system' or prior['status'] != 'completed' or prior['artifacts'] != part:
+                raise ValueError('Archive trace conflicts with a recorded activity')
+        else:
+            run = store.update(run['id'], dict(expected_revision=run['revision'], action='activity',
+                event_id=name + '-' + manifest['submission_hash'], activity=dict(
+                    id=name, label='Archive acceptance' if final else 'Archive documents',
+                    kind='system', status='completed', depends_on=parents,
+                    task='Bind verified evaluation documents to the independently read-back saved version.',
+                    message='Accepted version ID ' + str(manifest['saved_version_id']), artifacts=part)))
+        parents = [name]
 
 
 _session_received_quotes = {}
@@ -10704,7 +10720,7 @@ def submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=False
     from evaluation_archive import LOCK
     from contextlib import ExitStack
     from review_saved_results import check_submission
-    tracked_run = None
+    tracked_run = store = None
     with LOCK, ExitStack() as stack:
         if operational_db_path().exists():
             store = ReviewRunStore(operational_db_path())
@@ -10722,10 +10738,10 @@ def submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=False
         elif isinstance(payload,dict) and payload.get('work_review_run_id'):
             raise AnalysisConflictError('Work review journal is unavailable')
         return _submit_agent_scenarios(conn,symbol,payload,economic_context_only=economic_context_only,
-                                      tracked_run=tracked_run)
+                                      tracked_run=tracked_run, review_store=store)
 
 
-def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=False, tracked_run=None):
+def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=False, tracked_run=None, review_store=None):
     """Import Work-agent passes using the existing scenario and probability calculations."""
     if not isinstance(payload, dict):
         raise ValueError("JSON object is required")
@@ -11058,7 +11074,7 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
     if tracked_run and tracked_run.get('supervisor_version'):
         from review_proposal import check_publication
         try:
-            check_publication(tracked_run, payload, preview, evaluation_archive())
+            check_publication(tracked_run, payload, preview, evaluation_archive(), review_store)
         except ValueError as exc:
             raise AnalysisConflictError(str(exc)) from exc
 

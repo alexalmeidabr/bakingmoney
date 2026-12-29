@@ -2617,6 +2617,104 @@ class WorkSupervisorTests(unittest.TestCase):
         result = self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
         self.assertEqual(result['version_id'], 2)
 
+    def test_recheck_correction_stop_at_approval_and_publication(self):
+        pid = self.setup_proposal(correction=True)
+        path = self.archive.path('TEST', 'run', 'host-stop.json')
+        original = path.read_bytes()
+        path.write_bytes(b'{}')
+        with self.assertRaisesRegex(RunConflict, 'host-stop.json'):
+            self.approve_and_start(pid)
+        path.write_bytes(original)
+        self.approve_and_start(pid)
+        path.write_bytes(b'{}')
+        final = dict(self.payload, dry_run=False)
+        with self.assertRaisesRegex(self.web.AnalysisConflictError, 'host-stop.json'):
+            self.web.submit_agent_scenarios(self.conn, 'TEST', final)
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0], 1)
+        path.write_bytes(original)
+        self.assertEqual(self.web.submit_agent_scenarios(self.conn, 'TEST', final)['version_id'], 2)
+
+    def test_loss_of_activity_evidence_after_approval_prevents_commit(self):
+        pin = self.put('support.txt', b'Original review notes')
+        self.apply('activity', activity=dict(id='support', kind='system', status='completed',
+                                            label='Evidence check', artifacts=[pin]))
+        self.approve_and_start(self.setup_proposal())
+        self.archive.path('TEST', 'run', pin['path']).write_bytes(b'')
+        with self.assertRaisesRegex(self.web.AnalysisConflictError, 'support.txt'):
+            self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0], 1)
+
+    def test_invalid_activity_stage_is_rejected_before_commit(self):
+        for stage in ([], {}, False, 0, ''):
+            with self.subTest(stage=stage), self.assertRaises(ValueError):
+                self.apply('activity', activity=dict(id='bad', kind='agent', agent_id='external',
+                           input_hash='a'*64, label='Peer', status='completed', stage=stage))
+            self.assertEqual(self.get()['revision'], 0)
+
+    def test_preserved_invalid_activity_stage_cannot_break_readback_or_peer_checks(self):
+        self.apply('activity', activity=dict(id='system', kind='system', status='completed', label='Log'))
+        self.apply('activity', activity=dict(id='peer', kind='agent', agent_id='external',
+                   input_hash='a'*64, label='Peer', status='completed'))
+        with self.store.connect() as c:
+            c.execute("""UPDATE work_review_runs SET data=json_set(data,
+                '$.activities.system.stage',json('[]'), '$.activities.peer.stage',json('{}'))""")
+        self.restart()
+        self.assertEqual(self.get()['revision'], 2)
+        self.active()
+        self.stage = 'omission_auditor'
+        run = self.apply('invalidate', reason='Refresh the pending inventory')
+        self.assertEqual(run['activities']['peer']['stage'], {})
+
+    def test_supervised_activity_cannot_record_missing_original(self):
+        activity = dict(id='notes', kind='system', label='Log', status='completed',
+                        artifacts=[dict(self.inp, path='missing.json')])
+        with self.assertRaisesRegex(RunConflict, 'artifact'):
+            self.apply('activity', activity=activity)
+        self.assertEqual(self.get()['revision'], 0)
+        self.apply('activity', activity=dict(activity, artifacts=[self.inp]))
+
+    def test_supervised_completion_cannot_append_unverified_files_to_bundle(self):
+        state = self.active()
+        files = [self.put('answer.json', b'{"output":1}'), self.put('handoff.json', b'{}')]
+        self.apply('checkpoint_assignment', lease_id=state['lease_id'], files=files)
+        for pin in [dict(self.inp, path='missing.json'), dict(self.inp, sha256='0'*64)]:
+            with self.subTest(pin=pin), self.assertRaisesRegex(RunConflict, 'artifact'):
+                self.apply('complete', lease_id=state['lease_id'], artifacts=files+[pin])
+        self.apply('complete', lease_id=state['lease_id'], artifacts=files+[self.inp])
+
+    def test_large_accepted_archive_retains_all_trace_receipts_on_replay(self):
+        receipt = self.save_for_archive()
+        self.finish_readback(receipt)
+        refs = self.archive_components('run')
+        # Populate a large restored manifest without hundreds of separate fsyncs.
+        path = self.archive.path('TEST', 'run', 'manifest.json')
+        manifest = json.loads(path.read_bytes())
+        for i in range(501 - len(manifest['files'])):
+            name = 'support-' + str(i) + '.txt'
+            self.archive.path('TEST', 'run', name).write_bytes(b'notes')
+            manifest['files'][name] = dict(path=name, role='other', bytes=5,
+                                            sha256=hashlib.sha256(b'notes').hexdigest())
+        path.write_bytes(json.dumps(manifest).encode())
+        accepted = self.accept_components('run', receipt, refs)
+        from unittest.mock import patch
+        update = ReviewRunStore.update
+
+        def lose_first_response(store, run_id, event):
+            update(store, run_id, event)
+            raise TimeoutError('Lost response')
+
+        with patch.object(ReviewRunStore, 'update', lose_first_response), self.assertRaises(TimeoutError):
+            self.web.record_archive_acceptance(accepted)
+        self.assertNotIn('archive-acceptance', self.get()['activities'])
+        self.web.record_archive_acceptance(accepted)
+        run = self.get()
+        self.assertIn('archive-acceptance', run['activities'])
+        recorded = [pin['path'] for name, node in run['activities'].items()
+                    if name.startswith('archive-acceptance') for pin in node['artifacts']]
+        self.assertCountEqual(recorded, list(accepted['files']))
+        self.web.record_archive_acceptance(accepted)
+        self.assertEqual(self.get()['revision'], run['revision'])
+
     def test_gate_originals_rechecked_on_approval_and_publication(self):
         pid = self.setup_proposal()
         def damage(name, operation, error):

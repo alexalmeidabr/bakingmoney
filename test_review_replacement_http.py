@@ -61,6 +61,29 @@ class ReplacementHTTPTests(unittest.TestCase):
             c.execute("INSERT INTO analysis_versions(id,analysis_root_id,version_number,symbol,expected_price,created_at) VALUES(2,1,2,'NVDA',120,'test')")
         self.assertEqual(self.request('/api/review-runs/old/replace',self.body)[0],201)
 
+    def test_supervised_replacement_admission_is_atomic(self):
+        self.prepare()
+        route = '/api/review-runs/old/replace'
+        spec = self.body['replacement']
+        spec['supervised'] = True
+        self.assertEqual(self.request('/api/evaluations/NVDA/taken', dict(
+            base_version_id=1, research_cutoff='2026-12-26T00:00:00Z', methodology_hashes={'old':'a'*64}))[0], 201)
+        for change in (dict(supervised=1), dict(supervised='true'), dict(supervised=None),
+                       dict(save_required=True), dict(supervisor_version='work_supervisor_v1'),
+                       dict(input_hashes={'old':'a'*64}), dict(base_version_id=99),
+                       dict(run_id='OLD'), dict(run_id='taken')):
+            with self.subTest(change=change):
+                code, _ = self.request(route, dict(self.body, replacement=dict(spec, **change)))
+                self.assertIn(code, (400, 409))
+                self.assertEqual(self.request('/api/review-runs/old')[1]['run']['revision'], 0)
+                self.assertEqual(self.request('/api/review-runs/new')[0], 404)
+        for invalid in (dict(expected_revision=1), dict(acknowledge_unverified_workers=False)):
+            self.assertIn(self.request(route, dict(self.body, **invalid))[0], (400, 409))
+        spec['supervised'] = False
+        code, result = self.request(route, self.body)
+        self.assertEqual(code, 201, result)
+        self.assertNotIn('supervisor_version', result['replacement'])
+
     def test_backup_keeps_abandonment_link_and_restore_hold(self):
         self.prepare();self.request('/api/review-runs/old/replace',self.body)
         code,package=self.request('/api/backup/export?include_env=0',raw=True)

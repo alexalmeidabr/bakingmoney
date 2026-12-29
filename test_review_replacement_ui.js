@@ -68,3 +68,50 @@ test('navigation while readiness reads are pending cannot enable a stale mutatio
  assert.equal(box.children.find(n=>n.textContent==='Abandon and prepare new review').disabled,true);
  assert(c.calls.every(x=>!x.init?.method));
 });
+
+test('Phase 1 replacement requires matching capability and explicit opt-in',async()=>{
+ for(const [version,supported,choose] of [['work_supervisor_v1',false,false],['other',true,false],['work_supervisor_v1',true,false],['work_supervisor_v1',true,true]]){
+  const c=dom(async(url,init)=>{
+   if(init?.method)return reply({error:'fixture stops at POST'},409);
+   return url.startsWith('/api/analysis')?reply({analysis:{versions:[{id:7,version_number:1}]}}):
+    reply({review_replacement_version:'review_replacement_v1',methodology_hashes:event.replacement.input_hashes,
+     work_supervisor:{version,read_only_replacement:supported}});
+  });
+  const box=api.open(c,old,()=>{});await settle();
+  const field=id=>box.children.find(n=>n.id===id);
+  const option=field('replacement-supervised');
+  assert.equal(option.disabled,!supported||version!=='work_supervisor_v1');
+  assert.equal(option.checked,false);
+  const reason=field('replacement-reason'),ack=field('replacement-ack');
+  reason.value='Explicit decision';await reason.fire('input');
+  if(choose){option.checked=true;await option.fire('change');}
+  const submit=box.children.find(n=>n.textContent==='Abandon and prepare new review');
+  assert.equal(submit.disabled,true);
+  ack.checked=true;await ack.fire('change');await submit.fire('click');
+  const posts=c.calls.filter(x=>x.init?.method==='POST');assert.equal(posts.length,1);
+  const spec=JSON.parse(posts[0].init.body).replacement;
+  assert.equal(spec.supervised,choose?true:undefined);assert.equal(spec.save_required,false);
+ }
+});
+
+test('uncertain Phase 1 request requires matching read-only journal before continuation',async()=>{
+ const request={...event,replacement:{...event.replacement,supervised:true}};
+ const reload=dom(()=>{throw Error('Pending requests must wait for an explicit status check');});
+ reload.sessionStorage.setItem('bakingmoney.reviewReplacement.old',JSON.stringify(request));
+ const dialog=api.open(reload,old,()=>{});await settle();
+ const option=dialog.children.find(n=>n.id==='replacement-supervised');
+ assert(option.checked&&option.disabled);assert.equal(reload.calls.length,0);
+ const expected={...fresh,parent_run_id:old.id,save_required:false,supervisor_version:'work_supervisor_v1',
+  input_hashes:event.replacement.input_hashes};
+ let next;
+ const c=client(async url=>url.endsWith('/old')?reply({run:{...old,abandonment:{event_id:event.event_id,replacement_run_id:'fresh'}}}):reply({run:next}));
+ c.sessionStorage.setItem('bakingmoney.reviewReplacement.old',JSON.stringify(request));
+ for(const mismatch of [{supervisor_version:undefined},{save_required:true},{base_version_id:8},{input_hashes:{}},{review_kind:'challenge'}]){
+  next={...expected,...mismatch};
+  await assert.rejects(api.reconcile(c,old,request),/verified/);assert.equal(c.saved.size,1);
+ }
+ next=expected;
+ assert.deepEqual(await api.reconcile(c,old,request),expected);assert.equal(c.saved.size,0);
+ assert(c.calls.every(x=>!x.init?.method));
+ assert.match(api.promptFor(expected),/work_supervisor_v1/);assert.match(api.promptFor(expected),/Do not save/);
+});

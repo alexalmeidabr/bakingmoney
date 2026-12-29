@@ -116,6 +116,43 @@ class JointHTTPMCPTests(unittest.TestCase):
     def replace(self,body=None):
         return self.tool('replace_work_review_run',run_id=self.f.run_id,json_body=body or self.replacement_body())
 
+    def test_phase_one_replacement_preserves_old_dispatch_and_starts_empty(self):
+        from work_supervisor import supporting_hashes
+        _, dispatch, _ = self.setup_dispatch()
+        before = self.current()
+        body = self.replacement_body()
+        body['replacement']['supervised'] = True
+        result = self.replace(body)
+        self.assertEqual(result['status_code'], 201, result.get('data', {}).get('error'))
+        caps = self.tool('get_work_review_capabilities')['data']['work_supervisor']
+        self.assertIs(caps['read_only_replacement'], True)
+        old, new = self.current(), self.current('joint-new')
+        for key in ('stages', 'stage_history', 'input_hashes', 'activities', 'recovery_dispatches', 'blockers'):
+            self.assertEqual(old.get(key), before.get(key))
+        self.assertNotIn('supervisor_version', old)
+        self.assertEqual(old['recovery_dispatches'][dispatch]['state'], 'committed')
+        self.assertEqual(old['abandonment']['worker_termination'], 'unverified')
+        self.assertEqual(new['parent_run_id'], old['id'])
+        self.assertEqual(new['replaces_run_id'], old['id'])
+        self.assertEqual(new['supervisor_version'], 'work_supervisor_v1')
+        self.assertEqual(new['supporting_hashes'], supporting_hashes())
+        self.assertEqual(new['input_hashes'], body['replacement']['input_hashes'])
+        self.assertIs(new['save_required'], False)
+        self.assertEqual(new['execution_status'], 'prepared')
+        self.assertEqual(new['revision'], 0)
+        self.assertEqual(new['supervision']['assignments'], [])
+        self.assertEqual(new['supervision']['author_executions'], 0)
+        self.assertTrue(new['supervision']['ready'])
+        self.assertTrue(all(s['status'] == 'pending' and s['attempt'] == 0 for s in new['stages'].values()))
+        for key in ('continuation', 'recovery_dispatches', 'stage_history', 'blockers'):
+            self.assertNotIn(key, new)
+        self.assertEqual(self.replace(body)['status_code'], 201)
+        body['replacement'].pop('supervised')
+        self.assertEqual(self.replace(body)['status_code'], 409)
+        for run_id in (old['id'], new['id']):
+            payload = dict(mode='new_version', base_version_id=1, work_review_run_id=run_id, dry_run=False)
+            self.assertEqual(self.request('/api/analysis/NVDA/agent-scenarios', payload)[0], 409)
+
     def test_normal_holds_but_explicit_admin_abandonment_preserves_uncertain_dispatch(self):
         plan,dispatch,ack=self.setup_dispatch();b=plan['binding']
         before=self.current();revision=before['revision']
@@ -212,7 +249,7 @@ class JointHTTPMCPTests(unittest.TestCase):
             'review_continuation_v1', 'review_evidence_correction_v1', 'economic_contract_coverage_v1'])
         self.assertEqual(caps['work_supervisor'], dict(
             version='work_supervisor_v1', opt_in='supervised', host='external_work',
-            automatic_dispatch=False, automatic_publication=False))
+            automatic_dispatch=False, automatic_publication=False, read_only_replacement=True))
         self.assertEqual(len(caps['methodology_hashes']),10)
         self.assertEqual(caps['review_replacement_version'],'review_replacement_v1')
         names={t['name'] for t in self.tools}

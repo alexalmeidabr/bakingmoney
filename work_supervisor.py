@@ -339,9 +339,10 @@ def check_research_input(run, obj, read_pin):
 
 
 def check_verifier_candidate(run, obj, read_pin):
-    from evidence_provenance import validate_evidence_candidate, validate_supervised_pack
+    from evidence_provenance import validate_evidence_candidate, validate_supervised_draft, validate_supervised_pack
     validate_supervised_pack(obj.get('core_evidence_pack'), run['symbol'])
     validate_evidence_candidate(obj)
+    validate_supervised_draft(obj['assembler'])
     check_research_input(run, obj['research_input'], read_pin)
 
 

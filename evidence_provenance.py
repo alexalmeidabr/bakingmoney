@@ -243,6 +243,25 @@ def _validate_claims(pack, claims, sources):
     return rows
 
 
+def validate_supervised_draft(assembler):
+    """Check each original draft citation against its own draft, before lead edits."""
+    draft = assembler['draft_pack']
+    claims = pack_claims(draft)
+    rows = _records(assembler['draft_claims'], 'path', 'Assembler draft claims')
+    _require(rows.keys() == claims.keys(), 'Assembler draft claims must cover the draft pack')
+    for path, row in rows.items():
+        _require(_text(row.get('text')) and row['text'] == claims[path],
+                 f'Assembler draft claim text differs at {path}')
+        kind = row.get('kind')
+        _require(isinstance(kind, str) and kind in CLAIM_KINDS and _text(row.get('period'))
+                 and _text(row.get('units')) and (kind != 'derived_fact' or _text(row.get('calculation'))),
+                 f'Incomplete assembler draft claim at {path}')
+        # A source cited in the draft can legitimately be dropped from the final pack.
+        anchors = _records(row.get('anchors'), 'source_id', f'Assembler draft anchors for {path}')
+        _require(anchors and all(_text(a.get('location')) and _text(a.get('source_detail'))
+                                 for a in anchors.values()), f'Missing assembler draft citation at {path}')
+
+
 def validate_evidence_candidate(candidate):
     """Check the complete verifier input before dispatch, without a verifier verdict."""
     fields = {'research_input', 'core_evidence_pack', 'claims', 'assembler', 'omission_auditor', 'source_manifest'}

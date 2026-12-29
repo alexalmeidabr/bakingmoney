@@ -60,6 +60,22 @@ def _declared_verdict(state):
     return declared[0]
 
 
+def verifier_output(record):
+    """Read one authoritative verdict, preserving flat reports and full author records."""
+    from review_runs import RunConflict
+    if record.get('role') != 'claim_verifier' or 'output' not in record:
+        return record
+    output = record['output']
+    if not isinstance(output, dict):
+        raise RunConflict('Invalid archived verifier original')
+    for field in ('checks', 'findings', 'outcome', 'correction_requests', 'correction_id',
+                  'material_change', 'contrary_evidence_removed', 'remaining_evidence_sufficient',
+                  'affected_conclusions_supported', 'rationale'):
+        if field in record and (field not in output or not same_binding(record[field], output[field])):
+            raise RunConflict('Conflicting verifier envelope and output: ' + field)
+    return output
+
+
 def _bundle_report(store, run, pin):
     state = run['stages']['evidence_verifier']
     if not state.get('output_bundle'):
@@ -73,6 +89,13 @@ def _bundle_report(store, run, pin):
     if not isinstance(report, dict):
         raise ValueError('Verifier report must be an object')
     expected = binding(run, 'evidence_verifier')
+    if run.get('supervisor_version'):
+        output = verifier_output(report)
+        if output is not report:
+            if (report.get('run_id') != state['agent_id'] or report.get('input_hash') != state['input_hash']
+                    or ('binding' in report and not same_binding(report['binding'], expected))):
+                raise ValueError('Correction verifier envelope differs from current invocation')
+            report = output
     actual = report.get('binding')
     legacy = {key: value for key, value in expected.items() if key != 'methodology_hashes'}
     legacy.update(evidence_revision=1 + len(run.get('continuation', {}).get('amendments', [])),
@@ -310,7 +333,11 @@ def transition(store, run, event, now, stages):
         for aid, activity in probe.get('activities', {}).items():
             original = run['activities'][aid]
             if activity.get('retired_at') == now and not original.get('historical') and original['status'] == 'running':
-                host_stop(_read(store, run, stops.get(aid)), binding(run, original.get('stage'), aid), run)
+                # A valid activity ID may also be a stage name. Keep the bare
+                # key for existing receipts and allow an unambiguous activity key.
+                key = 'activity:' + aid
+                pin = stops[key] if run.get('supervisor_version') and key in stops else stops.get(aid)
+                host_stop(_read(store, run, pin), binding(run, original.get('stage'), aid), run)
         preserve_attempts(run, affected, now)
         for name in affected:
             s = run['stages'][name]
@@ -680,6 +707,9 @@ def validate_preflight(store, run, artifacts):
         record = _read(store, run, pin)
         if not isinstance(record, dict) or not {'payload', 'response'} <= set(record):
             continue
+        if run.get('supervisor_version'):
+            from review_recovery import check_preflight_request
+            check_preflight_request(record)
         payload, response = record['payload'], record['response']
         if not isinstance(payload, dict) or not isinstance(response, dict):
             continue
@@ -785,6 +815,10 @@ def observe_bundle(store, run, stage, now, stages, event):
         elif not pin['path'].endswith('.json'):
             continue
         report = _read(store, run, pin)
+        if verdict is not None and isinstance(report, dict):
+            nested = report.get('output')
+            if report.get('correction_requests') or (isinstance(nested, dict) and nested.get('correction_requests')):
+                report = verifier_output(report)
         if not isinstance(report, dict) or not report.get('correction_requests'):
             continue
         requests = report['correction_requests']

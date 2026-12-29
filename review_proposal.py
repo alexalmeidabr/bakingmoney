@@ -63,8 +63,10 @@ def journal_stop_receipts(store, run):
     # Only stops used to retire actual workers are part of a correction.
     retired = {(item['retired_at'], item['stage']) for item in run.get('stage_history', [])
                if item['state']['status'] in {'running', 'blocked', 'failed'}}
-    retired.update((activity['retired_at'], aid) for aid, activity in run.get('activities', {}).items()
-                   if 'retired_at' in activity and activity['status'] == 'running')
+    for aid, activity in run.get('activities', {}).items():
+        if 'retired_at' in activity and activity['status'] == 'running':
+            retired.add((activity['retired_at'], aid))
+            retired.add((activity['retired_at'], 'activity:' + aid))
     with store.connect() as conn:
         rows = conn.execute("""
             SELECT data FROM work_review_events WHERE run_id=? AND revision<=?
@@ -196,7 +198,7 @@ def verify_research_inputs(run, archive, candidate):
 
 def verify_verdict(run, state, original, author):
     """Only invocation metadata and accepted correction metadata may be omitted."""
-    from review_correction import current
+    from review_correction import current, verifier_output
     if not isinstance(original, dict):
         raise RunConflict('Invalid archived verifier original')
     envelope = original.get('role') == 'claim_verifier' and 'output' in original
@@ -212,11 +214,19 @@ def verify_verdict(run, state, original, author):
             raise RunConflict('Verifier report must bind exact current invocation')
         if record.get('correction_requests') or record.get('outcome') in ('rejected', 'broader_review'):
             raise RunConflict('Unresolved verifier verdict in archived original')
-    if envelope and author is not None and fingerprint(original) != fingerprint(author):
-        raise RunConflict('Verifier envelope differs from archived original')
+    verifier_output(original)
+    if author is not None:
+        verifier_output(author)
     output = author['output'] if author is not None else None
+    assessment = report.get('version') == 'review_evidence_correction_assessment_v1'
+    if envelope and author is not None:
+        # Match all envelope fields. A bound assessment's output is checked
+        # below with the same metadata rules as a standalone assessment.
+        expected_author = dict(original, output=output) if assessment else original
+        if fingerprint(expected_author) != fingerprint(author):
+            raise RunConflict('Verifier envelope differs from archived original')
     metadata = {'binding'}
-    if report.get('version') == 'review_evidence_correction_assessment_v1':
+    if assessment:
         cycle = current(run)
         if (not cycle or cycle['status'] != 'accepted' or report.get('outcome') != 'accepted'
                 or not same_binding(report.get('binding'), expected)
@@ -243,10 +253,12 @@ def verify_verdict(run, state, original, author):
 
 def _stage_documents(run, archive, stage):
     state = run['stages'][stage]
-    from review_recovery import stage_json_records
+    from review_recovery import check_preflight_request, stage_json_records
     for pin in stage_json_records(state, state['artifacts']):
         doc = _json(check_file(archive, run, pin))
         if isinstance(doc, dict):
+            if stage in {'evidence_preflight', 'variables_preflight'}:
+                check_preflight_request(doc)
             yield doc
 
 
@@ -256,6 +268,15 @@ def _lead_records(run, archive):
         if isinstance(proof, dict):
             lead = proof.get('lead', proof)
             if isinstance(lead, dict):
+                if 'lead' in doc and not same_binding(doc['lead'], lead):
+                    raise RunConflict('Conflicting archived lead decisions')
+                for outer in (doc, proof):
+                    if outer is lead:
+                        continue
+                    for field in ('decisions', 'unresolved_issue_count', 'base_reconciliation',
+                                  'source_review_notes', 'final_set_hash'):
+                        if field in outer and (field not in lead or not same_binding(outer[field], lead[field])):
+                            raise RunConflict('Conflicting archived lead adjudication: ' + field)
                 if 'unresolved_issue_count' in lead and type(lead['unresolved_issue_count']) is not int:
                     raise RunConflict('Archived lead issue count must be an integer')
                 yield lead
@@ -315,7 +336,8 @@ def _current_evidence_receipt(run, pack, request, receipt, inventory, original, 
 
 
 def _evidence_records(run, archive, pack):
-    from evidence_provenance import pack_claims, validate_findings, validate_supervised_pack, validate_verifier_checks
+    from evidence_provenance import (pack_claims, validate_findings, validate_supervised_draft,
+                                     validate_supervised_pack, validate_verifier_checks)
     verifier = run['stages']['evidence_verifier']
     candidate = _json(check_file(archive, run, verifier['package']['input']))
     _check_source_inventory(candidate)
@@ -323,6 +345,7 @@ def _evidence_records(run, archive, pack):
         return
     # Earlier supervised assignments could predate the full pack check.
     validate_supervised_pack(pack, run['symbol'])
+    validate_supervised_draft(candidate['assembler'])
     original = original_document(run, archive, verifier, 'output')
     report = verify_verdict(run, verifier, original, None)
     try:

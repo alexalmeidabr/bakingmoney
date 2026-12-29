@@ -157,6 +157,10 @@ exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
   preflight receipt must match the source manifest hash, pack, agents and
   counts of sources, claims and findings. The lead must disclose at least as
   many gaps as the auditor identified across distinct coverage topics.
+  Keep the assembler's claim ledger tied to the original draft. Each entry
+  needs the draft wording, kind, period, units, source locator and source
+  detail. Include the calculation for derived facts. Lead edits to the
+  final evidence pack do not change this original ledger.
   Every recorded verifier finding needs a unique ID and a description,
   including findings in a correction assessment. When the request is archived with
   the response, the server recalculates the receipt from the proof and
@@ -168,7 +172,10 @@ exact `path`, `sha256` and `bytes`. Never reconstruct missing originals.
   either directly or inside the provenance record. When using an output
   contract, declare that record as an `output`. The existing economic v2
   lineage format remains supported on runs that explicitly adopted it.
-  Submitted decisions must agree with the archived lead decisions.
+  Submitted decisions must agree with the archived lead decisions. If
+  a document includes both a direct lead record and a nested one, they
+  must agree. The same applies to preflight requests recorded under both
+  `request` and `payload`.
 
   After economic v2 adoption, rebuild the affected stages under their fresh
   contracts before assigning dependent work. A prior proposal and its decision
@@ -286,6 +293,15 @@ claim and source anchor, including the distinction between booleans and numbers.
 An assessment that still requests correction stays on hold even if its outcome
 says `accepted`. Inspect the original verdict before any further work.
 Handoff summaries and attachments do not initiate corrections.
+A verifier can archive the bound report directly or inside the `output`
+of the matching `claim_verifier` author record. Keep the full invocation
+binding and correction request inside that report. Any repeated checks,
+findings or decisions in the surrounding record must agree with it.
+
+When retiring a correction's dependent activities, use `activity:<id>` in
+`host_stops` if an activity ID duplicates a stage name. Keep the stage
+receipt under the stage name. Each receipt must bind its own invocation.
+Existing unambiguous activity IDs remain supported.
 Without a trusted adapter, continue
 under supervision. Once evidence preflight has started for an accepted
 correction, resume from the current journal. The helper and server decline a

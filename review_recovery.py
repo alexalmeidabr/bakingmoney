@@ -262,6 +262,13 @@ def record_output(archive, run, event, now):
         s.setdefault('output_bundle',dict(manifest=pin,files=b['files'],verified_at=now))
 
 
+def check_preflight_request(record):
+    """The two accepted names must identify one exact preflight request."""
+    if 'request' in record and 'payload' in record and not same_binding(record['request'], record['payload']):
+        from review_runs import RunConflict
+        raise RunConflict('Conflicting preflight request and payload')
+
+
 def stage_json_records(state, files):
     """Contracted gate decisions must come from declared outputs, never handoffs."""
     contract = state.get('output_contract')

@@ -353,6 +353,182 @@ class WorkSupervisorTests(unittest.TestCase):
                 path.write_bytes(original)
         self.assertEqual(self.accept_components('run', receipt, refs)['status'], 'accepted')
 
+    def test_verifier_requires_draft_claims_matching_the_assembler_draft(self):
+        from work_supervisor import check_verifier_candidate
+        candidate = self.setup_proposal(evidence_only=True)
+        for edit in (dict(text='Different fact'), dict(anchors=[]), dict(units=' '),
+                     dict(kind='derived_fact', calculation='')):
+            changed = deepcopy(candidate)
+            changed['assembler']['draft_claims'][0].update(edit)
+            with self.subTest(edit=edit), self.assertRaisesRegex(ValueError, 'draft'):
+                check_verifier_candidate(self.get(), changed, None)
+        check_verifier_candidate(self.get(), candidate, None)
+
+    def test_bound_verifier_envelope_queues_exact_correction(self):
+        put = self.put
+        def wrap(name, raw):
+            if name == 'initial-output.JSON':
+                report = json.loads(raw)
+                identity = report['binding']
+                raw = json.dumps(dict(role='claim_verifier', run_id=identity['agent_id'],
+                    input_hash=identity['input_hash'], output=report)).encode()
+            return put(name, raw)
+        self.put = wrap
+        self.setup_proposal(correction=True, evidence_only=True)
+        cycle, = self.get()['evidence_correction']['cycles']
+        self.assertEqual(cycle['status'], 'accepted')
+        self.assertEqual(cycle['report']['path'], 'initial-output.JSON')
+        self.assertEqual(cycle['finding_id'], 'F1')
+        self.assertEqual(self.get()['stages']['evidence_verifier']['execution_attempts'], 2)
+
+    def test_conflicting_verifier_checks_do_not_authorize_variable_work(self):
+        put = self.put
+        def wrap(name, raw):
+            if name == 'evidence_verifier-output.json':
+                agent = self.payload['evidence_provenance']['agents'][2]
+                agent['checks'] = deepcopy(agent['output']['checks'])
+                agent['checks'][0]['status'] = 'unsupported'
+                raw = json.dumps(agent).encode()
+            return put(name, raw)
+        self.put = wrap
+        with self.assertRaisesRegex(RunConflict, 'verifier'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['variable_evidence']['attempt'], 0)
+
+    def test_correction_assessment_cannot_hide_nested_rejection(self):
+        put = self.put
+        def wrap(name, raw):
+            if name == 'corrected-output.JSON':
+                record = json.loads(raw)
+                record.update(role='claim_verifier', run_id=record['binding']['agent_id'],
+                              output=dict(record, outcome='rejected'))
+                raw = json.dumps(record).encode()
+            return put(name, raw)
+        self.put = wrap
+        with self.assertRaisesRegex(ValueError, 'verifier'):
+            self.setup_proposal(correction=True, evidence_only=True)
+        run = self.get()
+        cycle, = run['evidence_correction']['cycles']
+        self.assertNotEqual(cycle['status'], 'accepted')
+        self.assertEqual(run['blockers'][cycle['blocker_id']]['status'], 'open')
+
+    def test_nested_lead_cannot_mask_an_unresolved_lead_record(self):
+        put = self.put
+        def change(name, raw):
+            if name == 'lead.json':
+                lead = json.loads(raw)
+                raw = json.dumps(dict(lead=dict(lead, unresolved_issue_count=1),
+                                      review_provenance=dict(lead=lead))).encode()
+            return put(name, raw)
+        self.put = change
+        with self.assertRaisesRegex(RunConflict, 'lead'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['scenario_a']['attempt'], 0)
+
+    def test_evidence_preflight_rejects_conflicting_request_aliases(self):
+        put = self.put
+        def change(name, raw):
+            if name == 'evidence_preflight.json':
+                data = json.loads(raw)
+                data['request'] = deepcopy(data['payload'])
+                data['request']['evidence_provenance']['lead']['unresolved_material_count'] = 1
+                raw = json.dumps(data).encode()
+            return put(name, raw)
+        self.put = change
+        with self.assertRaisesRegex(RunConflict, 'preflight'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['variable_evidence']['attempt'], 0)
+
+    def test_variable_preflight_rejects_conflicting_request_aliases(self):
+        put = self.put
+        def change(name, raw):
+            if name == 'variables_preflight.json':
+                packet = json.loads(raw)
+                raw = json.dumps(dict(request=packet, payload=dict(packet, base_version_id=2),
+                                      response=dict(status='ready_for_analyst_review'))).encode()
+            return put(name, raw)
+        self.put = change
+        with self.assertRaisesRegex(RunConflict, 'preflight'):
+            self.setup_proposal()
+        self.assertEqual(self.get()['stages']['scenario_a']['attempt'], 0)
+
+    def test_correction_distinguishes_activity_and_stage_stop_receipts(self):
+        from review_recovery import binding
+        from review_proposal import verify_archive_originals
+        apply = self.apply
+        def with_activity(action, **kwargs):
+            if action == 'correction_candidate':
+                name = 'evidence_verifier'
+                run = apply('activity', activity=dict(id=name, kind='agent', stage=name,
+                            label='Follow-up', agent_id='helper', input_hash='3'*64, status='running'))
+                identity = binding(run, name, name)
+                stop = dict(receipt_source='host_controller', binding=identity, host_event_id='helper-stop',
+                            state='stopped', host_agent_id='helper')
+                with self.assertRaises(ValueError):
+                    apply(action, **kwargs)
+                kwargs['host_stops']['activity:'+name] = self.put('helper-stop.json', json.dumps(stop).encode())
+            return apply(action, **kwargs)
+        self.apply = with_activity
+        self.setup_proposal(correction=True, evidence_only=True)
+        self.restart()
+        run = self.get()
+        self.assertTrue(run['activities']['evidence_verifier']['historical'])
+        verify_archive_originals(run, self.archive, store=self.store)
+        for name in ('helper-stop.json', 'host-stop.json'):
+            path = self.archive.path('TEST', 'run', name)
+            original = path.read_bytes()
+            path.write_bytes(b'{}')
+            with self.subTest(name=name), self.assertRaisesRegex(RunConflict, name):
+                verify_archive_originals(run, self.archive, store=self.store)
+            path.write_bytes(original)
+
+    def test_matching_preflight_and_lead_records_still_allow_approval(self):
+        put = self.put
+        def duplicate(name, raw):
+            if name == 'evidence_preflight.json':
+                data = json.loads(raw)
+                raw = json.dumps(dict(data, request=data['payload'])).encode()
+            if name == 'lead.json':
+                lead = json.loads(raw)
+                raw = json.dumps(dict(lead=lead, review_provenance=dict(lead=lead))).encode()
+            if name == 'variables_preflight.json':
+                packet = json.loads(raw)
+                raw = json.dumps(dict(request=packet, payload=packet,
+                                      response=dict(status='ready_for_analyst_review'))).encode()
+            return put(name, raw)
+        self.put = duplicate
+        run = self.approve_and_start(self.setup_proposal())
+        self.assertEqual(run['supervision']['decision'], 'approve')
+
+    def test_nested_accepted_assessment_preserves_original_through_approval(self):
+        put = self.put
+        def wrap(name, raw):
+            if name == 'corrected-output.JSON':
+                report = json.loads(raw)
+                raw = json.dumps(dict(role='claim_verifier', run_id=report['binding']['agent_id'],
+                                      input_hash=report['input_hash'], output=report)).encode()
+            return put(name, raw)
+        self.put = wrap
+        run = self.approve_and_start(self.setup_proposal(correction=True))
+        self.assertEqual(run['supervision']['decision'], 'approve')
+        raw = self.archive.read('TEST', 'run', 'corrected-output.JSON')[0]
+        assessment = json.loads(raw)['output']
+        self.assertEqual(assessment['outcome'], 'accepted')
+        self.assertNotIn('findings', assessment)
+
+    def test_correction_envelope_must_match_the_bound_author(self):
+        put = self.put
+        def wrap(name, raw):
+            if name == 'initial-output.JSON':
+                report = json.loads(raw)
+                raw = json.dumps(dict(role='claim_verifier', run_id='other',
+                    input_hash=report['binding']['input_hash'], output=report)).encode()
+            return put(name, raw)
+        self.put = wrap
+        with self.assertRaisesRegex(ValueError, 'current invocation'):
+            self.setup_proposal(correction=True, evidence_only=True)
+        self.assertEqual(self.get()['evidence_correction']['cycles'], [])
+
     def test_adverse_verifier_envelope_blocks_proposal(self):
         put = self.put
         def adverse(name, raw):

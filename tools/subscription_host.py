@@ -109,6 +109,46 @@ def check_config(conf):
             "Custom provider settings")
 
 
+def persisted_terminal(saved, turn):
+    """A second App Server can synthesize 'interrupted' for a still-live owner.
+    After restart require the actual lifecycle events from this one-turn rollout.
+    """
+    from subscription_evidence import terminal_event
+    thread = saved['id']
+    require(saved.get('path'), "Missing host session. Do not infer termination.")
+    path = Path(saved['path']).resolve()
+    home = profile_home(os.environ).resolve()
+    require(path.is_relative_to(home / 'sessions') and path.name.startswith('rollout-')
+            and path.name.endswith('-' + thread + '.jsonl'), "Unbound host session")
+    lifecycle = []
+    with path.open('rb') as stream:
+        for line in stream:
+            entry = json.loads(line)
+            payload = entry.get('payload', {})
+            if entry.get('type') == 'session_meta':
+                require(not lifecycle and payload.get('id') == thread, "Different host session")
+                lifecycle.append('session_meta')
+            elif entry.get('type') == 'event_msg' and payload.get('type') in (
+                    'task_started', 'task_complete', 'turn_aborted'):
+                require(payload.get('turn_id') == turn['id'], "Different host turn")
+                lifecycle.append(payload['type'])
+                if payload['type'] == 'task_started':
+                    started = payload.get('started_at')
+                else:
+                    finished = payload
+    require(lifecycle in (['session_meta', 'task_started', 'turn_aborted'],
+                          ['session_meta', 'task_started', 'task_complete']),
+            "No unique terminal host event. Do not resend.")
+    if finished['type'] == 'turn_aborted':
+        require(finished.get('reason') == 'interrupted', "Unknown abort reason")
+        status = 'interrupted'
+    else:
+        status = 'failed' if finished.get('error') else 'completed'
+    require(finished.get('started_at', started) == started, "Inconsistent host start")
+    return terminal_event(thread, dict(id=finished['turn_id'], status=status, startedAt=started,
+                                       completedAt=finished.get('completed_at')))
+
+
 class CodexHost:
     def __init__(self):
         self.temp = tempfile.TemporaryDirectory(prefix="bm-work-")
@@ -269,12 +309,15 @@ class CodexHost:
         return started
 
     def wait(self, thread, turn):
+        from subscription_evidence import terminal_event
         try:
-            return self.event("turn/completed", thread, turn)["status"]
+            finished = self.event("turn/completed", thread, turn)
         except KeyboardInterrupt:
             self.send("turn/interrupt", dict(threadId=thread, turnId=turn))
             # An interrupt acknowledgement alone never establishes termination.
-            return self.event("turn/completed", thread, turn)["status"]
+            finished = self.event("turn/completed", thread, turn)
+        self.terminal = terminal_event(thread, finished)
+        return finished["status"]
 
     def read(self, thread):
         saved = self.send("thread/read", {"threadId": thread, "includeTurns": True})["thread"]
@@ -282,4 +325,9 @@ class CodexHost:
         turn = saved["turns"][0]
         require(turn.get("itemsView") == "full" and turn.get("rootTurnId") == turn["id"],
                 "Require a complete original turn")
+        if turn['status'] != 'inProgress':
+            from subscription_evidence import terminal_event
+            proof = getattr(self, 'terminal', None) or persisted_terminal(saved, turn)
+            require(proof == terminal_event(thread, turn), "Terminal event and readback disagree")
+            return dict(turn, terminal_event=proof)
         return turn

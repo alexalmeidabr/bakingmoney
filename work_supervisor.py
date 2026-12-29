@@ -165,6 +165,9 @@ def check_host_measurement(archive, run, target, event):
                 or record['occurred_at'] != event['occurred_at']
                 or not same_binding(record.get('binding'), expected)):
             raise RunConflict('Require one matching host measurement record')
+        if event['milestone'] == 'host_finished':
+            from subscription_evidence import check_terminal
+            check_terminal(run, expected, record)
         found = identity
     if not found or any(marker.get('host_event_id') == found and marker['source'] == event['source']
                         for markers in run['execution_measurements'].values() for marker in markers.values()):
@@ -482,11 +485,15 @@ def check_completed_transfers(store, run):
     def read_pin(pin):
         return check_file(store.archive, run, pin)
 
+    from subscription_evidence import check_outputs
     files = None
     identities = {}
-    for role in SEARCH + VARIABLES + SCENARIOS:
+    for role in SEARCH + ('evidence_verifier',) + VARIABLES + SCENARIOS:
         state = run['stages'][role]
         if state['status'] != 'completed':
+            continue
+        check_outputs(store.archive, run, role, state.get('output_bundle', {}).get('files', []))
+        if role == 'evidence_verifier':
             continue
         refs = author_dependencies(run, role, state['agent_id'], [])
         if refs:
@@ -736,6 +743,48 @@ def json_digest(raw, pin, interrupted=False):
         raise
 
 
+def controller_answers(raw, outputs):
+    """Include returned messages and contracted originals even before sealing."""
+    envelope = _json(raw)
+    messages = envelope.get('messages') if isinstance(envelope, dict) else None
+    if not isinstance(messages, list):
+        return
+    names = {p['path'] for p in outputs}
+    for message in messages:
+        if not isinstance(message, str) or not message.strip():
+            continue
+        yield message
+        try:
+            answer = _json(message.encode('utf-8'))
+        except ValueError:
+            continue  # Preserve truncated originals by byte identity only.
+        if isinstance(answer, dict):
+            for name in names.intersection(answer):
+                text = answer[name]
+                if isinstance(text, str) and text.strip():
+                    yield text
+
+
+def contains_answer(raw, digests, identities):
+    """A JSON attachment can embed a whole answer as text or as a file map."""
+    try:
+        pending = [_json(raw)]
+    except ValueError:
+        return False
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            data = item.encode('utf-8')
+            if hashlib.sha256(data).hexdigest() in digests or (
+                    item.lstrip().startswith(('{', '[')) and json_digest(data, {}, True) in identities):
+                return True
+        elif isinstance(item, (dict, list)):
+            if item and canonical_hash(item) in identities:
+                return True
+            pending.extend(item.values() if isinstance(item, dict) else item)
+    return False
+
+
 def check_peer_files(read_pin, dependencies, files, states, cache=None):
     # Keep only digests, scoped to one preflight or locked archive check.
     if cache is None:
@@ -747,7 +796,9 @@ def check_peer_files(read_pin, dependencies, files, states, cache=None):
             cache[key] = json_digest(read_pin(pin), pin, interrupted)
         return cache[key]
 
+    from subscription_evidence import activation_id
     paths, digests, identities = set(), set(), set()
+    answers, answer_json = set(), set()
     for state, retired in states:
         # Sealing proves preservation only. A rejected original can still be
         # truncated. Keep checking every receipt and rejecting byte-for-byte copies.
@@ -760,9 +811,18 @@ def check_peer_files(read_pin, dependencies, files, states, cache=None):
                    bundle.get('files', []) + state.get('artifacts', []))
         # The controller preserves the full answer separately, even before a
         # handoff is possible. Treat that envelope like every other peer original.
-        activation = (state.get('reservation', {}).get('activation') or {}).get('id')
-        if isinstance(activation, str) and re.fullmatch(r'sub-[0-9a-f]{64}', activation):
-            outputs.append(dict(path=activation + '-response.json'))
+        activation = activation_id(state)
+        if activation:
+            path = activation + '-response.json'
+            outputs.append(dict(path=path))
+            if path in files:
+                pin = {k: files[path][k] for k in ('path', 'sha256', 'bytes')}
+                for text in controller_answers(read_pin(pin), state.get('output_contract', {}).get('outputs', [])):
+                    data = text.encode('utf-8')
+                    answers.add(hashlib.sha256(data).hexdigest())
+                    identity = json_digest(data, pin, interrupted=True)
+                    if identity:
+                        answer_json.add(identity)
         if bundle:
             outputs.append(bundle['manifest'])
         for pin in outputs:
@@ -774,8 +834,11 @@ def check_peer_files(read_pin, dependencies, files, states, cache=None):
                                          interrupted=interrupted)
                 if identity:
                     identities.add(identity)
+    digests.update(answers)
+    identities.update(answer_json)
     if any(p['path'].casefold() in paths or p['sha256'] in digests
-           or (identities and json_identity(p) in identities) for p in dependencies):
+           or (identities and json_identity(p) in identities)
+           or (answers and contains_answer(read_pin(p), answers, answer_json)) for p in dependencies):
         raise RunConflict('Independent author dependencies cannot include peer outputs or copies')
 
 
@@ -952,6 +1015,9 @@ def checkpoint(store, run, event, now):
     for pin in files:
         validate_upload(run, pin['path'], identity)
         check_file(store.archive, run, pin)
+    if not aid:
+        from subscription_evidence import check_outputs
+        check_outputs(store.archive, run, stage, files)
     body = dict(version='review_output_bundle_v1', binding=identity, contract=contract, files=files)
     raw = json.dumps(body, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
     digest = hashlib.sha256(raw).hexdigest()

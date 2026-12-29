@@ -109,12 +109,24 @@ A matching completed response can checkpoint an explicitly recoverable blocked
 or failed assignment without clearing its failure or advancing validation.
 Analytical failures remain held. If a bundle already exists, reconciliation
 reads its manifest and compares every contracted file byte for byte with the
-host response. Any difference requires investigation. Preserve both originals.
+host response. The journal also checks the bound terminal receipt, its pinned
+response and every authored file at checkpoint, recovery, completion and
+consumption. This includes manually submitted bundles. The separate administrative
+handoff must identify the same dispatch and files. Any difference requires
+investigation. Preserve both originals. Keep all author messages private from
+independent peers, including extracted or reformatted copies and partial answers.
 
 The controller records available host start evidence on the bound start
 notification, before waiting for completion. An in-progress readback can recover
-the start marker without manufacturing a finish. Only terminal readback can
-supply stop evidence. Missing times stay unknown. Keep the
+the start marker without manufacturing a finish. A second app server can report
+an interruption while the owner is still running. A thread status or timestamp
+alone cannot establish a stop. The controller checks the owner's matching
+completion notification against readback. After restart it checks the exact
+thread's persisted start and terminal events under the same Codex profile's
+sessions directory. It does not upload the session log. Missing or conflicting
+proof holds reconciliation before writing a terminal receipt or response.
+Older receipts without that proof cannot release a subscription assignment.
+Missing times stay unknown. Keep the
 returned terminal pin for the existing stopped-author procedure where needed.
 Verify its origin independently against the original host. A terminal receipt
 does not by itself authorize release, resolution, replacement or a retry.

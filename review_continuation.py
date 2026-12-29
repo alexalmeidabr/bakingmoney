@@ -423,6 +423,8 @@ def host_stop(record, identity, run):
     if (not host_record_matches(run, record, identity)
             or record.get('host_agent_id') != identity['agent_id'] or record.get('state') != 'stopped'):
         raise ValueError('Genuine exact-invocation terminal host receipt required; uncertain hosts remain held')
+    from subscription_evidence import check_terminal
+    check_terminal(run, identity, record)
 
 
 def _dispatch(store, run, event, now, stages):

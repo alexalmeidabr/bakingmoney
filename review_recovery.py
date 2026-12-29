@@ -177,6 +177,9 @@ def read_bundle(archive, run, stage, manifest, activity_id=None):
     if any(p['path'].casefold() in protected for p in files):
         raise ValueError('Outputs conflict with dependencies or bundle manifest')
     for p in files: check_file(archive,run,p)
+    if run.get('supervisor_version') and not activity_id:
+        from subscription_evidence import check_outputs
+        check_outputs(archive, run, stage, files)
     return b
 
 

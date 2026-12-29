@@ -48,7 +48,11 @@ class Host:
         return self.threads[thread]['status']
 
     def read(self, thread):
-        return self.threads[thread]
+        turn = self.threads[thread]
+        if turn['status'] != 'inProgress':
+            turn['terminal_event'] = dict(thread_id=thread, turn_id=turn['id'], status=turn['status'],
+                                          started_at=turn.get('startedAt'), completed_at=turn.get('completedAt'))
+        return turn
 
 
 class Integration(unittest.TestCase):
@@ -90,7 +94,13 @@ class Integration(unittest.TestCase):
                     kinds={'b.json':'output', 'b-handoff.json':'handoff'})
         spec['dispatch'].update(role=spec['stage'], outputs=[
             dict(path=name, format='json') for name in spec['kinds']])
-        for receipt in [pin, renamed]:
+        answer = raw['messages'][-1]
+        extracted = controller.write_bytes_once(folder, 'answer.json', answer.encode())
+        reformatted = controller.write_bytes_once(folder, 'context.txt',
+            json.dumps(json.loads(answer), indent=2).encode())
+        wrapped = controller.write_bytes_once(folder, 'attached.json',
+            json.dumps({'inputs': [json.loads(answer)]}).encode())
+        for receipt in [pin, renamed, extracted, reformatted, wrapped]:
             with self.subTest(path=receipt['path']), self.assertRaisesRegex(ValueError, 'peer'):
                 controller.launch(self.client, peer, folder, dict(spec, additional=[receipt]))
         self.assertFalse(peer.sent)
@@ -98,23 +108,116 @@ class Integration(unittest.TestCase):
         archive = web.evaluation_archive()
         run.setdefault('stage_history', []).append(dict(stage=self.stage, state=run['stages'][self.stage]))
         run['stages'][self.stage] = dict(status='pending')
-        with self.assertRaisesRegex(ValueError, 'peer'):
-            check_peer_dependencies(archive, run, spec['stage'], [pin],
-                                    archive.get(run['symbol'], self.run_id)['files'], agent='other')
+        # The local preflight rejected these before upload. Simulate a later
+        # producer adding them to the shared archive for the server-side check.
+        for receipt in [extracted, wrapped]:
+            controller.archive(folder, self.client, run, receipt)
+        for receipt in [pin, extracted, wrapped]:
+            with self.subTest(retired=receipt['path']), self.assertRaisesRegex(ValueError, 'peer'):
+                check_peer_dependencies(archive, run, spec['stage'], [receipt],
+                                        archive.get(run['symbol'], self.run_id)['files'], agent='other')
 
-    def test_different_sealed_output_disagrees_with_original(self):
+    def test_unsealed_peer_messages_remain_private_but_shared_research_is_allowed(self):
+        from work_supervisor import check_peer_files
+        from hashlib import sha256
+        activation = 'sub-' + 'a' * 64
+        peer = dict(reservation=dict(activation=dict(id=activation)),
+                    output_contract=dict(outputs=[dict(path='a.json')]), status='running')
+        raw = {}
+        def put(name, data):
+            raw[name] = data
+            return dict(path=name, bytes=len(data), sha256=sha256(data).hexdigest())
+        first = '{"author":"independent", "research":{"date":"2026-12-29"}}'
+        message = json.dumps({'a.json': first})
+        envelope = dict(messages=['partial answer', message, 'truncated {'])
+        name = activation + '-response.json'
+        files = {name: put(name, json.dumps(envelope).encode())}
+        def check(data):
+            check_peer_files(lambda p: raw[p['path']], [put('input.txt', data)], files, [(peer, False)])
+        for data in [b'partial answer', b'truncated {', first.encode(),
+                     json.dumps(dict(answer=message)).encode(), json.dumps(json.loads(first), indent=2).encode()]:
+            with self.subTest(data=data), self.assertRaisesRegex(ValueError, 'peer'):
+                check(data)
+        check(b'{"date":"2026-12-29"}')
+
+    def test_inferred_interrupt_cannot_seal_a_stop_or_poison_later_delivery(self):
         self.host.lose_reply = True
         self.assertRaises(TimeoutError, self.launch)
+        original = self.host.read(self.host.sent[0])
+        reader = Host()
+        reader.threads.update(self.host.threads)
+        with patch.object(reader, 'read', return_value=dict(original, status='interrupted',
+                completedAt=None, items=original['items'][:1], terminal_event=None)):
+            with self.assertRaises(ValueError):
+                controller.reconcile(self.client, reader, self.root, self.run_id, self.stage)
+        self.assertFalse(list(self.root.glob('sub-*-host_finished.json')))
+        self.assertFalse(list(self.root.glob('sub-*-response.json')))
+        self.assertNotIn('output_bundle', self.state())
+        self.recover()
+        self.assertIn('output_bundle', self.state())
+        self.assertEqual(len(self.host.sent), 1)
+
+    def test_missing_host_response_blocks_manual_checkpoint(self):
+        self.host.lose_reply = True
+        self.assertRaises(TimeoutError, self.launch)
+        with self.assertRaises(ValueError):
+            self.manual_checkpoint()
+        self.assertNotIn('output_bundle', self.state())
+
+    def test_checkpoint_compares_against_archived_answer_even_without_controller(self):
+        self.host.lose_reply = True
+        self.assertRaises(TimeoutError, self.launch)
+        # Simulate the controller disconnecting after archiving the response and receipt.
+        with patch.object(controller, 'transfer', side_effect=TimeoutError):
+            self.assertRaises(TimeoutError, self.recover)
+        with self.assertRaises(ValueError):
+            self.manual_checkpoint()
+        self.assertNotIn('output_bundle', self.state())
+
+    def manual_checkpoint(self):
         run, state = self.client.get(self.run_id), self.state()
         files = [controller.write_bytes_once(self.root, name, b'{"answer":"different"}')
                  for name in self.spec['kinds']]
         handoff = dict(version='review_handoff_v1', dispatch=state['package']['dispatch'], outputs=files)
-        controller.transfer(self.root, dict(action='checkpoint_assignment', run_id=self.run_id,
+        return controller.transfer(self.root, dict(action='checkpoint_assignment', run_id=self.run_id,
             stage=self.stage, event_id='manual', expected_revision=run['revision'],
-            binding=state['output_contract']['binding'], handoff=handoff, report='manual.json'), self.client)
+            binding=state['output_contract']['binding'], handoff=handoff,
+            report=state['reservation']['activation']['id']+'-handoff.json'), self.client)
+
+    def test_restored_conflicting_bundle_blocks_completion_and_consumption(self):
+        import sqlite3
+        import web_server as web
+        from work_supervisor import check_completed_transfers
+        from types import SimpleNamespace
+        self.host.lose_reply = True
+        self.assertRaises(TimeoutError, self.launch)
+        # Seed the old, pre-enforcement state using an ordinary legacy activation.
+        def activation(value):
+            db = sqlite3.connect(web.operational_db_path())
+            try:
+                with db:
+                    run = json.loads(db.execute('SELECT data FROM work_review_runs WHERE id=?',
+                                               (self.run_id,)).fetchone()[0])
+                    run['stages'][self.stage]['reservation']['activation']['id'] = value
+                    db.execute('UPDATE work_review_runs SET data=? WHERE id=?', (json.dumps(run), self.run_id))
+            finally:
+                db.close()
+        original = self.state()['reservation']['activation']['id']
+        activation('legacy-activation')
+        self.manual_checkpoint()
+        activation(original)
         before = self.state()['output_bundle']
         with self.assertRaisesRegex(ValueError, 'bundle'):
             self.recover()
+        run = self.client.get(self.run_id)
+        event = dict(action='complete', stage=self.stage, expected_revision=run['revision'],
+                     event_id='manual-complete', lease_id=self.state()['lease_id'],
+                     artifacts=before['files'], message='Synthetic completion attempt')
+        with self.subTest(gate='completion'), self.assertRaises(ValueError):
+            self.client.update(self.run_id, event)
+        run['stages'][self.stage]['status'] = 'completed'
+        with self.subTest(gate='consumption'), self.assertRaises(ValueError):
+            check_completed_transfers(SimpleNamespace(archive=web.evaluation_archive()), run)
         self.assertEqual(self.state()['output_bundle'], before)
         self.assertEqual(len(self.host.sent), 1)
 
@@ -242,6 +345,15 @@ class Integration(unittest.TestCase):
         self.assertEqual(len(self.host.sent), 1)
         self.assertEqual(self.client.get(self.run_id)['revision'], run['revision'])
 
+    def test_exact_bundle_can_complete_after_validation(self):
+        self.launch()
+        state = self.state()
+        run = self.client.get(self.run_id)
+        self.client.update(self.run_id, dict(action='complete', stage=self.stage,
+            expected_revision=run['revision'], event_id='validated', lease_id=state['lease_id'],
+            artifacts=state['output_bundle']['files'], message='Synthetic validation control'))
+        self.assertEqual(self.state()['status'], 'completed')
+
     def test_lost_reply_reconciles_exact_prompt_without_reexecution(self):
         self.host.lose_reply = True
         self.assertRaises(TimeoutError, self.launch)
@@ -282,6 +394,16 @@ class Integration(unittest.TestCase):
         run = self.client.get(self.run_id)
         store = SimpleNamespace(archive=web.evaluation_archive())
         verify_terminal(store, run, self.stage, result['terminal'])
+        from review_continuation import host_stop
+        host_stop(proof, proof['binding'], run)
+        legacy = dict(proof)
+        del legacy['terminal_event']
+        pin = controller.archive(self.root, self.client, run,
+                                 controller.write_once(self.root, 'unconfirmed.json', legacy))
+        self.assertRaises(ValueError, verify_terminal, store, run, self.stage, pin)
+        self.assertRaises(ValueError, host_stop, legacy, proof['binding'], run)
+        foreign = dict(proof, terminal_event=dict(proof['terminal_event'], turn_id='foreign'))
+        self.assertRaises(ValueError, host_stop, foreign, proof['binding'], run)
         run['stages'][self.stage]['reservation']['activation']['id'] = 'another-activation'
         self.assertRaises(ValueError, verify_terminal, store, run, self.stage, result['terminal'])
         self.assertEqual(len(self.host.sent), 1)
@@ -390,15 +512,25 @@ class Integration(unittest.TestCase):
                 self.assertEqual(self.state()['reservation']['phase'], 'activation_committed')
                 uid = self.host.start(params['threadId'], params['input'][0]['text'])
                 host.pending = [dict(method='turn/'+name, params=dict(threadId=thread,
-                                turn=dict(id=uid, status=status, startedAt=self.host.read(thread)['startedAt'])))
+                                turn=dict(id=uid, status=status, startedAt=self.host.read(thread)['startedAt'],
+                                          completedAt=self.host.read(thread)['completedAt'])))
                                 for name, status in [('started','inProgress'), ('completed','completed')]]
                 return dict(turn=dict(id=uid))
             if method == 'thread/read':
-                return dict(thread=dict(id=thread, turns=[self.host.read(params['threadId'])]))
+                turn = self.host.read(params['threadId'])
+                path = self.root / 'sessions' / ('rollout-test-' + thread + '.jsonl')
+                path.parent.mkdir(exist_ok=True)
+                records = [dict(type='session_meta', payload=dict(id=thread)),
+                           dict(type='event_msg', payload=dict(type='task_started', turn_id=turn['id'],
+                                                               started_at=turn['startedAt'])),
+                           dict(type='event_msg', payload=dict(type='task_complete', turn_id=turn['id'],
+                                                               completed_at=turn['completedAt']))]
+                path.write_bytes(b''.join(json.dumps(r).encode() + b'\n' for r in records))
+                return dict(thread=dict(id=thread, path=str(path), turns=[turn]))
             raise AssertionError(method)
 
         with patch.object(CodexHost, 'connect'), patch.object(CodexHost, 'send', rpc), \
-                patch('tools.subscription_host.profile_home'), patch('builtins.print'):
+                patch('tools.subscription_host.profile_home', return_value=self.root), patch('builtins.print'):
             controller.main(['launch', *args, '--file', str(filename)])
             activation = self.state()['reservation']['activation']['id']
             with patch('sys.stderr'), self.assertRaises(SystemExit) as ex:
@@ -433,6 +565,43 @@ class Integration(unittest.TestCase):
 
 
 class TransportTests(unittest.TestCase):
+    def test_other_process_interruption_is_not_a_terminal_event(self):
+        from tools.subscription_host import CodexHost
+        host = CodexHost()
+        self.addCleanup(host.close)
+        turn = dict(id='u', rootTurnId='u', itemsView='full', status='interrupted',
+                    startedAt=12, completedAt=None, items=[])
+        with patch.object(host, 'send', return_value=dict(thread=dict(id='t', turns=[turn]))):
+            with self.assertRaises(RuntimeError):
+                host.read('t')
+
+    def test_restart_requires_one_matching_lifecycle_even_with_a_finish_time(self):
+        from tools.subscription_host import CodexHost
+        host = CodexHost()
+        self.addCleanup(host.close)
+        path = host.root / 'sessions' / 'rollout-test-t.jsonl'
+        path.parent.mkdir()
+        turn = dict(id='u', rootTurnId='u', itemsView='full', status='interrupted',
+                    startedAt=12, completedAt=13, items=[])
+        saved = dict(id='t', turns=[turn], path=str(path))
+        meta = dict(type='session_meta', payload=dict(id='t'))
+        started = dict(type='event_msg', payload=dict(type='task_started', turn_id='u', started_at=12))
+        end = dict(type='event_msg', payload=dict(type='turn_aborted', turn_id='u', started_at=12,
+                                                  completed_at=13, reason='interrupted'))
+        def read(*records):
+            path.write_bytes(b''.join(json.dumps(r).encode() + b'\n' for r in records))
+            return host.read('t')
+        with patch.object(host, 'send', return_value=dict(thread=saved)), \
+                patch('tools.subscription_host.profile_home', return_value=host.root):
+            for change in (dict(turn_id='other'), dict(completed_at=14), dict(reason='unknown'),
+                           dict(type='task_complete')):
+                with self.subTest(change=change), self.assertRaises(RuntimeError):
+                    read(meta, started, dict(end, payload=dict(end['payload'], **change)))
+            self.assertRaises(RuntimeError, read, meta, started)
+            self.assertRaises(RuntimeError, read, meta, started, end, end)
+            self.assertRaises(RuntimeError, read, dict(meta, payload=dict(id='other')), started, end)
+            self.assertEqual(read(meta, started, end)['terminal_event']['turn_id'], 'u')
+
     def test_profile_instructions_stop_before_server_launch(self):
         import os
         from pathlib import Path

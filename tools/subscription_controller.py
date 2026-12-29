@@ -11,6 +11,7 @@ from evaluation_archive import token
 from review_preparation import _json, _read, write_bytes_once, write_once
 from review_recovery import RECOVERABLE_FAILURES, binding, check_archive_identity, pins, same_binding
 from review_workflow import stage_node_id
+from subscription_evidence import output_texts, terminal_event
 from tools.review_control import HTTPStore, transfer
 from tools.review_recovery import get_file, put_file
 from tools.review_run import HTTPStatusError
@@ -169,6 +170,9 @@ def observe(root, host, run, stage, expected):
     write_once(root, activation + '-turn.json', dict(thread=thread, turn=turn['id']))
     require(turn['status'] in {'inProgress', 'completed', 'interrupted', 'failed'}
             and (expected is None or expected == turn['status']), 'Terminal state unconfirmed')
+    if turn['status'] != 'inProgress':
+        require(same_binding(turn.get('terminal_event'), terminal_event(thread, turn)),
+                'Missing exact terminal event. Do not resend')
     return intent, turn
 
 
@@ -177,7 +181,7 @@ def archive(root, client, run, pin):
     return pin
 
 
-def record(client, root, intent, turn):
+def record(client, root, intent, turn, response=None):
     """A readback is authoritative only for this exact, previously committed prompt."""
     identity = intent['binding']
     run_id, stage = identity['run_id'], identity['stage']
@@ -194,7 +198,8 @@ def record(client, root, intent, turn):
                        thread_read=host_turn,
                        milestone=milestone, occurred_at=turn.get(key))
         if milestone == 'host_finished':
-            receipt.update(state='stopped', outcome=turn['status'])
+            receipt.update(state='stopped', outcome=turn['status'],
+                           terminal_event=turn['terminal_event'], response=response)
         elif turn.get(key) is None:
             continue
         else:
@@ -247,24 +252,22 @@ def reconcile(client, host, root, run_id, stage, expected=None, activation_id=No
         record(client, root, intent, turn)
         raise Hold('Host turn still running. No terminal proof or checkpoint.')
     messages = [i['text'] for i in turn['items'] if i['type'] == 'agentMessage']
+    clean = not turn.get('error') and all(
+        i['type'] in {'userMessage', 'reasoning', 'agentMessage', 'webSearch'} for i in turn['items'])
     original = write_once(root, activation + '-response.json',
-                          dict(**intent, turn_id=turn['id'], outcome=turn['status'], messages=messages))
+                          dict(**intent, turn_id=turn['id'], outcome=turn['status'], messages=messages,
+                               activity_verified=clean))
     archive(root, client, run, original)
-    terminal = record(client, root, intent, turn)
+    terminal = record(client, root, intent, turn, original)
     result = dict(status=turn['status'], terminal=terminal, response=original)
     run, state = snapshot(client, run_id, stage)
     current(run, stage, intent)
     if turn['status'] != 'completed':
         require(not state.get('output_bundle'), 'Existing bundle conflicts with host outcome')
         return result
-    require(not turn.get('error') and messages and all(
-        i['type'] in {'userMessage', 'reasoning', 'agentMessage', 'webSearch'} for i in turn['items']),
-        'Unexpected host activity or missing response')
-    files = _json(messages[-1].encode('utf-8'))
+    require(clean, 'Unexpected host activity')
+    files = output_texts(messages, state['output_contract']['outputs'])
     names = [item['path'] for item in state['output_contract']['outputs']]
-    require(isinstance(files, dict) and set(files) == set(names)
-            and all(isinstance(s, str) and s.strip() for s in files.values()),
-            'Require exactly the contracted text originals')
     if state.get('output_bundle'):
         result['manifest'] = verify_bundle(client, run, state, files)
         return result

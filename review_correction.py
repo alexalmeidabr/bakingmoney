@@ -107,7 +107,9 @@ def _bundle_report(store, run, pin, *, intake=False):
                 raise ValueError('Correction verifier envelope differs from current invocation')
             report = output
         from review_recovery import check_evidence_identity
+        from verifier_dispatch import require_verdict_binding
         check_evidence_identity(report, 'claim_verifier', expected)
+        require_verdict_binding(state, report, expected)
         # Ordinary first verdicts may be flat. Only the exact supervised package
         # and re-read contract can supply missing identity, never an assessment.
         if (intake and flat and 'binding' not in report and state.get('package', {}).get('input')
@@ -178,7 +180,15 @@ def _excluded_verifiers(run, cycle, *, include_hosts):
     return excluded
 
 
-def transition(store, run, event, now, stages):
+def _hold_intake(run, now, reason):
+    """Preserve the sealed original without authorizing another execution or a correction."""
+    state = run['stages']['evidence_verifier']
+    if state['status'] == 'running':
+        state.update(status='blocked', finished_at=now, message=str(reason)[:2000])
+        run['status'] = 'blocked'
+
+
+def transition(store, run, event, now, stages, *, automatic=False):
     from review_runs import RunConflict
     _id(event.get('event_id'))
     _archive(store, run)
@@ -219,7 +229,12 @@ def transition(store, run, event, now, stages):
         return
     if run.get('supervisor_version') and action in {'verification_finding', 'correction_candidate'}:
         from work_supervisor import require_current
-        require_current(store, run)
+        try:
+            require_current(store, run)
+        except RunConflict as exc:
+            if not automatic:
+                raise
+            return _hold_intake(run, now, exc)
     else:
         _unsaved(store, run)
     if action == 'verification_finding':
@@ -274,6 +289,17 @@ def transition(store, run, event, now, stages):
                 raise ValueError('Explicit verifier dispatch adoption and supplemental capture required')
             from verifier_dispatch import supplement
             extra = supplement(store, run, event, candidate, checks, findings)
+        elif (run.get('supervisor_version') and not adopted
+              and (run['save_required'] is False or 'binding' not in report)):
+            # Preserve the read-only adoption window and never introduce an
+            # unusable flat-report cycle. Bound legacy save workflows continue
+            # checking the actual source at correction_candidate as before.
+            from verifier_dispatch import has_original_source
+            if not has_original_source(store, run, candidate):
+                reason = 'Missing original source dependency. Reconcile source coverage before correction intake.'
+                if automatic:
+                    return _hold_intake(run, now, reason)
+                raise RunConflict(reason)
         key = canonical_hash(dict(candidate=candidate_pin, report=report_pin, path=path, finding_id=finding_id))
         if any(c['finding_key'] == key for c in p['cycles']):
             raise RunConflict('Finding already recorded; no automatic replay or allowance refill')
@@ -362,8 +388,9 @@ def transition(store, run, event, now, stages):
         if run.get('supervisor_version'):
             from work_supervisor import check_source_bytes, prior_evidence_inputs
             excluded_json = prior_evidence_inputs(store.archive, run)
-            excluded_json.update(canonical_hash(doc) for candidate in (prior, proposed)
-                                 for doc in (candidate, candidate['core_evidence_pack']))
+            from verifier_dispatch import administrative_record, candidate_hashes
+            excluded_json.update(candidate_hashes(prior))
+            excluded_json.update(candidate_hashes(proposed))
         registered = run['stages']['evidence_verifier'].get('package', {}).get('source_captures')
         if registered:
             claim = next(row for row in prior['claims'] if row['path'] == c['path'])
@@ -377,6 +404,8 @@ def transition(store, run, event, now, stages):
             raw = check_file(store.archive, run, source)
             if run.get('supervisor_version'):
                 check_source_bytes(run, source, raw, excluded_json)
+                if administrative_record(raw):
+                    raise ValueError('Review records cannot serve as source evidence')
         affected = descendants('evidence_verifier', stages)
         check_host_certainty(run, affected)
         stops = event.get('host_stops', {})
@@ -611,7 +640,11 @@ def resume_reconciled_hold(store, run, event, now):
         try:
             if binding(run, 'evidence_verifier') != c['original_binding']:
                 raise RunConflict('Original correction invocation changed; explicit lineage reconciliation required')
-            _unsaved(store, run)
+            if run.get('supervisor_version'):
+                from work_supervisor import require_current
+                require_current(store, run)
+            else:
+                _unsaved(store, run)
             _bundle_report(store, run, c['report'], intake=True)
             if c.get('source_capture'):
                 check_file(store.archive, run, c['source_capture'])
@@ -946,6 +979,14 @@ def observe_bundle(store, run, stage, now, stages, event):
         elif not pin['path'].endswith('.json'):
             continue
         report = _read(store, run, pin)
+        if verdict is not None and 'source_captures' in state.get('package', {}):
+            from verifier_dispatch import require_verdict_binding
+            try:
+                if not isinstance(report, dict):
+                    raise ValueError('Verifier report must be an object')
+                require_verdict_binding(state, verifier_output(report), binding(run, stage))
+            except ValueError as exc:
+                return _hold_intake(run, now, exc)
         if verdict is not None and isinstance(report, dict):
             nested = report.get('output')
             if report.get('correction_requests') or (isinstance(nested, dict) and nested.get('correction_requests')):
@@ -967,7 +1008,7 @@ def observe_bundle(store, run, stage, now, stages, event):
         transition(store, run, dict(action='verification_finding', event_id='auto-' + canonical_hash(pin),
             trigger_event_id=event['event_id'],
             lease_id=state['lease_id'], candidate=candidate, report=pin, coordinator_id=run['evidence_correction']['coordinator_id'],
-            **requests[0]), now, stages)
+            **requests[0]), now, stages, automatic=True)
         return
 
 

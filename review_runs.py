@@ -656,6 +656,9 @@ class ReviewRunStore:
                         if stage in AUTHOR_STAGES:
                             files = self.archive.get(r['symbol'], r['id'])['files']
                             check_peer_dependencies(self.archive, r, stage, s['output_contract']['dependencies'], files)
+                        if stage == 'evidence_verifier' and 'source_captures' in s.get('package', {}):
+                            from review_proposal import original_document, verify_verdict
+                            verify_verdict(r, s, original_document(r, self.archive, s, 'output'), None)
                 if stage not in {'save', 'readback'}:
                     self._verify_artifacts(r, artifacts, verified)
                 if s.get('legacy_output_recovery'):

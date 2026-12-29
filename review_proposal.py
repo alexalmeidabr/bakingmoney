@@ -228,6 +228,8 @@ def verify_verdict(run, state, original, author):
     if not isinstance(report, dict):
         raise RunConflict('Invalid archived verifier original')
     expected = binding(run, 'evidence_verifier')
+    from verifier_dispatch import require_verdict_binding
+    require_verdict_binding(state, report, expected)
     for record in (original, report, author or {}):
         check_evidence_identity(record, 'claim_verifier', expected)
         if record.get('correction_requests') or record.get('outcome') in ('rejected', 'broader_review'):

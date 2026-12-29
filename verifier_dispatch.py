@@ -39,13 +39,66 @@ def adopt(store, run, event, now):
     run['verifier_dispatch'] = record
 
 
+def candidate_hashes(candidate):
+    """Exclude the candidate and its separable administrative inputs, even reserialized."""
+    excluded = {canonical_hash(candidate)}
+    for value in candidate.values():
+        if isinstance(value, (dict, list)):
+            excluded.add(canonical_hash(value))
+    return excluded
+
+
+def administrative_record(raw):
+    """Recognize even subsets and other revisions of review inventories and claim ledgers."""
+    try:
+        data = _json(raw)
+    except ValueError:
+        return False
+    rows = data if isinstance(data, list) else [data]
+    return any(isinstance(row, dict) and (
+        {'path', 'text', 'anchors'} <= row.keys()
+        or {'source_id', 'document_id', 'url', 'checked_on'} <= row.keys()
+        or {'source_id', 'locator'} <= row.keys()
+        or {'symbol', 'as_of', 'source_manifest'} <= row.keys()
+        or {'checks', 'findings'} <= row.keys()
+        or {'draft_pack', 'draft_claims'} <= row.keys()
+        or {'coverage', 'findings'} <= row.keys()) for row in rows)
+
+
+def has_original_source(store, run, candidate):
+    """Legacy assignments need at least one usable dependency before committing a cycle."""
+    from work_supervisor import check_source_bytes, prior_evidence_inputs
+    excluded = prior_evidence_inputs(store.archive, run) | candidate_hashes(candidate)
+    state = run['stages'][STAGE]
+    dispatch = state.get('package', {}).get('dispatch')
+    if dispatch:
+        excluded.add(dispatch['sha256'])
+    for pin in state['output_contract']['dependencies']:
+        raw = check_file(store.archive, run, pin)
+        try:
+            check_source_bytes(run, pin, raw, excluded)
+        except ValueError:
+            continue
+        if not administrative_record(raw):
+            return True
+    return False
+
+
+def require_verdict_binding(state, report, expected):
+    # The package records dispatch-time adoption. A later policy adoption cannot
+    # retroactively change the sealed historical verifier's output contract.
+    from review_runs import RunConflict
+    if 'source_captures' in state.get('package', {}) and not same_binding(report.get('binding'), expected):
+        raise RunConflict('New verifier verdict requires the exact assignment binding')
+
+
 def captures(run, candidate, files, read_pin, excluded, *, path=None):
     """Match immutable document identities. Only the independent verifier can confirm content."""
     from work_supervisor import check_source_bytes
     manifest = {s['source_id']: s for s in candidate['source_manifest']}
     expected = {a['source_id'] for row in candidate['claims'] if path is None or row['path'] == path
                 for a in row['anchors']}
-    excluded = excluded | {canonical_hash(candidate), canonical_hash(candidate['core_evidence_pack'])}
+    excluded = excluded | candidate_hashes(candidate)
     result = {}
     for pin in pins(files):
         raw = read_pin(pin)
@@ -64,6 +117,8 @@ def captures(run, candidate, files, read_pin, excluded, *, path=None):
         body = doc['text'].encode()
         check_source_bytes(run, dict(path='extract.txt', sha256=hashlib.sha256(body).hexdigest(),
                                      bytes=len(body)), body, excluded)
+        if administrative_record(body):
+            raise ValueError('Inventory, review answers and claim records cannot serve as source evidence')
         if doc['text'].strip() in (doc['url'], doc['source_id'], doc['document_id']):
             raise ValueError('Source metadata alone cannot establish source evidence')
         result[key] = pin

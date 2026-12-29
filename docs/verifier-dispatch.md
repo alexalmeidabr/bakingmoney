@@ -19,10 +19,15 @@ from the accessible source manifest row and include substantive source text
 covering the cited passages. Preserve exact original extracts, including
 qualifications and contrary evidence. Cover every cited source ID once. Keep
 the source materials separate from inventory, research, methodology and answers.
+A serialized source row, claim ledger or review answer is not a source extract.
 Check the full registered contract, dependencies and outputs before activation.
 
 Give the author the exact accepted output_contract.binding after reservation.
 Require that binding in the original verdict alongside checks and findings.
+A missing binding on a new assignment blocks intake and completion. Preserve
+the original without editing it. If the Base changes while the verifier works,
+checkpoint the returned files, hold correction and reconcile the Base. Only
+submit the explicit finding against the same current Base and assignment.
 Keep the complete candidate and first passes. For automatic intake supply one
 explicit correction_requests entry with path and finding_id. Otherwise use
 verification_finding with that pair, lease_id, candidate, report and coordinator_id.
@@ -40,7 +45,8 @@ A flat first verdict missing binding can use the current supervised checkpoint's
 exact assignment. Explicit conflicting metadata always fails. The raw report
 remains unchanged. Corrected assessments still require their own full binding.
 
-When original source bytes are missing, use explicit verification_finding
+Before intake, confirm the original assignment has source bytes. If they
+are missing, adopt this supplement first. Use explicit verification_finding
 with linked_blocker_id and source_capture. This is limited to one unsupported
 or uncertain check, one finding, one matching open analytical blocker and an
 already cited accessible primary source. The capture must be from the same
@@ -61,4 +67,8 @@ Reject or escalate inadequate
 support. Only the linked finding permits this verification while still open.
 After acceptance explicitly resolve the prior blocker with the fresh assessment,
 then complete the verifier and run the ordinary full evidence preflight.
-All variable, scenario, economic challenge, approval and publication gates remain.
+If the fresh assessment is interrupted, recover only its exact sealed bundle
+under the usual host and recovery gates. A broader amendment carries both
+open objections forward. Resolve each explicitly after the fresh independent
+evidence preflight. All variable, scenario, economic challenge, approval and
+publication gates remain.

@@ -391,6 +391,8 @@ def before(store, run, e):
         raise ValueError('Stage must be a string when supplied')
     if not e.get('event_id') or not e['event_id'].strip():
         raise ValueError('Stable event_id required for supervised work')
+    if 'failure_kind' in e and action not in {'block', 'fail', 'activity', 'recover_legacy_output'}:
+        raise ValueError('Record failure_kind with a blocked or failed invocation before continuing')
     if action in {'complete', 'reconcile_save', 'reconcile_readback'} and stage in STAGES:
         # A dispatch claim leaves the original lease running while delivery is
         # unknown. Don't let completion retire that lease before its receipt.

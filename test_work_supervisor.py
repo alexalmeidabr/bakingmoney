@@ -4598,6 +4598,116 @@ class WorkSupervisorTests(unittest.TestCase):
         self.restart()
         self.assertEqual(self.get()['activities']['check']['failure']['kind'], 'analytical_validation')
 
+    def test_supervised_worker_cannot_discard_failure_on_completion_or_progress(self):
+        lease = self.active()['lease_id']
+        files = [self.put('answer.json', b'{"answer":1}'), self.put('handoff.json', b'{}')]
+        self.apply('checkpoint_assignment', files=files, lease_id=lease)
+        revision = self.get()['revision']
+        for action in ('heartbeat', 'progress', 'complete'):
+            with self.subTest(action=action), self.assertRaisesRegex(ValueError, 'failure_kind'):
+                self.apply(action, lease_id=lease, message='Unresolved material discrepancy',
+                           failure_kind='analytical_validation', artifacts=files)
+        self.assertEqual(self.get()['revision'], revision)
+        run = self.apply('block', lease_id=lease, message='Unresolved material discrepancy',
+                         failure_kind='analytical_validation')
+        self.assertEqual(run['stages'][self.stage]['failure']['kind'], 'analytical_validation')
+
+    def test_correction_handoff_includes_prior_dispatch_originals(self):
+        from test_review_corrector import Host
+        from tools.review_corrector import orchestrate
+        from unittest.mock import patch
+        import review_correction
+        host = Host()
+        host.identity = 'lead'
+        apply = self.apply
+
+        def request(path, body=None):
+            if body is None:
+                self.assertEqual(path, '/api/review-runs/run')
+                return dict(run=self.get())
+            self.assertEqual(path, '/api/review-runs/run/events')
+            return dict(run=self.store.update('run', body))
+
+        def dispatch():
+            with patch('tools.review_corrector.get_file', side_effect=lambda prefix, pin, request:
+                       self.archive.read('TEST', 'run', pin['path'])[0]), patch(
+                       'tools.review_corrector._preserve', side_effect=lambda prefix, data, label, request:
+                       self.put(label + '-' + str(self.get()['revision']) + '.json', json.dumps(data).encode())):
+                result = orchestrate('run', request, host)
+                self.assertEqual(result['status'], 'dispatched', result)
+
+        def correct(action, **kwargs):
+            if action == 'correction_candidate':
+                dispatch()
+            return apply(action, **kwargs)
+
+        self.apply = correct
+        self.setup_proposal(correction=True, evidence_only=True)
+        dispatch()
+        prior = review_correction.current(self.get())['dispatches']['correct']
+        originals = host.calls[1][1]['originals']
+        for field in ('assignment', 'host_receipt', 'acknowledgement'):
+            path = prior[field]['path']
+            with self.subTest(field=field):
+                self.assertEqual(originals[path], self.archive.read('TEST', 'run', path)[0])
+
+    def test_correction_driver_respects_supervised_holds_and_prior_claims(self):
+        from tools.review_corrector import orchestrate
+        from unittest.mock import Mock
+        self.setup_proposal(correction=True, evidence_only=True)
+        for reason in ('infrastructure', 'restore', 'blocker', 'committed', 'accepted', 'rejected', 'cancelled'):
+            run = self.get()
+            if reason == 'infrastructure':
+                run['infrastructure_recovery'] = dict(state='scheduled')
+            elif reason == 'restore':
+                run['restore_reconciliation_required'] = True
+            elif reason == 'blocker':
+                run['blockers']['other'] = dict(id='other', status='open', category='analytical_validation')
+            elif reason == 'cancelled':
+                run['status'] = reason
+            else:
+                run['evidence_correction']['cycles'][-1]['dispatches']['continue'] = dict(state=reason)
+            with self.subTest(reason=reason, mode='plan'):
+                self.assertIsNone(orchestrate('run', lambda path: dict(run=run))['task'])
+            with self.subTest(reason=reason, mode='execute'):
+                host = Mock()
+                request = Mock(return_value=dict(run=run))
+                self.assertIn(orchestrate('run', request, host)['status'], {'held', 'waiting'})
+                request.assert_called_once_with('/api/review-runs/run')
+                host.status.assert_not_called()
+
+    def test_recovery_driver_rechecks_supervised_invocation_before_host_contact(self):
+        from tools.review_orchestrator import orchestrate
+        from review_recovery import recovery_plan
+        from unittest.mock import Mock
+        import review_continuation as continuation
+        self.apply('adopt_recovery_policy', policy_version=continuation.VERSION,
+                   document=self.put('policy.md', continuation.policy_document()), reason='Explicit adoption')
+        lease = self.active()['lease_id']
+        files = [self.put('answer.json', b'{"answer":1}'), self.put('handoff.json', b'{}')]
+        self.apply('checkpoint_assignment', files=files, lease_id=lease)
+        run = self.apply('block', lease_id=lease, message='Connection lost', failure_kind='infrastructure_interruption')
+        plan = recovery_plan(self.archive, run)
+        self.assertEqual(plan['stages'][self.stage]['next_action'], 'resume_validation')
+        for change in ('pause', 'restore', 'cancel', 'analytical', 'attempt'):
+            refreshed, inventory = deepcopy(run), deepcopy(plan)
+            if change == 'pause':
+                refreshed['infrastructure_recovery'] = dict(state='scheduled')
+            elif change == 'restore':
+                refreshed['restore_reconciliation_required'] = True
+            elif change == 'cancel':
+                refreshed['status'] = 'cancelled'
+            elif change == 'analytical':
+                refreshed['stages'][self.stage]['failure']['kind'] = 'analytical_validation'
+            else:
+                inventory['stages'][self.stage]['binding']['attempt'] = True
+            with self.subTest(change=change):
+                host = Mock()
+                host.status.side_effect = ValueError('Host must not be contacted')
+                request = Mock(side_effect=[dict(run=run), dict(recovery=inventory), dict(run=refreshed)])
+                self.assertEqual(orchestrate('run', request, host)['status'], 'held')
+                host.status.assert_not_called()
+
     def test_inconsistent_activity_classification_cannot_disappear(self):
         body = dict(id='check', kind='system', label='Model check', stage='lead',
                     status='completed', message='Unresolved model mismatch')

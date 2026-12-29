@@ -636,6 +636,22 @@ def continuation_already_started(run):
     return preflight['status'] != 'pending' or preflight['attempt'] > baseline
 
 
+def check_dispatch_ready(run, c, task):
+    """Check the journal before host contact and again under the server writer lock."""
+    from review_runs import RunConflict
+    if run.get('evidence_correction', {}).get('escalation'):
+        raise RunConflict('Correction budget exhausted; explicit escalation required')
+    check_host_certainty(run)
+    if (task == 'correct' and c['status'] != 'queued') or (task == 'continue' and c['status'] != 'accepted'):
+        raise RunConflict('Correction phase is not ready for host continuation')
+    if task == 'continue' and continuation_already_started(run):
+        raise RunConflict('Evidence preflight already started. Do not duplicate continuation.')
+    # No unrelated analytical or protocol blocker can be dispatched around.
+    if any(b['status'] in {'open', 'amendment_started'} and b['id'] != c['blocker_id']
+           for b in run.get('blockers', {}).values()):
+        raise RunConflict('Resolve unrelated blockers before automatic continuation')
+
+
 def dispatch(store, run, event, now):
     from review_runs import RunConflict
     c = (next((c for c in run.get('evidence_correction', {}).get('cycles', [])
@@ -668,13 +684,7 @@ def dispatch(store, run, event, now):
         return
     if old:
         raise RunConflict('Correction phase already claimed; reconcile, never resend')
-    if run.get('evidence_correction', {}).get('escalation'):
-        raise RunConflict('Correction budget exhausted; explicit escalation required')
-    check_host_certainty(run)
-    if (task == 'correct' and c['status'] != 'queued') or (task == 'continue' and c['status'] != 'accepted'):
-        raise RunConflict('Correction phase is not ready for host continuation')
-    if task == 'continue' and continuation_already_started(run):
-        raise RunConflict('Evidence preflight already started. Do not duplicate continuation.')
+    check_dispatch_ready(run, c, task)
     if run.get('supervisor_version'):
         from work_supervisor import require_current
         require_current(store, run)
@@ -686,10 +696,6 @@ def dispatch(store, run, event, now):
             issue = _assessment_issue(_bundle_report(store, run, c['assessment']))
             if issue:
                 raise RunConflict(issue)
-    # No unrelated analytical or protocol blocker can be dispatched around.
-    if any(b['status'] in {'open', 'amendment_started'} and b['id'] != c['blocker_id']
-           for b in run.get('blockers', {}).values()):
-        raise RunConflict('Resolve unrelated blockers before automatic continuation')
     pin = receipt(event.get('assignment'))
     assignment = _read(store, run, pin)
     expected = assignment_record(run, task)

@@ -83,10 +83,8 @@ def journal_stop_receipts(store, run):
                     yield receipt(pin)
 
 
-def verify_archive_originals(run, archive, *, store, checked_bundles=(), trace_files=()):
-    """Require all originals needed for eventual acceptance, including retired work."""
-    # Only reuse bundle reads performed by this caller under the same archive lock.
-    verified = {(pin['path'], pin['sha256'], pin['bytes']) for pin in checked_bundles}
+def journal_originals(run):
+    """Every original referenced by the supplied durable journal fields."""
     states = list(run['stages'].values())
     states.extend(h['state'] for h in run.get('stage_history', []))
     states.extend(run.get('activities', {}).values())
@@ -94,9 +92,6 @@ def verify_archive_originals(run, archive, *, store, checked_bundles=(), trace_f
     states.extend(marker for markers in run.get('execution_measurements', {}).values()
                   for marker in markers.values())
     states.extend(run.get('reservation_reconciliations', []))
-    states.append(dict(artifacts=list(recovery_originals(run))))
-    states.append(dict(artifacts=list(journal_stop_receipts(store, run))))
-    states.append(dict(artifacts=trace_files))
     for state in states:
         bundle = state.get('output_bundle')
         pins = list(state.get('artifacts', []))
@@ -108,14 +103,23 @@ def verify_archive_originals(run, archive, *, store, checked_bundles=(), trace_f
         if bundle:
             pins.extend(bundle['files'])
             pins.append(bundle['manifest'])
-        for pin in pins:
-            key = (pin['path'], pin['sha256'], pin['bytes'])
-            if key not in verified:
-                try:
-                    check_file(archive, run, pin)
-                except (KeyError, OSError, ValueError) as exc:
-                    raise RunConflict('Restore the original archive file ' + pin['path']) from exc
-                verified.add(key)
+        yield from pins
+    yield from recovery_originals(run)
+
+
+def verify_archive_originals(run, archive, *, store, checked_bundles=(), trace_files=()):
+    """Require all originals needed for eventual acceptance, including retired work."""
+    # Only reuse bundle reads performed by this caller under the same archive lock.
+    verified = {(pin['path'], pin['sha256'], pin['bytes']) for pin in checked_bundles}
+    from itertools import chain
+    for pin in chain(journal_originals(run), journal_stop_receipts(store, run), trace_files):
+        key = (pin['path'], pin['sha256'], pin['bytes'])
+        if key not in verified:
+            try:
+                check_file(archive, run, pin)
+            except (KeyError, OSError, ValueError) as exc:
+                raise RunConflict('Restore the original archive file ' + pin['path']) from exc
+            verified.add(key)
 
 
 def clear_for_proposal(run, archive, store):

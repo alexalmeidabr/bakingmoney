@@ -207,8 +207,11 @@ blocks activation of that lease, even before the journal records the release.
 When the plan shows `cancel_reservation`, submit the approved release event.
 If the archive contains a reserved output before activation, reconcile the
 original worker and archive before either activation or release. A waiting
-assignment that lacks a newly adopted continuation policy needs verified
-release and fresh preparation. Never change its contract in place.
+assignment that lacks a newly adopted policy, amendment or economic contract
+needs verified release and fresh preparation. Never change its contract in
+place. A pending peer can still have a required input after a release, retry
+or explicit change. Check that input before preparing or activating a peer.
+If the pins disagree, reconcile them before committing any execution.
 An activated worker requires the separate stop procedure below. Both
 procedures recheck the archive generation, Base and methodology pins when
 recording the stop and again before retiring the assignment. No
@@ -408,7 +411,8 @@ next step has changed, follow the refreshed `next_action`. A result of
 For `reconcile_restore`, reconcile the restored journal. For
 `reconcile_infrastructure`, resolve the existing infrastructure hold first.
 
-Cancelled activities remain historical even with a complete bundle.
+Cancelled activities and unfinished activities on closed reviews remain
+historical even with a complete bundle.
 For a blocked activity, record its supported failure classification on that
 activity. An unclassified failed activity requires inspection of the original
 record. Never resume validation based on archive integrity alone.
@@ -442,7 +446,9 @@ Reconcile uncertain delivery first. Outstanding recovery blockers hold
 proposal validation and publication.
 
 Supervised save and readback completion require a readable managed archive
-and verified artifact receipts. If the archive is unavailable, restore it
+and verified artifact receipts. Both steps recheck the archived approved
+preview. Readback also rechecks the saved commit artifacts and any registered
+save bundle. If the archive is unavailable, restore it
 and retry the same event after checking the journal revision. The legacy
 exception for reviews that predate archiving applies only to unsupervised runs.
 

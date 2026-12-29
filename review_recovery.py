@@ -338,7 +338,7 @@ def recovery_plan(archive, run):
     invocations += [(s.get('stage'),aid,s) for aid,s in run.get('activities',{}).items()
                     if s.get('output_contract') and not s.get('historical')]
     for stage,aid,s in invocations:
-        from review_reservations import used, missing_continuation_policy
+        from review_reservations import used
         p=dict(analytical_gate=s['status'],output_state='untracked',next_action='existing_protocol',
             failure=s.get('failure'),last_progress_at=s.get('progress_at'),
             missing_files=[],invalid_files=[],preserved_files=[],execution_budget_used=used(s),
@@ -394,6 +394,7 @@ def recovery_plan(archive, run):
             if p['invalid_files']: p.update(output_state='unverifiable',next_action='reconcile_artifacts')
             if s.get('failure',{}).get('kind')=='analytical_validation': p['next_action']='resolve_analytical_failure'
         if run.get('supervisor_version') and s.get('reservation', {}).get('phase') == 'reserved':
+            from work_supervisor import waiting_package_issue
             # Outputs are expected only after activation. Keep any contradictory
             # originals or broken dependencies visible for reconciliation.
             p['missing_files'] = []
@@ -402,14 +403,15 @@ def recovery_plan(archive, run):
             elif s.get('failure', {}).get('kind') != 'analytical_validation':
                 if s['reservation'].get('release_approved'):
                     p['next_action'] = 'cancel_reservation'
-                elif missing_continuation_policy(run, s):
+                elif waiting_package_issue(run, stage, s):
                     p['next_action'] = 'verify_never_activated'
                 else:
                     p['next_action'] = 'check_activation' if s['status'] == 'reserved' else 'verify_never_activated'
         if archive_error is not None and (c or s.get('legacy_output_recovery')):
             p.update(output_state='unverifiable', next_action='reconcile_artifacts', error=archive_error)
         if run.get('abandonment') or (run.get('supervisor_version') and (
-                run.get('status') == 'cancelled' or s['status'] == 'cancelled')):
+                run.get('status') == 'cancelled' or s['status'] == 'cancelled'
+                or (run.get('status') in {'completed', 'historical'} and s['status'] != 'completed'))):
             # Keep integrity findings and budgets visible without suggesting a restart.
             p['next_action'] = 'historical_only'
         for key in ('missing_files','invalid_files'): p[key].sort()

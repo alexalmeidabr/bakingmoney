@@ -565,26 +565,33 @@ class ReviewRunStore:
                     b=verify(self.archive,r,stage,pin)
                     if any(p not in artifacts for p in b['files']+[pin]):
                         raise ValueError('Legacy completion must retain every original, companion and manifest')
-                if stage in {'save', 'readback'} and r.get('supervisor_version'):
-                    # Direct journal calls and reconciliations need the same live readback
-                    # under the archive lock as ordinary HTTP completions.
-                    from review_recovery import check_file
-                    if not self.archive:
-                        raise RunConflict('Managed archive required for supervised completion')
-                    try:
-                        for pin in artifacts:
-                            check_file(self.archive, r, pin)
-                    except (KeyError, OSError) as exc:
-                        raise RunConflict('Restore missing supervised completion artifacts first') from exc
                 if stage == 'scenario_validation' and r.get('supervisor_version'):
                     from review_proposal import capture
                     s['proposal'] = capture(self, r, e)
                 if stage in {'save', 'readback'} and r.get('supervisor_version'):
-                    proposal = r['stages']['scenario_validation']['proposal']
+                    # Direct journal calls and reconciliations need the same live readback
+                    # under the archive lock as ordinary HTTP completions.
+                    from review_recovery import check_file, read_bundle
+                    if not self.archive:
+                        raise RunConflict('Managed archive required for supervised completion')
+                    try:
+                        proposal = r['stages']['scenario_validation']['proposal']
+                        # The database commit can outlive a partial archive restore.
+                        # Recheck the approved preview and the previous save evidence
+                        # before closing the journal, even on a reconciliation event.
+                        required = [proposal['preview'], *artifacts]
+                        if stage == 'readback':
+                            saved = r['stages']['save']
+                            required.extend(saved['artifacts'])
+                            if saved.get('output_bundle'):
+                                read_bundle(self.archive, r, 'save', saved['output_bundle']['manifest'])
+                        for pin in required:
+                            check_file(self.archive, r, pin)
+                    except (KeyError, OSError, ValueError) as exc:
+                        raise RunConflict('Restore missing or damaged supervised completion artifacts first') from exc
                     if e.get('submission_hash') != proposal['submission_hash']:
                         raise RunConflict('Completion receipt differs from approved submission')
                     if stage == 'readback':
-                        saved = r['stages']['save']
                         if (saved['status'] != 'completed' or type(e.get('saved_version_id')) is not int
                                 or e['saved_version_id'] != saved.get('saved_version_id')
                                 or e['submission_hash'] != saved.get('submission_hash')):

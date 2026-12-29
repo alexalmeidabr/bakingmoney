@@ -16,7 +16,7 @@ from review_continuation import check_budget, check_gate, check_host_certainty, 
 from review_correction import check_gate as correction_gate, current
 from review_preparation import _json, DISPATCH_ROLES
 from review_recovery import RECOVERABLE_FAILURES, binding, check_file, pins, validate_upload
-from review_reservations import AUTHOR_STAGES, used, missing_continuation_policy
+from review_reservations import AUTHOR_STAGES, used
 from review_runs import RunConflict, STAGES
 from review_workflow import execution_timings, receipt, stage_node_id
 
@@ -184,7 +184,7 @@ def assignment(run, stage, state, now):
         action = 'await_originals' if 'host_started' in markers else 'reconcile_delivery'
     elif state['status'] == 'reserved':
         action = 'check_activation' if state.get('output_contract') else 'finish_contract'
-        if missing_continuation_policy(run, state):
+        if waiting_package_issue(run, stage, state):
             action = 'verify_never_activated'
     else:
         action = 'continue_current_task'
@@ -509,19 +509,40 @@ def check_assignment(run, stage, agent, digest):
             continue
         for peer in group:
             other = run['stages'][peer]
-            if peer == stage or not other.get('agent_id'):
+            if peer == stage:
                 continue
-            if other['input_hash'] != digest or other['agent_id'].strip() == agent:
+            # A released or retried peer can retain its frozen input without
+            # having a new worker yet. Invalidation may also set a future pin.
+            expected = other.get('input_hash') or other.get('required_input_hash')
+            if (expected and expected != digest) or other.get('agent_id', '').strip() == agent:
                 raise RunConflict('Independent peers require the same frozen input and distinct authors')
     if stage == 'evidence_verifier' and agent in {
             run['stages'][s]['agent_id'].strip() for s in SEARCH}:
         raise RunConflict('Independent verifier required')
 
 
+def adopted_dependencies(run):
+    policies = [run['continuation']['document']] if run.get('continuation') else []
+    return policies + required_dependencies(run) + economic_dependencies(run)
+
+
+def waiting_package_issue(run, stage, state):
+    """Use the same current policy and peer pins for guidance and activation."""
+    contract = state.get('output_contract')
+    if not contract:
+        return None
+    if any(pin not in contract['dependencies'] for pin in adopted_dependencies(run)):
+        return 'Release and prepare a fresh assignment with the current policy and adopted dependencies'
+    try:
+        check_assignment(run, stage, state['agent_id'], state['input_hash'])
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
 def assignment_dependencies(run, common, supplied):
     """Apply the same expansion and receipt limit locally and under the journal lock."""
-    adopted = [run['continuation']['document']] if run.get('continuation') else []
-    adopted += required_dependencies(run) + economic_dependencies(run)
+    adopted = adopted_dependencies(run)
     refs = {}
     for item in common + adopted + supplied:
         pin = receipt(item)

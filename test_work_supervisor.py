@@ -1768,6 +1768,96 @@ class WorkSupervisorTests(unittest.TestCase):
         self.assertEqual(closed['supervision']['assignments'], [])
         self.assertEqual(closed['supervision']['ready'], [])
 
+    def test_pending_retry_pins_the_other_research_assignment(self):
+        self.observe_stop(self.stopped_activation())
+        run = self.apply('retry', worker_stopped=True, reason='Retry unchanged')
+        self.stage = 'omission_auditor'
+        peer = dict(self.prepare(), agent_id='peer',
+                    outputs=[dict(path='peer.json', kind='output'), dict(path='peer-note.json', kind='handoff')])
+        changed = self.put('changed.json', json.dumps(self.changed_research).encode())
+        with self.assertRaisesRegex(RunConflict, 'same frozen input'):
+            self.store.update('run', dict(peer, role_input=changed))
+        self.assertEqual(self.get()['revision'], run['revision'])
+        self.store.update('run', peer)
+
+    def test_repin_after_peer_preparation_blocks_activation(self):
+        state = self.store.update('run', self.prepare())['stages'][self.stage]
+        self.stage = 'omission_auditor'
+        self.apply('invalidate', reason='New research cutoff', new_input_hash=canonical_hash(self.changed_research))
+        self.stage = 'evidence_assembler'
+        with self.assertRaisesRegex(RunConflict, 'same frozen input'):
+            self.apply('activate', lease_id=state['lease_id'], activation_id='obsolete')
+        run = self.get()
+        self.assertEqual(run['supervision']['author_executions'], 0)
+        self.assertEqual(run['supervision']['assignments'][0]['next'], 'verify_never_activated')
+
+    def check_stale_waiting_package(self, run):
+        from review_recovery import recovery_plan
+        state = run['stages'][self.stage]
+        with self.assertRaises(ValueError):
+            self.apply('activate', lease_id=state['lease_id'], activation_id='obsolete')
+        self.assertEqual(run['supervision']['assignments'][0]['next'], 'verify_never_activated')
+        self.assertEqual(recovery_plan(self.archive, run)['stages'][self.stage]['next_action'],
+                         'verify_never_activated')
+
+    def test_correction_adoption_requires_preparing_waiting_package_again(self):
+        import review_continuation as continuation
+        import review_correction as correction
+        self.apply('adopt_recovery_policy', policy_version=continuation.VERSION,
+                   document=self.put('policy.md', continuation.policy_document()), reason='Adopt')
+        self.store.update('run', self.prepare())
+        run = self.apply('adopt_evidence_correction', policy_version=correction.VERSION,
+                         document=self.put('correct.md', correction.policy_document()),
+                         reason='Adopt', coordinator_id='coordinator')
+        self.check_stale_waiting_package(run)
+
+    def test_economic_adoption_requires_preparing_waiting_package_again(self):
+        self.store.update('run', self.prepare())
+        self.check_stale_waiting_package(self.adopt_after_proposal())
+
+    def test_closed_challenge_cannot_resume_an_interrupted_support_activity(self):
+        from review_recovery import recovery_plan
+        ids = self.challenge_reviewers()
+        body = dict(id='audit', kind='coordinator', stage=self.stage, agent_id='coordinator',
+                    label='Audit', input_hash=canonical_hash(self.research), status='running')
+        self.apply('activity', activity=body)
+        files = self.archive.get('TEST', 'run')['files']
+        refs = [dict(path=n, sha256=h, bytes=files[n]['bytes']) for n, h in self.pins.items()]
+        lease = dict(activity_id='audit', lease_id='audit')
+        self.apply('output_contract', **lease, dependencies=refs+[self.inp], outputs=self.prepare()['outputs'])
+        self.apply('checkpoint_assignment', **lease,
+                   files=[self.put('answer.json', b'{"result":1}'), self.put('handoff.json', b'{}')])
+        self.apply('activity', activity=dict(body, status='blocked', message='Offline'),
+                   failure_kind='infrastructure_interruption')
+        run = self.apply('challenge_decision', decision='no_change', reason='No material change',
+                         reviewers=ids, artifacts=[self.inp])
+        self.assertEqual(run['status'], 'completed')
+        with self.assertRaisesRegex(RunConflict, 'closed'):
+            self.apply('recover_output', **lease, worker_stopped=True, reason='Resume')
+        plan = recovery_plan(self.archive, run)['activities']['audit']
+        self.assertEqual(plan['output_state'], 'bundle_verified')
+        self.assertEqual(plan['next_action'], 'historical_only')
+
+    def test_readback_requires_intact_approval_and_save_receipts(self):
+        receipt = self.save_for_archive()
+        self.stage = 'readback'
+        run = self.apply('start', agent_id='reader', input_hash='3'*64)
+        event = self.event('complete', lease_id=run['stages']['readback']['lease_id'],
+                           **dict(receipt, artifacts=[self.put('read.json', json.dumps(receipt).encode())]))
+        proposal = run['stages']['scenario_validation']['proposal']
+        for pin in (proposal['preview'], receipt['artifacts'][0]):
+            path = self.archive.path('TEST', 'run', pin['path'])
+            raw = path.read_bytes()
+            path.write_bytes(b'damaged')
+            try:
+                with self.assertRaisesRegex(RunConflict, 'completion artifacts'):
+                    self.store.update('run', event)
+                self.assertEqual(self.get()['revision'], run['revision'])
+            finally:
+                path.write_bytes(raw)
+        self.assertEqual(self.store.update('run', event)['status'], 'completed')
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0], 2)
+
     def test_retry_preserves_frozen_role_input_until_explicit_change(self):
         self.observe_stop(self.stopped_activation())
         self.apply('retry', worker_stopped=True, reason='Retry the same assignment')

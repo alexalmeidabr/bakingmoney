@@ -45,11 +45,6 @@ def approved_stops(connection, run_id):
         'SELECT lease_id FROM work_review_stop_approvals WHERE run_id=?', (run_id,))}
 
 
-def missing_continuation_policy(run, state):
-    return bool(run.get('supervisor_version') and run.get('continuation')
-                and run['continuation']['document'] not in state.get('output_contract', {}).get('dependencies', []))
-
-
 def check_waiting_outputs(state, manifest):
     # An archive restored ahead of the journal may already contain author
     # work. Neither activation nor a never-activated release is safe then.
@@ -159,8 +154,10 @@ def transition(store, run, event, now, stages):
         c=state['output_contract']
         if run.get('supervisor_version'):
             check_waiting_outputs(state, store.archive.get(run['symbol'], run['id']))
-            if missing_continuation_policy(run, state):
-                raise RunConflict('Release and prepare a fresh assignment with the adopted continuation policy')
+            from work_supervisor import waiting_package_issue
+            issue = waiting_package_issue(run, stage, state)
+            if issue:
+                raise RunConflict(issue)
         if c['binding']!=binding(run,stage):
             raise RunConflict('Reservation dependencies changed after registration; do not activate')
         validate_archive_event(store.archive,run,dict(action='output_contract',stage=stage,dependencies=c['dependencies'],

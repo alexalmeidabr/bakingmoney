@@ -101,7 +101,7 @@ def transfer(root, spec, client):
                 return _read(root, pin)
             return get_file(prefix, pin, client.request)
 
-        refs = author_dependencies(run, stage, agent, expanded)
+        refs = author_dependencies(run, stage, agent, expanded, report['input_hash'])
         check_peer_files(read_pin, refs, existing['files'], peer_states(run, stage))
         for pin in expanded:
             check = reserved_document_check(run, pin['path'], pin['sha256'])

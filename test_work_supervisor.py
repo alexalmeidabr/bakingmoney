@@ -1580,7 +1580,7 @@ class WorkSupervisorTests(unittest.TestCase):
         state = self.get()['stages'][self.stage]
         event = self.event('measurement', node_id=stage_node_id(self.stage, state),
                            milestone='host_started', source='host_receipt', occurred_at=self.clock,
-                           artifacts=[self.put('start.json', b'{"start":1000}')])
+                           artifacts=[self.put('start.json', json.dumps(self.host_record()).encode())])
         event.pop('stage')
         self.store.update('run', event)
         self.restart()
@@ -1649,7 +1649,8 @@ class WorkSupervisorTests(unittest.TestCase):
     def test_supervised_measurement_requires_readable_archived_receipt(self):
         from review_workflow import stage_node_id
         state = self.active()
-        pin = self.put('start.json', b'{"start":1000}')
+        raw = json.dumps(self.host_record()).encode()
+        pin = self.put('start.json', raw)
         event = self.event('measurement', node_id=stage_node_id(self.stage, state),
                            milestone='host_started', source='host_receipt', occurred_at=self.clock,
                            artifacts=[pin])
@@ -1659,7 +1660,7 @@ class WorkSupervisorTests(unittest.TestCase):
         with self.assertRaisesRegex(RunConflict, 'measurement'):
             self.store.update('run', event)
         self.assertEqual(self.get()['revision'], event['expected_revision'])
-        path.write_bytes(b'{"start":1000}')
+        path.write_bytes(raw)
         run = self.store.update('run', event)
         self.assertEqual(run['supervision']['assignments'][0]['next'], 'await_originals')
 
@@ -2455,7 +2456,7 @@ class WorkSupervisorTests(unittest.TestCase):
         self.clock += 210
         node = stage_node_id(self.stage, state)
         event = self.event('measurement', node_id=node, milestone='host_started', source='host_receipt',
-                           occurred_at=self.clock, artifacts=[self.put('started.json', b'{"start":1210}')])
+                           occurred_at=self.clock, artifacts=[self.put('started.json', json.dumps(self.host_record()).encode())])
         event.pop('stage')
         run = self.store.update('run', event)
         self.assertNotIn(node, run['progress_warning_nodes'])
@@ -4827,6 +4828,383 @@ class WorkSupervisorTests(unittest.TestCase):
         r = client.update('run', dict(event, submission_hash=args['submission_hash']))
         self.assertEqual(r['stages']['readback']['submission_hash'], args['submission_hash'])
         self.assertEqual(r['status'], 'completed')
+
+    def conflicting_transfer(self):
+        def mislabeled(action, activity):
+            activity['stage'] = 'scenario_c'
+            return self.apply(action, activity=activity)
+        self.record_peer_handoff(mislabeled)
+
+    def test_conflicting_label_before_activation_preserves_attempt(self):
+        apply = self.apply
+        def inject(action, **args):
+            if action == 'activate' and self.stage == 'scenario_b':
+                self.conflicting_transfer()
+            return apply(action, **args)
+        self.apply = inject
+        with self.assertRaisesRegex(RunConflict, 'uncertain|peer'):
+            self.setup_proposal()
+        self.assertNotIn('activation', self.get()['stages']['scenario_b']['reservation'])
+
+    def test_conflicting_label_before_completion_preserves_original(self):
+        apply = self.apply
+        def inject(action, **args):
+            if action == 'complete' and self.stage == 'scenario_b':
+                self.conflicting_transfer()
+            return apply(action, **args)
+        self.apply = inject
+        with self.assertRaisesRegex(RunConflict, 'peer'):
+            self.setup_proposal()
+        b = self.get()['stages']['scenario_b']
+        self.assertEqual(b['status'], 'running')
+        self.assertTrue(b['output_bundle'])
+
+    def test_conflicting_label_prevents_consumption_after_completion(self):
+        validate = self.validate_proposal
+        def inject(*args, **kw):
+            self.conflicting_transfer()
+            return validate(*args, **kw)
+        self.validate_proposal = inject
+        with self.assertRaisesRegex(RunConflict, 'peer'):
+            self.setup_proposal()
+        self.assertNotIn('proposal', self.get()['stages']['scenario_validation'])
+
+    def test_conflicting_label_after_approval_blocks_publication(self):
+        self.approve_and_start(self.setup_proposal())
+        self.conflicting_transfer()
+        with self.assertRaisesRegex(self.web.AnalysisConflictError, 'peer'):
+            self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM analysis_versions').fetchone()[0], 1)
+
+    def test_shared_input_handoff_does_not_block_exact_replay(self):
+        self.approve_and_start(self.setup_proposal())
+        b = self.get()['stages']['scenario_b']
+        shared = b['package']['input']
+        self.apply('activity', activity=dict(id='common', kind='system', label='Frozen common input',
+                   status='completed', artifacts=[shared]))
+        self.apply('activity', activity=dict(id='delivery', kind='agent', label='Read shared evidence',
+                   agent_id=b['agent_id'], input_hash=b['input_hash'], status='completed',
+                   inputs=[dict(node_id='common', artifacts=[shared])]))
+        for _ in range(2):
+            result = self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
+            self.assertEqual(result['version_id'], 2)
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM analysis_versions').fetchone()[0], 2)
+
+    def linked_finding(self, stage, *, indirect=False):
+        from review_workflow import stage_node_id
+        node = stage_node_id(stage, self.get()['stages'][stage])
+        link = dict(depends_on=[node])
+        if indirect:
+            proof = self.put('finding-note.txt', b'Growth requires reconciliation')
+            self.apply('activity', activity=dict(id='bridge', kind='system', label='Review',
+                       status='completed', artifacts=[proof], **link))
+            link = dict(inputs=[dict(node_id='bridge', artifacts=[proof])])
+        self.apply('activity', activity=dict(id='objection', kind='system', label='Review objection',
+                   status='blocked', message='Growth unsupported', **link),
+                   failure_kind='analytical_validation')
+
+    def test_linked_objection_survives_save_invalidation_under_same_approval(self):
+        self.approve_and_start(self.setup_proposal())
+        self.linked_finding('save')
+        before = self.get()
+        with self.assertRaisesRegex(RunConflict, 'analytical'):
+            self.apply('invalidate', worker_stopped=True, reason='Restart')
+        self.assertEqual(self.get()['revision'], before['revision'])
+        self.assertFalse(self.get()['activities']['objection'].get('historical'))
+        with self.assertRaisesRegex(self.web.AnalysisConflictError, 'analytical'):
+            self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
+        self.stage = 'scenario_validation'
+        reset = self.apply('invalidate', worker_stopped=True, reason='New independent verification')
+        self.assertNotIn('proposal', reset['stages'][self.stage])
+        self.assertTrue(reset['activities']['objection']['historical'])
+        self.assertEqual(reset['activities']['objection']['failure'], before['activities']['objection']['failure'])
+
+    def test_transitive_handoff_objection_prevents_save_retry(self):
+        self.approve_and_start(self.setup_proposal())
+        self.linked_finding('save', indirect=True)
+        self.apply('fail', lease_id=self.get()['stages']['save']['lease_id'],
+                   failure_kind='infrastructure_interruption', message='Network')
+        with self.assertRaisesRegex(RunConflict, 'analytical'):
+            self.apply('retry', worker_stopped=True, reason='Operational restart')
+        self.assertFalse(self.get()['activities']['bridge'].get('historical'))
+
+    def test_readback_closure_requires_linked_disposition_for_current_lease(self):
+        import review_continuation as continuation
+        receipt = self.save_for_archive()
+        self.stage = 'readback'
+        r = self.apply('start', agent_id='reader', input_hash='3'*64)
+        lease = r['stages'][self.stage]['lease_id']
+        self.linked_finding('readback')
+        with self.assertRaisesRegex(RunConflict, 'analytical'):
+            self.apply('complete', lease_id=lease, **receipt)
+        self.apply('adopt_recovery_policy', policy_version=continuation.VERSION,
+                   document=self.put('policy.md', continuation.policy_document()), reason='Adopt')
+        self.apply('classify_blocker', lease_id=lease, blocker=dict(id='review',
+                   category='analytical_validation', owner='lead', reason='Growth unsupported',
+                   remediation='Check', completion_criteria='Verified', evidence=receipt['artifacts']))
+        with self.assertRaisesRegex(RunConflict, 'analytical'):
+            self.apply('retry', worker_stopped=True, reason='Premature')
+        proof = self.put('disposition.txt', b'Original verified')
+        self.apply('resolve_blocker', blocker_id='review', reason='Verified', evidence=[proof])
+        self.apply('retry', worker_stopped=True, reason='Resolved')
+        self.finish_readback(receipt)
+        self.assertEqual(self.get()['status'], 'completed')
+        self.assertEqual(self.get()['blockers']['review']['resolution']['evidence'], [proof])
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM analysis_versions').fetchone()[0], 2)
+
+    def host_record(self, *, milestone='host_started', source='host_receipt'):
+        from review_recovery import binding
+        return dict(binding=binding(self.get(), self.stage), host_event_id='fixture-' + milestone,
+                    receipt_source='host_controller' if source == 'host_receipt' else 'tool',
+                    milestone=milestone, occurred_at=self.clock)
+
+    def host_measurement(self, node, pins, milestone='host_started', source='host_receipt'):
+        event = self.event('measurement', node_id=node, milestone=milestone, source=source,
+                           occurred_at=self.clock, artifacts=pins)
+        event.pop('stage')
+        return self.store.update('run', event)
+
+    def test_inventory_and_unbound_receipts_leave_start_unknown(self):
+        from review_workflow import stage_node_id
+        node = stage_node_id(self.stage, self.active())
+        before = self.get()
+        record = self.host_record()
+        invalid = [self.inp, self.put('inventory-copy.txt', json.dumps(self.research, indent=2).encode()),
+                   self.put('bare-time.json', b'{"start":1000}')]
+        for key, value in [('lease_id', 'another'), ('agent_id', 'other'), ('input_hash', 'f'*64),
+                           ('run_id', 'other'), ('base_version_id', True)]:
+            other = dict(record, binding=dict(record['binding'], **{key: value}))
+            invalid.append(self.put(key+'.json', json.dumps(other).encode()))
+        for key, value in [('occurred_at', 1001), ('host_event_id', ''), ('milestone', 'host_finished'),
+                           ('receipt_source', 'tool')]:
+            invalid.append(self.put(key+'.json', json.dumps(dict(record, **{key: value})).encode()))
+        for pin in invalid:
+            with self.subTest(pin=pin['path']), self.assertRaisesRegex(RunConflict, 'measurement'):
+                self.host_measurement(node, [pin])
+        r = self.get()
+        self.assertEqual(r['revision'], before['revision'])
+        self.assertNotIn('host_started', r.get('execution_measurements', {}).get(node, {}))
+        self.assertIsNone(r['supervision']['current_author_measurements'][node]['host_seconds'])
+        self.assertEqual(r['supervision']['assignments'][0]['next'], 'reconcile_delivery')
+
+    def test_start_needs_host_evidence_and_cannot_reuse_event_for_finish(self):
+        from review_workflow import stage_node_id
+        node = stage_node_id(self.stage, self.active())
+        event = self.event('measurement', node_id=node, milestone='host_started',
+                           source='coordinator_observation')
+        event.pop('stage')
+        with self.assertRaisesRegex(RunConflict, 'measurement'):
+            self.store.update('run', event)
+        self.store.update('run', dict(event, milestone='dispatch_requested'))
+        self.clock += 3
+        start = self.host_record()
+        pin = self.put('start.json', json.dumps(start).encode())
+        run = self.host_measurement(node, [pin])
+        self.assertEqual(run['supervision']['current_author_measurements'][node]['dispatch_wait_seconds'], 3)
+        self.restart()
+        self.clock += 5
+        finish = self.host_record(milestone='host_finished')
+        copy = self.put('duplicate.json', json.dumps(dict(finish, host_event_id=start['host_event_id'])).encode())
+        with self.assertRaisesRegex(RunConflict, 'measurement'):
+            self.host_measurement(node, [copy], 'host_finished')
+        self.assertIsNone(self.get()['supervision']['current_author_measurements'][node]['host_seconds'])
+        end = self.put('finish.json', json.dumps(finish).encode())
+        run = self.host_measurement(node, [end], 'host_finished')
+        self.assertEqual(run['supervision']['current_author_measurements'][node]['host_seconds'], 5)
+
+    def test_bound_host_receipts_allow_finish_first_and_zero_duration(self):
+        from review_workflow import stage_node_id
+        node = stage_node_id(self.stage, self.active())
+        finish = self.host_record(milestone='host_finished', source='tool_receipt')
+        pin = self.put('finish.json', json.dumps(finish).encode())
+        run = self.host_measurement(node, [pin], 'host_finished', 'tool_receipt')
+        self.assertIsNone(run['supervision']['current_author_measurements'][node]['host_seconds'])
+        start = self.put('host.json', json.dumps(self.host_record()).encode())
+        run = self.host_measurement(node, [start])
+        self.assertEqual(run['supervision']['current_author_measurements'][node]['host_seconds'], 0)
+        self.assertEqual(run['supervision']['assignments'][0]['next'], 'await_originals')
+
+    def test_unassigned_peer_handoff_blocks_auditor_before_reservation(self):
+        from review_workflow import stage_node_id
+        author = self.author
+        def transferred(stage, agent, data, prefix=''):
+            if stage == 'omission_auditor':
+                assembler = self.get()['stages']['evidence_assembler']
+                self.apply('activity', activity=dict(id='transfer', kind='agent', label='First pass',
+                           agent_id=agent['run_id'], input_hash=agent['input_hash'], status='completed',
+                           inputs=[dict(node_id=stage_node_id('evidence_assembler', assembler),
+                                        artifacts=[assembler['artifacts'][0]])]))
+            return author(stage, agent, data, prefix)
+        self.author = transferred
+        with self.assertRaisesRegex(RunConflict, 'peer'):
+            self.setup_proposal(evidence_only=True)
+        self.assertEqual(self.get()['stages']['omission_auditor']['attempt'], 0)
+
+    def test_unassigned_matching_execution_blocks_activation_after_restart(self):
+        state = self.store.update('run', self.prepare())['stages'][self.stage]
+        body = dict(id='unstaged', kind='agent', agent_id=state['agent_id'],
+                    input_hash=state['input_hash'], label='Author', status='running')
+        self.apply('activity', activity=body)
+        self.restart()
+        with self.assertRaisesRegex(RunConflict, 'uncertain'):
+            self.apply('activate', lease_id=state['lease_id'], activation_id='second')
+        run = self.get()
+        self.assertEqual(run['supervision']['assignments'][0]['next'], 'reconcile_delivery')
+        self.assertEqual(run['supervision']['author_executions'], 0)
+
+    def test_unassigned_other_input_is_not_an_activation(self):
+        state = self.store.update('run', self.prepare())['stages'][self.stage]
+        self.apply('activity', activity=dict(id='unrelated', kind='agent', agent_id=state['agent_id'],
+                   input_hash='f'*64, label='Other input', status='completed'))
+        run = self.apply('activate', lease_id=state['lease_id'], activation_id='first')
+        self.assertEqual(run['supervision']['author_executions'], 1)
+
+    def test_unassigned_peer_handoff_blocks_approved_publication(self):
+        self.approve_and_start(self.setup_proposal())
+        def unstaged(action, activity):
+            activity.pop('stage')
+            return self.apply(action, activity=activity)
+        self.record_peer_handoff(unstaged)
+        with self.assertRaisesRegex(self.web.AnalysisConflictError, 'peer'):
+            self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM analysis_versions').fetchone()[0], 1)
+
+    def test_unsealed_declared_verdict_is_not_amendment_evidence(self):
+        import review_continuation as continuation
+        from review_recovery import binding
+        class Uploaded(Exception):
+            pass
+        apply = self.apply
+        def interrupt(action, **kwargs):
+            if action == 'checkpoint_assignment' and self.stage == 'evidence_verifier':
+                raise Uploaded
+            return apply(action, **kwargs)
+        self.apply = interrupt
+        with self.assertRaises(Uploaded):
+            self.setup_proposal(evidence_only=True)
+        state = self.get()['stages'][self.stage]
+        identity = binding(self.get(), self.stage)
+        path = next(o['path'] for o in state['output_contract']['outputs'] if o['kind'] == 'output')
+        verdict = self.archive.read('TEST', 'run', path)[0]
+        copied = self.put('copied-verdict.txt', json.dumps(json.loads(verdict), indent=4).encode())
+        apply('adopt_recovery_policy', policy_version=continuation.VERSION,
+              document=self.put('policy.md', continuation.policy_document()), reason='Adopt')
+        apply('classify_blocker', lease_id=state['lease_id'], blocker=dict(id='material',
+              category='evidence_amendment', owner='lead', reason='Material', remediation='Revise',
+              completion_criteria='Verify again', evidence=[copied]))
+        self.observe_stop(dict(binding=identity, activation_id=self.stage, host_event_id='stop',
+                          host_agent_id=state['agent_id'], receipt_source='host_controller', state='stopped'))
+        prior = self.payload['core_evidence_pack']
+        proposed = deepcopy(prior)
+        proposed['reporting_context']['material_facts'][0] = 'Corrected fact'
+        change = dict(path='/reporting_context/material_facts/0', new='Corrected fact',
+                      prior=prior['reporting_context']['material_facts'][0], reason='Revise', sources=[copied])
+        manifest = dict(version='review_evidence_amendment_v1', run_id='run', base_version_id=1,
+                        input_hashes=self.get()['input_hashes'], changes=[change],
+                        prior_pack=self.put('prior.json', json.dumps(prior).encode()),
+                        proposed_pack=self.put('proposal.json', json.dumps(proposed).encode()))
+        before = self.get()
+        with self.assertRaisesRegex(ValueError, 'source'):
+            apply('evidence_amendment', reason='Material', worker_stopped=True, blocker_id='material',
+                  manifest=self.put('material.json', json.dumps(manifest).encode()))
+        self.assertEqual(self.get()['revision'], before['revision'])
+        self.assertEqual(self.get()['continuation']['amendments'], [])
+
+    def assert_review_copy_rejected(self, role, field=None):
+        put = self.put
+        def replace(name, raw):
+            if name == 'release.txt':
+                record = json.loads(self.archive.read('TEST', 'run', role+'-output.json')[0])
+                raw = json.dumps(record[field] if field else record, indent=2).encode()
+            return put(name, raw)
+        self.put = replace
+        with self.assertRaisesRegex(ValueError, 'source'):
+            self.setup_proposal(correction=True, evidence_only=True)
+        run = self.get()
+        self.assertEqual(run['supervision']['author_executions'], 3)
+        self.assertEqual(run['evidence_correction']['cycles'][0]['status'], 'queued')
+
+    def test_first_pass_answer_is_not_correction_evidence(self):
+        self.assert_review_copy_rejected('evidence_assembler')
+
+    def test_first_pass_draft_is_not_correction_evidence(self):
+        # Keep the draft distinct from both the prior and corrected candidates.
+        correct = self.correct_evidence
+        def edited(candidate, verifier, *args):
+            text = 'Annual growth was positive.'
+            candidate['core_evidence_pack']['reporting_context']['material_facts'][0] = text
+            next(c for c in candidate['claims'] if c['path'] == '/reporting_context/material_facts/0')['text'] = text
+            return correct(candidate, verifier, *args)
+        self.correct_evidence = edited
+        self.assert_review_copy_rejected('evidence_assembler', 'draft_pack')
+
+    def test_audit_answer_is_not_correction_evidence(self):
+        self.assert_review_copy_rejected('omission_auditor')
+
+    def test_review_documents_cannot_establish_measured_time(self):
+        from review_workflow import stage_node_id
+        node = stage_node_id(self.stage, self.active())
+        event = self.event('measurement', node_id=node, milestone='host_started',
+                           source='host_receipt', occurred_at=self.clock)
+        event.pop('stage')
+        doc = self.contracts['economic-review.md']
+        raw = self.archive.read('TEST', 'run', doc['path'])[0]
+        copy = self.put('copy.txt', raw.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n'))
+        for source in ('host_receipt', 'tool_receipt'):
+            with self.subTest(source=source), self.assertRaisesRegex(RunConflict, 'measurement'):
+                self.store.update('run', dict(event, source=source, artifacts=[doc, copy]))
+        self.assertEqual(self.get()['revision'], event['expected_revision'])
+        pin = self.put('host.json', json.dumps(self.host_record()).encode())
+        run = self.store.update('run', dict(event, artifacts=[doc, pin]))
+        self.assertEqual(run['execution_measurements'][node]['host_started']['occurred_at'], self.clock)
+
+    def test_save_analytical_failure_requires_new_validation_and_approval(self):
+        run = self.approve_and_start(self.setup_proposal())
+        failed = self.apply('fail', lease_id=run['stages']['save']['lease_id'],
+                            failure_kind='analytical_validation', message='Economic finding reopened')
+        for action in ('retry', 'invalidate'):
+            with self.subTest(action=action), self.assertRaisesRegex(RunConflict, 'analytical'):
+                self.apply(action, worker_stopped=True, reason='Restart')
+        self.assertEqual(self.get()['revision'], failed['revision'])
+        self.stage = 'scenario_validation'
+        reset = self.apply('invalidate', worker_stopped=True, reason='Reassess the finding')
+        self.assertNotIn('proposal', reset['stages'][self.stage])
+        self.stage = 'save'
+        with self.assertRaises(RunConflict):
+            self.apply('start', agent_id='lead', input_hash='3'*64)
+
+    def test_save_retry_cannot_hide_an_analytical_activity(self):
+        self.approve_and_start(self.setup_proposal())
+        self.apply('activity', activity=dict(id='unresolved', label='Check', kind='system',
+                   stage='save', status='blocked', message='Growth unsupported'),
+                   failure_kind='analytical_validation')
+        with self.assertRaisesRegex(RunConflict, 'analytical'):
+            self.apply('invalidate', worker_stopped=True, reason='Restart')
+        with self.assertRaises(self.web.AnalysisConflictError):
+            self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
+
+    def test_readback_retry_requires_disposition_on_the_same_lease(self):
+        import review_continuation as continuation
+        receipt = self.save_for_archive()
+        self.stage = 'readback'
+        run = self.apply('start', agent_id='reader', input_hash='3'*64)
+        lease = run['stages'][self.stage]['lease_id']
+        self.apply('fail', lease_id=lease, failure_kind='analytical_validation', message='Check economic finding')
+        with self.assertRaisesRegex(RunConflict, 'analytical'):
+            self.apply('retry', worker_stopped=True, reason='Restart')
+        self.apply('adopt_recovery_policy', policy_version=continuation.VERSION,
+                   document=self.put('policy.md', continuation.policy_document()), reason='Explicit adoption')
+        self.apply('classify_blocker', lease_id=lease, blocker=dict(id='review',
+                   category='analytical_validation', owner='lead', reason='Check economic finding',
+                   remediation='Check original', completion_criteria='Confirmed', evidence=receipt['artifacts']))
+        with self.assertRaisesRegex(RunConflict, 'analytical'):
+            self.apply('retry', worker_stopped=True, reason='Not resolved yet')
+        self.apply('resolve_blocker', blocker_id='review', reason='Original figures verified',
+                   evidence=[self.put('review.txt', b'Original financial statement reviewed')])
+        self.apply('retry', worker_stopped=True, reason='Finding resolved')
+        self.finish_readback(receipt)
+        self.assertEqual(self.get()['status'], 'completed')
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM analysis_versions').fetchone()[0], 2)
 
     def test_analytical_save_failure_never_advises_commit_reconciliation(self):
         run = self.approve_and_start(self.setup_proposal())

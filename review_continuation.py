@@ -295,9 +295,21 @@ def transition(store, run, event, now, stages):
         run.setdefault('blockers', {})[b['id']] = dict(copy.deepcopy(b), evidence=evidence,
             stage=stage, lease_id=state['lease_id'], status='open', created_at=now)
         from review_recovery import FAILURES, record_failure
+        prior = state.get('failure', {})
+        if (run.get('supervisor_version') and stage == 'readback' and b['category'] == 'analytical_validation'
+                and prior.get('kind') == b['category'] and not prior.get('blocker_id')
+                and prior['reason'] != b['reason']):
+            raise RunConflict('Classify the existing analytical finding before adding another')
         if b['category'] in FAILURES and (state.get('failure', {}).get('kind') != 'analytical_validation'
                                           or b['category'] == 'analytical_validation'):
             record_failure(state, dict(failure_kind=b['category'], message=b['reason']), now, run)
+            if run.get('supervisor_version') and stage == 'readback' and b['category'] == 'analytical_validation':
+                state['failure']['blocker_id'] = b['id']
+                from review_workflow import dependent_activities
+                for activity in dependent_activities(run, {stage}):
+                    failure = activity.get('failure', {})
+                    if failure.get('kind') == b['category'] and failure['reason'] == b['reason']:
+                        failure['blocker_id'] = b['id']
         state.update(status='blocked', finished_at=now, message=b['reason'])
         return
     if action == 'resolve_blocker':

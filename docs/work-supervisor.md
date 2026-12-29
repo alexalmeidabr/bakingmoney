@@ -686,3 +686,35 @@ hash and archived artifacts. The server reads the committed row again and
 checks the approved submission. This works even after the second interruption.
 It preserves prior failures and consumes no additional attempt. It cannot
 override an analytical failure.
+
+## Evidence and retry boundaries
+
+An activity with a missing or contradictory stage label still counts when
+its author and input hash match. Check its transfers for peer answers and
+reconcile any execution evidence before dispatch. A different input alone
+does not establish activation.
+
+Corrections and amendments require source records. First-pass answers,
+draft packs and verifier reports remain review material even when copied,
+renamed, uploaded before sealing or retained from an earlier attempt.
+For supervised runs, host start and finish require an archived original
+JSON event from the host or tool. Provide the exact invocation `binding`
+from review_recovery, a distinct nonblank `host_event_id`, the matching
+`milestone` and `occurred_at`, and `receipt_source` of `host_controller`
+for host receipts or `tool` for tool receipts. An inventory, a bare time
+or a coordinator observation cannot establish a host event. Continue
+recording coordinator observations for other milestones using server time.
+The server checks archived bytes and binding. The operator must still
+verify the producer. Never manufacture a receipt or retrofit an old one.
+Unknown host times remain unavailable. Earlier unbound entries stay in
+the journal and still warrant caution before dispatch.
+
+For an analytical objection during save, invalidate scenario validation
+or the affected upstream work, then obtain a new validated preview and
+explicit approval. Retrying save alone cannot clear the finding. The
+check includes dependencies and file handoffs through intermediate
+activities, even without an explicit stage. After
+commit, classify a readback finding with its original reason on the same
+lease and resolve it with archived evidence under the adopted continuation
+policy before retrying readback within the existing budget. Never submit a
+new version to recover a readback.

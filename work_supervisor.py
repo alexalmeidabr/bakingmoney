@@ -16,9 +16,9 @@ from review_continuation import check_budget, check_gate, check_host_certainty, 
 from review_correction import check_gate as correction_gate, current
 from review_preparation import _json, DISPATCH_ROLES
 from review_recovery import RECOVERABLE_FAILURES, binding, check_file, pins, validate_upload
-from review_reservations import AUTHOR_STAGES, activation_evidence, used
+from review_reservations import AUTHOR_STAGES, activation_evidence, matching_author_activity, used
 from review_runs import RunConflict, STAGES
-from review_workflow import execution_timings, receipt, stage_node_id
+from review_workflow import dependent_activities, execution_timings, receipt, stage_node_id, timing_markers
 
 VERSION = 'work_supervisor_v1'
 SCENARIOS = tuple(STAGES['scenario_validation'])
@@ -86,24 +86,34 @@ def review_document_hashes(run):
 
 
 def prior_evidence_inputs(archive, run):
-    """Exclude prior inputs and the verifier's own verdicts from source evidence."""
+    """A review answer remains a review answer even before sealing or after retirement."""
     excluded = set()
-    verifiers = [run['stages']['evidence_verifier']]
-    verifiers.extend(h['state'] for h in run.get('stage_history', []) if h['stage'] == 'evidence_verifier')
-    for state in verifiers:
-        declared = {p['path'] for p in state.get('output_contract', {}).get('outputs', [])
-                    if p['kind'] == 'output' and p['path'].lower().endswith('.json')}
-        for pin in state.get('output_bundle', {}).get('files', []):
-            if pin['path'] in declared:
-                raw = check_file(archive, run, pin)
-                try:
-                    verdict = _json(raw)
-                    excluded.add(canonical_hash(verdict))
-                    if isinstance(verdict, dict) and isinstance(verdict.get('output'), dict):
-                        excluded.add(canonical_hash(verdict['output']))
-                except ValueError:
-                    # A retired malformed original still cannot be cited byte for byte.
-                    excluded.add(pin['sha256'])
+    files = archive.get(run['symbol'], run['id'])['files']
+    roles = SEARCH + ('evidence_verifier',)
+    states = [run['stages'][role] for role in roles]
+    states.extend(h['state'] for h in run.get('stage_history', []) if h['stage'] in roles)
+    for state in states:
+        sealed = {p['path']: p for p in state.get('output_bundle', {}).get('files', [])}
+        for item in state.get('output_contract', {}).get('outputs', []):
+            if item['kind'] != 'output':
+                continue
+            archived = sealed.get(item['path']) or files.get(item['path'])
+            if not archived:
+                continue
+            pin = {k: archived[k] for k in ('path', 'sha256', 'bytes')}
+            raw = check_file(archive, run, pin)
+            excluded.add(pin['sha256'])
+            try:
+                report = _json(raw)
+                answer = report.get('output') if isinstance(report, dict) else None
+                for value in (report, answer):
+                    if isinstance(value, (dict, list)):
+                        excluded.add(canonical_hash(value))
+                    if isinstance(value, dict) and isinstance(value.get('draft_pack'), dict):
+                        excluded.add(canonical_hash(value['draft_pack']))
+            except ValueError:
+                # Interrupted or non-JSON originals still have a byte identity.
+                continue
     for item in run.get('stage_history', []):
         stage, state = item['stage'], item['state']
         if stage not in SEARCH and stage != 'evidence_verifier':
@@ -129,7 +139,36 @@ def check_source_bytes(run, pin, raw, excluded_json):
     digest = json_digest(raw, pin, interrupted=True)
     if (pin['sha256'] in documents or supporting_digest(raw) in documents
             or pin['sha256'] in excluded_json or digest in excluded_json or (inventory and digest == inventory)):
-        raise ValueError('Review documents and candidate inputs cannot serve as source evidence')
+        raise ValueError('Review documents, peer answers and candidate inputs cannot serve as source evidence')
+
+
+def check_host_measurement(archive, run, target, event):
+    """Validate the original execution record against the current invocation, even on local calls."""
+    from review_recovery import same_binding
+    activity = target['id'] if target['origin'] == 'activity' else None
+    expected = binding(run, target.get('stage'), activity)
+    source = {'host_receipt': 'host_controller', 'tool_receipt': 'tool'}[event['source']]
+    found = None
+    for pin in event['artifacts']:
+        raw = check_file(archive, run, pin)
+        try:
+            record = _json(raw)
+        except ValueError:
+            continue  # Supplemental files are checked, but cannot establish host time.
+        if not isinstance(record, dict) or 'host_event_id' not in record:
+            continue
+        identity = record['host_event_id']
+        if (found is not None or not isinstance(identity, str) or not identity.strip()
+                or record.get('receipt_source') != source or record.get('milestone') != event['milestone']
+                or type(record.get('occurred_at')) not in (int, float)
+                or record['occurred_at'] != event['occurred_at']
+                or not same_binding(record.get('binding'), expected)):
+            raise RunConflict('Require one matching host measurement record')
+        found = identity
+    if not found or any(marker.get('host_event_id') == found and marker['source'] == event['source']
+                        for markers in run['execution_measurements'].values() for marker in markers.values()):
+        raise RunConflict('A distinct archived host measurement event is required')
+    return found
 
 
 def check_record(archive, run, artifacts, label, *, exclude_documents=False):
@@ -274,7 +313,7 @@ def assignment(run, stage, state, now):
     node = dict(state, id=stage_node_id(stage, state))
     activation = state.get('reservation', {}).get('activation')
     bundle = state.get('output_bundle')
-    markers = run.get('execution_measurements', {}).get(stage_node_id(stage, state), {})
+    markers = timing_markers(run, stage_node_id(stage, state))
     times = execution_timings(markers)
     if state.get('failure', {}).get('kind') == 'analytical_validation':
         action = 'resolve_finding'
@@ -361,7 +400,7 @@ def plan(run, now):
         if not state.get('lease_id'):
             continue
         key = stage_node_id(stage, state)
-        spans = execution_timings(run.get('execution_measurements', {}).get(key, {}))
+        spans = execution_timings(timing_markers(run, key))
         timings[key] = dict(host_seconds=spans['observed_host_span']['seconds'],
                             dispatch_wait_seconds=spans['dispatch_to_host_start']['seconds'],
                             package_bytes=state.get('package', {}).get('dependency_bytes'),
@@ -422,19 +461,7 @@ def check_author_input(store, run, stage, obj):
     def read_pin(pin):
         return check_file(store.archive, run, pin)
 
-    # A handoff can arrive after the receiving author has completed. Recheck
-    # recorded transfers before spending another independent execution.
-    files = None
-    identities = {}
-    for role in SEARCH + VARIABLES + SCENARIOS:
-        state = run['stages'][role]
-        if state['status'] != 'completed':
-            continue
-        refs = author_dependencies(run, role, state['agent_id'], [])
-        if refs:
-            if files is None:
-                files = store.archive.get(run['symbol'], run['id'])['files']
-            check_peer_files(read_pin, refs, files, peer_states(run, role), identities)
+    check_completed_transfers(store, run)
 
     if stage in SEARCH:
         check_research_input(run, obj, read_pin)
@@ -447,6 +474,47 @@ def check_author_input(store, run, stage, obj):
         verify_variable_evidence(run, store.archive, obj)
 
 
+def check_completed_transfers(store, run):
+    """A recorded peer handoff may arrive after completion, before the next consumer."""
+    def read_pin(pin):
+        return check_file(store.archive, run, pin)
+
+    files = None
+    identities = {}
+    for role in SEARCH + VARIABLES + SCENARIOS:
+        state = run['stages'][role]
+        if state['status'] != 'completed':
+            continue
+        refs = author_dependencies(run, role, state['agent_id'], [])
+        if refs:
+            if files is None:
+                files = store.archive.get(run['symbol'], run['id'])['files']
+            check_peer_files(read_pin, refs, files, peer_states(run, role), identities)
+
+
+def check_publication_findings(run, stage, action):
+    # An operational reset must not archive an objection while retaining the
+    # same approval. Before save, invalidate validation (or its inputs).
+    affected = {stage}
+    if stage == 'save' and action == 'invalidate':
+        affected.add('readback')
+    records = [run['stages'][key] for key in affected]
+    records.extend(dependent_activities(run, affected))
+    for record in records:
+        failure = record.get('failure', {})
+        if failure.get('kind') != 'analytical_validation':
+            continue
+        if stage == 'readback' and action == 'retry':
+            # A committed version can only be read back. Require a resolution
+            # linked to this failure, not an older disposition with similar text.
+            blocker = run.get('blockers', {}).get(failure.get('blocker_id'), {})
+            if (blocker.get('status') == 'resolved' and blocker['category'] == 'analytical_validation'
+                    and blocker['stage'] == stage and blocker['lease_id'] == run['stages'][stage]['lease_id']
+                    and blocker['reason'] == failure['reason']):
+                continue
+        raise RunConflict('Resolve the analytical finding before proceeding. Revalidate before a new save')
+
+
 def before(store, run, e):
     action, stage = e.get('action'), e.get('stage')
     if stage is not None and not isinstance(stage, str):
@@ -455,6 +523,8 @@ def before(store, run, e):
         raise ValueError('Stable event_id required for supervised work')
     if 'failure_kind' in e and action not in {'block', 'fail', 'activity', 'recover_legacy_output'}:
         raise ValueError('Record failure_kind with a blocked or failed invocation before continuing')
+    if stage in {'save', 'readback'} and action in {'invalidate', 'retry', 'complete', 'reconcile_save', 'reconcile_readback'}:
+        check_publication_findings(run, stage, action)
     if action in {'complete', 'reconcile_save', 'reconcile_readback'} and stage in STAGES:
         # A dispatch claim leaves the original lease running while delivery is
         # unknown. Don't let completion retire that lease before its receipt.
@@ -509,6 +579,8 @@ def before(store, run, e):
             check_author_input(store, run, stage, _json(check_file(store.archive, run, pin)))
         elif stage != 'readback':
             require_current(store, run)
+            if stage in {'scenario_validation', 'save'}:
+                check_completed_transfers(store, run)
         if action == 'activate':
             for other in [*run['stages'].values(), *(h['state'] for h in run.get('stage_history', []))]:
                 if other.get('reservation', {}).get('activation', {}).get('id') == e.get('activation_id'):
@@ -608,12 +680,13 @@ def check_author_outputs(role, outputs):
             raise RunConflict(f'{role} requires exactly one JSON {kind} original')
 
 
-def author_dependencies(run, stage, agent, dependencies):
+def author_dependencies(run, stage, agent, dependencies, input_hash=None):
     """Include recorded transfers for isolation checks without expanding the dispatch package."""
     refs = list(dependencies)
+    if input_hash is None:
+        input_hash = run['stages'][stage].get('input_hash')
     for activity in run.get('activities', {}).values():
-        if (activity.get('kind') == 'agent' and activity.get('stage') == stage
-                and str(activity.get('agent_id', '')).strip() == agent):
+        if matching_author_activity(activity, stage, agent, input_hash):
             for handoff in activity.get('inputs', []):
                 refs.extend(handoff['artifacts'])
             refs.extend(activity.get('output_contract', {}).get('dependencies', []))

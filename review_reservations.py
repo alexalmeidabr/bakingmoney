@@ -28,6 +28,14 @@ def requires_stop(state):
         and bool(state.get('reservation',{}).get('activation')))
 
 
+def matching_author_activity(activity, stage, agent, input_hash):
+    """Stage labels are additional evidence, never a veto on an exact assignment match."""
+    if activity.get('kind') != 'agent' or str(activity.get('agent_id', '')).strip() != agent:
+        return False
+    return (activity.get('stage') == stage or
+            (input_hash is not None and activity.get('input_hash') == input_hash))
+
+
 def activation_evidence(run, stage, state):
     if state.get('reservation',{}).get('activation') or state.get('artifacts') or state.get('output_bundle'):
         return True
@@ -38,9 +46,8 @@ def activation_evidence(run, stage, state):
         # The same author can report through the graph before a stage receipt
         # arrives. Neither duplicate dispatch nor never-activation is safe then.
         for activity in run.get('activities', {}).values():
-            if (activity.get('historical') or activity['kind'] != 'agent' or activity.get('stage') != stage
-                    or activity['agent_id'].strip() != state.get('agent_id')
-                    or activity['input_hash'] != state.get('input_hash')):
+            if (activity.get('historical') or activity.get('input_hash') != state.get('input_hash')
+                    or not matching_author_activity(activity, stage, state.get('agent_id'), state.get('input_hash'))):
                 continue
             if (activity.get('artifacts') or activity.get('output_bundle')
                     or signals.intersection(measurements.get(activity['id'], {}))

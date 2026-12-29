@@ -10,7 +10,7 @@ from database_monitoring import READ_ONLY_REQUEST
 from contextlib import contextmanager, nullcontext
 from evaluation_archive import LOCK as ARCHIVE_LOCK
 from pathlib import Path, PurePosixPath
-from review_workflow import workflow, record_activity, preserve_attempts, stage_node_id, record_measurement
+from review_workflow import HOST_MILESTONES, workflow, record_activity, preserve_attempts, stage_node_id, record_measurement
 STAGES = {'evidence_assembler': [], 'omission_auditor': [], 'evidence_verifier': ['evidence_assembler', 'omission_auditor'], 'evidence_preflight': ['evidence_verifier'], **{k: ['evidence_preflight'] for k in ('variable_evidence', 'variable_challenger', 'variable_impact')}, 'lead': ['variable_evidence', 'variable_challenger', 'variable_impact'], 'variables_preflight': ['lead'], **{'scenario_' + k: ['variables_preflight'] for k in 'abcde'}, 'scenario_validation': ['scenario_' + k for k in 'abcde'], 'save': ['scenario_validation'], 'readback': ['save']}
 TERMINAL = {'completed', 'cancelled'}
 
@@ -511,7 +511,10 @@ class ReviewRunStore:
                 mark_invocation(r, r['activities'][body['id']])
             return
         if action == 'measurement':
-            record_measurement(r, e, now, STAGES)
+            target = record_measurement(r, e, now, STAGES)
+            host_time = e['milestone'] in HOST_MILESTONES
+            if r.get('supervisor_version') and host_time and e['source'] == 'coordinator_observation':
+                raise RunConflict('Host measurement requires an archived execution record')
             if r.get('supervisor_version') and e.get('artifacts'):
                 # Store callers also include local tools outside the HTTP validator.
                 from review_recovery import check_archive_identity, check_file
@@ -519,13 +522,16 @@ class ReviewRunStore:
                     raise RunConflict('Managed archive required for measurement evidence')
                 try:
                     check_archive_identity(r, self.archive.get(r['symbol'], r['id']))
-                    from work_supervisor import has_record_content
-                    nonempty = False
-                    for pin in e['artifacts']:
-                        if has_record_content(check_file(self.archive, r, pin)):
-                            nonempty = True
-                    if e['source'] != 'coordinator_observation' and not nonempty:
-                        raise ValueError('Empty measurement receipt')
+                    if host_time:
+                        from work_supervisor import check_host_measurement
+                        marker = r['execution_measurements'][target['id']][e['milestone']]
+                        marker['host_event_id'] = check_host_measurement(self.archive, r, target, e)
+                    elif e['source'] == 'coordinator_observation':
+                        for pin in e['artifacts']:
+                            check_file(self.archive, r, pin)
+                    else:
+                        from work_supervisor import check_record
+                        check_record(self.archive, r, e['artifacts'], 'measurement receipt', exclude_documents=True)
                 except (KeyError, OSError, ValueError) as exc:
                     raise RunConflict('Restore the original measurement evidence before recording it') from exc
             return

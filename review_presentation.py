@@ -1,6 +1,8 @@
 """Read-only activity presentation. Never used to authorize a review transition."""
 import math
 
+from review_workflow import timing_markers
+
 
 LABELS = {
     'prepared': 'Prepared – awaiting start',
@@ -53,7 +55,7 @@ def represents_failure(blocker, node, events):
 def node_presentation(node, run, now):
     if node.get('historical') or node.get('status') != 'running':
         return node.get('status', 'pending')
-    markers = run.get('execution_measurements', {}).get(node.get('id'), {})
+    markers = timing_markers(run, node.get('id'))
     # A recorded host start is a fresh signal; dispatch/readiness are not.
     host = markers.get('host_started', {}).get('occurred_at')
     progress = node.get('progress_at', node.get('started_at'))

@@ -477,6 +477,24 @@ def check_verifier_candidate(run, obj, read_pin):
     check_research_input(run, obj['research_input'], read_pin)
 
 
+def check_reconciled_candidate(run, obj, read_pin):
+    """Bind the initial verifier and any explicitly corrected successor."""
+    for _, claim in current_research_claims(run):
+        artifacts = claim.get('artifacts', [])
+        if claim.get('status') != 'completed' or len(artifacts) != 3:
+            raise RunConflict('Missing reconciled candidate')
+        expected = _json(read_pin(artifacts[1]))
+        cycle = current(run)
+        if cycle and cycle['status'] in ('verifying', 'accepted'):
+            # correction_candidate already validated this bounded change.
+            # A bare retry/invalidation input hash cannot substitute for it.
+            expected = _json(read_pin(cycle['proposed_candidate']))
+            if canonical_hash(expected) != cycle['new_input_hash']:
+                raise RunConflict('Changed correction candidate')
+        if canonical_hash(obj) != canonical_hash(expected):
+            raise RunConflict('Verifier must use the exact reconciled candidate')
+
+
 def check_author_input(store, run, stage, obj):
     blind = obj if stage in VARIABLES else None
     if stage in SCENARIOS:
@@ -494,6 +512,7 @@ def check_author_input(store, run, stage, obj):
         check_research_input(run, obj, read_pin)
     elif stage == 'evidence_verifier':
         from review_proposal import verify_research_inputs
+        check_reconciled_candidate(run, obj, read_pin)
         check_verifier_candidate(run, obj, read_pin)
         verify_research_inputs(run, store.archive, obj)
     elif stage in VARIABLES:

@@ -38,7 +38,11 @@ describing proposed treatment, retaining contrary evidence), source_checks (obje
 the exact union of final claim anchors, reviewed coverage and historical companion source IDs).
 Reopen each cited exact manifest URL using native web page open or find. Each source_checks
 value must be an object with status "supported", location and detail describing the passage
-and result. Do not mark missing, failed, contradictory or unresolved checks as successful.
+and result. In companion_review and in every finding and source check include a discrepancies
+array. Use [] only if there are none. Otherwise give each discrepancy an issue, status
+"resolved" and substantive treatment explaining the evidence and reconciliation. These are
+proposed treatments only, never authority to close journal findings. Return decision "hold"
+for any missing, failed, contradictory or unresolved check.
 Also include core_evidence_pack, claims and source_manifest. Follow the full evidence schema. Use the exact
 JSON pointers and text of every claim, kind, period, units, any derived calculation and anchors
 with source_id, location and source_detail. Keep seed metadata unchanged. Use each URL once.
@@ -132,6 +136,27 @@ def observations(root, key):
     return result
 
 
+def bind_turn(client, root, run, key, intent, turn_id, *, start=None, result=None):
+    """Journal a separate durable observation before accepting any response."""
+    known = run.get('research_turns', {}).get(key)
+    if known:
+        require(known['thread'] == intent['thread'] and known['turn'] == turn_id,
+                'Coordinator turn differs from journal')
+        return run
+    record = dict(receipt_source='host_controller', pair_id=key, intent=intent, turn=turn_id)
+    if start is not None:
+        record.update(origin='turn/started', start=start)
+    else:
+        require(result and result['turn']['id'] == turn_id, 'Original coordinator turn required')
+        record.update(origin='thread/read', terminal_event=result['terminal_event'],
+                      prompt_hash=result['input_hash'])
+    pin = archive(root, client, run, write_once(root, key+'-host-turn.json', record))
+    client.update(run['id'], dict(action='activity', expected_revision=run['revision'],
+                  event_id=key+'-bind', research_coordination=VERSION, research_turn=pin,
+                  activity=dict(id=key, status='running')))
+    return status(client, run['id'], key, collect_only=True)[0]
+
+
 def coordinate(client, host, root, run_id, *, reconcile=False, expected=None, collect_only=False):
     require(not collect_only or reconcile, 'Collect only an existing coordinator commitment')
     run, key = status(client, run_id, expected, collect_only=reconcile)
@@ -195,6 +220,9 @@ def coordinate(client, host, root, run_id, *, reconcile=False, expected=None, co
             write_once(root, key+'-start.json', {k: started.get(k) for k in ('id', 'status', 'startedAt')})
             require(started['id'] == turn_id and started['status'] == 'inProgress',
                     'Unexpected coordinator turn')
+            intent = run['research_claims'][key]
+            run = bind_turn(client, root, run, key, intent, turn_id,
+                            start=observations(root, key)['start'])
             print('Research coordinator started. Waiting for the original turn.', flush=True)
             outcome = host.wait(thread, turn_id)
             write_once(root, key+'-finish.json', dict(id=turn_id, status=outcome,
@@ -203,6 +231,8 @@ def coordinate(client, host, root, run_id, *, reconcile=False, expected=None, co
         result['observations'] = observations(root, key)
         result['model'] = model
         write_once(root, key+'-turn.json', dict(thread=thread, turn=result['turn']['id']))
+        run = bind_turn(client, root, run, key, intent, result['turn']['id'],
+                        start=result['observations'].get('start'), result=result)
         # Preserve even a conflicting readback. A later reconcile cannot
         # silently replace it with a different set of observations.
         original = archive(root, client, run, write_once(root, key+'-response.json', result))

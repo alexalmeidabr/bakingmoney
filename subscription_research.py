@@ -7,7 +7,7 @@ from review_recovery import binding, check_file, read_bundle, same_binding
 from review_workflow import stage_node_id
 from subscription_evidence import activation_id, terminal_event
 
-VERSION = 'subscription_research_v2'
+VERSION = 'subscription_research_v3'
 STAGES = ('evidence_assembler', 'omission_auditor')
 
 
@@ -19,8 +19,9 @@ def pair(run, *, collect_only=False):
             and (collect_only or not global_hold(run, allow_research=True)),
             'Open supervised read-only full review required')
     first, second = [run['stages'][s] for s in STAGES]
+    allowed = ('running', 'completed', 'blocked', 'failed') if collect_only else ('running', 'completed')
     require(all(activation_id(s) and s.get('lease_id') and s.get('agent_id')
-                and s['status'] in ('running', 'completed') for s in (first, second))
+                and s['status'] in allowed for s in (first, second))
             and first['agent_id'] != second['agent_id']
             and activation_id(first) != activation_id(second)
             and first['input_hash'] == second['input_hash']
@@ -108,6 +109,33 @@ def validate_observations(turn, observations, terminal):
                 same_binding(finish['terminal'], terminal)), 'Conflicting host observations')
 
 
+def check_turn(run, key, pin, read):
+    """Read the immutable controller observation separately from the answer."""
+    intent = run.get('research_claims', {}).get(key)
+    require(intent and isinstance(pin, dict) and pin.get('path') == key+'-host-turn.json',
+            'Missing coordinator turn receipt')
+    record = _json(read(pin))
+    require(isinstance(record, dict) and record.get('receipt_source') == 'host_controller'
+            and record.get('pair_id') == key and same_binding(record.get('intent'), intent)
+            and isinstance(record.get('turn'), str) and record['turn'].strip(),
+            'Wrong coordinator turn binding')
+    turn_id = record['turn']
+    if record.get('origin') == 'turn/started':
+        start = record.get('start')
+        require(isinstance(start, dict) and start.get('id') == turn_id
+                and start.get('status') == 'inProgress', 'Missing coordinator start notification')
+    else:
+        # A lost start reply can be recovered only from the single original
+        # prompt and its persisted lifecycle, never a thread status alone.
+        proof = record.get('terminal_event')
+        require(record.get('origin') == 'thread/read' and isinstance(proof, dict)
+                and proof.get('thread_id') == intent['thread'] and proof.get('turn_id') == turn_id
+                and proof.get('status') in ('completed', 'failed', 'interrupted')
+                and record.get('prompt_hash') == intent['input_hash'],
+                'Missing original coordinator lifecycle')
+    return record
+
+
 def terminal_response(run, key, pin, read):
     intent = run.get('research_claims', {}).get(key)
     claim = run.get('activities', {}).get(key)
@@ -125,7 +153,18 @@ def terminal_response(run, key, pin, read):
             and turn.get('status') in ('completed', 'failed', 'interrupted')
             and same_binding(result.get('terminal_event'), terminal_event(intent['thread'], turn)),
             'Missing coordinator terminal evidence')
+    bound = run.get('research_turns', {}).get(key)
+    require(bound and bound['thread'] == intent['thread'] and bound['turn'] == turn['id'],
+            'Unbound or different coordinator turn')
+    record = check_turn(run, key, bound['receipt'], read)
+    require(record['turn'] == turn['id'], 'Different archived coordinator turn')
     validate_observations(turn, result.get('observations'), result['terminal_event'])
+    if record['origin'] == 'turn/started':
+        require(same_binding(record['start'], result['observations'].get('start')),
+                'Missing or conflicting coordinator start')
+    else:
+        require(same_binding(record['terminal_event'], result['terminal_event']),
+                'Different recovered coordinator stop')
     previous = run.setdefault('research_terminals', {}).setdefault(key, pin)
     require(same_binding(previous, pin), 'Different coordinator stop evidence')
     return result
@@ -139,13 +178,23 @@ def check_event(store, run, event):
     body = event.get('activity', {})
     require(isinstance(body, dict), 'Invalid coordinator activity')
     collecting = action == 'activity' and body.get('status') == 'blocked'
-    key = pair(run, collect_only=collecting)
+    recording = 'research_turn' in event
+    key = pair(run, collect_only=collecting or recording)
     claim = run.get('activities', {}).get(key)
     require(event['research_coordination'] == VERSION and action in ('activity','complete')
             and (action != 'activity' or body.get('id') == key), 'Invalid coordinator event')
     def read(pin):
         return check_file(store.archive, run, pin)
 
+    if recording:
+        require(action == 'activity' and body == dict(id=key, status='running')
+                and claim and claim['status'] == 'running' and not claim.get('historical')
+                and key not in run.get('research_turns', {}), 'Expected one outstanding coordinator')
+        pin = event['research_turn']
+        record = check_turn(run, key, pin, read)
+        run.setdefault('research_turns', {})[key] = dict(thread=record['intent']['thread'],
+                                                         turn=record['turn'], receipt=pin)
+        return
     if collecting:
         # Receipt-only closure is safe even if the Base moved or an older
         # journal was cancelled. Never approve a candidate on this path.

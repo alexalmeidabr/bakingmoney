@@ -93,15 +93,30 @@ def opened_sources(searches):
     return opened
 
 
-# Reject explicit negative dispositions even inside an otherwise positive envelope.
-NEGATIVE = re.compile(r'\b(hold|unresolved|unsupported|unavailable|unverified|inaccessible|'
-                      r'not (?:supported|verified|reconciled|accessible)|unable to (?:verify|reconcile))\b', re.I)
+# Structured discrepancies govern readiness. Screen the accompanying explanation
+# for direct conflicts too, without treating "no unresolved gaps" as a rejection.
+CLEAR = re.compile(r'\b(?:no|zero|without)(?: remaining)? unresolved '
+                   r'(?:discrepanc(?:y|ies)|issues?|gaps?|differences?|findings?|items?|objections?)\b', re.I)
+CONFLICT = re.compile(
+    r'\b(?:hold|unresolved|unsupported|unavailable|unverified|inaccessible|unreconciled|'
+    r'not (?:supported|verified|reconciled|accessible|verify|reconcile|support|confirm)|'
+    r'(?:cannot|unable to|can\'t|couldn\'t|failed to) (?:verify|reconcile|support|confirm)|'
+    r'refut(?:e|es|ed)|contradict(?:s|ed)?|remains? unexplained)\b', re.I)
+
+
+def consistent(text):
+    return _text(text) and not CONFLICT.search(CLEAR.sub('', ' '.join(text.split())))
 
 
 def disposition(row, status, *fields):
-    require(isinstance(row, dict) and set(row) == {'status', *fields} and row['status'] == status
-            and all(_text(row[k]) and not NEGATIVE.search(row[k]) for k in fields),
+    require(isinstance(row, dict) and set(row) == {'status', 'discrepancies', *fields}
+            and row['status'] == status and isinstance(row['discrepancies'], list)
+            and all(consistent(row[k]) for k in fields),
             'Missing or conflicting research outcome')
+    for item in row['discrepancies']:
+        require(isinstance(item, dict) and set(item) == {'issue', 'status', 'treatment'}
+                and item['status'] == 'resolved' and _text(item['issue'])
+                and consistent(item['treatment']), 'Outstanding or incomplete research discrepancy')
 
 
 def review_outcomes(answer, value, originals, history_sources, searches):

@@ -60,11 +60,11 @@ class Reviewer(Host):
         self.sent.append(thread)
         result = {k:self.value[k] for k in ('core_evidence_pack', 'claims', 'source_manifest')}
         result.update(decision='ready', pair_id=package['pair_id'],
-                      findings={'omission_auditor/warrants':dict(status='addressed',
+                      findings={'omission_auditor/warrants':dict(status='addressed', discrepancies=[],
                           detail='Included warrant dilution disclosed in Q3.')},
-                      companion_review=dict(status='reconciled', growth='Revenue grew from 70 to 80.',
+                      companion_review=dict(status='reconciled', discrepancies=[], growth='Revenue grew from 70 to 80.',
                                             cash='40 less 10 plus 2 gives 32, owner cash 29.'),
-                      source_checks={'q3-release':dict(status='supported', location='Cash flow table',
+                      source_checks={'q3-release':dict(status='supported', discrepancies=[], location='Cash flow table',
                           detail='Read release and confirmed reporting dates and figures.')},
                       outstanding=[], reading_complete=True)
         self.change(result)
@@ -118,6 +118,140 @@ class ResearchTests(unittest.TestCase):
 
     def execute(self, **kw):
         return coordinator.coordinate(self.client, self.host, self.root, self.id, **kw)
+
+    def test_unrelated_stop_cannot_release_cancellation(self):
+        self.pair()
+        with patch.object(self.host, 'wait', side_effect=TimeoutError):
+            self.assertRaises(TimeoutError, self.execute)
+        run, key = coordinator.status(self.client, self.id)
+        intent = run['research_claims'][key]
+        turn = dict(id='unrelated-turn', status='interrupted')
+        response = dict(**intent, pair_id=key, turn=turn, observations={},
+                        terminal_event=coordinator.terminal_event(intent['thread'], turn))
+        pin = controller.archive(self.root, self.client, run,
+                                 coordinator.write_once(self.root, key+'-response.json', response))
+        with self.assertRaises(controller.HTTPStatusError):
+            self.update('activity', research_coordination=coordinator.VERSION, collect_only=True,
+                        activity=dict(id=key, status='blocked', artifacts=[pin], message='Collect only'))
+        self.assertRaises(controller.HTTPStatusError, self.update, 'cancel', reason='Unconfirmed')
+        self.assertNotIn(key, self.run_state().get('research_terminals', {}))
+
+    def test_dispatch_turn_bound_before_wait(self):
+        self.pair()
+        def waiting(thread, turn):
+            run, key = coordinator.status(self.client, self.id)
+            self.assertEqual(turn, run.get('research_turns', {}).get(key, {}).get('turn'))
+            self.assertEqual(thread, run['research_turns'][key]['thread'])
+            raise TimeoutError
+        with patch.object(self.host, 'wait', waiting):
+            self.assertRaises(TimeoutError, self.execute)
+        self.assertEqual('ready', self.execute(reconcile=True)['status'])
+        self.assertEqual(1, len(self.host.sent))
+
+    def test_lost_turn_binding_ack_never_resends(self):
+        self.pair()
+        update = self.client.update
+        def lose_ack(run_id, event):
+            response = update(run_id, event)
+            if 'research_turn' in event:
+                raise TimeoutError
+            return response
+        with patch.object(self.client, 'update', lose_ack):
+            self.assertRaises(TimeoutError, self.execute)
+        self.assertEqual('ready', self.execute(reconcile=True)['status'])
+        self.assertEqual(1, len(self.host.sent))
+
+    def collect_after_failure(self, stage, action, kind, expected):
+        self.pair()
+        self.host.lose_reply = True
+        self.assertRaises(TimeoutError, self.execute)
+        run, key = coordinator.status(self.client, self.id)
+        state = run['stages'][stage]
+        self.update(action, stage=stage, lease_id=state['lease_id'], attempt=state['attempt'],
+                    message='Investigate original handoff', failure_kind=kind)
+        original = self.run_state()['stages'][stage]
+        self.assertRaises(ValueError, self.execute, reconcile=True)
+        self.assertRaises(controller.HTTPStatusError, self.update, 'cancel', reason='Unconfirmed')
+        self.assertEqual('collected', self.execute(reconcile=True, collect_only=True)['status'])
+        final = self.run_state()
+        self.assertEqual(expected, final['stages'][stage]['status'])
+        for field in ('failure', 'attempt', 'lease_id', 'output_bundle', 'checkpoint'):
+            self.assertEqual(original[field], final['stages'][stage][field])
+        self.assertEqual('blocked', final['activities'][key]['status'])
+        self.assertNotIn('evidence_verifier', final['supervision']['ready'])
+        self.assertEqual(1, len(self.host.sent))
+        self.update('cancel', reason='Original coordinator stop collected')
+        self.assertEqual('cancelled', self.run_state()['status'])
+
+    def test_blocked_auditor_allows_collection_only(self):
+        self.collect_after_failure('omission_auditor', 'block', 'analytical_validation', 'blocked')
+
+    def test_failed_assembler_allows_collection_only(self):
+        self.collect_after_failure('evidence_assembler', 'fail', 'infrastructure_interruption', 'failed')
+
+    def verifier_spec(self, value):
+        spec = self.prepare('evidence_verifier')
+        spec['agent_id'] = 'fresh-verifier'
+        spec['dispatch']['input'] = self.files.file('v-input.json', value)
+        return spec
+
+    def test_verifier_rejects_replaced_candidate(self):
+        from tools.review_control import transfer
+        self.pair()
+        self.assertEqual('ready', self.execute()['status'])
+        value = copy.deepcopy(self.value)
+        value['core_evidence_pack']['reporting_context']['material_facts'][0] = 'Revenue declined.'
+        value['claims'][2]['text'] = 'Revenue declined.'
+        value['claims'][2]['anchors'][0]['source_detail'] = 'Revenue declined.'
+        with self.assertRaisesRegex((controller.HTTPStatusError, ValueError), 'reconciled candidate'):
+            transfer(self.files.root, self.verifier_spec(value), self.client)
+        self.assertEqual('pending', self.run_state()['stages']['evidence_verifier']['status'])
+
+    def test_previously_reserved_substitute_cannot_activate(self):
+        from tools.review_control import transfer
+        self.pair()
+        self.assertEqual('ready', self.execute()['status'])
+        changed = copy.deepcopy(self.value)
+        changed['claims'][2]['anchors'][0]['source_detail'] = 'Different passage'
+        # Simulate reservation on a build that did not compare the candidate.
+        with patch('work_supervisor.check_reconciled_candidate'):
+            transfer(self.files.root, self.verifier_spec(changed), self.client)
+        before = self.run_state()
+        state = before['stages']['evidence_verifier']
+        with self.assertRaisesRegex(controller.HTTPStatusError, 'reconciled candidate'):
+            self.update('activate', stage='evidence_verifier', lease_id=state['lease_id'],
+                        activation_id='start-v1')
+        self.assertEqual(before['revision'], self.run_state()['revision'])
+
+    def test_verifier_accepts_reconciled_candidate(self):
+        from tools.review_control import transfer
+        self.pair()
+        self.assertEqual('ready', self.execute()['status'])
+        transfer(self.files.root, self.verifier_spec(self.value), self.client)
+        state = self.run_state()['stages']['evidence_verifier']
+        self.update('activate', stage='evidence_verifier', lease_id=state['lease_id'],
+                    activation_id='start-v1')
+        self.assertEqual('running', self.run_state()['stages']['evidence_verifier']['status'])
+
+    def test_source_refutation_cannot_advance(self):
+        self.pair()
+        self.host.change = lambda r: r['source_checks']['q3-release'].update(
+            detail='The issuer refutes this claim. I could not verify it.')
+        self.assertRaises(controller.Hold, self.execute)
+        self.assertFalse(self.run_state()['supervision']['ready'])
+
+    def test_open_discrepancy_overrides_ready_envelope(self):
+        self.pair()
+        self.host.change = lambda r: r['companion_review'].update(discrepancies=[
+            dict(status='open', issue='Two cash totals', treatment='Check issuer data')])
+        self.assertRaises(controller.Hold, self.execute)
+        self.assertFalse(self.run_state()['supervision']['ready'])
+
+    def test_reconciled_cash_negation_can_advance(self):
+        self.pair()
+        self.host.change = lambda r: r['companion_review'].update(
+            cash='Cash flows and the reported totals reconcile. There are no unresolved discrepancies.')
+        self.assertEqual('ready', self.execute()['status'])
 
     def test_completion_and_replay(self):
         self.pair()
@@ -531,6 +665,37 @@ class ContractTests(unittest.TestCase):
         self.assertEqual({url}, opened_sources([page]))
         for change in (dict(status='failed'), dict(error='No access'), dict(action=None)):
             self.assertRaises(ValueError, opened_sources, [dict(page, **change)])
+
+    def test_explicit_discrepancies_and_treatment(self):
+        from subscription_research_checks import disposition
+        item = dict(issue='Earlier figures were unverified', status='resolved',
+                    treatment='Rechecked cash against the amended table on page 2.')
+        row = dict(status='supported', detail='No unresolved gaps.', discrepancies=[item])
+        disposition(row, 'supported', 'detail')
+        for change in (dict(status='open'), dict(treatment=''), dict(treatment='Could not verify'),
+                       dict(status='resolved', outstanding=True)):
+            with self.subTest(change=change):
+                self.assertRaises(ValueError, disposition, dict(row, discrepancies=[dict(item, **change)]),
+                                  'supported', 'detail')
+        self.assertRaises(ValueError, disposition, dict(status='supported', detail='Checked'),
+                          'supported', 'detail')
+
+    def test_corrected_verifier_requires_the_explicit_successor(self):
+        from work_supervisor import check_reconciled_candidate, canonical_hash
+        prior, changed = dict(value=1), dict(value=2)
+        run = dict(research_claims={'key': {}}, activities={
+            'key': dict(status='completed', artifacts=['result', 'original', 'proof'])})
+        def read(pin):
+            return json.dumps({'original': prior, 'successor': changed}[pin]).encode()
+        check_reconciled_candidate(run, prior, read)
+        self.assertRaises(ValueError, check_reconciled_candidate, run, changed, read)
+        cycle = dict(status='verifying', proposed_candidate='successor',
+                     new_input_hash=canonical_hash(changed))
+        run.update(evidence_correction=dict(cycles=[cycle]))
+        check_reconciled_candidate(run, changed, read)
+        self.assertRaises(ValueError, check_reconciled_candidate, run, prior, read)
+        cycle['new_input_hash'] = canonical_hash(prior)
+        self.assertRaises(ValueError, check_reconciled_candidate, run, changed, read)
 
     def test_structured_outcomes_fail_closed(self):
         from subscription_research_checks import disposition

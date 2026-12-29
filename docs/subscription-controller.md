@@ -71,7 +71,7 @@ sensitive. Never include credentials.
 
 For an explicitly authorized **full, supervised, read-only** review, install
 the same controller and BakingMoney build and restart the app before the review.
-Check that the plan advertises `research_coordination` as `subscription_research_v2`.
+Check that the plan advertises `research_coordination` as `subscription_research_v3`.
 Allow capacity for one additional ChatGPT subscription turn. This option
 works while the local process stays open. It cannot wake a closed chat or
 restart itself after sleep or shutdown.
@@ -113,16 +113,21 @@ missing originals, stale Base, a changed assignment or conflicting evidence
 stops automatic progression. Inspect the archived result. Never infer that
 an author read a document from a checkpoint or search event. The coordinator
 must provide structured dispositions, including separate growth and cash
-reviews. Every referenced source needs a matching page open or find action
-in the returned host history. Missing action details, a failed search or
+reviews. Each companion review, finding and source check must include an
+explicit discrepancies array. Each issue needs a resolved status and
+evidence-based treatment, or the coordinator must hold. These explanations
+do not resolve journal objections. Every referenced source needs a matching
+page open or find action in the returned host history. Missing action details, a failed search or
 unresolved dispositions hold the handoff for inspection. These checks do
 not establish the truth of a claim.
 
 Success archives the coordinator response, candidate and matching structural
 preflight, then completes the two handoffs with their existing leases.
 **Stop at independent verification.** Inspect the candidate, pin the cited
-passages and follow verifier-dispatch.md. No verification verdict, finding
-resolution, scenario work, approval or save is automated here.
+passages and follow verifier-dispatch.md. Preparation and activation compare
+the complete verifier input against the archived candidate. A bounded
+correction must use its explicitly recorded successor. No verification
+verdict, finding resolution, scenario work, approval or save is automated here.
 
 ### Attaching to an authorized pair or recovering after disconnection
 
@@ -149,7 +154,10 @@ python -I -B tools/subscription_research.py RUN_ID --pair EXACT_PAIR --root COOR
 ```
 
 After commitment, manual completion and direct activity edits cannot bypass
-the coordinator. Reconciliation checks the original start and terminal
+the coordinator. Before waiting, the controller archives the original start
+and binds the exact turn in the journal. If the start reply was lost, only a
+single matching host turn with the original prompt and confirmed terminal
+event can supply the missing binding. Reconciliation checks the start and terminal
 observations against host readback. Conflicting observations remain held.
 Until the original stop is confirmed, ordinary cancellation, retry and
 invalidation are held. If you intend to cancel, collect the existing turn
@@ -160,6 +168,8 @@ revision. This is a terminal hold for the pair. Do not use it to resume.
 python -I -B tools/subscription_research.py RUN_ID --pair EXACT_PAIR --root COORD_PRIVATE --execute --reconcile --collect-only
 ```
 
+A blocked or failed author still permits receipt-only collection for the
+same pair. This leaves both stages and all failures unchanged.
 A previously cancelled journal can only collect late evidence. It stays
 closed. If the original turn cannot be confirmed, preserve the claim and
 investigate the original host. Never infer a stop or resend.

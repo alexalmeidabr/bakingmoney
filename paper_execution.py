@@ -293,7 +293,9 @@ class PaperStore:
             value['settings'] = {**DEFAULTS, **value['settings']}
             value.setdefault('operation_receipts', {})
             function(value)
-            if bump: value['revision'] += 1
+            if bump:
+                value['revision'] += 1
+                value.pop('snapshot_retry', None)
             c.execute('UPDATE paper_control SET data=? WHERE id=1', (encode(value),))
             return value
     def event(self, kind, message):
@@ -331,7 +333,6 @@ class PaperStore:
         if not force and not inflight and current['state'] == 'paused' and current['reason'] == reason and current.get('command') is None: return
         def revoke(v):
             v.update(state='paused', reason=reason, command=None, baseline_recovery=None, order_recovery=None)
-            v.pop('snapshot_retry', None)
             for receipt in v.setdefault('operation_receipts', {}).values():
                 if receipt['status'] in {'queued', 'running'}:
                     receipt.update(status='failed' if failure else 'interrupted', message=str(reason), finished_at=stamp())
@@ -621,6 +622,7 @@ class PaperEngine:
     def __init__(self, store, broker, clock=now_utc, action_lock=None, stop_event=None, invalidate_connection=None):
         self.stop_event = stop_event or threading.Event()
         self.invalidate_connection = invalidate_connection
+        self._reconnected_at = None
         self.store, self.broker, self.clock = store, broker, clock
         self.action_lock = action_lock or threading.RLock()
         if hasattr(broker, 'set_submission_recorder'):
@@ -633,7 +635,10 @@ class PaperEngine:
         if (not is_paper_account_id(self.broker.account)
                 or data.get('account') != self.broker.account):
             raise TradingBlocked('Broker account is not the configured DU paper account.')
-        if not 0 <= (self.clock() - date(data.get('observed_at'))).total_seconds() <= 30:
+        observed = date(data.get('observed_at'))
+        if self._reconnected_at is not None and observed < self._reconnected_at:
+            raise TradingBlocked('Broker snapshot predates the new paper connection.')
+        if not 0 <= (self.clock() - observed).total_seconds() <= 30:
             raise TradingBlocked('Fresh broker account evidence is required.')
         for key in ('nav', 'cash', 'settled_cash', 'available_funds'): number(data.get(key))
         if not isinstance(data.get('positions'), dict) or not isinstance(data.get('orders'), list) or not isinstance(data.get('fills'), list):
@@ -672,6 +677,8 @@ class PaperEngine:
             try:
                 if reconnect:
                     self.broker.reconnect_for_snapshot()
+                    # Even a recent observation from the old session is unusable.
+                    self._reconnected_at = self.clock()
                     self._check_retry_controls(revision)
                     if identity != (self.broker.account, self.broker.client_id, self.broker.allowed):
                         raise RuntimeError('Paper account, client or permission changed during reconnect.')
@@ -1151,6 +1158,8 @@ class PaperEngine:
             if bid > 0 and ask >= bid: check['spread_pct'] = (ask-bid)/((ask+bid)/2)*100
         except TradingBlocked: pass
         check['stage'] = 'market_protection'
+        if self._reconnected_at is not None and date(quote.get('observed_at')) < self._reconnected_at:
+            raise TradingBlocked('Execution quote predates the new paper connection.')
         check['max_spread_pct'] = spread_limit(settings, quote.get('trading_session', 'regular'))
         if retry and (quote.get('trading_session') != 'regular' or not quote.get('session_allowed')
                       or quote.get('session_start') != retry['session_start']

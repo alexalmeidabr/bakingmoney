@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock
 
-from paper_execution import DEFAULTS, PaperEngine, PaperStore, TradingBlocked, settings_patch
+from paper_execution import DEFAULTS, PaperEngine, PaperStore, PreparationSuperseded, TradingBlocked, settings_patch
 from test_paper_working_orders import WorkingBroker
 
 
@@ -229,3 +229,55 @@ class SnapshotRecoveryTests(unittest.TestCase):
         self.assertFalse(self.b.sent)
         self.b.reconnect_for_snapshot.assert_not_called()
         self.assertEqual(self.plan()["state"],"abandoned")
+
+    def test_paused_monitor_settings_change_clears_retry_even_when_reason_is_unchanged(self):
+        # The monitor may already be paused because of a prior settings edit.
+        self.fail_reads(lambda:True)
+        self.engine._wait_for_snapshot = lambda *_:self.store.configure({"snapshot_retries":0})
+        with self.assertRaises(PreparationSuperseded):
+            self.engine.reconcile(strict=False)
+        self.assertFalse(self.store.control().get("snapshot_retry"))
+        self.assertFalse(self.store.status()["activity"]["working"])
+        self.b.reconnect_for_snapshot.assert_not_called()
+
+    def test_snapshot_from_before_reconnect_is_rejected_even_inside_age_limit(self):
+        old = self.original()
+        def read():
+            if not self.previews:
+                return self.original()
+            if not self.waits:
+                raise TimeoutError()
+            return old
+        self.b.snapshot = read
+        self.execute()
+        self.assertFalse(self.b.sent)
+        self.assertEqual(self.plan()["state"],"abandoned")
+        self.assertFalse(any(e["kind"] == "snapshot_recovered" for e in self.store.status()["events"]))
+
+    def test_quote_from_before_reconnect_cannot_be_used_for_a_second_preflight(self):
+        original = self.b.quote
+        old = self.b.now.isoformat()
+        def quote(*args, **kwargs):
+            return dict(original(*args, **kwargs), observed_at=old)
+        self.b.quote = quote
+        def read():
+            if self.previews and not self.waits:
+                raise TimeoutError()
+            return self.original()
+        self.b.snapshot = read
+        self.execute()
+        self.assertFalse(self.b.sent)
+        self.assertEqual(self.previews, ["STK1"])
+
+    def test_monitor_shutdown_during_repeated_final_read_prevents_claim(self):
+        def read():
+            if len(self.previews) == 1 and not self.waits:
+                raise TimeoutError()
+            if len(self.previews) == 2:
+                self.engine.stop_event.set()
+            return self.original()
+        self.b.snapshot = read
+        self.execute()
+        self.assertEqual(self.waits,[2])
+        self.assertFalse(self.b.sent)
+        self.assertFalse(self.store.orders())

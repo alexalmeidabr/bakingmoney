@@ -581,7 +581,8 @@ def save_cash_market_reference(conn, symbol, selection, observation=None):
         old = {field:item[field] for field in ('symbol','contract_key','security_type','currency',
             'price','price_source','market_observed_at','retrieved_at','acquisition_kind','delayed','frozen')}
         old['price_source'] = 'shared_tws_' + old['price_source']
-        old['price_warning'] = f'Market price from {provider} TWS, shared for cash-equivalent sizing only. Execution requires fresh account-specific quotes.'
+        old['price_warning'] = ' '.join(filter(None, (item.get('price_warning'),
+            f'Market price from {provider} TWS, shared for cash-equivalent sizing only. Execution requires fresh account-specific quotes.')))
         old = _observation(old)
     cursor = conn.execute('''INSERT INTO cash_equivalent_market_references(symbol,contract_key,qualified_at,observation)
         VALUES (?,?,?,?) ON CONFLICT(symbol) DO UPDATE SET contract_key=excluded.contract_key,

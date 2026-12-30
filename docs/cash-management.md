@@ -33,6 +33,14 @@ provenance are stored in a separate instrument-reference cache, without account
 balances, holdings or execution proofs. Reloading Action Plan or restarting the
 app retains these references. Delayed, frozen and closing references remain
 identified as such; retrieval time is not presented as an exchange tick time.
+Known selected-trade times are retained even when old. A midpoint uses both
+matching side times, without borrowing a Last time or a timestamp from a different
+price. Invalid event timing cannot be promoted to freshness using receipt time.
+When direct market data is unavailable, cash equivalents can use a historical
+daily close after requalifying the same USD stock/ETF contract. This fallback
+retains its bar period and historical source warning, with no invented intraday
+tick time or executable bid/ask proof. Failed fallback preserves a previous
+usable reference for the same contract.
 An incompatible owned or selected contract cannot use the shared reference.
 
 Alternatively, **Refresh Trigger Prices** in Action Plan obtains quotes from

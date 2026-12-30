@@ -14,6 +14,34 @@ from tools import subscription_controller as controller
 from tools import subscription_research as coordinator
 
 
+def checked_release(raw):
+    release = json.loads(raw)
+    income, segments, tax, cash, capital = (release[k] for k in ('income', 'segments', 'tax_note', 'cash_flow', 'capital'))
+    for i, period in enumerate(release['periods']):
+        revenue = income['revenue'][i]
+        operating = revenue - income['operating_costs'][i]
+        profit = operating - income['finance_cost'][i]
+        net = profit - income['tax'][i]
+        if not (profit == income['profit_before_tax'][i] == tax['profit_before_tax'][i] == cash['profit_before_tax'][i]):
+            raise ValueError(period + ' profit-before-tax discrepancy')
+        if not (revenue == segments['core_revenue'][i] + segments['service_revenue'][i]
+                and operating == segments['core_operating_profit'][i] + segments['service_operating_profit'][i]
+                and profit * tax['rate_percent'] == income['tax'][i] * 100 == tax['tax_paid'][i] * 100
+                and net == income['net_income'][i]
+                and capital['basic_shares_millions'][i] + capital['warrant_underlying_millions'][i]
+                == capital['maximum_shares_millions'][i]):
+            raise ValueError(period + ' statement discrepancy')
+        ocf = net + cash['depreciation'][i] + cash['stock_compensation'][i] + cash['working_capital_release'][i]
+        free = ocf - cash['investment'][i]
+        adjusted = free + cash['restructuring_addback'][i]
+        if not (ocf == cash['operating_cash_flow'][i] and free == cash['unadjusted_fcf'][i]
+                and adjusted == cash['adjusted_fcf'][i] and adjusted - cash['stock_compensation'][i] == cash['owner_cash'][i]
+                and cash['opening_cash'][i] + free == cash['closing_cash'][i]
+                and (not i or cash['opening_cash'][i] == cash['closing_cash'][i-1])):
+            raise ValueError(period + ' cash discrepancy')
+    return release
+
+
 def companions():
     common = dict(symbol='NVDA', as_of='2026-11-30', status='complete',
                   limitations='Only two comparable quarters since restructuring.')
@@ -317,7 +345,92 @@ class ResearchTests(unittest.TestCase):
         self.assertEqual('running', final['stages']['evidence_assembler']['status'])
         self.assertEqual(1, len(self.host.sent))
 
+    def test_consistent_synthetic_release(self):
+        raw = (Path(__file__).parent / 'tests/fixtures/subscription_research.json').read_bytes()
+        release = checked_release(raw)
+        # Recreate the prior mismatch in USD millions, with the note alone changed.
+        changed = copy.deepcopy(release)
+        changed['tax_note']['profit_before_tax'][0] += 0.942
+        with self.assertRaisesRegex(ValueError, 'profit-before-tax'):
+            checked_release(json.dumps(changed))
+        self.spec['additional'] = [self.files.raw_file('synthetic-release.json', raw)]
+        pack = self.value['core_evidence_pack']
+        notes = release['notes']
+        pack['sources'][0]['title'] = release['title']
+        for field, topic in [('guidance_and_outlook', 'reporting_and_guidance'),
+                             ('segment_and_operating_facts', 'operations_and_segments'),
+                             ('cash_flow_and_balance_sheet', 'cash_flow_and_capex'),
+                             ('capital_structure_and_dilution', 'capital_structure_and_dilution'),
+                             ('material_recent_developments', 'other_material_developments')]:
+            pack[field] = [notes[topic]]
+        self.assertEqual(release['published_on'], pack['reporting_context']['latest_release_date'])
+        self.assertEqual(release['income']['profit_before_tax'][-1], 20)
+        pack['reporting_context']['material_facts'] = ['Q3 profit before tax was 20 across all statements.']
+        pack['valuation_context'] = []
+        claims = self.value['claims']
+        claims[:] = [c for c in claims if c['path'] != '/valuation_context/0']
+        for claim in claims:
+            value = pack
+            for key in claim['path'].split('/')[1:]:
+                value = value[int(key)] if isinstance(value, list) else value[key]
+            claim['text'] = value
+            claim['anchors'][0].update(source_detail=value, location=next(
+                ('notes.' + key for key, text in notes.items() if text == value), 'Release header and income'))
+        self.value['assembler'].update(draft_pack=copy.deepcopy(pack), draft_claims=copy.deepcopy(claims))
+        for row in self.value['omission_auditor']['coverage']:
+            row['detail'] = notes[row['topic']]
+        self.assertEqual(list(zip(release['periods'], release['income']['revenue'])),
+                         [(row['period'], row['value']) for row in companions()['growth_trajectory.json']['rows']])
+        bridge = companions()['cash_reconciliation.json']['rows'][0]
+        for name in ('operating_cash_flow', 'investment', 'unadjusted_fcf', 'adjusted_fcf', 'owner_cash'):
+            self.assertEqual(release['cash_flow'][name][-1], bridge[name])
+        self.assertEqual(release['cash_flow']['restructuring_addback'][-1], bridge['adjustments'][0]['amount'])
+        self.second_launch()
+        result = self.run_state()
+        self.assertEqual(['evidence_verifier'], result['supervision']['ready'])
+        self.assertFalse(result['save_required'])
+        self.assertEqual('already_completed', self.execute()['status'])
+        self.assertEqual(1, len(self.host.sent))
+
+    def test_hold_stops_watch_before_and_after_block(self):
+        self.launch('omission_auditor')
+        author = ResearchHost(self.value)
+        author.lose_reply = True
+        stage = 'evidence_assembler'
+        self.assertRaises(TimeoutError, controller.launch, self.client, author, self.files.root, self.prepare(stage))
+        run, key = coordinator.status(self.client, self.id)
+        turn = author.threads[author.sent[0]]
+        turn['items'][-1]['text'] = 'HOLD: unresolved profit discrepancy'
+        update = self.client.update
+        def watch():
+            self.assertRaisesRegex(controller.Hold, 'profit discrepancy', coordinator.wait_for_pair,
+                                   self.client, self.id, key, seconds=0)
+        def before_block(run_id, event):
+            if event['action'] == 'block':
+                watch()
+            return update(run_id, event)
+        with patch.object(self.client, 'update', before_block):
+            self.assertRaisesRegex(controller.Hold, 'profit discrepancy', controller.reconcile,
+                                   self.client, author, self.files.root, self.id, stage)
+        watch()
+        self.assertRaisesRegex(controller.Hold, 'profit discrepancy', self.execute)
+        with patch('tools.subscription_host.CodexHost') as host:
+            self.assertRaisesRegex(controller.Hold, 'profit discrepancy', controller.main, [
+                'launch', self.id, 'omission_auditor', '--api', self.client.url, '--root', str(self.files.root),
+                '--coordinate-research', str(self.root), '--execute'])
+            host.assert_not_called()
+        self.assertFalse(self.host.sent)
+        after = self.run_state()
+        self.assertEqual(0, after['active_work_count'])
+        self.assertEqual(2, after['supervision']['author_executions'])
+        self.assertEqual(run['stages']['omission_auditor']['output_bundle'],
+                         after['stages']['omission_auditor']['output_bundle'])
+        self.assertNotIn('evidence_verifier', after['supervision']['ready'])
+
     def test_second_launch_continues_without_manual_polling(self):
+        self.second_launch()
+
+    def second_launch(self):
         self.launch('omission_auditor')
         author = ResearchHost(self.value)
         spec = self.prepare('evidence_assembler')
@@ -383,12 +496,37 @@ class ResearchTests(unittest.TestCase):
         self.assertEqual('ready', self.execute(reconcile=True)['status'])
         self.assertEqual(1, len(self.host.sent))
 
+    def test_return_malformed_coordinator(self):
+        self.pair()
+        read = self.host.read
+        def broken(thread):
+            turn = read(thread)
+            turn['items'][-1]['text'] = '{'
+            return turn
+        update = self.client.update
+        def verify_kind(run_id, event):
+            if event.get('failure_kind') == 'malformed_output':
+                for wrong in ('infrastructure_interruption', 'analytical_validation'):
+                    with self.assertRaises(controller.HTTPStatusError):
+                        update(run_id, dict(event, failure_kind=wrong))
+            return update(run_id, event)
+        with patch.object(self.host, 'read', broken), patch.object(self.client, 'update', verify_kind):
+            self.assertRaisesRegex(controller.Hold, 'Malformed', self.execute)
+        run = self.run_state()
+        claim, = run['activities'].values()
+        self.assertEqual('malformed_output', claim['failure']['kind'])
+        self.assertEqual('blocked', run['presentation_status'])
+        self.assertFalse(run['supervision']['ready'])
+        self.assertEqual(1, len(self.host.sent))
+
     def test_coordinator_hold_preserves_originals(self):
         self.pair()
         before = self.run_state()
-        self.host.change = lambda result: result.update(decision='hold', outstanding=['conflicting cash'])
-        self.assertRaises(ValueError, self.execute)
+        self.host.change = lambda result: result.update(decision='hold', reason='Conflicting cash bridge')
+        self.assertRaisesRegex(controller.Hold, 'Conflicting cash bridge', self.execute)
         run = self.run_state()
+        claim, = run['activities'].values()
+        self.assertEqual('analytical_validation', claim['failure']['kind'])
         self.assertEqual('blocked', run['presentation_status'])
         for stage in coordinator.STAGES:
             self.assertEqual(before['stages'][stage]['output_bundle'], run['stages'][stage]['output_bundle'])

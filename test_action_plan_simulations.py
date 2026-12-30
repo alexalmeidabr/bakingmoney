@@ -300,7 +300,11 @@ class SimulationTests(unittest.TestCase):
         for key in ('portfolio_value_used', 'total_portfolio_value', 'actual_cash', 'cash_like_available'):
             self.assertEqual(simulated['summary'][key], actual['summary'][key] + 20000, key)
         self.assertEqual(simulated['summary']['cash_equivalent_value'], 2000)
-        for before, after in zip(actual['linear_action_plan'], simulated['linear_action_plan']):
+        # Additional cash changes the residual cash-equivalent target, while
+        # equity score/target invariants still apply to the stock model.
+        equity_before = [r for r in actual['linear_action_plan'] if r.get('row_kind') != 'cash_management']
+        equity_after = [r for r in simulated['linear_action_plan'] if r.get('row_kind') != 'cash_management']
+        for before, after in zip(equity_before, equity_after):
             for key in ('owned_share_quantity', 'current_price', 'linear_allocation_score', 'target_weight_mid'):
                 self.assertEqual(before[key], after[key], key)
             self.assertAlmostEqual(after['current_position_weight'], before['current_position_weight'] / 3)

@@ -46,7 +46,10 @@ later opens; request a new preview.
 
 ## What Execute refreshes
 
-Only proposed trade rows enter bounded quote batches. A real-time unhalted quote
+Only proposed trade rows enter bounded quote batches. When a protected reserve
+is held in cash equivalents, execution also verifies the necessary holdings'
+live bids to value that reserve after reconciliation. This does not rebuild
+allocation or collect the company universe. A real-time unhalted quote
 receipt can be reused on the same owner connection while its original timestamp
 is within the saved quote age (at most ten seconds) and its broker-reported
 session window still matches. Receipts are never redated. Expired, future,

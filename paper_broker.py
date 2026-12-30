@@ -15,6 +15,7 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 import action_plan_prices
+import cash_management
 from broker_logging import install_paper_snapshot_logging, quiet_connection_refusals
 from linear_model_v2 import LINEAR_MODEL_V2
 from paper_execution import (MissingQuote, OrderNotSubmitted, QUOTE_EXPIRED, SPREAD_EXPIRED, is_paper_account_id,
@@ -970,9 +971,11 @@ class PaperBroker:
             analyses = self.web.list_analysis_symbols(conn)
             before = self._fingerprint(conn)
             selections = action_plan_prices.load_contract_selections(conn, self.account)
+            cash_symbols = cash_management.configured_symbols(
+                self.web.get_general_configuration(conn).get('action_plan_settings', {}))
         finally:
             conn.close()
-        symbols = sorted({a['symbol'] for a in analyses} | {p['symbol'] for p in snapshot['positions'].values()})
+        symbols = sorted({a['symbol'] for a in analyses} | {p['symbol'] for p in snapshot['positions'].values()} | set(cash_symbols))
         from ib_insync.util import run
         sm.count('contracts', len(symbols))
         quotes, contracts, blocked = run(self._collect_universe(symbols, snapshot, selections, trading_session))
@@ -1020,7 +1023,8 @@ class PaperBroker:
                 row['quote_attempts'] = self._preparation.quote_attempts.get(symbol, 0)
                 if symbol in blocked:
                     row['execution_blocked_reason'] = blocked[symbol]
-                if row.get('linear_model_version') != LINEAR_MODEL_V2:
+                if (row.get('linear_model_version') != LINEAR_MODEL_V2
+                        and not (row.get('row_kind') == 'cash_management' and symbol in cash_symbols)):
                     row['execution_blocked_reason'] = '; '.join(filter(None,
                         [row.get('execution_blocked_reason'), 'Current Linear v2 allocation required']))
             self._check_preparation()

@@ -2820,6 +2820,10 @@ function renderSelectedActionPlanDetail(payload) {
   const summary = withTriggers ? latestActionPlanPayload?.manual_execution?.summary : latestActionPlanPayload?.summary?.linear_summary;
   const manual = { ...baseline, ...detail, ...cachedRow, summary: summary ?? detail?.summary ?? baseline.summary };
   renderActionPlanDetail(manual);
+  if (manual.row_kind === 'cash_management') {
+    manualTriggerDetailEl?.replaceChildren();
+    return;
+  }
   updateManualTriggerCurrentPriceReference(manual);
   const explanation = manualTriggerDetailEl?.querySelector('#manual-execution-explanation');
   if (!explanation) return;
@@ -3004,7 +3008,7 @@ async function refreshTriggerPrices(onlySymbols = null) {
   const account = selectedPortfolioAccountId;
   const requestId = ++actionPlanQuoteRequestId;
   const symbols = onlySymbols || getDisplayedLinearActionPlanItems(latestActionPlanPayload, 'with')
-    .filter((item) => item.manual_trigger_price != null)
+    .filter((item) => item.manual_trigger_price != null || item.row_kind === 'cash_management')
     .map((item) => item.symbol);
   const unique = [...new Set(symbols.filter(Boolean))];
   const editorStatus = manualTriggerDetailEl?.querySelector('[data-trigger-status]');
@@ -3047,6 +3051,21 @@ async function refreshTriggerPrices(onlySymbols = null) {
 
 function renderActionPlanDetail(item) {
   if (!item) return;
+  if (item.row_kind === 'cash_management') {
+    const outdated = actionPlanExecutionMode === 'with' && manualExecutionCalculationState !== 'current';
+    selectedActionPlanDetail = item;
+    actionPlanDetailTitleEl.textContent = 'Cash Management: ' + item.symbol;
+    actionPlanDetailStatusEl.textContent = item.reason;
+    actionPlanDetailStatusEl.className = 'status';
+    actionPlanDetailContentEl.innerHTML = `<section class="detail-card"><h4>Cash-equivalent ${item.cash_management_action === 'release' ? 'release' : 'purchase'}</h4>${renderActionPlanMetricList([
+      ['Action', outdated ? 'Outdated; refresh Action Plan' : escapeHtml(item.action_amount_label)],
+      ['Shares', outdated ? '-' : formatSuggestedShareCount(item)],
+      ['Funding', outdated ? 'Outdated' : escapeHtml(item.funding_status)],
+      ['Current holding', formatCurrencyValue(item.current_position_market_value, 'USD')],
+    ])}<p>Cash management follows the configured cash-equivalent symbols. Manual price triggers do not apply to cash management. Stock targets and ratings are unchanged. Paper execution verifies quotes, commissions, settled cash and execution limits before placing an order.</p></section>`;
+    showActionPlanDetailView();
+    return;
+  }
   if (item.linear_model_version === 'linear_v2_2026_12_16' && typeof BakingMoneyLinearV2 !== 'undefined') {
     const manualOutdated = actionPlanExecutionMode === 'with' && manualExecutionCalculationState !== 'current';
     const displayedItem = manualOutdated ? { ...item, executable_action_amount: null, suggested_share_count: null,
@@ -3230,7 +3249,9 @@ async function openActionPlanDetail(symbol, options = {}) {
     if (!triggerResponse.ok && triggerResponse.status !== 404) throw createPortfolioApiError(triggerPayload, 'Unable to load manual triggers');
     latestActionPlanDetailPayload = payload;
     renderSelectedActionPlanDetail(payload);
-    renderManualTriggerDetail(symbol, triggerPayload.trigger || null);
+    if (payload.action_detail?.row_kind !== 'cash_management') {
+      renderManualTriggerDetail(symbol, triggerPayload.trigger || null);
+    }
   } catch (error) {
     if (requestId !== actionPlanDetailRequestId || requestAccount !== selectedPortfolioAccountId
         || (options.navigationGeneration != null && options.navigationGeneration !== navigationRenderGeneration)) return false;
@@ -3328,7 +3349,7 @@ function getFilteredActionPlanItems() {
   const selectedRatings = getSelectedActionPlanRatings();
   if (selectedRatings.size > 0 && selectedRatings.size < RATING_FILTER_OPTIONS.length) {
     const expectedRatings = new Set(Array.from(selectedRatings).map((key) => RATING_FILTER_LABEL_BY_KEY[key]).filter(Boolean));
-    items = items.filter((item) => expectedRatings.has(item.rating || 'Hold'));
+    items = items.filter((item) => item.row_kind === 'cash_management' || expectedRatings.has(item.rating || 'Hold'));
   }
 
   const selectedActions = getSelectedActionPlanActions();
@@ -3344,7 +3365,7 @@ function getFilteredLinearActionPlanItems() {
   const selectedRatings = getSelectedActionPlanRatings();
   if (selectedRatings.size > 0 && selectedRatings.size < RATING_FILTER_OPTIONS.length) {
     const expectedRatings = new Set(Array.from(selectedRatings).map((key) => RATING_FILTER_LABEL_BY_KEY[key]).filter(Boolean));
-    items = items.filter((item) => expectedRatings.has(item.rating || 'Hold'));
+    items = items.filter((item) => item.row_kind === 'cash_management' || expectedRatings.has(item.rating || 'Hold'));
   }
   const selectedActions = getSelectedActionPlanActions();
   if (selectedActions.size > 0 && selectedActions.size < ACTION_PLAN_ACTION_FILTER_OPTIONS.length) {
@@ -3837,7 +3858,17 @@ function renderLinearActionPlanCommonSummary(summary, unavailableLabel = null) {
     <div class="summary-item"><div class="label">Unfunded Linear Add Demand</div><div class="value">${fundingValue(summary.unfunded_add_demand)}</div></div>
     <div class="summary-item"><div class="label">Eligible Stocks</div><div class="value">${formatNumber(summary.eligible_stock_count, 0)}</div></div>
     <div class="summary-item"><div class="label">Capped Stocks</div><div class="value">${formatNumber(summary.capped_stock_count, 0)}</div></div></div>
-    ${allocationNotice}${reserveShortfallWarning}${releaseNote}`;
+    ${allocationNotice}${reserveShortfallWarning}${releaseNote}${summary.cash_management ? renderCashManagementSummary(summary.cash_management, unavailableLabel) : ''}`;
+}
+
+function renderCashManagementSummary(cash, unavailableLabel = null) {
+  if (!cash?.symbols?.length) return '';
+  const amount = value => unavailableLabel || formatCurrencyValue(value, 'USD');
+  return `<section class="detail-card cash-management-summary"><h4>Cash Management · ${escapeHtml(cash.destination)}</h4><p>Unused actual cash is proposed for ${escapeHtml(cash.destination)} after stock buys, reservations and the cash buffer. Cash-equivalent holdings remain part of the reserve.</p><div class="summary-grid">${[
+    ['Cash-equivalent purchase', cash.buy_amount],
+    ['Cash-equivalent release', cash.release_amount],
+    ['Projected uninvested cash', cash.raw_cash_after],
+  ].map(([label, value]) => `<div class="summary-item"><div class="label">${label}</div><div class="value">${amount(value)}</div></div>`).join('')}</div>${cash.reason ? `<p class="status warning">${escapeHtml(cash.reason)}</p>` : ''}<p class="form-help">Whole shares and minimum trades can leave a cash remainder. Preview and Execute apply the configured paper-trading limits, fees and settled-cash checks.</p></section>`;
 }
 
 function renderActionPlanSummaryCards(summary, modeLabel) {

@@ -20,6 +20,9 @@ Handle each finished original promptly while ready authors continue; keep all
 role-specific validation and archive gates. Record available invocation milestones
 through the existing journal without per-file telemetry. Administrative reports
 never prove agent reading, independence, analytical completeness or stage completion.
+For fresh authorized transfers and launches use `--measure` when supported.
+See `docs/review-observability.md` for the three validation activities, explicit
+delivery observations and the read-only execution baseline.
 
 For user challenges follow `docs/methodology/BakingMoney_Challenge_Review_Methodology.md`.
 Run independent impact reviews and record the disposition. Accepted material

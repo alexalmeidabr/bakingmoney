@@ -19,9 +19,11 @@ class Host:
     def open_thread(self):
         return str(uuid.uuid4()), 'synthetic'
 
-    def start(self, thread, prompt):
+    def start(self, thread, prompt, *, on_sent=None):
         assert thread not in self.threads
         self.sent.append(thread)
+        if on_sent:
+            on_sent()
         package = json.loads(prompt)
         assert package['binding']['agent_id'] == thread
         files = {item['path']: json.dumps({'author': thread}) for item in package['outputs']}
@@ -74,6 +76,53 @@ class Integration(unittest.TestCase):
 
     def recover(self):
         return controller.reconcile(self.client, self.host, self.root, self.run_id, self.stage)
+
+    def test_observed_author_boundaries_do_not_complete_or_expose_work(self):
+        update = self.client.update
+        attempted = []
+
+        def lost(run_id, event):
+            response = update(run_id, event)
+            if event.get('milestone') in ('dispatch_requested', 'local_validated'):
+                attempted.append(event['milestone'])
+                raise TimeoutError('Lost observation reply')
+            return response
+
+        with patch.object(self.client, 'update', lost):
+            controller.launch(self.client, self.host, self.root, self.spec, measure=True)
+        self.assertEqual(attempted, ['dispatch_requested', 'local_validated'])
+        self.assertEqual(len(self.host.sent), 1)
+        run = self.client.get(self.run_id)
+        state = run['stages'][self.stage]
+        self.assertEqual(state['status'], 'running')
+        self.assertEqual(state['execution_attempts'], 1)
+        self.assertTrue(state['output_bundle'])
+        markers, = run['execution_measurements'].values()
+        self.assertEqual(set(markers), {'dependencies_ready', 'dispatch_requested', 'host_started',
+            'host_finished', 'output_written', 'local_validated', 'archive_verified'})
+        for name, marker in markers.items():
+            if name.startswith('host_'):
+                self.assertTrue(marker['host_event_id'])
+            else:
+                self.assertEqual(marker['source'], 'coordinator_observation')
+                self.assertEqual(marker['artifacts'], [])
+                self.assertEqual(marker['occurred_at'], marker['observed_at'])
+        summary = run['workflow']['execution_baseline']['primary_authors']
+        self.assertEqual(summary['bound_host_spans'], 1)
+        self.assertEqual(summary['recorded']['delivered'], 0)
+        self.assertNotIn('execution_measurements', self.host.read(self.host.sent[0])['items'][0]['content'][0]['text'])
+        self.recover()
+        self.assertEqual(self.client.get(self.run_id)['revision'], run['revision'])
+
+    def test_no_dispatch_measurement_for_activation_without_send(self):
+        with patch.object(self.host, 'start', side_effect=TimeoutError):
+            self.assertRaises(TimeoutError, controller.launch, self.client, self.host,
+                              self.root, self.spec, measure=True)
+        run = self.client.get(self.run_id)
+        markers, = run['execution_measurements'].values()
+        self.assertEqual(set(markers), {'dependencies_ready'})
+        self.assertEqual(run['stages'][self.stage]['reservation']['phase'], 'activation_committed')
+        self.assertFalse(self.host.sent)
 
     def test_controller_response_cannot_be_a_peer_dependency(self):
         from copy import deepcopy
@@ -799,6 +848,31 @@ The synthetic scope requires a HOLD on real conflicts. I cannot certify the four
 
 
 class TransportTests(unittest.TestCase):
+    def test_sent_observation_follows_flush_and_precedes_reply(self):
+        from tools.subscription_host import CodexHost
+        from unittest.mock import Mock
+        host = CodexHost()
+        self.addCleanup(host.close)
+        host.seq = 0
+        events = []
+        pipe = Mock()
+        pipe.write.side_effect = lambda raw: events.append(json.loads(raw)['method'])
+        pipe.flush.side_effect = lambda: events.append('flush')
+
+        def lost(deadline):
+            events.append('read')
+            raise TimeoutError
+
+        with patch.object(host, 'child', create=True) as child, patch.object(host, 'recv', lost):
+            child.stdin = pipe
+            with self.assertRaises(TimeoutError):
+                host.start('worker', 'prompt', on_sent=lambda: events.append('sent'))
+            self.assertEqual(events, ['turn/start', 'flush', 'sent', 'read'])
+            pipe.flush.side_effect = OSError
+            with self.assertRaises(OSError):
+                host.start('other', 'prompt', on_sent=lambda: events.append('sent'))
+            self.assertEqual(events.count('sent'), 1)
+
     def test_standard_service_tier_on_new_and_waiting_threads(self):
         from tools.subscription_host import CodexHost
         host = CodexHost()

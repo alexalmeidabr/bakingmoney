@@ -281,6 +281,26 @@ test('inspector separates observed execution intervals from unknown readings',()
  assert.match(dialog.textContent,/File availability and handoffs do not prove agent reading/);b.renderer.clear();
 });
 
+test('validation inspector reports overlap-aware time and missing phase coverage',()=>{
+ const b=browser(async()=>new Response('{}'));const current=run();
+ Object.assign(current.workflow.nodes[0],{origin:'stage',stage:'scenario_validation'});
+ current.workflow.execution_baseline={through_validation_seconds:90,covered_stage_seconds:79,
+  outside_stage_seconds:11,groups:{scenarios:{start_spread_seconds:13}},
+  primary_authors:{bound_host_spans:0,expected:11},
+  validation_phases:{payload_preparation:{seconds:null,measured_completions:0,attempts:0},
+   economic_challenge:{seconds:41,measured_completions:1,attempts:1},
+   final_dry_run:{seconds:0,measured_completions:1,attempts:1}}};
+ b.renderer.render(current,{mode:'company',versionId:1});b.button('Details and files for Author').click();
+ const text=b.doc.body.querySelector('dialog').textContent;
+ assert.match(text,/Execution start through validation: 00h 01m 30s/);
+ assert.match(text,/Outside recorded stages: 00h 00m 11s/);
+ assert.match(text,/Payload preparation: Unknown/);
+ assert.match(text,/Independent economic challenge: 00h 00m 41s/);
+ assert.match(text,/Final dry run: 00h 00m 00s/);
+ assert.match(text,/Receipt-backed host spans for primary authors: 0 of 11/);
+ b.renderer.clear();
+});
+
 test('legacy inspector does not fabricate execution measurements',()=>{
  const b=browser(async()=>new Response('{}'));b.renderer.render(run(),{mode:'company',versionId:1});
  b.button('Details and files for Author').click();

@@ -14,6 +14,7 @@ from review_workflow import stage_node_id
 from subscription_evidence import (AnalyticalHold, Hold, MalformedOutput, check_terminal, objection,
                                    output_texts, terminal_event)
 from tools.review_control import HTTPStore, transfer
+from tools.review_observations import observe_transfer
 from tools.review_recovery import get_file, put_file
 from tools.review_run import HTTPStatusError
 from work_supervisor import AUTHOR_STAGES, VERSION, global_hold
@@ -65,7 +66,7 @@ def current(run, stage, intent):
     return activation['id']
 
 
-def launch(client, host, root, spec):
+def launch(client, host, root, spec, *, measure=False):
     """Prepare a fresh author. No activation is attempted on a lost preparation reply."""
     run_id, stage = spec['run_id'], spec['stage']
     run, _ = snapshot(client, run_id, stage)
@@ -84,12 +85,12 @@ def launch(client, host, root, spec):
     write_once(root, waiting_name(thread), dict(run_id=run_id, stage=stage, thread=thread,
                                                model=model, report=spec['report'],
                                                resolve_drafts=getattr(host, 'resolve_drafts', False)))
-    prepared = transfer(root, dict(spec, agent_id=thread), client, require_utf8=True)
+    prepared = transfer(root, dict(spec, agent_id=thread), client, require_utf8=True, measure=measure)
     run, state = snapshot(client, run_id, stage)
     require(state['status'] == 'reserved' and state['agent_id'] == thread
             and same_binding(prepared['contract'], state['output_contract'])
             and not global_hold(run), 'Waiting thread no longer eligible')
-    return activate(client, host, root, run, stage, model)
+    return activate(client, host, root, run, stage, model, measure=measure)
 
 
 def waiting_name(thread):
@@ -138,7 +139,7 @@ def draft_progress(client, intent, index, status):
         print('Draft progress unconfirmed. Preserving this turn without retry.', file=sys.stderr)
 
 
-def activate(client, host, root, run, stage, model):
+def activate(client, host, root, run, stage, model, *, measure=False):
     # The server rechecks readiness, attempt budget and package under the
     # exact revision. Concurrent contenders cannot both commit an activation.
     run_id = run['id']
@@ -170,7 +171,11 @@ def activate(client, host, root, run, stage, model):
     current(run, stage, intent)
     require(state['status'] == 'running' and not global_hold(run)
             and not state.get('output_bundle'), 'Activation held')
-    turn = host.start(thread, prompt)
+    if measure:
+        # Only the actual write to the host transport witnesses this boundary.
+        turn = host.start(thread, prompt, on_sent=lambda: observe_transfer(client, run, stage, 'dispatch_requested'))
+    else:
+        turn = host.start(thread, prompt)
     write_once(root, activation + '-turn.json', dict(thread=thread, turn=turn))
     started = host.started(thread, turn)
     require(started['id'] == turn and started['status'] == 'inProgress', 'Start identity differs')
@@ -181,7 +186,8 @@ def activate(client, host, root, run, stage, model):
         # author's process. Reconcile the immutable marker on terminal readback.
         print('Start receipt needs reconciliation. Continuing to monitor this turn.', file=sys.stderr)
     outcome = host.wait(thread, turn)
-    return reconcile(client, host, root, run_id, stage, expected=outcome, activation_id=activation)
+    return reconcile(client, host, root, run_id, stage, expected=outcome,
+                     activation_id=activation, measure=measure)
 
 
 def observe(root, host, run, stage, expected):
@@ -293,7 +299,7 @@ def block_return(client, run, stage, activation, result, kind, message):
                   artifacts=[result['terminal'], result['response']]))
 
 
-def reconcile(client, host, root, run_id, stage, expected=None, activation_id=None):
+def reconcile(client, host, root, run_id, stage, expected=None, activation_id=None, *, measure=False):
     """Read only on the host. A checkpoint never completes an analytical stage."""
     run, state = snapshot(client, run_id, stage)
     if activation_id is not None:
@@ -336,12 +342,15 @@ def reconcile(client, host, root, run_id, stage, expected=None, activation_id=No
                    and state.get('failure', {}).get('kind') in RECOVERABLE_FAILURES)
     require(not global_hold(run) and (state['status'] == 'running' or recoverable),
             'Held. Preserve originals only')
+    fresh = measure and expected is not None and all(not (root / name).exists() for name in names)
     outputs = [write_bytes_once(root, name, files[name].encode('utf-8')) for name in names]
+    if fresh:
+        run = observe_transfer(client, run, stage, 'output_written')
     handoff = dict(version='review_handoff_v1', dispatch=state['package']['dispatch'], outputs=outputs)
     spec = dict(action='checkpoint_assignment', run_id=run_id, stage=stage, event_id=activation+'-bundle',
                 expected_revision=run['revision'], binding=intent['binding'], handoff=handoff,
                 report=activation+'-handoff.json')
-    result.update(transfer(root, spec, client))
+    result.update(transfer(root, spec, client, measure=measure))
     return result
 
 
@@ -361,7 +370,10 @@ def main(argv=None):
                         help='On the second research launch, watch both and run one coordinator turn')
     parser.add_argument('--resolve-drafts', action='store_true',
                         help='Enable private bounded feedback inside fresh turns only')
+    parser.add_argument('--measure', action='store_true', help='Record observed fresh author boundaries')
     args = parser.parse_args(argv)
+    if args.measure and args.command != 'launch':
+        parser.error('--measure requires a fresh launch')
     if args.resolve_drafts and args.command != 'launch':
         parser.error('--resolve-drafts requires a fresh launch')
     client = HTTPStore(args.api)
@@ -404,7 +416,7 @@ def main(argv=None):
         spec = _json(args.file.read_bytes())
         require(spec['run_id'] == args.run_id and spec['stage'] == args.stage, 'Wrong run or stage')
         with CodexHost(resolve_drafts=args.resolve_drafts) as host:
-            result = launch(client, host, root, spec)
+            result = launch(client, host, root, spec, measure=args.measure)
     elif args.command == 'continue-waiting':
         if args.file or args.activation or not args.lease or args.lease != state.get('lease_id'):
             parser.error('Require only the exact waiting --lease')

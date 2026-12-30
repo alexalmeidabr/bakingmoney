@@ -12,6 +12,7 @@ from review_recovery import (MAX_FILES, binding, check_archive_identity, check_o
 from economic_review import METHOD_FILES
 from tools.evaluation_transfer import preserve_files
 from tools.review_recovery import get_file
+from tools.review_observations import observe, observe_transfer
 from tools.review_run import HTTPStore
 from work_supervisor import (AUTHOR_STAGES, SCENARIOS, SEARCH, VERSION, assignment_dependencies, author_dependencies,
                              check_assignment, check_author_outputs, check_research_input,
@@ -19,7 +20,7 @@ from work_supervisor import (AUTHOR_STAGES, SCENARIOS, SEARCH, VERSION, assignme
                              reserved_document_check)
 
 
-def transfer(root, spec, client, *, require_utf8=False):
+def transfer(root, spec, client, *, require_utf8=False, measure=False):
     root = Path(root).resolve()
     run = client.get(spec['run_id'])
     stage = spec['stage']
@@ -159,6 +160,9 @@ def transfer(root, spec, client, *, require_utf8=False):
         if len(report['outputs']) >= MAX_FILES:
             raise ValueError('Leave one file slot for the handoff report')
         files = pins(report['outputs'] + [write_once(root, name, report)])
+        if measure:
+            run = observe_transfer(client, run, stage, 'local_validated')
+            event['expected_revision'] = run['revision']
         event.update(lease_id=identity['lease_id'], files=files)
     else:
         raise ValueError('Expected prepare_assignment or checkpoint_assignment')
@@ -180,11 +184,18 @@ def transfer(root, spec, client, *, require_utf8=False):
     if uploads:
         preserve_files(prefix, root, uploads, client.request, roles=roles, output_binding=identity)
     result = client.update(run['id'], event)
+    # A full status reply may already include a different lease. Never attach a
+    # measurement to work that superseded the transfer we just witnessed.
+    measure = measure and result['revision'] == event['expected_revision'] + 1
     state = result['stages'][stage]
     if identity:
         manifest = state['checkpoint']['manifest']
         get_file(prefix, manifest, client.request)
+        if measure:
+            result = observe_transfer(client, result, stage, 'archive_verified')
         return dict(manifest=manifest, supervision=result['supervision'])
+    if measure:
+        result = observe_transfer(client, result, stage, 'dependencies_ready')
     return dict(contract=state['output_contract'], dispatch=files[-1], supervision=result['supervision'])
 
 
@@ -213,14 +224,26 @@ def local_operator(run_id, event):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['plan','transfer','operator'])
+    parser.add_argument('command', choices=['plan','transfer','operator','baseline','observe'])
     parser.add_argument('run_id')
     parser.add_argument('--api', default='http://127.0.0.1:8080')
     parser.add_argument('--root', default='.')
     parser.add_argument('--file')
+    parser.add_argument('--measure', action='store_true', help='Record observed transfer boundaries')
     args = parser.parse_args()
+    if args.measure and args.command != 'transfer':
+        parser.error('--measure applies only to transfer')
     client = HTTPStore(args.api)
-    if args.command == 'plan':
+    if args.command == 'baseline':
+        run = client.get(args.run_id)
+        if run.get('workflow', {}).get('execution_baseline', {}).get('version') != 'review_baseline_v1':
+            raise ValueError('Execution baseline unavailable. Check the deployed server version.')
+        result = dict(run_id=run['id'], revision=run['revision'], save_required=run['save_required'],
+                      review_kind=run.get('review_kind'), supervisor_version=run.get('supervisor_version'),
+                      execution_seconds=run.get('execution_elapsed_seconds'),
+                      excluded_seconds=run.get('execution_excluded_seconds'),
+                      baseline=run['workflow']['execution_baseline'])
+    elif args.command == 'plan':
         result = client.get(args.run_id)['supervision']
     else:
         if not args.file:
@@ -230,8 +253,10 @@ def main():
             raise ValueError('Run ID differs')
         if args.command == 'operator':
             result = local_operator(args.run_id, spec)
+        elif args.command == 'observe':
+            result = observe(client, spec)
         else:
-            result = transfer(args.root, spec, client)
+            result = transfer(args.root, spec, client, measure=args.measure)
     print(json.dumps(result, indent=2))
 
 

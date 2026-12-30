@@ -32,6 +32,8 @@ def execution_timings(markers):
             ('dispatch_to_host_start', 'dispatch_requested', 'host_started'),
             ('observed_host_span', 'host_started', 'host_finished'),
             ('host_finish_to_archive', 'host_finished', 'archive_verified'),
+            ('host_finish_to_output', 'host_finished', 'output_written'),
+            ('output_to_local_validation', 'output_written', 'local_validated'),
             ('local_validation_to_archive', 'local_validated', 'archive_verified'),
             ('archive_to_delivery', 'archive_verified', 'delivered')):
         a, b = markers.get(first), markers.get(last)

@@ -1693,7 +1693,9 @@ class PaperService:
             same_session = broker is self._connection_broker and previous['state'] == 'connected'
             self._connection = dict(state=state, checked_at=now_utc().isoformat(),
                 sync_id=(sync_id or (previous['sync_id'] if same_session else None)) if state == 'connected' else None,
-                preview_id=(preview_id or (previous.get('preview_id') if same_session and sync_id is None else None))
+                # An ordinary sync retains this connection's validated preview.
+                # A disconnect, recovery invalidation or new owner clears it.
+                preview_id=(preview_id or (previous.get('preview_id') if same_session else None))
                     if state == 'connected' else None)
             self._connection_tick = time.monotonic()
             self._connection_broker = broker

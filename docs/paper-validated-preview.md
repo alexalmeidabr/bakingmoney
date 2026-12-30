@@ -29,6 +29,9 @@ Admission expiry is checked again inside the database transaction after lock
 acquisition. Queueing a command or opening a dialog does not extend it. The
 dashboard displays the expiry and disables Execute and open consent as it ages,
 using server time plus elapsed browser time. Server checks remain authoritative.
+Preview readiness also requires recent connection evidence bound to the completed
+preview receipt. Losing or replacing that connection retires readiness and closes
+open Execute confirmation; a subsequent sync cannot validate the old preview.
 An ordinary broker sync does not by itself rebuild the allocation: its holdings,
 cash and NAV must still pass the above comparison when Execute reconciles.
 Changes in settled cash or available funds resize or block trades using the fresh

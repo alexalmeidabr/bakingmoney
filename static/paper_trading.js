@@ -171,6 +171,14 @@
       el('paper-reconcile').className=syncFresh?'paper-sync-fresh':'';
       el('paper-reconcile').setAttribute('title',syncFresh?'Recently synced. You can refresh broker holdings again manually.':'Read current holdings, balances and orders from the paper broker.');
     }
+    function previewConnectionCurrent() {
+      const connection=data?.broker_connection, receipt=data?.control?.operation_receipts?.preview;
+      const elapsed=connectionReceivedAt===null?Infinity:Math.max(0,((env.now || Date.now)()-connectionReceivedAt)/1000);
+      return connection?.state==='connected' && Number.isFinite(connection.age_seconds)
+        && connection.age_seconds>=0 && connection.age_seconds+elapsed<=75
+        && receipt?.status==='completed' && receipt.id && receipt.cycle_id===data?.current_plan?.id
+        && connection.preview_id===receipt.id;
+    }
     function previewCurrent() {
       const plan=data?.current_plan, proof=plan?.validation;
       const elapsed=connectionReceivedAt===null?Infinity:Math.max(0,((env.now || Date.now)()-connectionReceivedAt)/1000);
@@ -178,6 +186,7 @@
       const now=server+elapsed*1000;
       return plan?.state==='preview' && plan.preview_status==='complete' && !plan.stale
         && plan.revision===data?.control?.revision && proof?.version==='validated_preview_v1'
+        && previewConnectionCurrent()
         && Date.parse(proof.validated_at)<=now && now<Date.parse(proof.expires_at);
     }
     function permitted(action) {
@@ -203,6 +212,10 @@
       return true;
     }
     function controls() {
+      if(confirmation?.action==='run' && !previewConnectionCurrent()) {
+        closeConfirmation();
+        message('Broker connection evidence changed or expired. Run Preview plan again before Execute.', 'error');
+      }
       workflowStatus();
       renderOrderResolution();
       renderOrderReview();

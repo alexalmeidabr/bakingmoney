@@ -19,6 +19,7 @@
    ' · Total elapsed time: '+duration(Object.hasOwn(run,'total_elapsed_seconds')?run.total_elapsed_seconds:run.elapsed_seconds);
  };
  const blockerText = blocker => (blocker.stage||'Review')+' · '+blocker.category.replaceAll('_',' ')+': '+blocker.reason+
+  (blocker.next_step?' '+blocker.next_step:'')+
   (blocker.affected_stages?.length?' Affected stages: '+blocker.affected_stages.join(', ')+'.':'');
  function infrastructurePanel(doc, recovery, onControl) {
   if(!recovery)return null;

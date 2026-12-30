@@ -24,6 +24,85 @@ author's private working folder outside the repository and out of shared
 folders. Treat the working folder, host history and managed archive as
 sensitive. Never include credentials.
 
+## Resolve issues within an assignment
+
+The controller can give each author private validation feedback during the
+original turn. This option uses one experimental dynamic tool on the local
+ChatGPT desktop app server. It makes no paid API requests. Use matching builds
+and a fresh, authorized, read-only assignment. Check that the supervised plan
+advertises `draft_checks` as `review_draft_checks_v1`. Existing launches keep
+their previous behavior without the flag. This is a local drafting aid. It adds
+no journal policy, adoption event, retry permission or new execution slot.
+
+```powershell
+python -I -B tools/subscription_controller.py launch RUN_ID evidence_assembler --root PRIVATE_FOLDER --file PREPARE.json --execute --resolve-drafts
+```
+
+Include the flag on each fresh launch. With `--coordinate-research`, the
+second launch also enables checks for the coordinator. A separately authorized
+new coordinator can use the same flag with `tools/subscription_research.py`.
+Do not add the flag during reconciliation. A positively identified empty
+waiting reservation retains the original option. If the desktop protocol
+cannot provide the tool, inspect the existing thread and reservation before
+any further action. Never resend a committed turn.
+
+The author investigates the disputed data and checks its own proposed final
+text. Each turn allows one check and up to two further checks, with a 512 KiB
+limit per draft. Keep complete inputs and outputs. A large assignment must
+fit both the full response and any repeated draft text in the host context.
+The service can consume more subscription capacity and time for drafting.
+A model can skip an advisory tool. Every returned original still faces
+the ordinary final checks even when the draft was valid.
+
+| Assignment | What the private check covers |
+| --- | --- |
+| Evidence assembler | Contracted JSON, identity, draft claims, history and cash bridge arithmetic |
+| Omission auditor | Original coverage, findings and source references |
+| Research coordinator | Both original passes, candidate structure and finding dispositions. Missing page-open signals prompt a reminder during drafting. Final host readback remains mandatory. |
+| Independent verifier | Binding and claim coverage. Negative verdicts and correction requests must be retained. |
+| Three variable reviewers | Own role, score-blind identity, complete predecessor coverage and required reasoning |
+| Five scenario authors | Own original and companion, scenario identity, model arithmetic and run hash |
+
+If the problem concerns a different author's sealed input, identify it with
+sources and affected conclusions. Never revise that input. A verifier's
+eligible correction request follows the existing [bounded evidence correction
+procedure](evidence-correction.md) when already adopted. The coordinator must
+use the [continuation procedure](review-continuation.md) for material input
+changes. These require the original archive, independent revalidation, budgets
+and a trusted adapter for automatic dispatch. Other unresolved objections go
+to adjudication. This feature cannot launch another author or clear a block.
+
+The controller saves each check before replying, compares its thread, turn,
+call, arguments and result to the host transcript, and preserves the records
+inside the archived response. Treat all drafts as confidential peer answers.
+Only the author's separate final message can become a checkpoint. An explicit
+draft objection or exhausted check budget cannot be silently replaced by a pass.
+The terminal reports the check number and outcome. Author progress messages
+are best effort and contain no draft content. A lost status update confers no
+permission to retry. The graph shows the next handling step for recorded
+supervised blockers. None of these observations proves reading or approval.
+
+### Private lead and economic challenge checks in Work
+
+These two roles remain outside subscription author dispatch. While preparing
+the original, use the same private working folder and original pinned inputs.
+The following local command reads one draft and writes an immutable diagnostic.
+
+```powershell
+python -I -B tools/review_prepare.py draft --root PRIVATE_FOLDER --file PLAN.json --output CHECK.json
+```
+
+The plan contains exactly `role`, `input` and `draft`. Both file references
+are the usual path, SHA-256 and byte-count receipts. For `lead`, use the
+original blind input with its variables and a draft containing `lead`,
+`key_variables` and `removed_variables`. For `economic_challenger`, use the
+pre-challenge `economic_review` and `source_manifest` together in the input,
+and the standalone challenge object in the draft. The local helper checks
+coverage against the supplied context. Final validation derives the actual
+context independently. Preserve each draft and report in the private assignment.
+The helper has no host counter or dispatch access. Keep the same three-check
+limit within the assignment and preserve any unresolved issue for adjudication.
+
 ## Operator sequence
 
 1. Follow [the supervised procedure](work-supervisor.md), including explicit

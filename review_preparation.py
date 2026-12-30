@@ -310,7 +310,7 @@ def write_bytes_once(root, name, raw):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['inventory', 'candidate', 'assemble', 'dispatch', 'handoff'])
+    parser.add_argument('command', choices=['inventory', 'candidate', 'assemble', 'dispatch', 'handoff', 'draft'])
     parser.add_argument('--root', required=True)
     parser.add_argument('--file', required=True, help='Relative JSON plan filename')
     parser.add_argument('--output', required=True, help='New relative output filename')
@@ -322,6 +322,9 @@ def main(argv=None):
     if args.command == 'assemble':
         result = assemble(args.root, plan)
         value, report = result['payload'], result['manifest']
+    elif args.command == 'draft':
+        from review_drafts import private_draft_report
+        report = value = private_draft_report(args.root, plan)
     elif args.command == 'candidate':
         if not isinstance(plan, dict) or set(plan) != {'candidate'}:
             raise ValueError('Plan requires candidate receipt')
@@ -339,7 +342,7 @@ def main(argv=None):
         value = report
     names = [args.output] + ([args.output + '.manifest.json'] if args.command == 'assemble' else [])
     protected = {plan_path} | {_path(args.root, f['path']) for f in report['files']}
-    if args.command in ('dispatch', 'handoff'):
+    if args.command in ('dispatch', 'handoff', 'draft'):
         destination = _output_path(args.root, args.output)
         if _conflicts(destination, protected):
             raise ValueError('Report conflicts with an input, plan or original output')

@@ -15,7 +15,7 @@ from subscription_evidence import (AnalyticalHold, MalformedOutput, check_termin
                                    objection, output_texts, terminal_event)
 from subscription_research import (VERSION, STAGES, pair, inputs, candidate_for, coordinator_answer,
                                    validate_observations)
-from subscription_research_checks import CompanionConflict
+from subscription_research_checks import CompanionConflict, OutcomeConflict
 from tools.subscription_controller import HTTPStore, Hold, archive, prefix, require
 from tools.review_recovery import get_file
 
@@ -119,7 +119,8 @@ def wait_for_pair(client, run_id, key, *, seconds=3600, interval=10):
                 response = _json(get_file(prefix(run), terminal['response'], client.request))
                 require(response.get('activity_verified') is True, 'Unexpected author activity')
                 dispatch = _json(get_file(prefix(run), state['package']['dispatch'], client.request))
-                output_texts(response['messages'], state['output_contract']['outputs'], formats=dispatch['plan']['outputs'])
+                output_texts(response['messages'], state['output_contract']['outputs'],
+                             formats=dispatch['plan']['outputs'], audit=response)
             pending.append(stage)
         if pending != previous:
             print('Waiting for: ' + ', '.join(pending) if pending else 'Both research bundles received.', flush=True)
@@ -131,7 +132,7 @@ def wait_for_pair(client, run_id, key, *, seconds=3600, interval=10):
         time.sleep(min(interval, remaining))
 
 
-def result_from(host, thread, package, prompt, expected_turn):
+def result_from(host, thread, package, prompt, expected_turn, root):
     turn = host.read(thread)
     users = [i['content'] for i in turn['items'] if i['type']=='userMessage']
     require(len(users)==1 and len(users[0])==1 and users[0][0]['type']=='text'
@@ -140,11 +141,12 @@ def result_from(host, thread, package, prompt, expected_turn):
     require(turn['status']!='inProgress', 'Coordinator still running. Do not resend.')
     proof = terminal_event(thread, turn)
     require(same_binding(proof,turn.get('terminal_event')), 'Coordinator terminal event unconfirmed')
+    from tools.subscription_drafts import read_activity
+    clean, audit = read_activity(root, package['pair_id'], thread, turn)
     return dict(thread=thread, input_hash=canonical_hash(package), pair_id=package['pair_id'],
                 turn={k:turn.get(k) for k in ('id','startedAt','completedAt','status')},
                 terminal_event=proof, messages=[i.get('text') for i in turn['items'] if i['type']=='agentMessage'],
-                clean=not turn.get('error') and all(i['type'] in
-                    ('userMessage','agentMessage','reasoning','webSearch') for i in turn['items']),
+                clean=clean, **audit,
                 searches=[i for i in turn['items'] if i['type'] == 'webSearch'])
 
 
@@ -220,6 +222,13 @@ def coordinate(client, host, root, run_id, *, reconcile=False, expected=None, co
                 require(isinstance(turn_id, str) and turn_id.strip(), 'Invalid original turn')
                 write_once(root, saved_turn.name, dict(thread=thread, turn=turn_id))
         else:
+            if getattr(host, 'resolve_drafts', False):
+                from review_drafts import coordinator_check
+                from tools.subscription_drafts import DraftSession, require_version
+                require_version(run)
+                opened = set()
+                check = coordinator_check(key, seed, originals, sources, opened=opened)
+                host.drafts = DraftSession(root, key, check, opened=opened)
             thread, model = host.open_thread()
             require(thread not in [stages[s]['agent_id'] for s in STAGES], 'Coordinator must be isolated')
             activity = dict(id=key, label='Reconcile independent research', kind='coordinator',
@@ -248,7 +257,7 @@ def coordinate(client, host, root, run_id, *, reconcile=False, expected=None, co
             outcome = host.wait(thread, turn_id)
             write_once(root, key+'-finish.json', dict(id=turn_id, status=outcome,
                                                        terminal=getattr(host, 'terminal', None)))
-        result = result_from(host, thread, package, prompt, turn_id)
+        result = result_from(host, thread, package, prompt, turn_id, root)
         result['observations'] = observations(root, key)
         result['model'] = model
         write_once(root, key+'-turn.json', dict(thread=thread, turn=result['turn']['id']))
@@ -275,6 +284,8 @@ def coordinate(client, host, root, run_id, *, reconcile=False, expected=None, co
             kind = 'infrastructure_interruption' if stopped else 'analytical_validation'
             reason = ('Coordinator stopped without a successful return.' if stopped else
                       'Research reconciliation held. Inspect the archived response and source checks.')
+            if isinstance(exc, OutcomeConflict):
+                reason = str(exc)
             if isinstance(exc, (AnalyticalHold, MalformedOutput)):
                 kind, reason = exc.kind, str(exc)
             client.update(run_id, dict(action='activity', expected_revision=run['revision'],
@@ -302,7 +313,8 @@ def coordinate(client, host, root, run_id, *, reconcile=False, expected=None, co
                 next=run['supervision']['summary'])
 
 
-def run_coordinator(client, run_id, key, root, reconcile=False, collect_only=False):
+def run_coordinator(client, run_id, key, root, reconcile=False, collect_only=False, *, resolve_drafts=False):
+    require(not resolve_drafts or not reconcile, 'Draft checks cannot resume an existing turn')
     from tools.subscription_host import CodexHost
     run = (status(client, run_id, key, collect_only=True)[0] if reconcile
            else wait_for_pair(client, run_id, key))
@@ -314,7 +326,7 @@ def run_coordinator(client, run_id, key, root, reconcile=False, collect_only=Fal
         return
     require(bool(claim) == reconcile and (not claim or claim['status'] == 'running'),
             'Check existing coordinator status. Never resend a committed turn.')
-    with CodexHost(instructions=INSTRUCTIONS) as host:
+    with CodexHost(instructions=INSTRUCTIONS, resolve_drafts=resolve_drafts) as host:
         print(json.dumps(coordinate(client, host, root, run_id, reconcile=reconcile,
                                     expected=key, collect_only=collect_only), indent=2))
 
@@ -329,7 +341,10 @@ def main(argv=None):
     parser.add_argument('--reconcile',action='store_true')
     parser.add_argument('--collect-only', action='store_true',
                         help='Record the original terminal evidence and hold without accepting the result')
+    parser.add_argument('--resolve-drafts', action='store_true')
     args = parser.parse_args(argv)
+    if args.resolve_drafts and (args.reconcile or not args.execute):
+        parser.error('--resolve-drafts requires a fresh authorized coordinator')
     if args.collect_only and not args.reconcile:
         parser.error('--collect-only requires --reconcile')
     client = HTTPStore(args.api)
@@ -341,7 +356,8 @@ def main(argv=None):
     require(args.pair==key and args.root and args.root.is_dir(), 'Use the exact planned pair and private folder')
     if not args.reconcile and key not in run.get('activities', {}):
         require(not any(args.root.iterdir()), 'Use a fresh private coordinator folder')
-    run_coordinator(client, args.run_id, key, args.root.resolve(), args.reconcile, args.collect_only)
+    run_coordinator(client, args.run_id, key, args.root.resolve(), args.reconcile, args.collect_only,
+                    resolve_drafts=args.resolve_drafts)
 
 
 if __name__=='__main__':

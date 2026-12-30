@@ -76,10 +76,14 @@ def launch(client, host, root, spec):
             'Only explicit UTF-8 text and JSON contracts are supported')
     if stage == 'evidence_verifier':
         require(run.get('verifier_dispatch'), 'Explicit verifier policy adoption required')
+    if getattr(host, 'resolve_drafts', False):
+        from tools.subscription_drafts import require_version
+        require_version(run)
     thread, model = host.open_thread()
     # Persist ownership before reservation, including when its reply is lost.
     write_once(root, waiting_name(thread), dict(run_id=run_id, stage=stage, thread=thread,
-                                               model=model, report=spec['report']))
+                                               model=model, report=spec['report'],
+                                               resolve_drafts=getattr(host, 'resolve_drafts', False)))
     prepared = transfer(root, dict(spec, agent_id=thread), client, require_utf8=True)
     run, state = snapshot(client, run_id, stage)
     require(state['status'] == 'reserved' and state['agent_id'] == thread
@@ -107,8 +111,31 @@ def continue_waiting(client, host, root, run_id, stage, lease):
     require(waiting['thread'] == thread and waiting['run_id'] == run_id and waiting['stage'] == stage
             and waiting['report'] == dispatch['path'], 'Waiting author differs')
     _read(root, dispatch)
+    require(waiting.get('resolve_drafts', False) == getattr(host, 'resolve_drafts', False),
+            'Waiting thread draft capability changed. Reconcile before activation.')
+    if waiting.get('resolve_drafts'):
+        from tools.subscription_drafts import require_version
+        require_version(run)
     host.resume_empty(thread, waiting['model'])
     return activate(client, host, root, run, stage, waiting['model'])
+
+
+def draft_progress(client, intent, index, status):
+    """Fixed lease-bound observations only. Never send proposed answers to the journal."""
+    identity = intent['binding']
+    run_id, stage = identity['run_id'], identity['stage']
+    label = dict(revise='Resolving identified draft issues', checked='Draft structure checked',
+                 exhausted='Draft check budget exhausted', preserve_objection='Preserving original objection')
+    try:
+        run, state = snapshot(client, run_id, stage)
+        activation = current(run, stage, intent)
+        if state['status'] != 'running' or state.get('output_bundle') or global_hold(run):
+            return
+        client.update(run_id, dict(action='progress', expected_revision=run['revision'],
+                       event_id=f'{activation}-draft-{index}', stage=stage, lease_id=identity['lease_id'],
+                       attempt=identity['attempt'], message=f"{label[status]} (check {index})."))
+    except (ValueError, OSError, KeyError):
+        print('Draft progress unconfirmed. Preserving this turn without retry.', file=sys.stderr)
 
 
 def activate(client, host, root, run, stage, model):
@@ -127,6 +154,13 @@ def activate(client, host, root, run, stage, model):
     prompt = json.dumps(body, ensure_ascii=False, sort_keys=True, allow_nan=False)
     intent = dict(binding=body['binding'], model=model, prompt_sha256=digest(prompt))
     activation = 'sub-' + intent['prompt_sha256']
+    if getattr(host, 'resolve_drafts', False):
+        from review_drafts import author_check
+        from tools.subscription_drafts import DraftSession
+        dispatch = _json(get_file(prefix(run), state['package']['dispatch'], client.request))
+        from functools import partial
+        host.drafts = DraftSession(root, activation, author_check(body, dispatch['plan']['outputs']),
+                                   partial(draft_progress, client, intent))
     write_once(root, activation + '-intent.json', intent)
     event = dict(action='activate', expected_revision=run['revision'], stage=stage,
                  event_id=str(uuid.uuid4()), lease_id=state['lease_id'], activation_id=activation)
@@ -270,11 +304,11 @@ def reconcile(client, host, root, run_id, stage, expected=None, activation_id=No
         record(client, root, intent, turn)
         raise Hold('Host turn still running. No terminal proof or checkpoint.')
     messages = [i.get('text') for i in turn['items'] if i['type'] == 'agentMessage']
-    clean = not turn.get('error') and all(
-        i['type'] in {'userMessage', 'reasoning', 'agentMessage', 'webSearch'} for i in turn['items'])
+    from tools.subscription_drafts import read_activity
+    clean, audit = read_activity(root, activation, state['agent_id'], turn)
     original = write_once(root, activation + '-response.json',
                           dict(**intent, turn_id=turn['id'], outcome=turn['status'], messages=messages,
-                               activity_verified=clean))
+                               activity_verified=clean, **audit))
     archive(root, client, run, original)
     terminal = record(client, root, intent, turn, original)
     result = dict(status=turn['status'], terminal=terminal, response=original)
@@ -289,7 +323,8 @@ def reconcile(client, host, root, run_id, stage, expected=None, activation_id=No
     try:
         if not clean:
             raise MalformedOutput('Unexpected host activity. Inspect the archived response.')
-        files = output_texts(messages, state['output_contract']['outputs'], formats=dispatch['plan']['outputs'])
+        files = output_texts(messages, state['output_contract']['outputs'],
+                             formats=dispatch['plan']['outputs'], audit=dict(**intent, turn_id=turn['id'], **audit))
     except (AnalyticalHold, MalformedOutput) as exc:
         block_return(client, run, stage, activation, result, exc.kind, str(exc))
         raise
@@ -324,7 +359,11 @@ def main(argv=None):
     parser.add_argument('--execute', action='store_true')
     parser.add_argument('--coordinate-research', type=Path, metavar='PRIVATE_FOLDER',
                         help='On the second research launch, watch both and run one coordinator turn')
+    parser.add_argument('--resolve-drafts', action='store_true',
+                        help='Enable private bounded feedback inside fresh turns only')
     args = parser.parse_args(argv)
+    if args.resolve_drafts and args.command != 'launch':
+        parser.error('--resolve-drafts requires a fresh launch')
     client = HTTPStore(args.api)
     run, state = snapshot(client, args.run_id, args.stage)
     activation = state.get('reservation', {}).get('activation', {}).get('id')
@@ -364,12 +403,13 @@ def main(argv=None):
             parser.error('Provide a fresh --file and no activation for launch')
         spec = _json(args.file.read_bytes())
         require(spec['run_id'] == args.run_id and spec['stage'] == args.stage, 'Wrong run or stage')
-        with CodexHost() as host:
+        with CodexHost(resolve_drafts=args.resolve_drafts) as host:
             result = launch(client, host, root, spec)
     elif args.command == 'continue-waiting':
         if args.file or args.activation or not args.lease or args.lease != state.get('lease_id'):
             parser.error('Require only the exact waiting --lease')
-        with CodexHost() as host:
+        waiting = _json((root / waiting_name(state['agent_id'])).read_bytes())
+        with CodexHost(resolve_drafts=waiting.get('resolve_drafts') is True) as host:
             result = continue_waiting(client, host, root, args.run_id, args.stage, args.lease)
     else:
         if args.file or not activation or args.activation != activation:
@@ -387,7 +427,7 @@ def main(argv=None):
                 latest['stages'][args.stage]['output_bundle']['manifest'] == result['manifest'],
                 'Research assignments changed. Inspect plan instead of resending.')
         print('Watching research pair', key, flush=True)
-        run_coordinator(client, args.run_id, key, private)
+        run_coordinator(client, args.run_id, key, private, resolve_drafts=args.resolve_drafts)
 
 
 if __name__ == '__main__':

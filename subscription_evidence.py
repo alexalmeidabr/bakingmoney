@@ -55,6 +55,8 @@ def completed_response(archive, run, stage, record):
             or any(not same_binding(response.get(k), record[k])
                    for k in ('binding', 'model', 'prompt_sha256', 'turn_id', 'outcome'))):
         raise RunConflict('Wrong host response')
+    if response.get('activity_verified') is True and 'draft_checks' in response:
+        draft_outcomes(response['draft_checks'], activation_id(state), state['agent_id'], record['turn_id'])
     return response
 
 
@@ -79,7 +81,7 @@ def record_objection(archive, run, event, now):
     check_archive_identity(run, archive.get(run['symbol'], run['id']))
     record = _json(check_file(archive, run, evidence[0]))
     response = completed_response(archive, run, stage, record)
-    reason = author_objection(response.get('messages'))
+    reason = author_objection(response.get('messages'), response)
     if (not reason or reason != event.get('message') or response.get('activity_verified') is not True
             or not same_binding(record['response'], evidence[1])):
         raise RunConflict('Require the exact archived author objection')
@@ -105,7 +107,7 @@ def check_retirement(archive, run, stage, proof, record):
     if not blocker and record['outcome'] != 'completed':
         return
     response = completed_response(archive, run, stage, record)
-    reason = author_objection(response.get('messages')) if response.get('activity_verified') is True else None
+    reason = author_objection(response.get('messages'), response) if response.get('activity_verified') is True else None
     if not blocker and not reason:
         return
     if (not blocker or blocker['status'] != 'resolved' or blocker['lease_id'] != state['lease_id']
@@ -130,7 +132,7 @@ def check_outputs(archive, run, stage, files):
             raise ValueError('Unexpected host activity')
         dispatch = _json(check_file(archive, run, state['package']['dispatch']))
         originals = output_texts(response['messages'], state['output_contract']['outputs'],
-                                 formats=dispatch['plan']['outputs'])
+                                 formats=dispatch['plan']['outputs'], audit=response)
         authored = [p for p in files if p['path'] in originals]
         if (set(originals) != {p['path'] for p in authored} or
                 any(hashlib.sha256(originals[p['path']].encode('utf-8')).hexdigest() != p['sha256']
@@ -172,10 +174,78 @@ def display_reason(text):
     return clean if len(clean) <= 1800 else clean[:1800] + '... (see archived original)'
 
 
-def author_objection(messages):
+def draft_outcomes(rows, key, thread, turn):
+    """Check receipt sequence and invocation on both controller and archive readback."""
+    from review_drafts import VERSION, MAX_CHECKS, MAX_BYTES
+    if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_CHECKS:
+        raise MalformedOutput('Invalid draft receipt count.')
+    seen, outcomes = set(), []
+    for index, row in enumerate(rows, 1):
+        try:
+            if (not isinstance(row, dict) or set(row) != {
+                    'version', 'key', 'thread', 'turn', 'call', 'arguments', 'content'}
+                    or row['version'] != VERSION or row['key'] != key
+                    or row['thread'] != thread or row['turn'] != turn
+                    or not isinstance(row['call'], str) or not row['call'] or row['call'] in seen
+                    or not isinstance(row['arguments'], dict) or set(row['arguments']) != {'draft'}
+                    or not isinstance(row['arguments']['draft'], str)
+                    or len(row['arguments']['draft'].encode()) > MAX_BYTES
+                    or not isinstance(row['content'], list) or len(row['content']) != 1
+                    or not isinstance(row['content'][0], dict) or set(row['content'][0]) != {'type', 'text'}
+                    or row['content'][0]['type'] != 'inputText'):
+                raise ValueError
+            result = checked_json(row['content'][0]['text'].encode())
+            status = result['status']
+            remaining = 0 if status == 'preserve_objection' else MAX_CHECKS - index
+            if (status not in ('revise', 'checked', 'exhausted', 'preserve_objection')
+                    or type(result['remaining']) is not int or result['remaining'] != remaining
+                    or status == 'revise' and not remaining
+                    or status == 'exhausted' and remaining
+                    or not remaining and index != len(rows)):
+                raise ValueError
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
+            raise MalformedOutput(f'Invalid or mismatched draft receipt {index}.') from exc
+        seen.add(row['call'])
+        outcomes.append(status)
+    return outcomes
+
+
+def draft_blocker(audit, final):
+    """The final answer cannot silently discard a recorded objection or exhaust the checker."""
+    if not audit or 'draft_checks' not in audit:
+        return
+    rows = audit['draft_checks']
+    try:
+        if ('pair_id' in audit) == ('binding' in audit):
+            raise ValueError
+        if 'binding' in audit:
+            key, thread, turn = 'sub-' + audit['prompt_sha256'], audit['binding']['agent_id'], audit['turn_id']
+        else:
+            key, thread, turn = audit['pair_id'], audit['thread'], audit['turn']['id']
+        if not all(isinstance(v, str) and v.strip() for v in (key, thread, turn)):
+            raise ValueError
+    except (ValueError, KeyError, TypeError) as exc:
+        raise MalformedOutput('Missing or ambiguous draft invocation.') from exc
+    status = draft_outcomes(rows, key, thread, turn)[-1]
+    if status == 'exhausted':
+        return 'Draft correction budget exhausted. Inspect the archived checks before adjudication.'
+    if status == 'preserve_objection':
+        # The original negative verifier files must reach ordinary correction intake.
+        try:
+            draft = checked_json(rows[-1]['arguments']['draft'].encode())
+            if isinstance(draft, dict) and same_binding(checked_json(final.encode()), draft):
+                return
+        except (ValueError, RecursionError, AttributeError):
+            pass
+        return 'Unresolved objection in the archived draft. Reconcile before continuation.'
+
+
+def author_objection(messages, audit=None):
     if (isinstance(messages, list) and messages and isinstance(messages[-1], str)
             and re.match(r'^\s*HOLD(?=$|[\s:\-\u2013\u2014])', messages[-1])):
         return 'Author objection: ' + display_reason(messages[-1])
+    if audit and isinstance(messages, list):
+        return draft_blocker(audit, messages[-1] if messages else None)
 
 
 def checked_json(raw):
@@ -185,8 +255,8 @@ def checked_json(raw):
     return value
 
 
-def output_texts(messages, outputs, *, formats):
-    reason = author_objection(messages)
+def output_texts(messages, outputs, *, formats, audit=None):
+    reason = author_objection(messages, audit)
     if reason:
         raise AnalyticalHold(reason)
     if not isinstance(messages, list) or not messages or not all(isinstance(s, str) for s in messages):

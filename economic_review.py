@@ -403,6 +403,26 @@ def validate_economic_review(payload, aggregate, retained_indices):
             text(row.get(field), "forecast_rationales." + field)
         sources(row.get("source_ids"), allowed, "forecast_rationales.source_ids")
     require(covered == required, "forecast_rationales", "every Base revenue/profit/owner-cash forecast must be justified")
+    challenge = validate_challenge(review, expected, allowed, assets is not None)
+    delay_growth = {}
+    for model in models:
+        start = model["opening"]["profit"]
+        end = terminals[model["run_id"]]["Base"]["profit"]
+        delay_growth[model["run_id"]] = {str(n): (end / start) ** (1 / (5 - n)) - 1 if start > 0 and end > 0 else None for n in (1, 2)}
+    return {"version": version, "policy_version": POLICY,
+            "status": "identities_validated_review_recorded", "review_hash": canonical_hash(review),
+            "context_hash": canonical_hash(expected), "challenge_input_hash": challenge["input_hash"],
+            "model_hashes": [canonical_hash(m) for m in models], "terminals": terminals,
+            "downside_tests": stress_results, "base_anchor_run_id": anchor_id,
+            "delayed_recovery_required_growth": delay_growth,
+            "expected_value_contributions": {s["name"]: (s["price_low"] + s["price_high"]) / 2 * s["probability"] for s in expected["aggregate"]},
+            "unresolved_material_count": 0,
+            "tolerances": {"money_millions_and_price_absolute": .01, "shares_millions_absolute": 1e-6, "relative": 1e-8},
+            "scope": "Numeric identities and supplied review records; not source truth, independence, economic realism or calibrated probabilities."}
+
+
+def validate_challenge(review, expected, allowed, include_assets):
+    """Shared challenge checks. Submission still derives context from the actual aggregate."""
     challenge = obj(review.get("challenge"), "challenge")
     reviewer = text(challenge.get("reviewer_id"), "challenge.reviewer_id")
     require(reviewer not in {r["run_id"] for r in expected["runs"]} and challenge.get("independent_of_model_authors") is True, "challenge", "independent challenger required")
@@ -410,7 +430,7 @@ def validate_economic_review(payload, aggregate, retained_indices):
     text(challenge.get("lead_id"), "challenge.lead_id")
     require(type(challenge.get("unresolved_material_count")) is int and challenge["unresolved_material_count"] == 0, "challenge", "unresolved material findings block submission")
     coverage = challenge.get("coverage")
-    required_scopes = SCOPES | ({'nonoperating_assets'} if assets is not None else set())
+    required_scopes = SCOPES | ({'nonoperating_assets'} if include_assets else set())
     require(isinstance(coverage, list) and len(coverage) == len(required_scopes), "challenge.coverage", "all economic scopes required")
     scopes = set()
     run_ids = {r["run_id"] for r in expected["runs"]} | {"aggregate"}
@@ -442,18 +462,4 @@ def validate_economic_review(payload, aggregate, retained_indices):
         obj(row, "challenge.outlier_dispositions")
         require(row.get("run_id") == binding["run_id"] and type(row.get("retained")) is bool and row["retained"] == binding["retained"], "challenge.outlier_dispositions", "actual outlier result differs")
         text(row.get("resolution"), "challenge.outlier_dispositions.resolution")
-    delay_growth = {}
-    for model in models:
-        start = model["opening"]["profit"]
-        end = terminals[model["run_id"]]["Base"]["profit"]
-        delay_growth[model["run_id"]] = {str(n): (end / start) ** (1 / (5 - n)) - 1 if start > 0 and end > 0 else None for n in (1, 2)}
-    return {"version": version, "policy_version": POLICY,
-            "status": "identities_validated_review_recorded", "review_hash": canonical_hash(review),
-            "context_hash": canonical_hash(expected), "challenge_input_hash": challenge["input_hash"],
-            "model_hashes": [canonical_hash(m) for m in models], "terminals": terminals,
-            "downside_tests": stress_results, "base_anchor_run_id": anchor_id,
-            "delayed_recovery_required_growth": delay_growth,
-            "expected_value_contributions": {s["name"]: (s["price_low"] + s["price_high"]) / 2 * s["probability"] for s in expected["aggregate"]},
-            "unresolved_material_count": 0,
-            "tolerances": {"money_millions_and_price_absolute": .01, "shares_millions_absolute": 1e-6, "relative": 1e-8},
-            "scope": "Numeric identities and supplied review records; not source truth, independence, economic realism or calibrated probabilities."}
+    return challenge

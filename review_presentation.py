@@ -82,6 +82,33 @@ def node_presentation(node, run, now):
     return 'running'
 
 
+def resolution_route(run, blocker, cycle):
+    """Derive next handling from recorded events only. This never dispatches or closes work."""
+    category = blocker['category']
+    if category in {'infrastructure_interruption', 'host_uncertain', 'stall'}:
+        return 'reconcile_host', 'Reconcile the original host and activation. Never resend on timeout.'
+    if category == 'missing_artifacts':
+        return 'restore_originals', 'Recover and verify the exact archived originals.'
+    if category == 'unsupported_contract':
+        return 'contract_review', 'Review the adopted contract and original pins before continuing.'
+    if category == 'evidence_amendment':
+        return 'upstream_correction', 'Review the evidence amendment and independently revalidate affected inputs.'
+    if category == 'malformed_output':
+        return 'inspect_original', 'Compare the archived return with its contract and verify the original stop.'
+    if cycle and blocker['id'] in {cycle.get('blocker_id'), cycle.get('linked_blocker_id')}:
+        if run.get('evidence_correction', {}).get('escalation'):
+            return 'escalate', 'Correction budget exhausted. Preserve the finding for adjudication.'
+        if cycle['status'] == 'queued':
+            return 'upstream_correction', 'Awaiting upstream evidence correction under the adopted policy.'
+        if cycle['status'] == 'verifying':
+            return 'revalidate', 'Corrected evidence requires fresh independent verification.'
+        if cycle['status'] == 'held':
+            return 'escalate', 'Inspect the recorded correction hold and remaining budget.'
+    if category == 'analytical_validation':
+        return 'adjudicate', 'Adjudicate the original objection with evidence before dependent work.'
+    return 'inspect', 'Classify the recorded blocker before attempting recovery.'
+
+
 def presentation(run, now, stage_names, events=None):
     from economic_contract_compatibility import needs_revalidation
     from review_continuation import descendants
@@ -194,6 +221,10 @@ def presentation(run, now, stage_names, events=None):
             state = 'blocked'
         if run.get('evidence_correction', {}).get('escalation'):
             state = 'blocked'
+    if run.get('supervisor_version'):
+        for blocker in unresolved:
+            route, guidance = resolution_route(run, blocker, c)
+            blocker.update(resolution_route=route, next_step=guidance)
     from review_infrastructure import ACTIVE, boundary
     task = run.get('infrastructure_recovery')
     if task and task['state'] in ACTIVE and not boundary(run):

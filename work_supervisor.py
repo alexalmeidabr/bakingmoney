@@ -338,8 +338,18 @@ def assignment(run, stage, state, now):
     bundle = state.get('output_bundle')
     markers = timing_markers(run, stage_node_id(stage, state))
     times = execution_timings(markers)
-    if state.get('failure', {}).get('kind') == 'analytical_validation':
+    from subscription_evidence import objection
+    finding = objection(run, state)
+    if finding and finding['status'] != 'resolved':
         action = 'resolve_finding'
+    elif finding and state.get('failure', {}).get('blocker_id') == finding['id']:
+        action = 'inspect_recovery' if state.get('terminal_observation') else 'reconcile_delivery'
+    elif state.get('failure', {}).get('kind') == 'analytical_validation':
+        action = 'resolve_finding'
+    elif state.get('failure', {}).get('kind') == 'malformed_output':
+        action = 'inspect_malformed_output'
+    elif node_presentation(node, run, now) == 'awaiting_reconciliation':
+        action = 'reconcile_delivery'
     elif state.get('reservation', {}).get('phase') == 'reserved' and activation_evidence(run, stage, state):
         action = 'reconcile_delivery'
     elif state.get('reservation', {}).get('release_approved'):
@@ -662,7 +672,10 @@ def before(store, run, e):
                 if not observation:
                     raise RunConflict('Reconcile uncertain author delivery before retiring an assignment')
                 from review_proposal import verify_terminal
-                verify_terminal(store, run, key, observation['proof'])
+                record = verify_terminal(store, run, key, observation['proof'])
+                if action in ('retry', 'invalidate'):
+                    from subscription_evidence import check_retirement
+                    check_retirement(store.archive, run, key, observation['proof'], record)
         if action == 'cancel':
             if not store.unsaved_validator:
                 raise RunConflict('Actual result reconciliation required')

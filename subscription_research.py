@@ -5,7 +5,8 @@ from subscription_research_checks import CASH, GROWTH, first_passes, require, re
 from review_preparation import _json
 from review_recovery import binding, check_file, read_bundle, same_binding
 from review_workflow import stage_node_id
-from subscription_evidence import activation_id, terminal_event
+from subscription_evidence import (AnalyticalHold, MalformedOutput, activation_id, checked_json,
+                                   display_reason, terminal_event)
 
 VERSION = 'subscription_research_v3'
 STAGES = ('evidence_assembler', 'omission_auditor')
@@ -76,6 +77,30 @@ def inputs(run, read, *, collect_only=False):
     sources = set() if collect_only else first_passes(seed, originals, histories)
     package = dict(pair_id=pair(run, collect_only=collect_only), passes=passes, documents=documents)
     return package, seed, originals, sources
+
+
+def coordinator_answer(result):
+    """Separate an unusable envelope from substantive reconciliation findings."""
+    messages = result.get('messages')
+    try:
+        if (result.get('clean') is not True or not isinstance(messages, list) or not messages
+                or not all(isinstance(item, str) for item in messages)):
+            raise ValueError('Missing clean coordinator return')
+        answer = checked_json(messages[-1].encode('utf-8'))
+        if not isinstance(answer, dict) or answer.get('decision') not in ('ready', 'hold'):
+            raise ValueError('Missing coordinator decision')
+        if answer['decision'] == 'ready':
+            fields = dict(pair_id=str, reading_complete=bool, outstanding=list, core_evidence_pack=dict,
+                          claims=list, source_manifest=list, findings=dict, companion_review=dict, source_checks=dict)
+            if any(not isinstance(answer.get(name), kind) for name, kind in fields.items()):
+                raise ValueError('Incomplete coordinator envelope')
+    except (ValueError, RecursionError) as exc:
+        raise MalformedOutput('Malformed coordinator return. Inspect the archived response.') from exc
+    if answer['decision'] == 'hold':
+        reason = answer.get('reason')
+        detail = display_reason(reason) if isinstance(reason, str) else ''
+        raise AnalyticalHold('Coordinator objection: ' + (detail or 'Inspect the original findings.'))
+    return answer
 
 
 def candidate_for(run, answer, seed, originals, sources, searches):
@@ -201,9 +226,19 @@ def check_event(store, run, event):
         artifacts = body.get('artifacts')
         require(claim and claim['status'] == 'running' and isinstance(artifacts, list)
                 and len(artifacts) == 1 and (event.get('collect_only') is True or
-                event.get('failure_kind') in ('analytical_validation', 'infrastructure_interruption')),
+                event.get('failure_kind') in ('analytical_validation', 'malformed_output', 'infrastructure_interruption')),
                 'Require a coordinator stop with the original response')
-        terminal_response(run, key, artifacts[0], read)
+        result = terminal_response(run, key, artifacts[0], read)
+        if not event.get('collect_only'):
+            kind = 'infrastructure_interruption'
+            if result['turn']['status'] == 'completed':
+                # A well-formed answer can still fail analytical checks in candidate_for.
+                kind = 'analytical_validation'
+                try:
+                    coordinator_answer(result)
+                except (AnalyticalHold, MalformedOutput) as exc:
+                    kind = exc.kind
+            require(event['failure_kind'] == kind, 'Coordinator failure differs from the original return')
         return
     require_current(store, run)
     require(run['stages']['evidence_verifier']['status'] == 'pending'
@@ -257,7 +292,7 @@ def check_event(store, run, event):
     require(result['turn']['status'] == 'completed' and result.get('clean') is True
             and isinstance(result.get('messages'), list) and result['messages']
             and all(isinstance(m, str) for m in result['messages']), 'Incomplete coordinator execution')
-    expected, proof = candidate_for(run, _json(result['messages'][-1].encode()), seed, originals,
+    expected, proof = candidate_for(run, coordinator_answer(result), seed, originals,
                                     sources, result.get('searches'))
     require(same_binding(expected, candidate) and same_binding(proof, receipt), 'Different reconciled candidate')
     verify_research_inputs(run, store.archive, candidate)

@@ -611,13 +611,21 @@ class ReviewRunStore:
             from economic_contract_compatibility import mark_invocation
             mark_invocation(r, s)
         elif action in ('heartbeat', 'progress', 'complete', 'fail', 'block'):
-            if s['status'] != 'running' and not (s['status']=='reserved' and action in {'fail','block'}):
+            objection = action == 'block' and e.get('subscription_objection') is True
+            late = objection and s['status'] in ('blocked', 'failed')
+            if not late and s['status'] != 'running' and not (s['status']=='reserved' and action in {'fail','block'}):
                 raise RunConflict('Stage is not running')
             if not e.get('lease_id') or e['lease_id'] != s.get('lease_id'):
                 raise RunConflict('Worker lease is missing or obsolete; never publish a superseded output')
             if 'attempt' in e and (e['attempt'] != s['attempt'] or
                                    (r.get('supervisor_version') and type(e['attempt']) is not int)):
                 raise RunConflict('Obsolete worker attempt')
+            if objection:
+                from subscription_evidence import record_objection
+                objection_id = record_objection(self.archive, r, e, now)
+                if late:
+                    # Preserve the earlier failure, its timestamps and its recovery history.
+                    return
             s['heartbeat_at'] = now
             if action == 'progress':
                 if not message.strip() or message == s.get('message'):
@@ -628,6 +636,8 @@ class ReviewRunStore:
                     raise ValueError('Failure/block needs a reason')
                 from review_recovery import record_failure
                 record_failure(s,e,now,r)
+                if objection:
+                    s['failure']['blocker_id'] = objection_id
                 s.update(status='failed' if action == 'fail' else 'blocked', message=message, finished_at=now)
             elif action == 'complete':
                 if stage == 'evidence_preflight' and r.get('evidence_correction'):

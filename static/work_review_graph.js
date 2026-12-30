@@ -318,7 +318,8 @@
      el('p','Independent verification: '+(c.verification_outcome||'Pending')));
     if(c.gap)box.append(el('p','Research gap: '+c.gap.detail+' Modeling impact: '+c.gap.modeling_impact));
    }
-   box.append(el('h4','Latest progress'),el('p',node.presentation_status==='awaiting_validation'?'Originals archived. Coordinator validation is pending. Do not resend.':node.message||'No progress message recorded.'));
+   box.append(el('h4','Latest progress'),el('p',node.presentation_status==='awaiting_reconciliation'?
+    'Host finished. Reconcile the original return. Do not resend.':node.presentation_status==='awaiting_validation'?'Originals archived. Coordinator validation is pending. Do not resend.':node.message||'No progress message recorded.'));
    if(node.failure) box.append(el('p',node.failure.kind.replaceAll('_',' ')+': '+node.failure.reason),
     el('p','Last confirmed progress: '+stamp(node.failure.last_progress_at)+' · Elapsed at interruption: '+duration(node.failure.elapsed_seconds)));
    const legacy=node.legacy_output_recovery;
@@ -380,7 +381,11 @@
     void files(box,run,[],[{artifacts:edge.artifacts}]);
    } else box.append(el('p',edge.viaHidden?'Workflow dependency through hidden coordinator/system steps. No direct file handoff is implied.':'Workflow dependency. Exact transferred files were not recorded for this connection.'));
   }
+  function awaitingReturn(node) {
+   return ['awaiting_validation','awaiting_reconciliation'].includes(node.presentation_status);
+  }
   function status(node) {
+   if(node.presentation_status==='awaiting_reconciliation')return 'Host finished - awaiting reconciliation';
    if(node.presentation_status==='awaiting_validation')return 'Returned - awaiting validation';
    if(node.presentation_status==='running_progress_warning')return 'Running – progress warning';
    if(node.presentation_status==='running')return 'Running';
@@ -489,8 +494,10 @@
    if(showSystem)coordinatorSummary(run);
    const graph=visibleGraph(run.workflow||{nodes:[],edges:[]},showSystem,showHistory,showCoordinatorHistory);
    const nodes=graph.nodes, count=s=>nodes.filter(n=>!n.historical&&
-    (n.presentation_status==='awaiting_validation'?'awaiting_validation':n.status)===s).length;
+    (awaitingReturn(n)?n.presentation_status:n.status)===s).length;
    host.append(el('p',count('running')+' running · '+count('completed')+' completed · '+count('pending')+' pending'+
+    (count('awaiting_reconciliation')?' / '+count('awaiting_reconciliation')+' awaiting reconciliation':'')+
+    (count('blocked')?' / '+count('blocked')+' blocked':'')+
     (count('awaiting_validation')?' / '+count('awaiting_validation')+' awaiting validation':'')+
     (showSystem?'':' · Coordinator/system steps hidden'),'wr-summary'));
    host.append(el('p','Solid arrows: recorded file handoffs. Dashed arrows: workflow dependencies. Select a card’s ⓘ or an arrow for details. Drag the background or a card to pan.','wr-legend'));
@@ -525,7 +532,7 @@
      line.append(taskLane,workLane);
     }
     for(const node of row) {
-     const card=el('section',undefined,'wr-node');card.dataset.state=node.presentation_status==='awaiting_validation'?'pending':node.presentation_status==='running_progress_warning'?'warning':node.presentation_status==='running'?'running':node.health==='ok'?node.status:node.health||node.status;
+     const card=el('section',undefined,'wr-node');card.dataset.state=awaitingReturn(node)?'pending':node.presentation_status==='running_progress_warning'?'warning':node.presentation_status==='running'?'running':node.health==='ok'?node.status:node.health||node.status;
      if(coordinatorTask(node))card.classList.add('wr-coordinator-task');
      if(analyticalCoordination(node))card.classList.add('wr-analytical-review');
      if(node.historical) card.classList.add('wr-historical');
@@ -534,8 +541,8 @@
      info.setAttribute('aria-label','Details and files for '+node.label);card.append(info);
      card.append(el('strong',node.label),el('span',status(node),'wr-status'));
      const observed=node.execution_timings?.observed_host_span?.seconds;
-     const returned=node.presentation_status==='awaiting_validation'||
-      (node.status==='completed'&&node.checkpoint&&node.reservation?.activation?.id?.startsWith('sub-'));
+     const returned=awaitingReturn(node)||
+      ((node.status==='blocked'||(node.status==='completed'&&node.checkpoint))&&node.reservation?.activation?.id?.startsWith('sub-'));
      const timing=returned?
       (Number.isFinite(observed)?'Host '+duration(observed)+' / ':'Host timing unavailable / '):coordinatorTask(node)?(node.started_at!=null?duration(node.elapsed_seconds):node.status==='pending'?'Not started':'Unavailable')+' · ':
       node.started_at?duration(node.elapsed_seconds)+' · ':'';

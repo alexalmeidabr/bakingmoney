@@ -745,6 +745,7 @@ def verify_terminal(store, run, stage, proof):
         raise RunConflict('Require exact original stopped host evidence for this blocked activation')
     from subscription_evidence import check_terminal
     check_terminal(run, binding(run, stage), record)
+    return record
 
 
 def local_decision(store, run, event, now):

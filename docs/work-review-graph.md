@@ -28,10 +28,10 @@ there are no visible task cards, the empty collapse/expand control is omitted.
 
 ## Recording real invocations
 
-Work Review opens with the entire desktop graph fitted to the available width
-and graph height. Fit graph restores automatic fitting after manual zoom; Actual
-size, Zoom in and Zoom out allow closer inspection. Mobile retains readable
-vertical rows and native scrolling. The chosen zoom survives progress refreshes
+Work Review opens at Actual size (100%) so cards remain readable. Fit graph
+optionally fits the desktop canvas to the available width and graph height;
+Actual size restores 100%, and Zoom in and Zoom out allow closer inspection.
+Mobile retains readable vertical rows and native scrolling. The chosen zoom survives progress refreshes
 for the same view. Coordinator task cards remain in the flow. Overall recorded
 status and task/history controls are available under the collapsed **Coordinator
 details** control in the graph header, without a duplicate summary card taking

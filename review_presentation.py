@@ -33,6 +33,8 @@ def represents_failure(blocker, node, events):
             blocker.get('lease_id') != node['lease_id']):
         return False
     failure = node.get('failure')
+    if blocker.get('subscription_activation'):
+        return bool(failure and failure.get('blocker_id') == blocker['id'])
     if failure:
         at = failure.get('observed_at')
         matches = (finite(at) and at == blocker.get('created_at') and

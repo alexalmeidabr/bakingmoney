@@ -89,6 +89,25 @@ still working, preserve its own return separately. The research watcher stops
 on the objection and the coordinator cannot accept a partial pair. Historical
 journals are never rewritten by viewing them.
 
+For an author HOLD, inspect `author_objection` in the stage plan. The blocker
+links the activation, lease, terminal proof and complete response. A late
+objection remains visible alongside any earlier operational failure. If the
+block update was lost, reconcile the original activation first. A local
+`observe_terminal` confirms only the host stop. Retry and invalidation also
+require explicit `resolve_blocker` for the recorded ID with a reason and
+archived supporting evidence under the [continuation policy](review-continuation.md).
+Follow the existing explicit adoption procedure if needed. No policy is
+adopted automatically. Resolution preserves the original and grants no extra
+attempts or analytical acceptance.
+
+Use the same controller and server build. The pinned dispatch determines the
+format of every file. The controller checks all outputs for valid UTF-8 and
+canonicalizable JSON where required before writing any contracted output.
+Checkpoint, recovery and downstream checks repeat validation against the
+archived originals. A malformed coordinator response also stops the handoff
+with `malformed_output`. A valid analytical objection and an interrupted
+execution retain their separate classifications.
+
 ## Automatic research handoff (optional)
 
 For an explicitly authorized **full, supervised, read-only** review, install

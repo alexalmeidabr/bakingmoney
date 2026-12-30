@@ -465,8 +465,15 @@ def recovery_plan(archive, run):
                 elif aid:
                     p['next_action'] = validation_hold(run, stage, activity_id=aid) or p['next_action']
             if p['invalid_files']: p.update(output_state='unverifiable',next_action='reconcile_artifacts')
-            if s.get('failure',{}).get('kind')=='analytical_validation': p['next_action']='resolve_analytical_failure'
-            if s.get('failure',{}).get('kind') == 'malformed_output':
+            from subscription_evidence import objection
+            finding = objection(run, s)
+            if finding and finding['status'] != 'resolved':
+                p['next_action'] = 'resolve_analytical_failure'
+            elif finding and s.get('failure', {}).get('blocker_id') == finding['id']:
+                p['next_action'] = 'inspect_recovery' if s.get('terminal_observation') else 'reconcile_delivery'
+            elif s.get('failure',{}).get('kind') == 'analytical_validation':
+                p['next_action'] = 'resolve_analytical_failure'
+            elif s.get('failure',{}).get('kind') == 'malformed_output':
                 p['next_action'] = 'inspect_malformed_output'
         if run.get('supervisor_version') and s.get('reservation', {}).get('phase') == 'reserved':
             from work_supervisor import waiting_package_issue

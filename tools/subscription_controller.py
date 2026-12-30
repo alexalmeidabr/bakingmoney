@@ -11,7 +11,8 @@ from evaluation_archive import token
 from review_preparation import _json, _read, write_bytes_once, write_once
 from review_recovery import RECOVERABLE_FAILURES, binding, check_archive_identity, pins, same_binding
 from review_workflow import stage_node_id
-from subscription_evidence import AnalyticalHold, Hold, MalformedOutput, check_terminal, output_texts, terminal_event
+from subscription_evidence import (AnalyticalHold, Hold, MalformedOutput, check_terminal, objection,
+                                   output_texts, terminal_event)
 from tools.review_control import HTTPStore, transfer
 from tools.review_recovery import get_file, put_file
 from tools.review_run import HTTPStatusError
@@ -245,11 +246,17 @@ def block_return(client, run, stage, activation, result, kind, message):
     """Record a terminal return once, without acknowledging a stop or releasing a lease."""
     state = run['stages'][stage]
     require(not state.get('output_bundle'), 'Existing bundle conflicts with host outcome')
-    if state['status'] != 'running' or global_hold(run):
-        return  # Preserve earlier failures and closed reviews.
+    analytical = kind == AnalyticalHold.kind
+    if analytical:
+        if (objection(run, state) or state['status'] not in ('running', 'blocked', 'failed')
+                or run.get('abandonment') or run['status'] in ('completed', 'cancelled', 'historical')):
+            return
+    elif state['status'] != 'running' or global_hold(run):
+        return
     client.update(run['id'], dict(action='block', stage=stage, expected_revision=run['revision'],
                   event_id=activation+'-return-block', lease_id=state['lease_id'], attempt=state['attempt'],
-                  failure_kind=kind, message=message, artifacts=[result['terminal'], result['response']]))
+                  subscription_objection=analytical, failure_kind=kind, message=message,
+                  artifacts=[result['terminal'], result['response']]))
 
 
 def reconcile(client, host, root, run_id, stage, expected=None, activation_id=None):
@@ -346,6 +353,7 @@ def main(argv=None):
         print(json.dumps(dict(revision=run['revision'], status=state['status'], activation=activation,
                               presentation_status=node.get('presentation_status', state['status']),
                               lease=state.get('lease_id'), failure=state.get('failure'),
+                              author_objection=objection(run, state),
                               supervision=run['supervision']), indent=2))
         return
     if not args.execute or not args.root or not args.root.is_dir():

@@ -496,12 +496,37 @@ class ResearchTests(unittest.TestCase):
         self.assertEqual('ready', self.execute(reconcile=True)['status'])
         self.assertEqual(1, len(self.host.sent))
 
+    def test_return_malformed_coordinator(self):
+        self.pair()
+        read = self.host.read
+        def broken(thread):
+            turn = read(thread)
+            turn['items'][-1]['text'] = '{'
+            return turn
+        update = self.client.update
+        def verify_kind(run_id, event):
+            if event.get('failure_kind') == 'malformed_output':
+                for wrong in ('infrastructure_interruption', 'analytical_validation'):
+                    with self.assertRaises(controller.HTTPStatusError):
+                        update(run_id, dict(event, failure_kind=wrong))
+            return update(run_id, event)
+        with patch.object(self.host, 'read', broken), patch.object(self.client, 'update', verify_kind):
+            self.assertRaisesRegex(controller.Hold, 'Malformed', self.execute)
+        run = self.run_state()
+        claim, = run['activities'].values()
+        self.assertEqual('malformed_output', claim['failure']['kind'])
+        self.assertEqual('blocked', run['presentation_status'])
+        self.assertFalse(run['supervision']['ready'])
+        self.assertEqual(1, len(self.host.sent))
+
     def test_coordinator_hold_preserves_originals(self):
         self.pair()
         before = self.run_state()
         self.host.change = lambda result: result.update(decision='hold', reason='Conflicting cash bridge')
         self.assertRaisesRegex(controller.Hold, 'Conflicting cash bridge', self.execute)
         run = self.run_state()
+        claim, = run['activities'].values()
+        self.assertEqual('analytical_validation', claim['failure']['kind'])
         self.assertEqual('blocked', run['presentation_status'])
         for stage in coordinator.STAGES:
             self.assertEqual(before['stages'][stage]['output_bundle'], run['stages'][stage]['output_bundle'])

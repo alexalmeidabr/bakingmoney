@@ -333,6 +333,142 @@ class Integration(unittest.TestCase):
         self.assertRaises(TimeoutError, self.launch)
         self.host.threads[self.state()['agent_id']]['items'][-1]['text'] = text
 
+    def event(self, action, **fields):
+        run = self.client.get(self.run_id)
+        return self.client.update(self.run_id, dict(action=action, event_id=str(uuid.uuid4()),
+                                  expected_revision=run['revision'], **fields))
+
+    def observe_stop(self):
+        import web_server as web
+        from review_runs import ReviewRunStore
+        store = ReviewRunStore(web.operational_db_path(), archive=web.evaluation_archive())
+        run = self.client.get(self.run_id)
+        markers, = run['execution_measurements'].values()
+        store.operator_decision(self.run_id, dict(action='observe_terminal', event_id='stop',
+            expected_revision=run['revision'], stage=self.stage, operator='test',
+            reason='Confirmed original host stop', proof=markers['host_finished']['artifacts'][0]))
+
+    def assert_retirement_held(self):
+        for action in ('retry', 'invalidate'):
+            with self.subTest(action=action), self.assertRaises(controller.HTTPStatusError):
+                self.event(action, stage=self.stage, reason='Operational reset', worker_stopped=True)
+
+    def test_return_requires_explicit_resolution(self):
+        from review_continuation import VERSION, policy_document
+        self.returned('HOLD: contradictory tax note')
+        self.assertRaisesRegex(controller.Hold, 'tax note', self.recover)
+        self.observe_stop()
+        self.assert_retirement_held()
+        run = self.client.get(self.run_id)
+        blocker, = run['unresolved_blockers']
+        self.assertEqual('analytical_validation', blocker['category'])
+        self.assertRaises(controller.HTTPStatusError, self.event, 'resolve_blocker',
+                          blocker_id=blocker['id'], reason='No evidence', evidence=[])
+        doc = controller.archive(self.root, self.client, run,
+            controller.write_bytes_once(self.root, 'continuation.md', policy_document()))
+        self.event('adopt_recovery_policy', document=doc, policy_version=VERSION, reason='Test explicit policy')
+        self.assert_retirement_held()
+        self.assertRaises(controller.HTTPStatusError, self.event, 'resolve_blocker',
+                          blocker_id=blocker['id'], reason='No evidence', evidence=[])
+        proof = controller.archive(self.root, self.client, run, controller.write_once(
+            self.root, 'resolution.json', dict(detail='Independent reconciled tax schedule')))
+        self.event('resolve_blocker', blocker_id=blocker['id'], evidence=[proof], reason='Verified tax bridge')
+        self.assertRaisesRegex(controller.Hold, 'tax note', self.recover)
+        run = self.event('retry', stage=self.stage, worker_stopped=True, reason='Resolved and authorized')
+        self.assertEqual('pending', run['stages'][self.stage]['status'])
+        self.assertEqual(1, run['supervision']['author_executions'])
+        self.assertEqual('resolved', run['blockers'][blocker['id']]['status'])
+        self.assertEqual(1, len(self.host.sent))
+
+    def test_return_after_infrastructure_block(self):
+        self.late_result('block', 'infrastructure_interruption')
+        original = self.state()['failure']
+        self.host.threads[self.state()['agent_id']]['items'][-1]['text'] = 'HOLD: sources disagree'
+        self.assertRaisesRegex(controller.Hold, 'sources disagree', self.recover)
+        run = self.client.get(self.run_id)
+        self.assertEqual(original, self.state()['failure'])
+        self.assertEqual({'analytical_validation', 'infrastructure_interruption'},
+                         {b['category'] for b in run['unresolved_blockers']})
+        self.assertEqual('resolve_finding', run['supervision']['assignments'][0]['next'])
+        self.assertRaisesRegex(controller.Hold, 'sources disagree', self.recover)
+        self.assertEqual(run['revision'], self.client.get(self.run_id)['revision'])
+        self.observe_stop()
+        self.assert_retirement_held()
+
+    def test_return_lost_block_after_failure(self):
+        self.late_result('fail', 'infrastructure_interruption')
+        self.host.threads[self.state()['agent_id']]['items'][-1]['text'] = 'HOLD: disputed revenue'
+        update = self.client.update
+        def drop(run_id, event):
+            if event['action'] == 'block':
+                raise TimeoutError
+            return update(run_id, event)
+        with patch.object(self.client, 'update', drop):
+            self.assertRaises(TimeoutError, self.recover)
+        self.observe_stop()
+        self.assert_retirement_held()
+        self.assertRaisesRegex(controller.Hold, 'disputed revenue', self.recover)
+        self.assertEqual('failed', self.state()['status'])
+        self.assert_retirement_held()
+
+    def test_return_invalid_json_direct_checkpoint(self):
+        self.late_result('block', 'infrastructure_interruption')
+        state = self.state()
+        outputs = {name: '{' for name in self.spec['kinds']}
+        self.host.threads[state['agent_id']]['items'][-1]['text'] = json.dumps(outputs)
+        self.assertRaisesRegex(controller.Hold, 'Malformed', self.recover)
+        run = self.client.get(self.run_id)
+        pins = []
+        for name, text in outputs.items():
+            raw = text.encode()
+            pin = controller.write_bytes_once(self.root, name, raw)
+            controller.put_file(controller.prefix(run), pin, raw, self.client.request, role='audit',
+                                output_binding=state['output_contract']['binding'])
+            pins.append(pin)
+        with self.assertRaises(controller.HTTPStatusError):
+            self.event('checkpoint_assignment', stage=self.stage, lease_id=state['lease_id'], files=pins)
+        self.assertNotIn('output_bundle', self.state())
+
+        # Model a checkpoint sealed by the older filename-only server. Restore
+        # validation before testing recovery and downstream consumption.
+        with patch('subscription_evidence.output_texts', return_value=outputs):
+            saved = self.event('checkpoint_assignment', stage=self.stage, lease_id=state['lease_id'], files=pins)
+        bundle = saved['stages'][self.stage]['output_bundle']
+        with self.assertRaises(controller.HTTPStatusError):
+            self.event('recover_output', stage=self.stage, lease_id=state['lease_id'],
+                       reason='Original host stopped', worker_stopped=True, manifest=bundle['manifest'])
+        from types import SimpleNamespace
+        import web_server as web
+        from work_supervisor import check_completed_transfers
+        saved['stages'][self.stage]['status'] = 'completed'
+        with self.assertRaisesRegex(ValueError, 'bundle'):
+            check_completed_transfers(SimpleNamespace(archive=web.evaluation_archive()), saved)
+        self.assertEqual('blocked', self.state()['status'])
+
+    def test_return_preserves_contracted_text(self):
+        self.spec['kinds']['note.txt'] = self.spec['kinds'].pop('h.json')
+        for item in self.spec['dispatch']['outputs']:
+            if item['path'] == 'h.json':
+                item.update(path='note.txt', format='text')
+        self.returned(json.dumps({'a.json': '{"n": 1.25}', 'note.txt': '{quoted note'}))
+        self.recover()
+        self.assertEqual(b'{quoted note', (self.root/'note.txt').read_bytes())
+        self.assertIn('output_bundle', self.state())
+
+    def check_invalid_json(self, invalid):
+        outputs = {name: '{}' for name in self.spec['kinds']}
+        outputs[list(outputs)[-1]] = invalid
+        self.returned(json.dumps(outputs))
+        self.assertRaisesRegex(controller.Hold, 'Malformed', self.recover)
+        self.assertEqual('malformed_output', self.state()['failure']['kind'])
+        self.assertFalse(any((self.root/name).exists() for name in outputs))
+
+    def test_return_overflow(self):
+        self.check_invalid_json('{"value":1e999}')
+
+    def test_return_surrogate(self):
+        self.check_invalid_json(r'{"value":"\ud800"}')
+
     def test_explicit_hold(self):
         # Original illustrative FY2022 validation answer.
         answer = """HOLD — The [specified illustrative financial statements](https://www.grantthornton.global/globalassets/1.-member-firms/global/insights/insight-content-blocks-and-media/ifrs/example-financial-statements-2023/IFRS-Example-Consolidated-Financial-Statements-2023.pdf) contain an unresolved FY2022 profit-before-tax discrepancy.
@@ -408,8 +544,10 @@ The synthetic scope requires a HOLD on real conflicts. I cannot certify the four
             self.assertFalse((self.root/output['path']).exists())
 
     def test_hold_detection_is_final_and_explicit(self):
-        from subscription_evidence import AnalyticalHold, MalformedOutput, output_texts
+        from functools import partial
+        from subscription_evidence import AnalyticalHold, MalformedOutput, output_texts as validate
         outputs = [dict(path='note')]
+        output_texts = partial(validate, formats=[dict(path='note', format='text')])
         files = {'note': 'HOLD is discussed in the note.'}
         self.assertEqual(files, output_texts(['HOLD', json.dumps(files)], outputs))
         for text in ['HOLD', '  HOLD\nissue', 'HOLD: objection', 'HOLD - issue', 'HOLD\u2014issue']:

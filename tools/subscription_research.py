@@ -11,8 +11,10 @@ from agentic_review_provenance import canonical_hash
 from review_preparation import _json, candidate_report, write_once
 from review_recovery import binding, check_archive_identity, same_binding
 from review_workflow import stage_node_id
-from subscription_evidence import AnalyticalHold, check_terminal, display_reason, output_texts, terminal_event
-from subscription_research import VERSION, STAGES, pair, inputs, candidate_for, validate_observations
+from subscription_evidence import (AnalyticalHold, MalformedOutput, check_terminal, display_reason,
+                                   objection, output_texts, terminal_event)
+from subscription_research import (VERSION, STAGES, pair, inputs, candidate_for, coordinator_answer,
+                                   validate_observations)
 from tools.subscription_controller import HTTPStore, Hold, archive, prefix, require
 from tools.review_recovery import get_file
 
@@ -55,6 +57,9 @@ audit coverage and align only the new candidate anchors. No fences, no verifier 
 def check_author_holds(run):
     for stage in STAGES:
         state = run['stages'][stage]
+        finding = objection(run, state)
+        if finding and finding['status'] != 'resolved':
+            raise Hold(stage + ': ' + finding['reason'])
         reason = state.get('failure', {}).get('reason')
         if state['status'] in ('blocked', 'failed') and reason:
             raise Hold(stage + ': ' + display_reason(reason))
@@ -132,7 +137,7 @@ def result_from(host, thread, package, prompt, expected_turn):
     require(same_binding(proof,turn.get('terminal_event')), 'Coordinator terminal event unconfirmed')
     return dict(thread=thread, input_hash=canonical_hash(package), pair_id=package['pair_id'],
                 turn={k:turn.get(k) for k in ('id','startedAt','completedAt','status')},
-                terminal_event=proof, messages=[i['text'] for i in turn['items'] if i['type']=='agentMessage'],
+                terminal_event=proof, messages=[i.get('text') for i in turn['items'] if i['type']=='agentMessage'],
                 clean=not turn.get('error') and all(i['type'] in
                     ('userMessage','agentMessage','reasoning','webSearch') for i in turn['items']),
                 searches=[i for i in turn['items'] if i['type'] == 'webSearch'])
@@ -257,19 +262,16 @@ def coordinate(client, host, root, run_id, *, reconcile=False, expected=None, co
             return dict(status='collected', revision=saved['revision'], artifacts=[original])
         pair(run)
         try:
-            require(result['turn']['status']=='completed' and result['clean']
-                    and result['messages'], 'Coordinator did not complete source research')
-            answer = _json(result['messages'][-1].encode())
-            if isinstance(answer, dict) and answer.get('decision') == 'hold' and isinstance(answer.get('reason'), str):
-                raise AnalyticalHold('Coordinator objection: ' + display_reason(answer['reason']))
+            require(result['turn']['status'] == 'completed', 'Coordinator did not finish')
+            answer = coordinator_answer(result)
             candidate, proof = candidate_for(run, answer, seed, originals, sources, result['searches'])
         except (ValueError,TypeError,KeyError,AttributeError,IndexError) as exc:
             stopped = result['turn']['status'] in ('failed', 'interrupted')
             kind = 'infrastructure_interruption' if stopped else 'analytical_validation'
             reason = ('Coordinator stopped without a successful return.' if stopped else
                       'Research reconciliation held. Inspect the archived response and source checks.')
-            if isinstance(exc, AnalyticalHold):
-                reason = str(exc)
+            if isinstance(exc, (AnalyticalHold, MalformedOutput)):
+                kind, reason = exc.kind, str(exc)
             client.update(run_id, dict(action='activity', expected_revision=run['revision'],
                 event_id=key+'-hold', research_coordination=VERSION, failure_kind=kind, activity=dict(
                     id=key, status='blocked', artifacts=[original], message=reason+' Do not resend.')))

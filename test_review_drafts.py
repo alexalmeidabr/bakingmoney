@@ -67,7 +67,8 @@ class DraftTests(unittest.TestCase):
                 self.assertRaises(OutcomeConflict, invoke, detail + extra)
             self.assertRaises(OutcomeConflict, disposition, dict(status='supported', detail=detail,
                               discrepancies=[]), 'supported', 'detail')
-        for text in ('Funding evidence unavailable.', 'Proof of debt maturity is unavailable.',
+        for text in ('Exercise terms are unavailable.', 'Funding evidence unavailable.',
+                     'Proof of debt maturity is unavailable.',
                      'Debt maturities are unavailable to verify the cash bridge.'):
             self.assertRaises(OutcomeConflict, invoke, text)
 

@@ -146,7 +146,8 @@ def consistent(text, *, disclosure=False):
     if disclosure:
         normalized = ' '.join(part for part in re.split(r'(?<=\.) ', normalized)
                               if not _LIMITATION.fullmatch(part))
-    return not CONFLICT.search(CLEAR.sub('', normalized))
+    # A missing term alone is not a disposition. Keep a substantive explanation.
+    return bool(normalized) and not CONFLICT.search(CLEAR.sub('', normalized))
 
 
 def disposition(row, status, *fields, path='outcome', disclosure=False):

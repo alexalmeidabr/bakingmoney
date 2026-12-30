@@ -1,0 +1,199 @@
+"""Private, read-only feedback on the current author's own unfinished work.
+
+No dispatch, archive mutation, network access, publication, verdict or budget reset.
+Only the final original goes through the normal, independent admission gates.
+"""
+from agentic_review_provenance import canonical_hash, validate_variable_reviewer
+from economic_review import SCENARIOS, _model
+from evidence_provenance import (validate_audit_coverage, validate_findings,
+                                 validate_supervised_draft, validate_supervised_pack)
+from review_recovery import check_evidence_identity, same_binding
+from subscription_evidence import (AnalyticalHold, MalformedOutput, checked_json, output_texts)
+from subscription_research_checks import (CASH, GROWTH, CompanionConflict, OutcomeConflict,
+                                           companion, review_dispositions)
+
+VERSION = 'review_draft_checks_v1'
+MAX_CHECKS = 3
+MAX_BYTES = 512 * 1024
+VARIABLE_ROLES = dict(variable_evidence='evidence', variable_challenger='challenger',
+                      variable_impact='financial_impact')
+
+
+class DraftIssue(ValueError):
+    """Fixed diagnostic or trusted calculated value. Never relay arbitrary draft text."""
+
+
+def need(ok, explanation):
+    if not ok:
+        raise DraftIssue(explanation)
+
+
+def coordinator_check(key, seed, originals, sources):
+    from review_proposal import _check_source_inventory
+    from subscription_research import candidate_structure, coordinator_answer
+
+    def check(text):
+        answer = coordinator_answer(dict(clean=True, messages=[text]))
+        need(answer['reading_complete'] and not answer['outstanding'],
+             'Complete mandatory reading. Preserve outstanding issues and hold if unresolved.')
+        need(answer['pair_id'] == key, 'Use the exact supplied pair_id.')
+        value, _ = candidate_structure(key, seed['symbol'], answer, seed, originals)
+        _check_source_inventory(value)
+        review_dispositions(answer, value, originals, sources)
+    return check
+
+
+def check_scenario(record, model, identity, common):
+    need(model.get('run_id') == identity['agent_id'], 'Use your own agent ID as model.run_id.')
+    rows = record.get('scenarios')
+    need(isinstance(rows, list) and len(rows) == 3 and
+         {r.get('name', r.get('scenario_name')) for r in rows} == SCENARIOS,
+         'Supply Bear, Base and Bull once each.')
+    assets = None
+    if 'asset_inventory' in common:
+        from economic_assets import inventory
+        # The complete manifest is checked at economic review. This tool only
+        # has the author's frozen input and can check the inventory and flows.
+        rows = common['asset_inventory']
+        allowed = {source for row in rows for source in row['source_ids']}
+        assets = dict(inventory=inventory(rows, allowed), allowed=allowed)
+    _model(model, record, 'model', assets=assets)
+    digest = canonical_hash(record)
+    need(model.get('run_hash') == digest, 'Use the hash of this exact scenario response: ' + digest)
+
+
+def check_research(stage, identity, record, files, seed):
+    role = 'assembler' if stage == 'evidence_assembler' else stage
+    output = record.get('output', record)
+    check_evidence_identity(record, role, identity)
+    check_evidence_identity(output, role, identity)
+    if 'output' in record:
+        need(record.get('independent_first_pass') is True and record.get('role') == role
+             and record.get('input_hash') == identity['input_hash']
+             and record.get('run_id') == identity['agent_id'],
+             'Check independent first pass, role, run_id and input_hash against your assignment.')
+    validate_findings(output.get('findings'), role)
+    if role == 'assembler':
+        for name in (CASH, GROWTH):
+            if name in files:
+                companion(name, checked_json(files[name].encode()), seed)
+        pack = output.get('draft_pack', {})
+        need(pack.get('as_of') == seed['as_of'], 'Match draft_pack.as_of to the assigned cutoff.')
+        validate_supervised_pack(pack, seed['symbol'])
+        validate_supervised_draft(output)
+    else:
+        validate_audit_coverage(output)
+
+
+def author_check(body, formats):
+    """Bind the check to the existing assignment. Never accept a path or role from a tool call."""
+    identity = body['binding']
+    stage = identity['stage']
+    pin = body['role_input']
+    common = checked_json(body['documents'][pin['path']].encode())
+    outputs = body['outputs']
+
+    def check(text):
+        files = output_texts([text], outputs, formats=formats)
+
+        def document(kind):
+            name, = [f['path'] for f in outputs if f['kind'] == kind and f['path'].lower().endswith('.json')]
+            value = checked_json(files[name].encode())
+            need(isinstance(value, dict), 'The contracted JSON original must be an object.')
+            need('binding' not in value or same_binding(value['binding'], identity),
+                 'Use the exact supplied binding, including the original pins and lease.')
+            return value
+
+        record = document('output')
+        if stage in ('evidence_assembler', 'omission_auditor'):
+            check_research(stage, identity, record, files, common)
+        elif stage == 'evidence_verifier':
+            from review_correction import verifier_output
+            from verifier_dispatch import require_verdict_binding
+            report = verifier_output(record)
+            for item in (record, report):
+                check_evidence_identity(item, 'claim_verifier', identity)
+            require_verdict_binding(dict(package=body['assignment']), report, identity)
+            # Negative verdicts must reach the correction workflow unchanged.
+            if (report.get('correction_requests') or report.get('outcome') in ('rejected', 'broader_review')
+                    or any(row.get('status') in ('unsupported', 'uncertain') for row in report.get('checks', []))):
+                raise AnalyticalHold('Forward the original independent objection.')
+            from evidence_provenance import validate_verifier_checks
+            paths = [row['path'] for row in report['checks']]
+            need(len(set(paths)) == len(paths) and set(paths) == {c['path'] for c in common['claims']},
+                 'Check each assigned claim path exactly once. Preserve all negative findings.')
+            validate_verifier_checks(report, {c['path']: c for c in common['claims']})
+        elif stage in VARIABLE_ROLES:
+            need(record.get('role') == VARIABLE_ROLES[stage] and record.get('run_id') == identity['agent_id'],
+                 'Match reviewer role and run_id to your assigned thread.')
+            validate_variable_reviewer(record, identity['input_hash'],
+                                       {row['source_variable_id'] for row in common['variables']})
+        elif stage.startswith('scenario_'):
+            check_scenario(record, document('companion'), identity, common)
+        else:
+            raise DraftIssue('Unsupported assignment. Hold for contract review.')
+    return check
+
+
+def feedback(check, draft, remaining):
+    """Machine-readable, bounded coaching. An objection is never a request to change a verdict."""
+    try:
+        need(isinstance(draft, str) and 0 < len(draft.encode()) <= MAX_BYTES,
+             'Invalid draft size. Preserve all required content and hold if it cannot fit.')
+        check(draft)
+    except AnalyticalHold:
+        return dict(status='preserve_objection', remaining=0,
+                    guidance='Return the negative verdict with original file contents unchanged or explicitly hold.')
+    except MalformedOutput:
+        reason = 'Check exact JSON fields and types. Authors must map every output name to its full text.'
+    except (DraftIssue, CompanionConflict, OutcomeConflict) as exc:
+        reason = str(exc)
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError, ArithmeticError, RecursionError) as exc:
+        # Keep any author-controlled values inside the same private turn.
+        reason = (' '.join(str(exc).split())[:300] if isinstance(exc, ValueError)
+                  else 'Check required fields, types, finite values and original assignment.')
+    else:
+        return dict(status='checked', remaining=remaining,
+                    guidance='Draft structure checked only. Recheck sources, arithmetic and objections before returning.')
+    return dict(status='revise' if remaining != 0 else 'exhausted', remaining=remaining, issue=reason,
+                guidance=('Fix your own draft and recheck. For disputed inputs, investigate public primary sources. '
+                          'Preserve genuine objections. Never change a conclusion merely to pass.'
+                          if remaining != 0 else 'Hold with the exact remaining issue and affected upstream input.'))
+
+
+def private_draft_report(root, plan):
+    """Local Work roles operate on private pinned copies, never the journal or a model endpoint."""
+    from review_preparation import _read, inventory
+    from agentic_review_provenance import validate_lead_adjudication
+    from economic_review import validate_challenge, ASSET_VERSION, SUPPORTED_VERSIONS
+    need(isinstance(plan, dict) and set(plan) == {'role', 'input', 'draft'}
+         and plan['role'] in ('lead', 'economic_challenger'), 'Expected role, input and draft pins.')
+    report = inventory(root, [plan['input'], plan['draft']])
+    inputs = checked_json(_read(root, plan['input']))
+    need(isinstance(inputs, dict), 'Expected a JSON input object.')
+    text = _read(root, plan['draft']).decode('utf-8-sig')
+
+    def check(raw):
+        draft = checked_json(raw.encode())
+        need(isinstance(draft, dict), 'Expected a JSON draft object.')
+        if plan['role'] == 'lead':
+            frozen = {k: draft[k] for k in ('key_variables', 'removed_variables')}
+            expected = {r['source_variable_id'] for r in inputs['variables']}
+            lead = draft['lead']
+            if lead.get('unresolved_issue_count'):
+                raise AnalyticalHold('Unresolved lead issues.')
+            need(type(lead.get('unresolved_issue_count')) is int, 'Require an integer issue count.')
+            validate_lead_adjudication(lead, canonical_hash(frozen), expected)
+        else:
+            review = inputs['economic_review']
+            need(review['version'] in SUPPORTED_VERSIONS and 'challenge' not in review,
+                 'Use the frozen pre-challenge economic review.')
+            if draft.get('unresolved_material_count'):
+                raise AnalyticalHold('Unresolved economic challenge.')
+            allowed = {s['source_id'] for s in inputs['source_manifest'] if s['status'] == 'accessible'}
+            validate_challenge(dict(review, challenge=draft), review['context'], allowed,
+                               review['version'] == ASSET_VERSION)
+
+    # A standalone observation has no authority to allocate a check or an execution.
+    result = feedback(check, text, None)
+    return dict(report, role=plan['role'], draft_checks=VERSION, feedback=result)

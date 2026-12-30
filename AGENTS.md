@@ -79,3 +79,13 @@ original complete run/Base/pins. Adoption never migrates sources, refunds attemp
 clears findings, dispatches authors or grants saves. Rebuild affected independent
 work under fresh complete output contracts; retain whole original reviewer and
 scenario/model objects. Keep v1 history and all existing analytical/archive gates.
+
+During authorized Work assignments, resolve correctable issues in the current
+turn. Check drafts against the original contract, consult primary sources,
+recompute derived quantities, document disclosure limits and preserve adverse
+evidence. Follow docs/subscription-controller.md for bounded draft checks.
+Prefer --resolve-drafts on fresh authorized subscription launches with matching
+local capabilities. Lead and economic challenge roles use private pinned draft
+checks where available. Never expose a peer draft, rewrite a sealed original,
+erase an objection, or spend another execution for a drafting error. Keep
+independent revalidation, adoption, host, delivery and approval gates intact.

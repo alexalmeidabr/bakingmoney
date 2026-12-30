@@ -79,7 +79,7 @@ def record_objection(archive, run, event, now):
     check_archive_identity(run, archive.get(run['symbol'], run['id']))
     record = _json(check_file(archive, run, evidence[0]))
     response = completed_response(archive, run, stage, record)
-    reason = author_objection(response.get('messages'))
+    reason = author_objection(response.get('messages'), response)
     if (not reason or reason != event.get('message') or response.get('activity_verified') is not True
             or not same_binding(record['response'], evidence[1])):
         raise RunConflict('Require the exact archived author objection')
@@ -105,7 +105,7 @@ def check_retirement(archive, run, stage, proof, record):
     if not blocker and record['outcome'] != 'completed':
         return
     response = completed_response(archive, run, stage, record)
-    reason = author_objection(response.get('messages')) if response.get('activity_verified') is True else None
+    reason = author_objection(response.get('messages'), response) if response.get('activity_verified') is True else None
     if not blocker and not reason:
         return
     if (not blocker or blocker['status'] != 'resolved' or blocker['lease_id'] != state['lease_id']
@@ -130,7 +130,7 @@ def check_outputs(archive, run, stage, files):
             raise ValueError('Unexpected host activity')
         dispatch = _json(check_file(archive, run, state['package']['dispatch']))
         originals = output_texts(response['messages'], state['output_contract']['outputs'],
-                                 formats=dispatch['plan']['outputs'])
+                                 formats=dispatch['plan']['outputs'], audit=response)
         authored = [p for p in files if p['path'] in originals]
         if (set(originals) != {p['path'] for p in authored} or
                 any(hashlib.sha256(originals[p['path']].encode('utf-8')).hexdigest() != p['sha256']
@@ -172,10 +172,30 @@ def display_reason(text):
     return clean if len(clean) <= 1800 else clean[:1800] + '... (see archived original)'
 
 
-def author_objection(messages):
+def draft_blocker(audit, final):
+    """The final answer cannot silently discard a recorded objection or exhaust the checker."""
+    for row in (audit or {}).get('draft_checks', []):
+        status = _json(row['content'][0]['text'].encode())['status']
+        if status == 'exhausted':
+            return 'Draft correction budget exhausted. Inspect the archived checks before adjudication.'
+        if status == 'preserve_objection':
+            # Allow the original negative verifier file map to reach ordinary correction intake.
+            # The outer JSON may be reindented, but every individual original must be identical.
+            try:
+                draft = checked_json(row['arguments']['draft'].encode())
+                if isinstance(draft, dict) and same_binding(checked_json(final.encode()), draft):
+                    continue
+            except (ValueError, RecursionError, AttributeError):
+                pass
+            return 'Unresolved objection in the archived draft. Reconcile before continuation.'
+
+
+def author_objection(messages, audit=None):
     if (isinstance(messages, list) and messages and isinstance(messages[-1], str)
             and re.match(r'^\s*HOLD(?=$|[\s:\-\u2013\u2014])', messages[-1])):
         return 'Author objection: ' + display_reason(messages[-1])
+    if audit and isinstance(messages, list):
+        return draft_blocker(audit, messages[-1] if messages else None)
 
 
 def checked_json(raw):
@@ -185,8 +205,8 @@ def checked_json(raw):
     return value
 
 
-def output_texts(messages, outputs, *, formats):
-    reason = author_objection(messages)
+def output_texts(messages, outputs, *, formats, audit=None):
+    reason = author_objection(messages, audit)
     if reason:
         raise AnalyticalHold(reason)
     if not isinstance(messages, list) or not messages or not all(isinstance(s, str) for s in messages):

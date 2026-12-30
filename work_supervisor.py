@@ -407,7 +407,9 @@ def plan(run, now):
     elif hold:
         summary = hold
     elif cycle and cycle['status'] not in {'accepted','superseded'}:
-        summary = 'Evidence correction ' + cycle['status']
+        summary = {'queued': 'Awaiting upstream evidence correction',
+                   'verifying': 'Revalidating corrected evidence independently'}.get(
+                       cycle['status'], 'Evidence correction ' + cycle['status'])
         if cycle['status'] == 'queued' and run.get('verifier_dispatch'):
             summary += ' — require original verifier host stop proof before reassignment'
     elif proposal and needs_revalidation(run, 'scenario_validation'):
@@ -441,8 +443,9 @@ def plan(run, now):
                             package_bytes=state.get('package', {}).get('dependency_bytes'),
                             output_bytes=state.get('checkpoint', {}).get('bytes'))
     from subscription_research import VERSION as research_version
+    from review_drafts import VERSION as draft_version
     return dict(version=VERSION, revision=run['revision'], ready=ready, held=held,
-                research_coordination=research_version,
+                research_coordination=research_version, draft_checks=draft_version,
                 current_author_measurements=timings,
                 assignments=tasks, summary=summary, proposal_id=proposal.get('id'),
                 decision=decision, correction=cycle and dict(id=cycle['id'],status=cycle['status']),
@@ -817,7 +820,11 @@ def controller_answers(raw, outputs):
     if not isinstance(messages, list):
         return
     names = {p['path'] for p in outputs}
-    for message in messages:
+    # Rejected drafts remain private peer answers, including their individual files.
+    drafts = [row['arguments'].get('draft') for key in ('draft_checks', 'draft_calls')
+              for row in envelope.get(key, []) if isinstance(row, dict)
+              and isinstance(row.get('arguments'), dict)]
+    for message in [*messages, *drafts]:
         if not isinstance(message, str) or not message.strip():
             continue
         yield message

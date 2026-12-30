@@ -121,24 +121,29 @@ def validate_variable_reviewers(reviewers, input_hash, expected):
     _require(all(_text(value) for value in run_ids) and len(set(run_ids)) == 3,
              "Reviewer run IDs must be nonempty and distinct")
     for reviewer in reviewers:
-        role = reviewer["role"]
-        _require(reviewer.get("input_hash") == input_hash
-                 and reviewer.get("blind_first_pass") is True,
-                 f"{role} reviewer must attest to the shared score-blind first pass")
-        records = reviewer.get("records")
-        _ids(records, f"{role} reviewer", expected)
-        for record in records:
-            _require(_text(record.get("reasoning")), f"{role} reviewer needs per-ID reasoning")
-            if role == "financial_impact":
-                _require(_score(record.get("proposed_importance"))
-                         and _text(record.get("value_bridge")),
-                         "Financial-impact reviewer needs conditional importance and value bridge")
-            else:
-                _require(_score(record.get("proposed_confidence"))
-                         and isinstance(record.get("evidence_for"), list)
-                         and isinstance(record.get("evidence_against"), list),
-                         f"{role} reviewer needs confidence and evidence for/against")
+        validate_variable_reviewer(reviewer, input_hash, expected)
     return run_ids
+
+
+def validate_variable_reviewer(reviewer, input_hash, expected):
+    """Same per-author checks during drafting and final three-way validation."""
+    role = reviewer["role"]
+    _require(reviewer.get("input_hash") == input_hash
+             and reviewer.get("blind_first_pass") is True,
+             f"{role} reviewer must attest to the shared score-blind first pass")
+    records = reviewer.get("records")
+    _ids(records, f"{role} reviewer", expected)
+    for record in records:
+        _require(_text(record.get("reasoning")), f"{role} reviewer needs per-ID reasoning")
+        if role == "financial_impact":
+            _require(_score(record.get("proposed_importance"))
+                     and _text(record.get("value_bridge")),
+                     "Financial-impact reviewer needs conditional importance and value bridge")
+        else:
+            _require(_score(record.get("proposed_confidence"))
+                     and isinstance(record.get("evidence_for"), list)
+                     and isinstance(record.get("evidence_against"), list),
+                     f"{role} reviewer needs confidence and evidence for/against")
 
 
 def validate_full_review_provenance(payload, symbol, base_version_id, saved_rows):

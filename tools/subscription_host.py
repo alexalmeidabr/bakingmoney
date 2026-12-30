@@ -150,7 +150,9 @@ def persisted_terminal(saved, turn):
 
 
 class CodexHost:
-    def __init__(self, *, instructions=INSTRUCTIONS):
+    def __init__(self, *, instructions=INSTRUCTIONS, resolve_drafts=False):
+        self.resolve_drafts = resolve_drafts
+        self.drafts = None
         self.instructions = instructions
         self.temp = tempfile.TemporaryDirectory(prefix="bm-work-")
         self.root = Path(self.temp.name).resolve()
@@ -185,13 +187,14 @@ class CodexHost:
         finally:
             self.messages.put(None)
 
-    def recv(self, deadline):
+    def recv(self, deadline, *, draft_requests=False):
         try:
             msg = self.messages.get(timeout=max(0, deadline - time.monotonic()))
         except queue.Empty:
             raise RuntimeError("No matching event before timeout. State unknown, do not resend.")
         require(msg is not None, "App Server closed the protocol stream. Check local profile access.")
-        if "method" in msg and "id" in msg:
+        if "method" in msg and "id" in msg and not (
+                draft_requests and self.drafts and msg["method"] == "item/tool/call"):
             raise RuntimeError("Unexpected server request. No permissions granted.")
         return msg
 
@@ -217,7 +220,10 @@ class CodexHost:
     def __enter__(self):
         try:
             self.connect()
-            self.send("initialize", {"clientInfo": {"name": "bakingmoney_work", "version": "1.0"}})
+            params = {"clientInfo": {"name": "bakingmoney_work", "version": "1.0"}}
+            if self.resolve_drafts:
+                params["capabilities"] = dict(experimentalApi=True, requestAttestation=False)
+            self.send("initialize", params)
             self.send("initialized", {}, notify=True)
             result = self.send("account/read", {"refreshToken": False})
             require((result.get("account") or {}).get("type") == "chatgpt",
@@ -274,6 +280,11 @@ class CodexHost:
         profile_home(os.environ)
         params = dict(model=model, cwd=str(self.work), sandbox="read-only",
                       approvalPolicy="never", developerInstructions=self.instructions)
+        if self.resolve_drafts:
+            from tools.subscription_drafts import INSTRUCTIONS as guidance, SPEC
+            if thread_id is None:
+                params["dynamicTools"] = [SPEC]  # resume preserves an empty thread's original tools
+            params["developerInstructions"] += guidance
         if thread_id is None:
             r = self.send("thread/start", dict(params, ephemeral=False))
         else:
@@ -297,7 +308,14 @@ class CodexHost:
     def event(self, name, thread, turn):
         deadline = time.monotonic() + 3600
         while True:
-            msg = self.pending.pop(0) if self.pending else self.recv(deadline)
+            msg = self.pending.pop(0) if self.pending else self.recv(
+                deadline, draft_requests=name == "turn/completed")
+            if msg.get("method") == "item/tool/call" and "id" in msg:
+                require(time.monotonic() < deadline, "Draft deadline reached. Reconcile this turn.")
+                response = self.drafts.reply(msg, thread, turn)
+                self.child.stdin.write(json.dumps(response).encode() + b"\n")
+                self.child.stdin.flush()
+                continue
             found = status_from(msg, name, thread, turn)
             if found:
                 return found

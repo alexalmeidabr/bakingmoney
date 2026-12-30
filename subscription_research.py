@@ -6,7 +6,7 @@ from review_preparation import _json
 from review_recovery import binding, check_file, read_bundle, same_binding
 from review_workflow import stage_node_id
 from subscription_evidence import (AnalyticalHold, MalformedOutput, activation_id, checked_json,
-                                   display_reason, terminal_event)
+                                   display_reason, draft_blocker, terminal_event)
 
 VERSION = 'subscription_research_v3'
 STAGES = ('evidence_assembler', 'omission_auditor')
@@ -100,12 +100,15 @@ def coordinator_answer(result):
         reason = answer.get('reason')
         detail = display_reason(reason) if isinstance(reason, str) else ''
         raise AnalyticalHold('Coordinator objection: ' + (detail or 'Inspect the original findings.'))
+    issue = draft_blocker(result, messages[-1])
+    if issue:
+        raise AnalyticalHold(issue)
     return answer
 
 
-def candidate_for(run, answer, seed, originals, sources, searches):
-    """The coordinator cannot rewrite either author's first pass or close a finding."""
-    require(isinstance(answer, dict) and answer.get('pair_id') == pair(run)
+def candidate_structure(key, symbol, answer, seed, originals):
+    """Shared structural checks. Only candidate_for can check actual host search evidence."""
+    require(isinstance(answer, dict) and answer.get('pair_id') == key
             and answer.get('decision') == 'ready' and answer.get('reading_complete') is True
             and answer.get('outstanding') == [], 'Coordinator held or review incomplete')
     require(isinstance(answer.get('core_evidence_pack'), dict)
@@ -113,8 +116,12 @@ def candidate_for(run, answer, seed, originals, sources, searches):
             'Missing reconciled pack, claims or manifest')
     value = evidence_verifier_input(seed, answer['core_evidence_pack'], answer['claims'],
         originals['assembler'], originals['omission_auditor'], answer['source_manifest'])
-    validate_supervised_pack(value['core_evidence_pack'], run['symbol'])
-    receipt = validate_evidence_candidate(value)
+    validate_supervised_pack(value['core_evidence_pack'], symbol)
+    return value, validate_evidence_candidate(value)
+
+
+def candidate_for(run, answer, seed, originals, sources, searches):
+    value, receipt = candidate_structure(pair(run), run['symbol'], answer, seed, originals)
     review_outcomes(answer, value, originals, sources, searches)
     return value, receipt
 

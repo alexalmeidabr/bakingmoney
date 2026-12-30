@@ -121,3 +121,10 @@ test('corrupt artifact bytes and nonadvancing reads cannot produce a preview',as
  const stuck=async()=>new Response(JSON.stringify({...pin,offset:0,next_offset:0,complete:false,content_base64:''}));
  await assert.rejects(readArtifact(stuck,crypto,'/file',pin),/range/i);
 });
+
+test('blocker guidance retains the recorded reason and affected stages',()=>{
+ const {blockerText}=require('./static/work_review_graph');
+ const text=blockerText({stage:'evidence_verifier',category:'analytical_validation',
+  reason:'Source mismatch.',next_step:'Revalidate the amended pack.',affected_stages:['lead','scenario_a']});
+ assert.match(text,/Source mismatch.*Revalidate the amended pack.*lead, scenario_a/);
+});

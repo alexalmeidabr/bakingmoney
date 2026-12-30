@@ -15,13 +15,42 @@ Cash Management summary area. The primary configured symbol is included as Hold
 when no addition or reduction is needed; held secondary symbols remain visible
 too. Rows use the standard Add/Trim amount labels and Action Detail title.
 Action filters work normally: select All to see Hold rows. Rating filters do
-not hide cash equivalents. Refresh Trigger Prices includes these symbols;
+not hide cash equivalents. Cash-equivalent rows remain visible when blocked,
+including with Show non-executable stock recommendations off. The Target Gap shows the
+planned cash requirement; a missing price leaves executable amounts and shares
+at zero until sizing is possible. Refresh Trigger Prices includes these symbols;
 Preview also qualifies and obtains live quotes for them even when not owned.
 Missing or ambiguous quotes hold the row instead of inventing a price.
 An owned holding with no usable price shows an unavailable market value, together
 with the price-refresh warning, even when its action is Hold. Cash-equivalent
 blockers and funding shortfalls remain visible as ordinary summary warnings,
 including when a safety block prevents a row from being emitted.
+
+**Analysis > Update Current Prices** includes configured cash-equivalent symbols
+even without an analysis or holding. Normal TWS can supply their market prices
+for the paper Action Plan. Qualified USD stock/ETF contract identities and price
+provenance are stored in a separate instrument-reference cache, without account
+balances, holdings or execution proofs. Reloading Action Plan or restarting the
+app retains these references. Delayed, frozen and closing references remain
+identified as such; retrieval time is not presented as an exchange tick time.
+Known selected-trade times are retained even when old. A midpoint uses both
+matching side times, without borrowing a Last time or a timestamp from a different
+price. Invalid event timing cannot be promoted to freshness using receipt time.
+When direct market data is unavailable, cash equivalents can use a historical
+daily close after requalifying the same USD stock/ETF contract. This fallback
+retains its bar period and historical source warning, with no invented intraday
+tick time or executable bid/ask proof. Failed fallback preserves a previous
+usable reference for the same contract.
+An incompatible owned or selected contract cannot use the shared reference.
+
+Alternatively, **Refresh Trigger Prices** in Action Plan obtains quotes from
+the selected account's TWS/IB Gateway session. A failed refresh preserves any
+previous usable quote for the same contract and reports the failure. A newly
+qualified different contract cannot reuse the previous contract's reference.
+**Refresh Action Plan** recalculates using saved observations and does not
+contact TWS. Paper execution still needs its own fresh quotes, account identity,
+positions, cash and settlement checks; the shared reference cannot authorize
+orders or replace those checks.
 
 New purchases use actual cash minus funded stock buys, fulfilled manual
 reservations, the configured minimum raw-cash floor and the paper cash buffer

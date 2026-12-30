@@ -44,11 +44,95 @@ test('cash-equivalent blockers remain visible in ordinary summaries without a se
       assert.ok(html.includes(escapeHtml(reason)), reason);
       assert.match(html, /<p class="status warning">SGOV:/);
       assert.doesNotMatch(html, /<section|cash-management-summary|<untrusted warning>/);
+      if (reason === 'Price refresh required') {
+        assert.match(html, /Refresh Trigger Prices/);
+        assert.match(html, /selected account/);
+        assert.match(html, /Update Current Prices with normal TWS/);
+      }
     }
   }
   const disabled = context.renderLinearActionPlanCommonSummary({cash_management:{
     symbols:[], status:'disabled', reason:'Treatment is disabled.'}});
   assert.doesNotMatch(disabled, /Treatment is disabled/);
+});
+
+test('a price-blocked cash equivalent stays visible with Add or All while stock filtering is preserved', () => {
+  const rows = [
+    {symbol:'WAITING', recommended_action:'Add', suggested_share_count:0, executable_action_amount:0},
+    {symbol:'SGOV', row_kind:'cash_management', recommended_action:'Add', action:'Watch',
+      allocation_execution_blocked:true, funding_status:'Price refresh required',
+      target_gap_amount:10572.175, suggested_share_count:0, executable_action_amount:0},
+  ];
+  let selected = new Set(['add']);
+  const context = {latestActionPlanPayload:{}, actionPlanExecutionMode:'with',
+    manualExecutionCalculationState:'current', actionPlanShowNonExecutableRecommendations:false,
+    getDisplayedLinearActionPlanItems:()=>rows,
+    getSelectedActionPlanRatings:()=>new Set(['all']), RATING_FILTER_OPTIONS:['all'],
+    getSelectedActionPlanActions:()=>selected, ACTION_PLAN_ACTION_FILTER_OPTIONS:['add','trim','hold'],
+    getActionPlanActionFilterKey:action=>action.toLowerCase()};
+  vm.createContext(context);
+  vm.runInContext(['isUnderlyingTradeRecommendation','hasCurrentExecutableManualAction',
+    'getTriggerAwareVisibleRows','getFilteredLinearActionPlanItems'].map(functionSource).join('\n'), context);
+  for (const state of ['current','outdated']) {
+    context.manualExecutionCalculationState = state;
+    for (const actions of [['add'], ['add','trim','hold']]) {
+      selected = new Set(actions);
+      assert.deepEqual(Array.from(context.getFilteredLinearActionPlanItems(), item=>item.symbol), ['SGOV']);
+    }
+  }
+  selected = new Set(['trim']);
+  assert.equal(context.getFilteredLinearActionPlanItems().length, 0);
+  assert.equal(rows[1].executable_action_amount, 0);
+  assert.equal(rows[1].suggested_share_count, 0);
+});
+
+test('SGOV quote refresh targets the selected account and explains an offline TWS failure before a successful retry', async () => {
+  const calls = [];
+  let offline = true;
+  const context = {isPortfolioAccountSelectionRequired:()=>false,
+    selectedPortfolioAccountId:'A', actionPlanQuoteRequestId:0, latestActionPlanPayload:{},
+    getDisplayedLinearActionPlanItems:()=>[
+      {symbol:'SGOV', row_kind:'cash_management', recommended_action:'Add', executable_action_amount:0},
+      {symbol:'STOCK', recommended_action:'Hold'},
+    ], manualTriggerDetailEl:null, actionPlanQuoteStatusEl:{}, actionPlanRefreshTriggerPricesBtn:{},
+    actionPlanDetailViewEl:{classList:{contains:()=>true}},
+    withSelectedPortfolioAccount:path=>path+'?account_id=A', loadActionPlan:async()=>true,
+    fetch:async(path,options)=>{
+      calls.push({path,body:JSON.parse(options.body)});
+      return {ok:!offline, json:async()=>({results:[{symbol:'SGOV',status:offline?'tws_unavailable':'updated'}]})};
+    }};
+  vm.createContext(context);
+  vm.runInContext(functionSource('getActionPlanQuoteRefreshFailureReason')+'\nasync '+functionSource('refreshTriggerPrices'), context);
+  await context.refreshTriggerPrices();
+  assert.deepEqual(calls, [{path:'/api/manual-execution-quotes/refresh?account_id=A',body:{symbols:['SGOV']}}]);
+  assert.equal(context.actionPlanQuoteStatusEl.className, 'status warning');
+  assert.match(context.actionPlanQuoteStatusEl.textContent, /TWS.*selected account/);
+  assert.match(context.actionPlanQuoteStatusEl.textContent, /connection/);
+  assert.doesNotMatch(context.actionPlanQuoteStatusEl.textContent, /tws_unavailable/);
+  assert.equal(context.actionPlanRefreshTriggerPricesBtn.disabled, false);
+  offline = false;
+  await context.refreshTriggerPrices();
+  assert.equal(context.actionPlanQuoteStatusEl.className, 'status success');
+  assert.match(context.actionPlanQuoteStatusEl.textContent, /1 price refreshed\. 0 refresh failures/);
+  assert.doesNotMatch(context.actionPlanQuoteStatusEl.textContent, /unavailable/);
+});
+
+test('normal price refresh reports cash-equivalent successes and failures explicitly', async () => {
+  let cash = {updated:['SGOV'],unavailable:[]};
+  const context = {analysisStatusEl:{},analysisRefreshPricesBtn:{},
+    fetch:async()=>({ok:true,json:async()=>({updated:1,analysis:[],cash_equivalent_prices:cash})}),
+    shouldRetryTwsAnalysisPriceRefresh:()=>false,enrichAnalysisWithPortfolioStatus:items=>items,
+    updateAnalysisSortHeaderState:()=>{},renderAnalysisList:()=>{},analysisTable:{classList:{toggle:()=>{}}},
+    formatSkippedPriceSymbols:()=>'',logFallbackPriceDetails:()=>{}};
+  vm.createContext(context);
+  vm.runInContext('async '+functionSource('refreshAnalysisPrices'),context);
+  await context.refreshAnalysisPrices();
+  assert.match(context.analysisStatusEl.textContent,/cash-equivalent prices updated: SGOV/);
+  assert.equal(context.analysisRefreshPricesBtn.disabled,false);
+  cash = {updated:[],unavailable:['SGOV']};
+  await context.refreshAnalysisPrices();
+  assert.match(context.analysisStatusEl.textContent,/no new cash-equivalent price: SGOV/);
+  assert.doesNotMatch(context.analysisStatusEl.textContent,/cash-equivalent prices updated/);
 });
 
 test('normal allocation table retains unavailable owned SGOV value in both trigger modes', () => {

@@ -44,7 +44,7 @@ class ManualAnalysisPriceTests(unittest.TestCase):
             "prices": {"TEST": None}, "price_sources": {}, "diagnostics": {}, "skipped_symbols": [],
         }) as fetch:
             result = web_server.refresh_latest_analysis_market_prices(self.conn)
-        fetch.assert_called_once_with(["TEST"], return_details=True, require_fresh_symbols={"TEST"})
+        fetch.assert_called_once_with(["TEST", "SGOV"], return_details=True, require_fresh_symbols={"TEST", "SGOV"})
         self.assertEqual(result["manual_override_symbols"], ["TEST"])
         self.assertEqual(result["updated"], 0)
         self.assertEqual(web_server.get_analysis_detail(self.conn, "TEST")["manual_price"], 125)
@@ -138,7 +138,7 @@ class ManualAnalysisPriceTests(unittest.TestCase):
     def test_refresh_does_not_override_manual_edit_while_ib_request_runs(self):
         web_server.update_manual_analysis_price(self.conn, "TEST", price=125)
         def quote_after_edit(symbols, return_details, require_fresh_symbols):
-            self.assertEqual(require_fresh_symbols, {"TEST"})
+            self.assertEqual(require_fresh_symbols, {"TEST", "SGOV"})
             web_server.update_manual_analysis_price(self.conn, "TEST", price=130)
             return {"prices": {"TEST": 80}, "price_sources": {"TEST": "last"},
                     "fresh_quote_symbols": ["TEST"],

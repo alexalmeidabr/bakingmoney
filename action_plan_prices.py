@@ -1,5 +1,6 @@
 """Select and retain market observations shared by both Action Plan workspaces."""
 import math
+import json
 from datetime import datetime, timedelta, timezone
 
 BUY_ACTIONS = {"Strong Add", "Add", "Starter Buy"}
@@ -426,6 +427,12 @@ def _migrate_contract_identity_key(conn):
 
 
 def init_schema(conn):
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS cash_equivalent_market_references (
+            symbol TEXT PRIMARY KEY, contract_key TEXT NOT NULL,
+            qualified_at TEXT NOT NULL, observation TEXT
+        )
+    """)
     exists = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='action_plan_price_observations'"
     ).fetchone()
@@ -547,3 +554,49 @@ def load_observations(conn, account_id):
         item["contract_key"] = item.get("contract_key") or None
         grouped.setdefault(item["symbol"], []).append(item)
     return grouped
+
+
+def save_cash_market_reference(conn, symbol, selection, observation=None):
+    """Share instrument prices for sizing, never account data or execution proof."""
+    selection = selection or {}
+    key = str(selection.get('contract_key') or '')
+    qualified_at = _iso(selection.get('qualified_at'))
+    if (selection.get('symbol') != symbol or not key.startswith('conid:')
+            or not key[6:].isdigit() or int(key[6:]) <= 0 or not qualified_at
+            or selection.get('security_type') != 'STK' or selection.get('currency') != 'USD'):
+        return False
+    previous = conn.execute('SELECT contract_key,qualified_at,observation FROM cash_equivalent_market_references WHERE symbol=?', (symbol,)).fetchone()
+    if previous and qualified_at < previous[1]:
+        return False
+    old = json.loads(previous[2]) if previous and previous[0] == key and previous[2] else None
+    item = _observation(observation) if observation else None
+    valid = (item is not None and item['symbol'] == symbol and item['contract_key'] == key
+             and item['security_type'] == 'STK' and item['currency'] == 'USD'
+             and item['retrieved_at'] is not None)
+    updated = bool(valid and (old is None or _rank(item) > _rank(old)))
+    if updated:
+        # Deliberately omit bid/ask and all account identifiers. The source
+        # reference cannot become a fresh paper-execution quote.
+        provider = selection.get('provider_profile') or 'TWS'
+        old = {field:item[field] for field in ('symbol','contract_key','security_type','currency',
+            'price','price_source','market_observed_at','retrieved_at','acquisition_kind','delayed','frozen')}
+        old['price_source'] = 'shared_tws_' + old['price_source']
+        old['price_warning'] = ' '.join(filter(None, (item.get('price_warning'),
+            f'Market price from {provider} TWS, shared for cash-equivalent sizing only. Execution requires fresh account-specific quotes.')))
+        old = _observation(old)
+    cursor = conn.execute('''INSERT INTO cash_equivalent_market_references(symbol,contract_key,qualified_at,observation)
+        VALUES (?,?,?,?) ON CONFLICT(symbol) DO UPDATE SET contract_key=excluded.contract_key,
+        qualified_at=excluded.qualified_at,observation=excluded.observation
+        WHERE excluded.qualified_at >= cash_equivalent_market_references.qualified_at''',
+        (symbol,key,qualified_at,json.dumps(old) if old else None))
+    return updated and cursor.rowcount > 0
+
+
+def load_cash_market_references(conn):
+    result = {}
+    for symbol,key,raw in conn.execute('SELECT symbol,contract_key,observation FROM cash_equivalent_market_references'):
+        item = json.loads(raw) if raw else None
+        if (item and item.get('symbol') == symbol and item.get('contract_key') == key
+                and item.get('security_type') == 'STK' and item.get('currency') == 'USD'):
+            result[symbol] = dict(item, persisted=True)
+    return result

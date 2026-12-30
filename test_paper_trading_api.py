@@ -116,7 +116,7 @@ class ApiTests(unittest.TestCase):
             for action in ('stop','pause'):
                 service.request(action);revision=store.control()['revision']
                 service.request(action)
-                h=Handler('/api/paper-trading/run',{'account':'DU12345','expected_revision':revision},{'X-Paper-Token':api.CONTROL_TOKEN})
+                h=Handler('/api/paper-trading/run',{'account':'DU12345','expected_revision':revision,'preview_id':'a'*32},{'X-Paper-Token':api.CONTROL_TOKEN})
                 api.dispatch(web,h,'POST');self.assertEqual(h.response[0],409)
                 self.assertIsNone(store.control()['command'])
 
@@ -137,18 +137,28 @@ class ApiTests(unittest.TestCase):
             revision = store.control()['revision']
             store.configure({'schedule_mode':'manual'})
             for command in ('run','arm'):
-                h = Handler('/api/paper-trading/'+command, {'account':'DU12345','expected_revision':revision}, {'X-Paper-Token':api.CONTROL_TOKEN})
+                body = {'account':'DU12345','expected_revision':revision}
+                if command == 'run': body['preview_id'] = 'a'*32
+                h = Handler('/api/paper-trading/'+command, body, {'X-Paper-Token':api.CONTROL_TOKEN})
                 api.dispatch(web,h,'POST')
                 self.assertEqual(h.response[0],409)
                 self.assertIsNone(store.control()['command'])
 
     def test_manual_run_requires_exact_confirmation_and_queues_from_paused(self):
         with mock.patch.dict('os.environ', {'IB_PAPER_TRADING_ALLOWED': 'true'}):
-            for body, expected in [({}, 400), ({'account': 'U12345','expected_revision':0}, 403), ({'account': 'DU12345','expected_revision':0}, 202)]:
+            for body, expected in [({}, 400), ({'account': 'U12345','expected_revision':0,'preview_id':'a'*32}, 403), ({'account': 'DU12345','expected_revision':0,'preview_id':'a'*32}, 202)]:
                 h = Handler('/api/paper-trading/run', body, {'X-Paper-Token': api.CONTROL_TOKEN})
                 api.dispatch(web, h, 'POST')
                 self.assertEqual(h.response[0], expected)
-            self.service.request.assert_called_once_with('run', account='DU12345', expected_revision=0)
+            self.service.request.assert_called_once_with('run', account='DU12345', expected_revision=0, preview_id='a'*32)
+
+    def test_run_requires_exact_typed_preview_identifier(self):
+        with mock.patch.dict('os.environ', {'IB_PAPER_TRADING_ALLOWED':'true'}):
+            for identity in (None, '', True, 'old', 'a'*31, 'g'*32):
+                body = dict(account='DU12345', expected_revision=0, preview_id=identity)
+                h = Handler('/api/paper-trading/run', body, {'X-Paper-Token':api.CONTROL_TOKEN})
+                api.dispatch(web, h, 'POST'); self.assertEqual(h.response[0], 400)
+        self.service.request.assert_not_called()
 
     def test_restore_guard_blocks_manual_cycle_before_any_order_is_submitted(self):
         from paper_execution import PaperStore

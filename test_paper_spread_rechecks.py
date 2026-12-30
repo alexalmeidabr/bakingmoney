@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from paper_execution import DEFAULTS, PaperEngine, PaperStore, TradingBlocked, evaluate_order, settings_patch
-from test_paper_execution import NOW, quote, row, snapshot
+from test_paper_execution import NOW, quote, row, snapshot, begin_execution_fixture
 from test_paper_working_orders import WorkingBroker
 
 
@@ -34,7 +34,7 @@ class SpreadChecks(unittest.TestCase):
         self.b.quote = prices
 
     def execute(self):
-        self.engine.command("run", account=self.b.account)
+        begin_execution_fixture(self.engine)
         self.engine.step()
 
     def advance(self, seconds):

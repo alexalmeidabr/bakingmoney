@@ -1,5 +1,8 @@
 # Paper preparation performance
 
+Manual Execute now consumes a validated preview instead of repeating universe
+preparation and allocation. See [validity and refresh rules](paper-validated-preview.md).
+
 Preparation retains all companies used by Linear v2. It overlaps at most six
 symbol jobs on the existing IB owner loop; it does not use a thread pool or
 disable ib_insync request throttling.

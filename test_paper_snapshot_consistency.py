@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from paper_execution import PaperEngine, PaperStore, TradingBlocked, PreparationSuperseded
+from test_paper_execution import execute_preview
 from test_paper_working_orders import WorkingBroker
 
 
@@ -78,7 +79,7 @@ class SnapshotConsistencyTests(unittest.TestCase):
         self.engine=PaperEngine(self.store,self.broker,clock=lambda:self.broker.now)
         self.engine.startup()
         self.store.configure({'schedule_mode':'manual','daily_turnover_pct':100,'max_working_orders':1})
-        self.engine.command('run',account=self.broker.account)
+        execute_preview(self.engine, self.broker.account)
         self.engine.step()
         self.before=self.store.control()
 

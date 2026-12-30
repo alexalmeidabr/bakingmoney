@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from cash_management import overlay
 from paper_execution import DEFAULTS, MissingQuote, RowPreflight, SnapshotBudget
-from test_paper_execution import NOW, quote
+from test_paper_execution import NOW, quote, execute_preview, begin_execution_fixture
 import test_cash_management as fixtures
 
 
@@ -99,7 +99,7 @@ class ReserveAndRetryTests(unittest.TestCase):
             if item['symbol']=='STK3':result['live']=False
             return result
         b.quote = prices
-        engine.command('run',account=b.account)
+        execute_preview(engine,b.account)
         engine.step()
         self.assertEqual([o['symbol'] for o in b.sent],['STK2'])
         b.fill_order(0)
@@ -124,7 +124,7 @@ class ReserveAndRetryTests(unittest.TestCase):
                 result.update(bid=99.62,ask=100.38)
             return result
         b.quote=prices
-        engine.command('run',account=b.account)
+        begin_execution_fixture(engine)
         engine.step()
         self.assertFalse(b.sent)
         self.assertEqual(store.status()['current_plan']['blocked'],[])

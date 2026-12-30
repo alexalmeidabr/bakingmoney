@@ -2,7 +2,7 @@ import copy
 import unittest
 from cash_management import overlay, configured_symbols
 from paper_execution import evaluate_order, TradingBlocked, DEFAULTS
-from test_paper_execution import snapshot, quote, NOW
+from test_paper_execution import snapshot, quote, NOW, begin_execution_fixture
 
 
 def stock(amount=8480.16, action='Add'):
@@ -247,7 +247,7 @@ class CashOrderSequencingTests(unittest.TestCase):
         self.store.configure({'schedule_mode':'manual', 'daily_turnover_pct':100})
 
     def test_park_waits_for_stock_order_and_uses_same_execution_journal(self):
-        self.engine.command('run', account=self.broker.account)
+        begin_execution_fixture(self.engine)
         self.engine.step()
         self.assertEqual([o['symbol'] for o in self.broker.sent], ['STK1'])
         self.engine.step()
@@ -261,7 +261,7 @@ class CashOrderSequencingTests(unittest.TestCase):
         self.broker.rows[0] = dict(self.park, action='Trim', cash_management_action='release',
                                   cash_management_max_sell_shares=10)
         self.broker.data['positions'] = {'2':dict(conid=2, symbol='STK2', quantity=100)}
-        self.engine.command('run', account=self.broker.account)
+        begin_execution_fixture(self.engine)
         self.engine.step()
         self.assertEqual([o['symbol'] for o in self.broker.sent], ['STK2'])
         self.broker.fill_order(0)
@@ -279,7 +279,7 @@ class CashOrderSequencingTests(unittest.TestCase):
                 value.update(bid=99.62, ask=100.38)
             return value
         self.broker.quote = prices
-        self.engine.command('run', account=self.broker.account)
+        begin_execution_fixture(self.engine)
         self.engine.step()
         self.assertFalse(self.broker.sent)
         self.assertEqual(self.engine.next_quote_due, NOW + timedelta(minutes=1))

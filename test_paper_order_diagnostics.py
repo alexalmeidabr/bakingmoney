@@ -11,7 +11,7 @@ from eventkit import Event
 from paper_broker import PaperBroker
 from paper_execution import PaperEngine, PaperStore, TradingBlocked
 from paper_preparation import PreparationCancelled
-from test_paper_execution import FakeBroker, NOW, quote, row
+from test_paper_execution import FakeBroker, NOW, quote, row, execute_preview
 
 
 class CommissionDiagnosticsTests(unittest.TestCase):
@@ -108,6 +108,9 @@ class CommissionDiagnosticsTests(unittest.TestCase):
         self.assertEqual(len(broker.ib.errorEvent),0)
 
     def test_native_warning_events_are_scoped_and_handlers_restored(self):
+        import asyncio
+        loop = asyncio.new_event_loop(); asyncio.set_event_loop(loop)
+        self.addCleanup(asyncio.set_event_loop, None); self.addCleanup(loop.close)
         native=IB()
         native.RequestTimeout=.5
         native.client.getReqId=lambda:77
@@ -140,7 +143,7 @@ class DurableOrderDiagnosticsTests(unittest.TestCase):
         preview=self.store.status()['current_plan']['preview_results'][0]
         self.assertEqual(preview['quantity'],3)
         self.assertEqual(preview['estimated_fee'],3)
-        self.engine.command('run',account=self.broker.account);self.engine.step()
+        execute_preview(self.engine, self.broker.account);self.engine.step()
         self.assertEqual(len(self.broker.sent),1)
         self.assertEqual(self.broker.sent[0]['quantity'],3)
         self.assertEqual(self.store.orders()[0]['estimated_fee'],3)
@@ -177,7 +180,7 @@ class DurableOrderDiagnosticsTests(unittest.TestCase):
         saved=self.store.status()['current_plan']
         self.assertEqual(saved['preview_results'][0]['state'],'blocked')
         self.assertEqual(saved['checks']['0']['broker_preview']['warningText'],'No fee returned')
-        self.engine.command('run',account=self.broker.account);self.engine.step()
+        execute_preview(self.engine, self.broker.account);self.engine.step()
         saved=PaperStore(self.store.path).status()['current_plan']
         self.assertIn('commission',saved['blocked'][0]['reason'])
         self.assertEqual(saved['checks']['0']['broker_preview']['warningText'],'No fee returned')

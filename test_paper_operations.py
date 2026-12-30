@@ -44,13 +44,13 @@ class OperationReceiptTests(unittest.TestCase):
                 self.assertEqual(self.store.control()['operation_receipts']['resolve-order']['status'],
                     'interrupted' if change else 'completed')
 
-    def test_preview_receipt_is_bound_to_connection_and_invalidated_by_resync(self):
+    def test_preview_receipt_survives_same_connection_sync_but_not_reconnection(self):
         broker=SimpleNamespace(connection_state=lambda:True)
         self.service._observe_connection(broker,preview_id='p1')
         self.service._observe_connection(broker)
         self.assertEqual(self.service.connection_status()['preview_id'],'p1')
         self.service._observe_connection(broker,sync_id='s1')
-        self.assertIsNone(self.service.connection_status()['preview_id'])
+        self.assertEqual(self.service.connection_status()['preview_id'],'p1')
         self.service._observe_connection(broker,preview_id='p2')
         self.assertEqual(self.service.connection_status()['sync_id'],'s1')
         self.assertEqual(self.service.connection_status()['preview_id'],'p2')
@@ -62,6 +62,17 @@ class OperationReceiptTests(unittest.TestCase):
         self.service._observe_connection(broker)
         self.assertIsNone(self.service.connection_status()['preview_id'])
         self.assertIsNone(PaperService(self.store,lambda:None).connection_status()['preview_id'])
+
+    def test_replacing_connected_broker_requires_a_new_preview_receipt(self):
+        original=SimpleNamespace(connection_state=lambda:True)
+        replacement=SimpleNamespace(connection_state=lambda:True)
+        self.service._observe_connection(original,preview_id='p1')
+        self.service._observe_connection(replacement,sync_id='s2')
+        self.assertIsNone(self.service.connection_status()['preview_id'])
+        self.service._observe_connection(replacement)
+        self.assertIsNone(self.service.connection_status()['preview_id'])
+        self.service._observe_connection(replacement,preview_id='p2')
+        self.assertEqual(self.service.connection_status()['preview_id'],'p2')
 
     def test_backup_deferral_preserves_sync_session_and_allows_heartbeat_expiry(self):
         for duration in (1,16):

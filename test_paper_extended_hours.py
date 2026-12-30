@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from paper_execution import DEFAULTS, PaperEngine, PaperStore, TradingBlocked, evaluate_order, settings_patch, quote_session
 from paper_preparation import Preparation
-from test_paper_execution import FakeBroker, quote, row, snapshot
+from test_paper_execution import FakeBroker, quote, row, snapshot, execute_preview
 from test_paper_broker import BrokerFixture
 
 NOW = datetime(2026, 12, 22, 7, 39, tzinfo=timezone.utc)
@@ -265,7 +265,7 @@ class ExtendedEngineTests(unittest.TestCase):
         result=self.store.status()['current_plan']['preview_results'][0]
         self.assertEqual(result['trading_session'],'extended')
         self.assertEqual(self.broker.sent,[])
-        self.engine.command('run',account=self.broker.account);self.engine.step()
+        execute_preview(self.engine, self.broker.account);self.engine.step()
         saved=self.store.orders()[0]
         self.assertEqual((saved['trading_session'],saved['trade_date'],saved['state']),('extended','2026-12-22','SUBMITTED'))
         self.assertEqual(self.broker.requested_session,'extended')
@@ -276,14 +276,14 @@ class ExtendedEngineTests(unittest.TestCase):
         self.engine.command('preview')
         self.assertEqual(self.broker.requested_session,'auto')
         self.assertEqual(self.store.status()['current_plan']['preview_results'][0]['trading_session'],'extended')
-        self.engine.command('run',account=self.broker.account);self.engine.step()
+        execute_preview(self.engine, self.broker.account);self.engine.step()
         self.assertEqual(len(self.broker.sent),1)
         self.assertEqual(self.store.orders()[0]['trading_session'],'extended')
         self.assertEqual(self.store.control()['settings']['trading_session'],'auto')
 
     def test_changed_native_session_is_uncertain_and_never_replayed(self):
         self.broker.correct_session=False
-        self.engine.command('run',account=self.broker.account);self.engine.step()
+        execute_preview(self.engine, self.broker.account);self.engine.step()
         self.assertEqual(self.store.orders()[0]['state'],'UNCERTAIN')
         self.engine.step()
         self.assertEqual(len(self.broker.sent),1)
@@ -294,7 +294,7 @@ class ExtendedEngineTests(unittest.TestCase):
         self.assertEqual(self.broker.sent,[])
 
     def test_restart_recovers_a_completed_extended_order_without_replaying(self):
-        self.engine.command('run',account=self.broker.account);self.engine.step()
+        execute_preview(self.engine, self.broker.account);self.engine.step()
         intent=self.broker.sent[0];qty=intent['quantity']
         self.broker.data['orders']=[dict(intent,status='Filled',filled=qty,outside_rth=True,
             client_id=None,order_id=None,perm_id=123,identity_source='completed')]
@@ -310,7 +310,7 @@ class ExtendedEngineTests(unittest.TestCase):
         self.assertEqual(len(self.broker.sent),1)
 
     def test_changed_broker_session_pauses_before_any_further_order(self):
-        self.engine.command('run',account=self.broker.account);self.engine.step()
+        execute_preview(self.engine, self.broker.account);self.engine.step()
         self.broker.data['orders'][0]['outside_rth']=False
         with self.assertRaisesRegex(TradingBlocked,'trading session'):
             self.engine.reconcile()

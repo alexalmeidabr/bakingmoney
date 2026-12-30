@@ -64,6 +64,38 @@ class RowPreflight:
 
 SPREAD_EXPIRED = 'Spread recheck window expired. Run a new preview.'
 QUOTE_EXPIRED = 'Live quote retry window expired. Run a new preview.'
+PREVIEW_LIFETIME_SECONDS = 300
+PREVIEW_VERSION = 'validated_preview_v1'
+
+
+def portfolio_binding(snapshot):
+    """Allocation inputs whose change needs a new preview, excluding mark-to-market NAV."""
+    return dict(account=snapshot['account'],
+                cash=number(snapshot.get('cash')),
+                positions={str(k):{field:p.get(field) for field in ('conid', 'symbol', 'quantity', 'currency', 'sec_type')}
+                           for k,p in snapshot['positions'].items() if number(p.get('quantity')) != 0})
+
+
+def preview_payload(plan):
+    # Checks keep their own append-only history as execution progresses. They
+    # cannot change the approved allocation, its inputs or preview results.
+    return {k:v for k,v in plan.items() if k not in {'checks', 'preparation_metrics', 'validation'}}
+
+
+def validate_preview(cycle, control, identity, now):
+    if not identity or not cycle or cycle['id'] != identity or control.get('last_cycle_id') != identity:
+        raise TradingBlocked('The confirmed preview is no longer current. Run a new preview.')
+    plan = cycle['plan']; validation = plan.get('validation') or {}
+    if (cycle['state'] != 'preview' or plan.get('preview_status') != 'complete'
+            or validation.get('version') != PREVIEW_VERSION
+            or validation.get('digest') != digest(preview_payload(plan))):
+        raise TradingBlocked('A complete, unused validated preview is required. Run a new preview.')
+    if cycle['revision'] != control['revision'] or plan['settings'] != control['settings']:
+        raise TradingBlocked('Preview controls changed. Run a new preview.')
+    if (not date(validation.get('validated_at')) <= now < date(validation.get('expires_at'))
+            or validation.get('trade_date') != broker_trade_date(now)):
+        raise TradingBlocked('Preview expired. Run a new preview (valid for at most five minutes).')
+    return plan
 
 
 def retry_deadline(cycle, retry):
@@ -468,6 +500,10 @@ class PaperStore:
             current = self._public_cycle(latest) if latest else None
             if current:
                 current['stale'] = current['state'] == 'preview' and current['revision'] != control['revision']
+                if current['state'] == 'preview':
+                    try: validate_preview(self.cycle(current['id']), control, current['id'], now_utc())
+                    except (TradingBlocked, KeyError) as exc:
+                        current.update(stale=True, stale_reason=str(exc))
                 current['orders'] = self._order_rows(c, c.execute('SELECT * FROM paper_orders WHERE cycle_id=? ORDER BY row_index', (current['id'],)))
             return dict(control=control, cycles=cycles, current_plan=current,
                         open_orders=self._order_rows(c, c.execute("SELECT * FROM paper_orders WHERE state NOT IN ('FILLED','CANCELLED','REJECTED','REVIEWED_NOT_EXECUTED') ORDER BY created_at,id")),
@@ -478,7 +514,7 @@ class PaperStore:
                         fills=[dict(r) for r in c.execute('SELECT * FROM paper_fills ORDER BY time DESC,exec_id DESC LIMIT ? OFFSET ?', (limit, offset))],
                         events=[dict(r) for r in c.execute('SELECT * FROM paper_events ORDER BY id DESC LIMIT ? OFFSET ?', (limit, offset))],
                         **{'total_'+key: c.execute('SELECT count(*) FROM paper_'+key).fetchone()[0] for key in ('orders', 'fills', 'events', 'cycles')},
-                        offset=offset, limit=limit)
+                        offset=offset, limit=limit, server_time=stamp())
     @staticmethod
     def _public_cycle(row):
         result = dict(row); plan = json.loads(result['plan']); result['blocked'] = json.loads(result['blocked'])
@@ -494,6 +530,7 @@ class PaperStore:
         result['preparation_metrics'] = plan.get('preparation_metrics')
         result['interruption_reason'] = plan.get('interruption_reason')
         result['checks'] = plan.get('checks', {})
+        result['validation'] = plan.get('validation')
         result['plan'] = {k: plan.get(k) for k in ('account', 'fingerprint', 'observed_at', 'settings')}
         result['plan']['rows'] = [{k: item.get(k) for k in ('symbol', 'action', 'current_price', 'target_weight_mid',
                                 'analysis_version_id', 'execution_blocked_reason', 'execution_contract')} for item in plan.get('rows', [])]
@@ -514,13 +551,15 @@ class PaperStore:
                 check['previous_preflights'] = prior.pop('previous_preflights', []) + [prior]
             checks[str(row_index)] = check
             c.execute('UPDATE paper_cycles SET plan=? WHERE id=?', (encode(plan), cycle_id))
-    def record_preview(self, cycle_id, result=None, status=None, metrics=None):
+    def record_preview(self, cycle_id, result=None, status=None, metrics=None, quote_attempts=None):
         # Estimates belong to the cycle, never to the broker order journal.
         with self.db() as c:
             c.execute('BEGIN IMMEDIATE')
             row = c.execute('SELECT plan,blocked FROM paper_cycles WHERE id=?', (cycle_id,)).fetchone()
             plan, blocked = json.loads(row['plan']), json.loads(row['blocked'])
             if result is not None:
+                if quote_attempts is not None:
+                    plan['rows'][result['row_index']]['quote_attempts'] = quote_attempts
                 plan.setdefault('preview_results', []).append(result)
                 plan['preview_results'].sort(key=lambda row:row['row_index'])
                 if result['state'] == 'blocked':
@@ -543,6 +582,49 @@ class PaperStore:
                            (identity, slot, 'preview' if preview else 'active', stamp(), encode(plan), control['revision'], int(bootstrap)))
             except sqlite3.IntegrityError: return None
         self.change(lambda v: v.update(last_cycle_id=identity))
+        return identity
+
+    def seal_preview(self, identity, now):
+        with self.db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            row = c.execute('SELECT plan,blocked FROM paper_cycles WHERE id=?', (identity,)).fetchone()
+            plan = json.loads(row['plan'])
+            plan['preview_blocked'] = json.loads(row['blocked'])
+            if len(plan.get('preview_results', [])) != len(plan['rows']):
+                raise TradingBlocked('Preview checks are incomplete.')
+            sessions = {str(check['quote']['conid']):quote_binding(check['quote'])
+                        for check in plan.get('checks', {}).values() if check.get('quote', {}).get('session_end')}
+            expires = min([now + timedelta(seconds=PREVIEW_LIFETIME_SECONDS),
+                           date(plan['observed_at']) + timedelta(seconds=PREVIEW_LIFETIME_SECONDS)]
+                          + [date(q['session_end']) for q in sessions.values()])
+            plan['preview_status'] = 'complete'
+            plan['validation'] = dict(version=PREVIEW_VERSION, validated_at=stamp(now), expires_at=stamp(expires),
+                trade_date=broker_trade_date(now), sessions=sessions, digest=digest(preview_payload(plan)))
+            c.execute('UPDATE paper_cycles SET plan=? WHERE id=?', (encode(plan), identity))
+
+    def activate_preview(self, identity, revision, account, manual, *, clock=now_utc):
+        # Claim this exact cycle once, atomically with the manual authorization.
+        # A newer preview, Pause, settings update or second Execute wins by
+        # making the comparison fail; no replacement plan is built implicitly.
+        with self.db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            control = json.loads(c.execute('SELECT data FROM paper_control WHERE id=1').fetchone()[0])
+            control['settings'] = {**DEFAULTS, **control['settings']}
+            row = c.execute('SELECT * FROM paper_cycles WHERE id=?', (identity,)).fetchone()
+            cycle = dict(row) if row else None
+            if cycle: cycle['plan'] = json.loads(cycle['plan'])
+            plan = validate_preview(cycle, control, identity, clock())
+            if control['revision'] != revision or plan['account'] != account or control['state'] not in {'paused', 'running'}:
+                raise PreparationSuperseded('Preview confirmation was superseded by newer controls.')
+            if c.execute("SELECT 1 FROM paper_cycles WHERE state='active'").fetchone():
+                raise TradingBlocked('A paper cycle is already active.')
+            if c.execute("SELECT 1 FROM paper_orders WHERE state NOT IN ('FILLED','CANCELLED','REJECTED','REVIEWED_NOT_EXECUTED')").fetchone():
+                raise TradingBlocked('Resolve outstanding orders before executing a preview.')
+            if manual:
+                control.update(state='manual', account=account, cancel_requested=False,
+                    reason='Executing the validated preview once; automatic trading is off.', revision=revision+1)
+            c.execute("UPDATE paper_cycles SET state='active',revision=?,blocked='[]' WHERE id=?", (control['revision'], identity))
+            c.execute('UPDATE paper_control SET data=? WHERE id=1', (encode(control),))
         return identity
     @staticmethod
     def _advance(c, cycle, retry, block=None):
@@ -1032,7 +1114,7 @@ class PaperEngine:
             self.store.pause(problem, failure=True)
             if strict: raise TradingBlocked(problem)
         return data
-    def command(self, name, account=None, expected_revision=None, recovery_id=None, order_ref=None, confirmation=None):
+    def command(self, name, account=None, expected_revision=None, recovery_id=None, order_ref=None, confirmation=None, preview_id=None):
         if name in {'review-order','resolve-order'}:
             from paper_order_recovery import prepare, resolve
             return (prepare(self, account, expected_revision, order_ref) if name == 'review-order'
@@ -1089,6 +1171,22 @@ class PaperEngine:
             state = self.store.control()['state']
             if state not in {'paused', 'running'}: raise TradingBlocked('A paper cycle is already active; wait or pause it first.')
             manual = state == 'paused'
+            cycle = self.store.cycle(preview_id) if preview_id else None
+            plan = validate_preview(cycle, self.store.control(), preview_id, self.clock())
+            if plan['account'] != self.broker.account or plan['fingerprint'] != self.broker.fingerprint():
+                raise TradingBlocked('Preview account or analysis/allocation inputs changed. Run a new preview.')
+            if portfolio_binding(plan['account_snapshot']) != portfolio_binding(data):
+                raise TradingBlocked('Holdings or cash changed since preview. Run a new preview.')
+            basis = number(plan['account_snapshot']['nav'])
+            if basis <= 0 or abs(number(data['nav']) / basis - 1) * 100 > plan['settings']['max_price_drift_pct']:
+                raise TradingBlocked('Portfolio value changed materially since preview. Run a new preview.')
+            if self._reconnected_at is not None and self._reconnected_at > date(plan['validation']['validated_at']):
+                raise TradingBlocked('Broker connection changed after preview. Run a new preview.')
+            if self.stop_event.is_set(): raise PreparationSuperseded('Paper monitor stopped before execution.')
+            with self.action_lock:
+                identity = self.store.activate_preview(preview_id, revision, account, manual, clock=self.clock)
+            self.store.event('cycle', f'Executing validated preview {identity}; refreshing trade checks only.')
+            return identity
         return self._begin(data, 'preview:' + uuid.uuid4().hex if name == 'preview' else 'manual:' + uuid.uuid4().hex,
                            name == 'preview', expected_revision=revision, manual=manual)
     def _begin(self, data, slot, preview=False, expected_revision=None, manual=False):
@@ -1216,7 +1314,7 @@ class PaperEngine:
                             result = dict(row_index=index, state='blocked', reason=reason)
                             self.store.event('blocked', f"{item.get('symbol')}: {reason}")
                         self._preparation.quote_waits.pop(item['symbol'], None)
-                        self.store.record_preview(identity, result=result)
+                        self.store.record_preview(identity, result=result, quote_attempts=(retry or item).get('quote_attempts', 0))
                         self._preparation.advance(item.get('symbol'))
                     self._preparation.check()
                     if self.broker.fingerprint() != plan['fingerprint']:
@@ -1224,7 +1322,7 @@ class PaperEngine:
                 except BaseException:
                     self.store.record_preview(identity, status='incomplete')
                     raise
-                self.store.record_preview(identity, status='complete')
+                self.store.seal_preview(identity, self.clock())
                 with self.action_lock:
                     self.store.change(lambda v: v.update(reason='Preview ready; execution remains paused.',order_resolution_requires_preview=False)
                         if v['state'] == 'paused' and v['revision'] == control['revision'] else None)
@@ -1247,6 +1345,7 @@ class PaperEngine:
             return self._checked_intent(cycle, item, data, check, retry)
         except Exception as exc:
             check.update(getattr(exc, 'diagnostics', {}))
+            if isinstance(exc, MissingQuote): check['quote'] = dict(exc.binding)
             if isinstance(exc, WideSpread): check['wide_spread'] = True
             check['reason'] = (str(exc) or type(exc).__name__)[:2000]
             raise
@@ -1300,12 +1399,18 @@ class PaperEngine:
             options['fresh'] = True
         quote = self.broker.quote(item, data, **options)
         check['quote'] = {k:diagnostic_value(quote.get(k)) for k in
-            ('bid','ask','observed_at','trading_session','live','halted','min_tick','conid')}
+            ('bid','ask','observed_at','trading_session','session_start','session_end','live','halted','min_tick','conid')}
         try:
             bid, ask = number(quote.get('bid')), number(quote.get('ask'))
             if bid > 0 and ask >= bid: check['spread_pct'] = (ask-bid)/((ask+bid)/2)*100
         except TradingBlocked: pass
         check['stage'] = 'market_protection'
+        validation = cycle['plan'].get('validation')
+        if validation and cycle['state'] == 'active':
+            original = validation['sessions'].get(str(quote.get('conid')))
+            if (broker_trade_date(self.clock()) != validation['trade_date']
+                    or original is None or quote_binding(quote) != original):
+                raise TradingBlocked('Preview trading date or session changed. Run a new preview.')
         if self._reconnected_at is not None and date(quote.get('observed_at')) < self._reconnected_at:
             raise TradingBlocked('Execution quote predates the new paper connection.')
         check['max_spread_pct'] = spread_limit(settings, quote.get('trading_session', 'regular'))
@@ -1665,7 +1770,9 @@ class PaperService:
             same_session = broker is self._connection_broker and previous['state'] == 'connected'
             self._connection = dict(state=state, checked_at=now_utc().isoformat(),
                 sync_id=(sync_id or (previous['sync_id'] if same_session else None)) if state == 'connected' else None,
-                preview_id=(preview_id or (previous.get('preview_id') if same_session and sync_id is None else None))
+                # An ordinary sync retains this connection's validated preview.
+                # A disconnect, recovery invalidation or new owner clears it.
+                preview_id=(preview_id or (previous.get('preview_id') if same_session else None))
                     if state == 'connected' else None)
             self._connection_tick = time.monotonic()
             self._connection_broker = broker
@@ -1683,7 +1790,7 @@ class PaperService:
         if not self.owns_process: return
         self.thread = threading.Thread(target=self._run, name='BakingMoney-Paper-Execution', daemon=True)
         self.thread.start()
-    def request(self, name, account=None, expected_revision=None, recovery_id=None, order_ref=None, confirmation=None):
+    def request(self, name, account=None, expected_revision=None, recovery_id=None, order_ref=None, confirmation=None, preview_id=None):
         if not self.thread or not self.thread.is_alive() or not self.owns_process:
             raise TradingBlocked('The paper monitor is not available in this app process.')
         with self.actions:
@@ -1694,6 +1801,8 @@ class PaperService:
             active = self.store.cycle(self.store.control().get('last_cycle_id'))
             if name in {'arm', 'run', 'preview'} and active and active['state'] == 'active':
                 raise TradingBlocked('A paper cycle is already active; wait or pause it first.')
+            if name == 'run':
+                validate_preview(active, self.store.control(), preview_id, now_utc())
             def enqueue(value):
                 if name in {'arm', 'run', 'recover','review-order','resolve-order'} and (isinstance(expected_revision, bool) or not isinstance(expected_revision, int)
                         or value['revision'] != expected_revision):
@@ -1707,6 +1816,7 @@ class PaperService:
                         or (value.get('baseline_recovery') or {}).get('id') != recovery_id):
                     raise TradingBlocked('This baseline review is stale. Sync broker and review again.')
                 value['command'] = dict(name=name, account=account, revision=value['revision'], request_id=uuid.uuid4().hex)
+                if name == 'run': value['command']['preview_id'] = preview_id
                 if name == 'recover': value['command']['recovery_id'] = recovery_id
                 if name == 'review-order':
                     value['command']['order_ref'] = order_ref
@@ -1787,6 +1897,7 @@ class PaperService:
                                             if command['name'] == 'recover': arguments['recovery_id'] = command.get('recovery_id')
                                             if command['name'] == 'review-order': arguments['order_ref'] = command['order_ref']
                                             if command['name'] == 'resolve-order': arguments['confirmation'] = command['confirmation']
+                                            if command['name'] == 'run': arguments['preview_id'] = command.get('preview_id')
                                             result = engine.command(command['name'], **arguments)
                                             self.store.record_operation(command, 'completed',
                                                 {'reconcile':'Broker sync complete.','preview':'Preview ready.',

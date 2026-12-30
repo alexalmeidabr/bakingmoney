@@ -11,7 +11,7 @@ from ib_insync import IB as NativeIB, OrderState, TradeLogEntry
 import paper_broker
 from paper_execution import PaperEngine, PaperStore, TradingBlocked, OrderNotSubmitted, submission_state
 import test_paper_broker as fixtures
-from test_paper_execution import FakeBroker, NOW, row
+from test_paper_execution import FakeBroker, NOW, row, begin_execution_fixture
 
 
 class SubmissionBoundaryTests(fixtures.BrokerFixture):
@@ -260,7 +260,7 @@ class SubmissionRecoveryTests(TestCase):
         self.broker = FakeBroker()
         self.engine = PaperEngine(self.store, self.broker, clock=lambda: NOW)
         self.engine.startup(); self.store.configure({'schedule_mode': 'manual'})
-        self.engine.command('run', account=self.broker.account); self.engine.step()
+        begin_execution_fixture(self.engine); self.engine.step()
         self.intent = self.store.orders()[0]
 
     def remote(self, **patches):
@@ -418,7 +418,7 @@ class SubmissionRecoveryTests(TestCase):
         broker.plan, broker.submit = plan, submit
         engine = PaperEngine(fresh, broker, clock=lambda: NOW)
         engine.startup(); fresh.configure({'schedule_mode': 'manual'})
-        engine.command('run', account=broker.account); engine.step(); engine.step()
+        begin_execution_fixture(engine); engine.step(); engine.step()
         self.assertEqual(len(broker.sent), 1)
         self.assertEqual(fresh.control()['state'], 'paused')
         self.assertEqual(fresh.orders()[0]['state'], 'UNTRANSMITTED')

@@ -152,13 +152,13 @@
           const preparing=data?.control?.preparation?.status==='running';
           const historical=preparing || plan?.state==='active';
           const matches=plan?.id===receipt.cycle_id && plan?.state==='preview' && plan?.preview_status==='complete';
-          const current=valid && !dirty.size && !operation() && !working() && matches && !plan.stale && plan.revision===data.control.revision
-            && recent(ageOf(receipt)) && state==='connected' && connection.preview_id===receipt.id;
+          const current=valid && !dirty.size && !operation() && !working() && matches && previewCurrent();
           const results=matches?plan.preview_results || []:[];
           const planned=results.filter(r=>r.state==='planned').length, blocked=results.filter(r=>r.state==='blocked').length;
           text=current?(planned?'Ready':'No executable trades'):historical?'Previous preview':'Outdated — preview again';
           tone=current && planned?'completed':historical?'idle':'interrupted';
           detail=`Last completed preview: ${fullTime(receipt)}.${matches?` ${planned} planned · ${blocked} blocked.`:''}`;
+          if(current)detail+=` Execute this plan before ${new Date(plan.validation.expires_at).toLocaleTimeString()}. Fresh quotes, broker balances and fees are checked again.`;
           if(current && !planned)detail+=' Checks completed; no trades are currently eligible.';
           else if(!current)detail+=dirty.size?' Save settings, then preview again.':preparing?' A replacement plan is being prepared; these preview results are historical.':plan?.state==='active'?' Execution has started; these preview results are historical.':' Run a new preview to check current holdings and market conditions.';
         }
@@ -170,6 +170,24 @@
       el('paper-sync-button-label').textContent=syncFresh?'Sync again':'Sync broker';
       el('paper-reconcile').className=syncFresh?'paper-sync-fresh':'';
       el('paper-reconcile').setAttribute('title',syncFresh?'Recently synced. You can refresh broker holdings again manually.':'Read current holdings, balances and orders from the paper broker.');
+    }
+    function previewConnectionCurrent() {
+      const connection=data?.broker_connection, receipt=data?.control?.operation_receipts?.preview;
+      const elapsed=connectionReceivedAt===null?Infinity:Math.max(0,((env.now || Date.now)()-connectionReceivedAt)/1000);
+      return connection?.state==='connected' && Number.isFinite(connection.age_seconds)
+        && connection.age_seconds>=0 && connection.age_seconds+elapsed<=75
+        && receipt?.status==='completed' && receipt.id && receipt.cycle_id===data?.current_plan?.id
+        && connection.preview_id===receipt.id;
+    }
+    function previewCurrent() {
+      const plan=data?.current_plan, proof=plan?.validation;
+      const elapsed=connectionReceivedAt===null?Infinity:Math.max(0,((env.now || Date.now)()-connectionReceivedAt)/1000);
+      const server=Date.parse(data?.server_time || data?.broker_connection?.server_time);
+      const now=server+elapsed*1000;
+      return plan?.state==='preview' && plan.preview_status==='complete' && !plan.stale
+        && plan.revision===data?.control?.revision && proof?.version==='validated_preview_v1'
+        && previewConnectionCurrent()
+        && Date.parse(proof.validated_at)<=now && now<Date.parse(proof.expires_at);
     }
     function permitted(action) {
       if (!visible() || !valid || !data?.csrf_token || busy || confirming) return false;
@@ -184,6 +202,7 @@
       }
       if (['arm','run'].includes(action) && (read || !permission().allowed || !exactAccount() || permission().configured === false || dirty.size)) return false;
       if (['arm','run'].includes(action) && data.control.order_resolution_requires_preview) return false;
+      if (action==='run' && !previewCurrent()) return false;
       if (['arm','run','preview'].includes(action) && data.control.order_resolution_conflict) return false;
       if (action === 'arm' && data?.control?.settings?.schedule_mode === 'manual') return false;
       if (action === 'reconcile' && (snapshotProgress() || data?.control?.busy || data?.control?.command)) return false;
@@ -193,6 +212,10 @@
       return true;
     }
     function controls() {
+      if(confirmation?.action==='run' && !previewConnectionCurrent()) {
+        closeConfirmation();
+        message('Broker connection evidence changed or expired. Run Preview plan again before Execute.', 'error');
+      }
       workflowStatus();
       renderOrderResolution();
       renderOrderReview();
@@ -204,6 +227,7 @@
       el('paper-settings-cancel').disabled=busy;
       el('paper-settings-close').disabled=busy;
       el('paper-confirm-submit').disabled = !confirmation || !permitted(confirmation.action);
+      if(confirmation?.action==='run' && confirmation.preview_id!==data.current_plan?.id) el('paper-confirm-submit').disabled=true;
       if (confirmation) el('paper-confirm-submit').textContent = read ? 'Refreshing status…' : confirmation.action === 'recover' ? 'Accept reviewed holdings' : confirmation.action === 'run' ? 'Execute on paper account' : 'Enable schedule';
       const mode = el('paper-setting-schedule_mode').value || data?.control?.settings?.schedule_mode || 'manual';
       el('paper-schedule-fields').hidden = mode === 'manual';
@@ -223,6 +247,7 @@
       else if (working()) readiness = operation() ? `${operation()}. Follow progress in Plan & orders below.`
         : data.control.state === 'paused' ? 'Execution is paused. Broker order status still needs reconciliation; see the pause reason below.'
         : 'Orders are being checked. Follow their status below.';
+      else if (!previewCurrent()) readiness = data.current_plan?.stale_reason || 'Run Preview plan before Execute. Previews expire after at most five minutes or at session close.';
       el('paper-readiness').textContent = readiness; el('paper-readiness').hidden = !readiness;
       const pauseReason = valid && data?.control?.state === 'paused' ? data.control.reason : '';
       el('paper-execution-message').textContent = pauseReason ? `Last pause reason: ${pauseReason}` : '';
@@ -431,7 +456,7 @@
           state:'Waiting for spread', tone:'blocked', trading_session:'regular',
           reason:`Recheck ${waiting.attempt} of ${current.plan.settings.spread_retries} due ${new Date(waiting.retry_at).toLocaleTimeString()}. ${waiting.reason}`};
         const block = (current.blocked || []).find(b=>b.row_index === index || (b.row_index == null && b.symbol === item.symbol));
-        const reason = block?.reason || (result?.state === 'blocked' ? result.reason : '') || item.execution_blocked_reason;
+        const reason = block?.reason || (current.state === 'preview' && result?.state === 'blocked' ? result.reason : '') || item.execution_blocked_reason;
         let state = reason ? 'Blocked' : current.state === 'preview' ? 'Needs preview' : current.state === 'active' ? 'Awaiting execution'
           : current.state === 'abandoned' ? 'Not attempted' : 'Skipped';
         if (current.state === 'preview' && !reason) {
@@ -510,7 +535,7 @@
       function ageStatus(){
         if(seq!==ageGeneration)return;
         ageTimer=null;
-        if(visible()) {if(el('paper-order-dialog').open)controls();else workflowStatus();ageTimer=env.setTimeout(ageStatus,15000);}
+        if(visible()) {controls();ageTimer=env.setTimeout(ageStatus,15000);}
       }
       if(visible() && valid && (data?.broker_connection || data?.control?.order_recovery))ageTimer=env.setTimeout(ageStatus,15000);
     }
@@ -580,13 +605,13 @@
           await refresh();
           confirming = false; controls();
           if (!permitted(action)) return;
-          confirmation = {action, key: accountKey, revision: data.control.revision, recovery_id:data.control.baseline_recovery?.id};
+          confirmation = {action, key: accountKey, revision: data.control.revision, recovery_id:data.control.baseline_recovery?.id, preview_id:data.current_plan?.id};
           el('paper-confirm-holdings').replaceChildren();
           el('paper-confirm-title').textContent = action === 'recover' ? 'Review paper holdings baseline?' : action === 'run' ? 'Execute paper action plan?' : 'Enable scheduled paper trading?';
           el('paper-confirm-description').textContent = action === 'recover'
             ? `Review these current broker holdings for paper account ${permission().account}. Accepting initializes the reconciliation checkpoint for older saved records. Execution stays paused; interrupted trades will not resume. No orders will be sent. TWS holdings and execution evidence are checked again before saving.`
             : action === 'run'
-            ? `Rebuild and execute one fresh action plan on paper account ${permission().account}, using your saved limits. Quotes, quantities and eligibility may change from this preview. ${data.control.state === 'running' ? 'Your schedule will stay enabled.' : 'The schedule will stay off.'}`
+            ? `Execute this validated preview on paper account ${permission().account} before ${new Date(data.current_plan.validation.expires_at).toLocaleTimeString()}. Allocation targets stay fixed. Trade quotes, broker holdings, balances, fees and risk limits are checked again; quantities and eligibility may change. ${data.control.state === 'running' ? 'Your schedule will stay enabled.' : 'The schedule will stay off.'}`
             : `Allow the saved schedule to submit paper orders on ${permission().account}, using your saved limits.`;
           if (action === 'run') el('paper-confirm-description').textContent += ' Trading hours are automatic: regular sessions first, or supported extended sessions for manual execution. Closed or unknown sessions block new orders.';
           if (['run','arm'].includes(action)) el('paper-confirm-description').textContent += ` Up to ${data.control.settings?.max_working_orders || 5} working orders at once. Pending buys reserve cash and estimated fees.`;
@@ -624,6 +649,10 @@
         confirm_not_executed:el('paper-order-attest').checked,acknowledge_no_broker_receipt:el('paper-order-ack').checked,
         reason:el('paper-order-reason').value.trim()};
       if (['arm', 'run'].includes(action)) body = {account: permission().account, expected_revision: approval.revision};
+      if (action==='run') {
+        if(approval.preview_id!==data.current_plan?.id) { closeConfirmation(); message('The preview changed. Review and confirm the new preview.', 'error'); return; }
+        body.preview_id=approval.preview_id;
+      }
       if (action === 'recover') body = {account:permission().account,expected_revision:approval.revision,recovery_id:approval.recovery_id};
       if (action === 'settings') {
         const patch = {};

@@ -569,6 +569,42 @@ class ResearchTests(unittest.TestCase):
         self.assertFalse(run['supervision']['ready'])
         self.assertEqual(2, run['supervision']['author_executions'])
 
+    def test_list_limitations_reach_coordinator_unchanged(self):
+        histories = companions()
+        histories['growth_trajectory.json']['limitations'] = [
+            'Only two standalone quarters.', 'No annual comparison.', 'No longer series.']
+        histories['cash_reconciliation.json']['limitations'] = [
+            'Short history.', 'Working capital may reverse.', 'Capex split unknown.', 'No debt schedule.']
+        originals = {name: json.dumps(doc) for name, doc in histories.items()}
+        with patch(__name__ + '.companions', return_value=histories):
+            self.pair()
+        before = self.run_state()['stages']['evidence_assembler']['output_bundle']
+        self.assertEqual('ready', self.execute()['status'])
+        turn = self.host.threads[self.host.sent[0]]
+        documents = json.loads(turn['items'][0]['content'][0]['text'])['documents']
+        for name, raw in originals.items():
+            self.assertEqual(raw, documents[name])
+        run = self.run_state()
+        self.assertEqual(before, run['stages']['evidence_assembler']['output_bundle'])
+        self.assertEqual('awaiting_verifier', run['presentation_status'])
+        self.assertEqual(['evidence_verifier'], run['supervision']['ready'])
+        self.assertFalse(run['save_required'])
+        self.assertEqual('already_completed', self.execute()['status'])
+        self.assertEqual(1, len(self.host.sent))
+
+    def test_invalid_limitation_stops_before_coordinator_claim(self):
+        histories = companions()
+        histories['growth_trajectory.json']['limitations'] = ['Only two quarters.', '  ']
+        with patch(__name__ + '.companions', return_value=histories):
+            self.pair()
+        before = self.run_state()
+        with self.assertRaisesRegex(ValueError, r'growth_trajectory\.json\.limitations\[1\]'):
+            self.execute()
+        self.assertFalse(self.host.sent)
+        after = self.run_state()
+        self.assertFalse(after.get('research_claims'))
+        self.assertEqual(before['revision'], after['revision'])
+
     def test_rejected_companion_stops_before_turn(self):
         self.pair()
         read = coordinator.get_file
@@ -764,6 +800,27 @@ class ResearchTests(unittest.TestCase):
 
 
 class ContractTests(unittest.TestCase):
+    def test_history_limitations_require_nonblank_text_without_coercion(self):
+        from subscription_research_checks import companion
+        seed = dict(symbol='NVDA', as_of='2026-11-30')
+        for name, doc in companions().items():
+            for value in ('Two periods.', ['Two periods.'], ['  Short series. ', 'No annual data.']):
+                with self.subTest(name=name, value=value):
+                    history = dict(doc, limitations=value)
+                    original = copy.deepcopy(history)
+                    self.assertEqual({'q3-release'}, companion(name, history, seed))
+                    self.assertEqual(original, history)
+            for value in (None, '', ' \n', 1, False, {}, [], [''], ['Short.', None],
+                          [True], [42], [['Nested']], [{'text': 'Short.'}], ['A', '\t', 'B']):
+                with self.subTest(name=name, value=value):
+                    with self.assertRaises(ValueError) as error:
+                        companion(name, dict(doc, limitations=value), seed)
+                    self.assertIn(name + '.limitations', str(error.exception))
+            del doc['limitations']
+            with self.assertRaises(ValueError) as error:
+                companion(name, doc, seed)
+            self.assertIn(name + '.limitations', str(error.exception))
+
     def test_history_rejects_bad_cash_math_wrong_units_and_placeholder_data(self):
         from subscription_research_checks import CASH, GROWTH, companion
         seed = dict(symbol='NVDA', as_of='2026-11-30')

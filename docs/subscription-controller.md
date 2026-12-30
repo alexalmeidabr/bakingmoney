@@ -138,8 +138,11 @@ The underlying stage remains open until its review is accepted.
 Before dispatch the controller checks all eight coverage topics, original
 findings, the dated draft and its claim ledger. For automatic coordination,
 the assembler receives the history contract in its original assignment.
-Both JSON companions need company, cutoff, limitations, and sourced rows
-with period, units and location. Growth observations distinguish reported
+Both JSON companions need company, cutoff, `limitations`, and sourced rows
+with period, units and location. Explain any short history in `limitations`
+using one nonblank string or a nonempty array of nonblank strings. The
+controller preserves the supplied format and identifies invalid entries
+by their zero-based index. Growth observations distinguish reported
 and derived figures. Each cash bridge must reconcile operating cash less
 investment to unadjusted FCF, then signed adjustments to adjusted FCF.
 Include the separate owner-cash estimate and basis. Keep all other required

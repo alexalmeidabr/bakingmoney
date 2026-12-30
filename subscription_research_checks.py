@@ -10,8 +10,9 @@ GROWTH = 'growth_trajectory.json'
 CASH = 'cash_reconciliation.json'
 
 HISTORY_CONTRACT = """Supply both historical companions as complete JSON objects. Keep all mandatory
-methodology detail. Each needs symbol, as_of (same cutoff), status "complete", limitations (explain any
-short series), and a nonempty rows array. Each row needs period, units, source_id and location (passage
+methodology detail. Each needs symbol, as_of (same cutoff), status "complete", limitations, and a nonempty
+rows array. In both files, limitations must be a nonblank JSON string or a nonempty JSON array of
+nonblank strings. Explain any short series. Each row needs period, units, source_id and location (passage
 or table). Use the same source IDs as the evidence ledger. For growth_trajectory.json include metric,
 finite numeric value, basis "reported" or "derived" and calculation if derived. For cash_reconciliation.json
 include operating_cash_flow, investment (positive spend net of proceeds), unadjusted_fcf (operating cash
@@ -33,11 +34,29 @@ def number(value):
         return False
 
 
+class CompanionConflict(RunConflict):
+    """Console-safe schema error. Never include author values or arbitrary paths."""
+
+
 def companion(name, doc, seed):
-    require(isinstance(doc, dict) and doc.get('symbol') == seed['symbol']
-            and doc.get('as_of') == seed['as_of'] and doc.get('status') == 'complete'
-            and _text(doc.get('limitations')) and isinstance(doc.get('rows'), list) and doc['rows'],
-            'Incomplete or mismatched historical companion ' + name)
+    require(name in (CASH, GROWTH), 'Unknown historical companion')
+
+    def check(condition, message):
+        if not condition:
+            raise CompanionConflict(f'Historical companion {name}{message}')
+
+    check(isinstance(doc, dict), ' must be a JSON object')
+    check(doc.get('symbol') == seed['symbol'], '.symbol differs from inventory')
+    check(doc.get('as_of') == seed['as_of'], '.as_of must match the research cutoff')
+    check(doc.get('status') == 'complete', '.status must be "complete"')
+    limitations = doc.get('limitations')
+    if isinstance(limitations, list):
+        check(limitations, '.limitations must not be an empty array')
+        for index, item in enumerate(limitations):
+            check(_text(item), f'.limitations[{index}] must be a nonblank string')
+    else:
+        check(_text(limitations), '.limitations must be a nonblank string or a nonempty array of nonblank strings')
+    check(isinstance(doc.get('rows'), list) and doc['rows'], '.rows must be a nonempty array')
     sources = set()
     for row in doc['rows']:
         require(isinstance(row, dict) and all(_text(row.get(k)) for k in

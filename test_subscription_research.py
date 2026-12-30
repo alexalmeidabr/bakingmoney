@@ -1,7 +1,10 @@
 """Two real disposable journal/HTTP assignments. No network model or user data."""
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 import copy
+import io
 import json
+import runpy
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -569,6 +572,82 @@ class ResearchTests(unittest.TestCase):
         self.assertFalse(run['supervision']['ready'])
         self.assertEqual(2, run['supervision']['author_executions'])
 
+    def test_list_limitations_reach_coordinator_unchanged(self):
+        histories = companions()
+        histories['growth_trajectory.json']['limitations'] = [
+            'Only two standalone quarters.', 'No annual comparison.', 'No longer series.']
+        histories['cash_reconciliation.json']['limitations'] = [
+            'Short history.', 'Working capital may reverse.', 'Capex split unknown.', 'No debt schedule.']
+        originals = {name: json.dumps(doc) for name, doc in histories.items()}
+        with patch(__name__ + '.companions', return_value=histories):
+            self.pair()
+        before = self.run_state()['stages']['evidence_assembler']['output_bundle']
+        self.assertEqual('ready', self.execute()['status'])
+        turn = self.host.threads[self.host.sent[0]]
+        documents = json.loads(turn['items'][0]['content'][0]['text'])['documents']
+        for name, raw in originals.items():
+            self.assertEqual(raw, documents[name])
+        run = self.run_state()
+        self.assertEqual(before, run['stages']['evidence_assembler']['output_bundle'])
+        self.assertEqual('awaiting_verifier', run['presentation_status'])
+        self.assertEqual(['evidence_verifier'], run['supervision']['ready'])
+        self.assertFalse(run['save_required'])
+        self.assertEqual('already_completed', self.execute()['status'])
+        self.assertEqual(1, len(self.host.sent))
+
+    def test_invalid_limitation_stops_before_coordinator_claim(self):
+        histories = companions()
+        histories['growth_trajectory.json']['limitations'] = ['Only two quarters.', '  ']
+        with patch(__name__ + '.companions', return_value=histories):
+            self.pair()
+        before = self.run_state()
+        with self.assertRaisesRegex(ValueError, r'growth_trajectory\.json\.limitations\[1\]'):
+            self.execute()
+        self.assertFalse(self.host.sent)
+        after = self.run_state()
+        self.assertFalse(after.get('research_claims'))
+        self.assertEqual(before['revision'], after['revision'])
+
+    def test_both_clis_report_invalid_limitation_without_disclosing_values(self):
+        from review_runs import RunConflict
+
+        def held_cli(module, args, *hosts):
+            stderr = io.StringIO()
+            with (patch.object(sys, 'argv', [module.__file__, *args]),
+                  patch.object(sys, 'path', sys.path.copy()),
+                  patch('tools.subscription_host.CodexHost', side_effect=[nullcontext(h) for h in hosts]),
+                  redirect_stderr(stderr), redirect_stdout(io.StringIO()),
+                  self.assertRaises(SystemExit) as exit_):
+                runpy.run_path(module.__file__, run_name='__main__')
+            self.assertEqual(1, exit_.exception.code)
+            self.assertNotIn('private-marker', stderr.getvalue())
+            return next(line for line in stderr.getvalue().splitlines() if line.startswith('HOLD'))
+
+        self.launch('omission_auditor')
+        author = ResearchHost(self.value)
+        spec = self.prepare('evidence_assembler')
+        filename = self.files.root / 'spec.json'
+        filename.write_text(json.dumps(spec))
+        histories = companions()
+        histories['cash_reconciliation.json']['limitations'] = ['Short history.', {'value': 'private-marker'}]
+        launch = ['launch', self.id, spec['stage'], '--file', str(filename), '--api', self.client.url,
+                  '--root', str(self.files.root), '--coordinate-research', str(self.root), '--execute']
+        with patch(__name__ + '.companions', return_value=histories):
+            launch_error = held_cli(controller, launch, author, self.host)
+        run, key = coordinator.status(self.client, self.id)
+        args = [self.id, '--api', self.client.url, '--root', str(self.root), '--pair', key, '--execute']
+        research_error = held_cli(coordinator, args, self.host)
+        for error in (launch_error, research_error):
+            self.assertIn('cash_reconciliation.json.limitations[1] must be a nonblank string', error)
+        with patch('subscription_research.inputs', side_effect=RunConflict('private-marker')):
+            self.assertIn('RunConflict', held_cli(coordinator, args, self.host))
+        with patch.object(controller.HTTPStore, 'get', side_effect=RunConflict('private-marker')):
+            self.assertIn('RunConflict', held_cli(controller, launch))
+        self.assertEqual(1, len(author.sent))
+        self.assertFalse(self.host.sent)
+        self.assertFalse(self.run_state().get('research_claims'))
+        self.assertEqual(run['revision'], self.run_state()['revision'])
+
     def test_rejected_companion_stops_before_turn(self):
         self.pair()
         read = coordinator.get_file
@@ -764,6 +843,27 @@ class ResearchTests(unittest.TestCase):
 
 
 class ContractTests(unittest.TestCase):
+    def test_history_limitations_require_nonblank_text_without_coercion(self):
+        from subscription_research_checks import companion
+        seed = dict(symbol='NVDA', as_of='2026-11-30')
+        for name, doc in companions().items():
+            for value in ('Two periods.', ['Two periods.'], ['  Short series. ', 'No annual data.']):
+                with self.subTest(name=name, value=value):
+                    history = dict(doc, limitations=value)
+                    original = copy.deepcopy(history)
+                    self.assertEqual({'q3-release'}, companion(name, history, seed))
+                    self.assertEqual(original, history)
+            for value in (None, '', ' \n', 1, False, {}, [], [''], ['Short.', None],
+                          [True], [42], [['Nested']], [{'text': 'Short.'}], ['A', '\t', 'B']):
+                with self.subTest(name=name, value=value):
+                    with self.assertRaises(ValueError) as error:
+                        companion(name, dict(doc, limitations=value), seed)
+                    self.assertIn(name + '.limitations', str(error.exception))
+            del doc['limitations']
+            with self.assertRaises(ValueError) as error:
+                companion(name, doc, seed)
+            self.assertIn(name + '.limitations', str(error.exception))
+
     def test_history_rejects_bad_cash_math_wrong_units_and_placeholder_data(self):
         from subscription_research_checks import CASH, GROWTH, companion
         seed = dict(symbol='NVDA', as_of='2026-11-30')

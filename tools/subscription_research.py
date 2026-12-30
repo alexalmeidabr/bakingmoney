@@ -15,7 +15,7 @@ from subscription_evidence import (AnalyticalHold, MalformedOutput, check_termin
                                    objection, output_texts, terminal_event)
 from subscription_research import (VERSION, STAGES, pair, inputs, candidate_for, coordinator_answer,
                                    validate_observations)
-from subscription_research_checks import CompanionConflict
+from subscription_research_checks import CompanionConflict, OutcomeConflict
 from tools.subscription_controller import HTTPStore, Hold, archive, prefix, require
 from tools.review_recovery import get_file
 
@@ -275,6 +275,8 @@ def coordinate(client, host, root, run_id, *, reconcile=False, expected=None, co
             kind = 'infrastructure_interruption' if stopped else 'analytical_validation'
             reason = ('Coordinator stopped without a successful return.' if stopped else
                       'Research reconciliation held. Inspect the archived response and source checks.')
+            if isinstance(exc, OutcomeConflict):
+                reason = str(exc)
             if isinstance(exc, (AnalyticalHold, MalformedOutput)):
                 kind, reason = exc.kind, str(exc)
             client.update(run_id, dict(action='activity', expected_revision=run['revision'],

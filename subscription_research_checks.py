@@ -123,23 +123,51 @@ CONFLICT = re.compile(
     r'refut(?:e|es|ed)|contradict(?:s|ed)?|remains? unexplained)\b', re.I)
 
 
-def consistent(text):
-    return _text(text) and not CONFLICT.search(CLEAR.sub('', ' '.join(text.split())))
+# Only an addressed finding may document absent financing/dilution terms.
+# Match a whole disclosure sentence, never erase a conflict token globally.
+_TERM = (r'(?:cash restrictions?|restrictions?|debt maturit(?:y|ies)|maturit(?:y|ies)|'
+         r'refinancing(?: terms)?|minimum (?:operating )?liquidity|(?:warrant )?exercise'
+         r'(?: terms| prices?)?|(?:warrant )?proceeds|(?:a )?(?:weighted-average )?'
+         r'diluted eps denominator)')
+_TERMS = _TERM + r'(?:(?:, (?:and )?| and )' + _TERM + r')*'
+_LIMITATION = re.compile(
+    r'(?:flag unavailable ' + _TERMS + r' (?:information|details)|'
+    + _TERMS + r' (?:is|are) unavailable)\.?', re.I)
 
 
-def disposition(row, status, *fields):
-    require(isinstance(row, dict) and set(row) == {'status', 'discrepancies', *fields}
-            and row['status'] == status and isinstance(row['discrepancies'], list)
-            and all(consistent(row[k]) for k in fields),
-            'Missing or conflicting research outcome')
-    for item in row['discrepancies']:
-        require(isinstance(item, dict) and set(item) == {'issue', 'status', 'treatment'}
-                and item['status'] == 'resolved' and _text(item['issue'])
-                and consistent(item['treatment']), 'Outstanding or incomplete research discrepancy')
+class OutcomeConflict(RunConflict):
+    """Safe diagnostic: section, ordinal and field, never free-form content."""
 
 
-def review_outcomes(answer, value, originals, history_sources, searches):
-    disposition(answer.get('companion_review'), 'reconciled', 'growth', 'cash')
+def consistent(text, *, disclosure=False):
+    if not _text(text):
+        return False
+    normalized = ' '.join(text.split())
+    if disclosure:
+        normalized = ' '.join(part for part in re.split(r'(?<=\.) ', normalized)
+                              if not _LIMITATION.fullmatch(part))
+    return not CONFLICT.search(CLEAR.sub('', normalized))
+
+
+def disposition(row, status, *fields, path='outcome', disclosure=False):
+    if (not isinstance(row, dict) or set(row) != {'status', 'discrepancies', *fields}
+            or row['status'] != status or not isinstance(row['discrepancies'], list)):
+        raise OutcomeConflict(f'{path} requires status {status}, a discrepancies array and '
+                              + ', '.join(fields) + ' only.')
+    for field in fields:
+        if not consistent(row[field], disclosure=disclosure and field == 'detail'):
+            raise OutcomeConflict(f'{path}.{field} is missing or conflicts with {status}. '
+                                  'Recheck the source and preserve any unresolved objection.')
+    for index, item in enumerate(row['discrepancies']):
+        if (not isinstance(item, dict) or set(item) != {'issue', 'status', 'treatment'}
+                or item['status'] != 'resolved' or not _text(item['issue'])
+                or not consistent(item['treatment'])):
+            raise OutcomeConflict(f'{path}.discrepancies[{index}] requires an issue, resolved '
+                                  'status and supported treatment. Hold if unresolved.')
+
+
+def review_dispositions(answer, value, originals, history_sources):
+    disposition(answer.get('companion_review'), 'reconciled', 'growth', 'cash', path='companion_review')
     citations = {a['source_id'] for c in value['claims'] for a in c['anchors']} | history_sources
     citations.update(source for row in originals['omission_auditor']['coverage']
                      if row['status'] == 'reviewed' for source in row['source_ids'])
@@ -148,9 +176,15 @@ def review_outcomes(answer, value, originals, history_sources, searches):
             ('findings', findings, 'addressed', ('detail',)),
             ('source_checks', citations, 'supported', ('location', 'detail'))):
         rows = answer.get(name)
-        require(isinstance(rows, dict) and set(rows) == keys, 'Incomplete coordinator review of ' + name)
-        for row in rows.values():
-            disposition(row, status, *fields)
+        if not isinstance(rows, dict) or set(rows) != keys:
+            raise OutcomeConflict('Incomplete coordinator review of ' + name + '. Check exact IDs.')
+        for index, row in enumerate(rows.values()):
+            disposition(row, status, *fields, path=f'{name}[{index}]', disclosure=name == 'findings')
+    return citations
+
+
+def review_outcomes(answer, value, originals, history_sources, searches):
+    citations = review_dispositions(answer, value, originals, history_sources)
     urls = {s['source_id']: s['url'] for s in value['source_manifest'] if s['status'] == 'accessible'}
     opened = opened_sources(searches)
     require(all(urls.get(key) in opened for key in citations), 'Missing matching source page opens')

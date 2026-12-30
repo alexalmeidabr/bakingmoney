@@ -88,13 +88,35 @@ async function main(){
   await send('Runtime.enable');await send('Page.enable');
   await send('Page.navigate',{url:'http://127.0.0.1:'+server.address().port+'/'});
   await eventually(()=>evaluate('Boolean(window.ready)'),'graphs ready');
+  await send('Emulation.setDeviceMetricsOverride',{width:1200,height:900,deviceScaleFactor:1,mobile:false});
+  await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+  const defaultSize=await evaluate(`(()=>{
+   const host=document.getElementById('work'),g=host.querySelector('.wr-graph'),v=host.querySelector('.wr-viewport'),card=g.querySelector('.wr-node');
+   return {scale:new DOMMatrix(getComputedStyle(g).transform).a,horizontalScroll:v.scrollWidth>v.clientWidth,
+    shownWidth:card.getBoundingClientRect().width,naturalWidth:parseFloat(getComputedStyle(card).width)};
+  })()`);
+  assert.equal(defaultSize.scale,1,'New reviews open at Actual size');
+  assert(defaultSize.horizontalScroll,'Wide reviews retain horizontal scrolling');
+  assert(Math.abs(defaultSize.shownWidth-defaultSize.naturalWidth)<1,'Cards render at their natural readable size');
+  const zoomState=await evaluate(`(()=>{
+   const scale=()=>new DOMMatrix(getComputedStyle(document.querySelector('#work .wr-graph')).transform).a;
+   [...document.querySelectorAll('#work button')].find(n=>n.textContent==='Fit graph').click();
+   const fitted=scale();renderer.render({...record,revision:2},{mode:'company',runs:[record]});
+   const refreshed=scale();renderer.render({...record,id:'different-review'},{mode:'company'});
+   const newReview=scale();renderer.clear();renderer.render(record,{mode:'company',runs:[record]});
+   return {fitted,refreshed,newReview,reopened:scale()};
+  })()`);
+  assert(zoomState.fitted<1,'Fit graph remains available explicitly');
+  assert(Math.abs(zoomState.refreshed-zoomState.fitted)<.001,'Polling preserves an explicitly chosen fit');
+  assert.equal(zoomState.newReview,1,'Another review defaults to Actual size');
+  assert.equal(zoomState.reopened,1,'Reopening a review defaults to Actual size');
   const results=[];
   for(const width of [1440,390,1023,1024,844,390]){
    await send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<1024});
    await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
    for(const id of ['work','news']){
     await evaluate(`document.getElementById('work').style.display='${id==='work'?'':'none'}';document.getElementById('news').style.display='${id==='news'?'':'none'}'`);
-    // Work opens fitted; use natural scale for the existing path-coordinate checks.
+    // Restore natural scale after prior explicit fit/zoom checks.
     if(id==='work')await evaluate(`[...document.querySelectorAll('#work button')].find(n=>n.textContent==='Actual size').click()`);
     const check=async()=>evaluate(`(()=>{
      const host=document.getElementById('${id}'),graph=host.querySelector('${id==='work'?'.wr-graph':'.news-graph'}');

@@ -241,7 +241,7 @@
   let showSystem = true, showHistory = false, showCoordinatorHistory = false, expanded = false, tasksExpanded = true, currentRun = null, context = {};
   let observer = null, dialog = null, stopPan = null, replacementDialog = null;
   let dragging = false, pendingRender = null, renderTimer = null;
-  let graphZoom = null;
+  let graphZoom = 1;
   let selectedNode = null;
   const requests = new WeakMap();
   const el = (tag,text,cls) => { const n=doc.createElement(tag); if (text !== undefined) n.textContent=text; if (cls) n.className=cls; return n; };
@@ -457,7 +457,7 @@
   }
   function render(run, nextContext) {
    const sameView=currentRun?.id===run?.id&&context.mode===nextContext.mode&&context.versionId===nextContext.versionId;
-   if(!sameView){graphZoom=null;selectedNode=null;}
+   if(!sameView){graphZoom=1;selectedNode=null;}
    if(sameView&&dragging){pendingRender={run,context:{...nextContext}};return;}
    discardPendingRender();
    stopPan?.();stopPan=null;

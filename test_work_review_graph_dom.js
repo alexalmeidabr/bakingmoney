@@ -624,6 +624,25 @@ test('sealed returned author is waiting for validation instead of showing stale 
  assert.match(b.host.textContent,/1 awaiting validation/);
 });
 
+test('finished subscription returns and blocked authors are excluded from live counts',()=>{
+ const b=browser(async()=>new Response('{}')),record=run(),author=record.workflow.nodes[0];
+ Object.assign(author,{status:'running',health:'blocked',presentation_status:'awaiting_reconciliation',
+   message:'Waiting for host acknowledgement',reservation:{phase:'activated',activation:{id:'sub-'+'b'.repeat(64)}}});
+ b.renderer.render(record,{mode:'company',runs:[record]});
+ assert.match(b.host.textContent,/0 running.*1 awaiting reconciliation/);
+ b.button('Details and files for Author').click();
+ const details=b.doc.body.querySelector('dialog').textContent;
+ assert.match(details,/Reconcile the original return/);
+ assert.doesNotMatch(details,/Waiting for host acknowledgement/);
+ Object.assign(author,{status:'blocked',presentation_status:'blocked',message:'HOLD - unreconciled cash'});
+ const blocked=browser(async()=>new Response('{}'));
+ blocked.renderer.render(record,{mode:'company',runs:[record]});
+ assert.match(blocked.host.textContent,/0 running.*1 blocked/);
+ assert.match(blocked.host.textContent,/Host timing unavailable/);
+ blocked.button('Details and files for Author').click();
+ assert.match(blocked.doc.body.querySelector('dialog').textContent,/unreconciled cash/);
+});
+
 test('subscription handoff cards separate unavailable timing from a recorded zero host span',()=>{
  const b=browser(async()=>new Response('{}')),record=run(),author=record.workflow.nodes[0];
  Object.assign(author,{status:'running',presentation_status:'awaiting_validation',elapsed_seconds:3600});

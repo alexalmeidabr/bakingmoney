@@ -1,0 +1,58 @@
+{
+  "title": "Cedar Quay Instruments - fictional Q3 release",
+  "scope": "Synthetic controller test only. Two comparable standalone quarters since restructuring. No discontinued operations, acquisitions, leases, nonoperating assets or customer concentration. No prices or forecasts beyond the stated guidance.",
+  "published_on": "2026-11-25",
+  "units": "USD million",
+  "periods": ["2026 Q2", "2026 Q3"],
+  "income": {
+    "revenue": [70, 80],
+    "operating_costs": [53, 59],
+    "finance_cost": [1, 1],
+    "profit_before_tax": [16, 20],
+    "tax": [4, 5],
+    "net_income": [12, 15]
+  },
+  "segments": {
+    "core_revenue": [50, 60],
+    "service_revenue": [20, 20],
+    "core_operating_profit": [13, 17],
+    "service_operating_profit": [4, 4]
+  },
+  "tax_note": {
+    "profit_before_tax": [16, 20],
+    "rate_percent": 25,
+    "tax_paid": [4, 5]
+  },
+  "cash_flow": {
+    "profit_before_tax": [16, 20],
+    "depreciation": [5, 8],
+    "stock_compensation": [3, 3],
+    "working_capital_release": [10, 14],
+    "operating_cash_flow": [30, 40],
+    "investment": [8, 10],
+    "unadjusted_fcf": [22, 30],
+    "restructuring_addback": [0, 2],
+    "adjusted_fcf": [22, 32],
+    "owner_cash": [19, 29],
+    "opening_cash": [10, 32],
+    "closing_cash": [32, 62],
+    "debt": [7, 7],
+    "basis": "Interest paid equals finance cost and is operating. All investment is cash capex. No sale proceeds, financing flows, FX effects or rebates. Q3 operating costs and cash include a one-time restructuring payment of 2. Add it back for adjusted FCF only. Deduct stock compensation from adjusted FCF for owner cash. Working capital releases may reverse."
+  },
+  "capital": {
+    "basic_shares_millions": [10, 10],
+    "warrant_underlying_millions": [1, 1],
+    "maximum_shares_millions": [11, 11],
+    "basis": "No exercises or other dilution. Service cost for previously issued equity is noncash. The warrant shares are incremental to basic shares and included once in maximum shares."
+  },
+  "notes": {
+    "reporting_and_guidance": "Q3 revenue was 80 after 70 in Q2. Guidance for Q4 revenue remains 78 to 82.",
+    "operations_and_segments": "Core revenue rose from 50 to 60. Service revenue stayed at 20.",
+    "cash_flow_and_capex": "Q3 operating cash was 40 and cash capex was 10. Working capital released 14 and may reverse.",
+    "funding_debt_and_leases": "Closing cash was 62 against debt of 7. There are no leases.",
+    "capital_structure_and_dilution": "Ten million basic shares plus one million underlying warrants give eleven million maximum shares.",
+    "contracts_and_customers": "No material customer awards or contract changes occurred.",
+    "acquisitions_and_investments": "No acquisitions or investments beyond capex occurred.",
+    "other_material_developments": "The Q3 restructuring payment was 2. No further restructuring is planned."
+  }
+}

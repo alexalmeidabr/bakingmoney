@@ -26,13 +26,23 @@ with the price-refresh warning, even when its action is Hold. Cash-equivalent
 blockers and funding shortfalls remain visible as ordinary summary warnings,
 including when a safety block prevents a row from being emitted.
 
-For a missing SGOV price, connect the TWS/IB Gateway session corresponding to the
-selected account (paper TWS for a paper account), then use **Refresh Trigger
-Prices** in Action Plan. A failed refresh retains any previous usable quote and
-reports the failure; it cannot supply a new price while that connection is
-unavailable. **Refresh Action Plan** recalculates using saved observations and
-does not contact TWS. **Analysis > Update Current Prices** refreshes analysed
-companies, so it does not fetch an unanalyzed cash-equivalent-only symbol.
+**Analysis > Update Current Prices** includes configured cash-equivalent symbols
+even without an analysis or holding. Normal TWS can supply their market prices
+for the paper Action Plan. Qualified USD stock/ETF contract identities and price
+provenance are stored in a separate instrument-reference cache, without account
+balances, holdings or execution proofs. Reloading Action Plan or restarting the
+app retains these references. Delayed, frozen and closing references remain
+identified as such; retrieval time is not presented as an exchange tick time.
+An incompatible owned or selected contract cannot use the shared reference.
+
+Alternatively, **Refresh Trigger Prices** in Action Plan obtains quotes from
+the selected account's TWS/IB Gateway session. A failed refresh preserves any
+previous usable quote for the same contract and reports the failure. A newly
+qualified different contract cannot reuse the previous contract's reference.
+**Refresh Action Plan** recalculates using saved observations and does not
+contact TWS. Paper execution still needs its own fresh quotes, account identity,
+positions, cash and settlement checks; the shared reference cannot authorize
+orders or replace those checks.
 
 New purchases use actual cash minus funded stock buys, fulfilled manual
 reservations, the configured minimum raw-cash floor and the paper cash buffer

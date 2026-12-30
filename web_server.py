@@ -6659,6 +6659,7 @@ def fetch_ib_prices(symbols, return_details=False, require_fresh_symbols=None):
     price_sources = {symbol: None for symbol in symbols}
     diagnostics = {symbol: None for symbol in symbols}
     fresh_quote_symbols = set()
+    reference_contracts, market_references = {}, {}
     if not symbols:
         return {"prices": prices, "warnings": warnings, "price_sources": price_sources, "diagnostics": diagnostics, "skipped_symbols": []} if return_details else (prices, warnings)
     ensure_event_loop()
@@ -6710,6 +6711,15 @@ def fetch_ib_prices(symbols, return_details=False, require_fresh_symbols=None):
             for symbol in symbols
         ]
         qualified = ib.qualifyContracts(*contracts) if contracts else []
+        qualified_at = utc_now_iso()
+        for symbol in symbols:
+            matches = [c for c in qualified or [] if normalize_symbol(getattr(c, 'symbol', None)) == symbol
+                       and getattr(c, 'secType', None) == 'STK' and getattr(c, 'currency', None) == 'USD'
+                       and (safe_number(getattr(c, 'conId', None)) or 0) > 0]
+            if len(matches) == 1:
+                reference_contracts[symbol] = dict(symbol=symbol,
+                    contract_key=market_data_contract_key(matches[0]), security_type='STK', currency='USD',
+                    qualified_at=qualified_at, provider_profile=active_profile.get())
         symbol_by_conid = {
             getattr(contract, "conId", None): symbol
             for symbol, contract in zip(symbols, contracts)
@@ -6752,6 +6762,23 @@ def fetch_ib_prices(symbols, return_details=False, require_fresh_symbols=None):
                         price_sources[symbol] = "delayed_market_data"
                     else:
                         price_sources[symbol] = _ticker_price_source(ticker, price) or "market_data"
+                    identity = reference_contracts.get(symbol)
+                    if (identity and market_data_contract_key(contract) == identity['contract_key']
+                            and normalize_symbol(getattr(contract, 'symbol', None)) == symbol
+                            and getattr(contract, 'secType', None) == 'STK'
+                            and getattr(contract, 'currency', None) == 'USD'
+                            and not (request_diagnostics.get(symbol) or {}).get('fatal')
+                            and (safe_number(getattr(ticker, 'halted', None)) or 0) <= 0):
+                        data_type = getattr(ticker, 'marketDataType', None)
+                        source = _ticker_price_source(ticker, price) or 'market_data'
+                        diagnostic = request_diagnostics.get(symbol) or {}
+                        delayed = data_type in (3,4) or bool(diagnostic.get('delayed'))
+                        frozen = data_type in (2,4)
+                        prefix = 'delayed_frozen_' if delayed and frozen else 'delayed_' if delayed else 'frozen_' if frozen else ''
+                        market_references[symbol] = dict(identity, price=price, price_source=prefix+source,
+                            retrieved_at=utc_now_iso(), market_observed_at=None, delayed=delayed, frozen=frozen,
+                            acquisition_kind=price_observations.acquisition_kind(ticker,identity['contract_key'],
+                                prefix+source,diagnostic,selected_price=price) if price_observations else None)
                 elif symbol in request_diagnostics:
                     warnings[symbol] = request_diagnostics[symbol]
                 if price is None:
@@ -6814,6 +6841,8 @@ def fetch_ib_prices(symbols, return_details=False, require_fresh_symbols=None):
             "fresh_quote_symbols": sorted(fresh_quote_symbols),
             "diagnostics": diagnostics,
             "skipped_symbols": skipped_symbols,
+            "reference_contracts": reference_contracts,
+            "market_references": market_references,
         }
     return prices, {symbol: (detail.get("reason") if isinstance(detail, dict) else detail) for symbol, detail in warnings.items()}
 
@@ -8838,12 +8867,14 @@ def _refresh_latest_analysis_market_prices(conn):
     manual_override_symbols = []
     manual_replaced_symbols = []
     direct_ib_sources = {"marketPrice", "last", "delayed_market_data"}
-    symbols = [row["symbol"] for row in rows]
+    analysis_symbols = [row["symbol"] for row in rows]
+    cash_symbols = cash_management.configured_symbols(get_action_plan_settings(conn))
+    symbols = list(dict.fromkeys([*analysis_symbols, *cash_symbols]))
     manual_symbols = {row["symbol"] for row in rows if is_valid_market_price(row["manual_price"])}
     if not symbols:
         return {"updated": 0, "skipped": 0, "manual_override_symbols": [], "manual_replaced_symbols": []}
 
-    fetch_details = fetch_ib_prices(symbols, return_details=True, require_fresh_symbols=manual_symbols)
+    fetch_details = fetch_ib_prices(symbols, return_details=True, require_fresh_symbols=manual_symbols | set(cash_symbols))
     if isinstance(fetch_details, tuple):
         prices, warnings = fetch_details
         skipped_details_by_symbol = {
@@ -8879,7 +8910,7 @@ def _refresh_latest_analysis_market_prices(conn):
         for row in rows
     }
 
-    for symbol in symbols:
+    for symbol in analysis_symbols:
         if symbol in manual_symbols:
             continue  # A cached historical close must never displace a manual price.
         if prices.get(symbol) is not None:
@@ -8973,6 +9004,14 @@ def _refresh_latest_analysis_market_prices(conn):
             })
         updated += 1
 
+    cash_updated, cash_unavailable = [], []
+    references = fetch_details.get('market_references', {}) if isinstance(fetch_details, dict) else {}
+    selections = fetch_details.get('reference_contracts', {}) if isinstance(fetch_details, dict) else {}
+    for symbol in cash_symbols:
+        if action_plan_prices.save_cash_market_reference(conn, symbol, selections.get(symbol), references.get(symbol)):
+            cash_updated.append(symbol)
+        else:
+            cash_unavailable.append(symbol)
     conn.commit()
     source_counts = {}
     for item in updated_symbols:
@@ -9017,6 +9056,7 @@ def _refresh_latest_analysis_market_prices(conn):
         "skipped_symbols": skipped_symbols,
         "source_counts": source_counts,
         "price_source_counts": source_counts,
+        "cash_equivalent_prices": {"updated": cash_updated, "unavailable": cash_unavailable},
     }
 
 
@@ -15349,6 +15389,7 @@ def build_action_plan(conn, account_id=None, include_manual_execution=False,
     account = resolve_portfolio_account(conn, account_id)
     positions = {normalize_symbol(p.get('symbol')): p for p in load_positions_cache(conn, account_id=account)}
     saved = action_plan_prices.load_observations(conn, account) if account else {}
+    shared = action_plan_prices.load_cash_market_references(conn)
     selected = action_plan_prices.load_contract_selections(conn, account) if account else {}
     key = (str(DB_PATH), account)
     instruments = {}
@@ -15356,7 +15397,7 @@ def build_action_plan(conn, account_id=None, include_manual_execution=False,
         position = positions.get(symbol)
         observations = [dict(p, symbol=symbol) for p in (
             *saved.get(symbol, []), _session_manual_verified_quotes.get(key, {}).get(symbol),
-            _session_manual_explicit_quotes.get(key, {}).get(symbol)) if p]
+            _session_manual_explicit_quotes.get(key, {}).get(symbol), shared.get(symbol)) if p]
         proof = resolve_action_plan_price(position, {'symbol': symbol}, observations, selected.get(symbol))
         instruments[symbol] = dict(proof, symbol=symbol, current_price=proof['price'],
             position_price_status=proof['price_status'],

@@ -3851,7 +3851,7 @@ function renderLinearActionPlanCommonSummary(summary, unavailableLabel = null) {
   const fundingValue = (value) => unavailableLabel || formatCurrencyValue(value, 'USD');
   const cash = summary.cash_management;
   const cashPriceHelp = cash?.reason === 'Price refresh required'
-    ? ' Use Refresh Trigger Prices with the selected account\'s TWS/IB Gateway connected. Refresh Action Plan recalculates saved prices; it does not fetch quotes.'
+    ? ' Use Analysis > Update Current Prices with normal TWS, or Refresh Trigger Prices with the selected account\'s TWS/IB Gateway connected. Refresh Action Plan recalculates saved prices; it does not fetch quotes.'
     : '';
   const cashWarning = cash?.symbols?.length && cash.status !== 'disabled' && cash.reason
     ? `<p class="status warning">${escapeHtml(cash.destination || cash.symbols.join(', '))}: ${escapeHtml(cash.reason)}${escapeHtml(cashPriceHelp)}</p>`
@@ -6507,6 +6507,8 @@ async function refreshAnalysisPrices() {
     if (payload.skipped) statusParts.push(`skipped ${payload.skipped}: ${skippedSymbolsText}`);
     if (payload.manual_replaced_symbols?.length) statusParts.push(`IB prices replaced manual prices for ${payload.manual_replaced_symbols.join(', ')}`);
     if (payload.manual_override_symbols?.length) statusParts.push(`manual prices kept for ${payload.manual_override_symbols.join(', ')}`);
+    if (payload.cash_equivalent_prices?.updated?.length) statusParts.push(`cash-equivalent prices updated: ${payload.cash_equivalent_prices.updated.join(', ')}`);
+    if (payload.cash_equivalent_prices?.unavailable?.length) statusParts.push(`no new cash-equivalent price: ${payload.cash_equivalent_prices.unavailable.join(', ')}`);
     analysisStatusEl.textContent = `${statusParts.join(', ')}.`;
   } catch (error) {
     analysisStatusEl.textContent = `Error: ${error.message}`;

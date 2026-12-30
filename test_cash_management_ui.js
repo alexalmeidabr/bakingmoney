@@ -47,6 +47,7 @@ test('cash-equivalent blockers remain visible in ordinary summaries without a se
       if (reason === 'Price refresh required') {
         assert.match(html, /Refresh Trigger Prices/);
         assert.match(html, /selected account/);
+        assert.match(html, /Update Current Prices with normal TWS/);
       }
     }
   }
@@ -114,6 +115,24 @@ test('SGOV quote refresh targets the selected account and explains an offline TW
   assert.equal(context.actionPlanQuoteStatusEl.className, 'status success');
   assert.match(context.actionPlanQuoteStatusEl.textContent, /1 price refreshed\. 0 refresh failures/);
   assert.doesNotMatch(context.actionPlanQuoteStatusEl.textContent, /unavailable/);
+});
+
+test('normal price refresh reports cash-equivalent successes and failures explicitly', async () => {
+  let cash = {updated:['SGOV'],unavailable:[]};
+  const context = {analysisStatusEl:{},analysisRefreshPricesBtn:{},
+    fetch:async()=>({ok:true,json:async()=>({updated:1,analysis:[],cash_equivalent_prices:cash})}),
+    shouldRetryTwsAnalysisPriceRefresh:()=>false,enrichAnalysisWithPortfolioStatus:items=>items,
+    updateAnalysisSortHeaderState:()=>{},renderAnalysisList:()=>{},analysisTable:{classList:{toggle:()=>{}}},
+    formatSkippedPriceSymbols:()=>'',logFallbackPriceDetails:()=>{}};
+  vm.createContext(context);
+  vm.runInContext('async '+functionSource('refreshAnalysisPrices'),context);
+  await context.refreshAnalysisPrices();
+  assert.match(context.analysisStatusEl.textContent,/cash-equivalent prices updated: SGOV/);
+  assert.equal(context.analysisRefreshPricesBtn.disabled,false);
+  cash = {updated:[],unavailable:['SGOV']};
+  await context.refreshAnalysisPrices();
+  assert.match(context.analysisStatusEl.textContent,/no new cash-equivalent price: SGOV/);
+  assert.doesNotMatch(context.analysisStatusEl.textContent,/cash-equivalent prices updated/);
 });
 
 test('normal allocation table retains unavailable owned SGOV value in both trigger modes', () => {

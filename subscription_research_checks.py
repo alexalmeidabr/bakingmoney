@@ -34,20 +34,29 @@ def number(value):
         return False
 
 
+class CompanionConflict(RunConflict):
+    """Console-safe schema error. Never include author values or arbitrary paths."""
+
+
 def companion(name, doc, seed):
-    require(isinstance(doc, dict), f'Historical companion {name} must be a JSON object')
-    require(doc.get('symbol') == seed['symbol'], f'Historical companion {name}.symbol differs from inventory')
-    require(doc.get('as_of') == seed['as_of'], f'{name}.as_of must match the research cutoff')
-    require(doc.get('status') == 'complete', f'{name}.status must be "complete"')
+    require(name in (CASH, GROWTH), 'Unknown historical companion')
+
+    def check(condition, message):
+        if not condition:
+            raise CompanionConflict(f'Historical companion {name}{message}')
+
+    check(isinstance(doc, dict), ' must be a JSON object')
+    check(doc.get('symbol') == seed['symbol'], '.symbol differs from inventory')
+    check(doc.get('as_of') == seed['as_of'], '.as_of must match the research cutoff')
+    check(doc.get('status') == 'complete', '.status must be "complete"')
     limitations = doc.get('limitations')
     if isinstance(limitations, list):
-        require(limitations, f'{name}.limitations must not be an empty array')
+        check(limitations, '.limitations must not be an empty array')
         for index, item in enumerate(limitations):
-            require(_text(item), f'{name}.limitations[{index}] must be a nonblank string')
+            check(_text(item), f'.limitations[{index}] must be a nonblank string')
     else:
-        require(_text(limitations),
-                f'{name}.limitations must be a nonblank string or a nonempty array of nonblank strings')
-    require(isinstance(doc.get('rows'), list) and doc['rows'], f'{name}.rows must be a nonempty array')
+        check(_text(limitations), '.limitations must be a nonblank string or a nonempty array of nonblank strings')
+    check(isinstance(doc.get('rows'), list) and doc['rows'], '.rows must be a nonempty array')
     sources = set()
     for row in doc['rows']:
         require(isinstance(row, dict) and all(_text(row.get(k)) for k in

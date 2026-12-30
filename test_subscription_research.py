@@ -1,7 +1,10 @@
 """Two real disposable journal/HTTP assignments. No network model or user data."""
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 import copy
+import io
 import json
+import runpy
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -604,6 +607,46 @@ class ResearchTests(unittest.TestCase):
         after = self.run_state()
         self.assertFalse(after.get('research_claims'))
         self.assertEqual(before['revision'], after['revision'])
+
+    def test_both_clis_report_invalid_limitation_without_disclosing_values(self):
+        from review_runs import RunConflict
+
+        def held_cli(module, args, *hosts):
+            stderr = io.StringIO()
+            with (patch.object(sys, 'argv', [module.__file__, *args]),
+                  patch.object(sys, 'path', sys.path.copy()),
+                  patch('tools.subscription_host.CodexHost', side_effect=[nullcontext(h) for h in hosts]),
+                  redirect_stderr(stderr), redirect_stdout(io.StringIO()),
+                  self.assertRaises(SystemExit) as exit_):
+                runpy.run_path(module.__file__, run_name='__main__')
+            self.assertEqual(1, exit_.exception.code)
+            self.assertNotIn('private-marker', stderr.getvalue())
+            return next(line for line in stderr.getvalue().splitlines() if line.startswith('HOLD'))
+
+        self.launch('omission_auditor')
+        author = ResearchHost(self.value)
+        spec = self.prepare('evidence_assembler')
+        filename = self.files.root / 'spec.json'
+        filename.write_text(json.dumps(spec))
+        histories = companions()
+        histories['cash_reconciliation.json']['limitations'] = ['Short history.', {'value': 'private-marker'}]
+        launch = ['launch', self.id, spec['stage'], '--file', str(filename), '--api', self.client.url,
+                  '--root', str(self.files.root), '--coordinate-research', str(self.root), '--execute']
+        with patch(__name__ + '.companions', return_value=histories):
+            launch_error = held_cli(controller, launch, author, self.host)
+        run, key = coordinator.status(self.client, self.id)
+        args = [self.id, '--api', self.client.url, '--root', str(self.root), '--pair', key, '--execute']
+        research_error = held_cli(coordinator, args, self.host)
+        for error in (launch_error, research_error):
+            self.assertIn('cash_reconciliation.json.limitations[1] must be a nonblank string', error)
+        with patch('subscription_research.inputs', side_effect=RunConflict('private-marker')):
+            self.assertIn('RunConflict', held_cli(coordinator, args, self.host))
+        with patch.object(controller.HTTPStore, 'get', side_effect=RunConflict('private-marker')):
+            self.assertIn('RunConflict', held_cli(controller, launch))
+        self.assertEqual(1, len(author.sent))
+        self.assertFalse(self.host.sent)
+        self.assertFalse(self.run_state().get('research_claims'))
+        self.assertEqual(run['revision'], self.run_state()['revision'])
 
     def test_rejected_companion_stops_before_turn(self):
         self.pair()

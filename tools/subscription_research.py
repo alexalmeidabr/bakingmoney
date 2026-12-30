@@ -15,6 +15,7 @@ from subscription_evidence import (AnalyticalHold, MalformedOutput, check_termin
                                    objection, output_texts, terminal_event)
 from subscription_research import (VERSION, STAGES, pair, inputs, candidate_for, coordinator_answer,
                                    validate_observations)
+from subscription_research_checks import CompanionConflict
 from tools.subscription_controller import HTTPStore, Hold, archive, prefix, require
 from tools.review_recovery import get_file
 
@@ -91,7 +92,11 @@ def read_inputs(client, run, *, collect_only=False):
         if key not in cache:
             cache[key] = get_file(path, pin, client.request)
         return cache[key]
-    return inputs(run, read, collect_only=collect_only)
+    try:
+        return inputs(run, read, collect_only=collect_only)
+    except CompanionConflict as exc:
+        # Both CLIs display Hold messages. Keep all other conflicts redacted.
+        raise Hold(str(exc)) from exc
 
 
 def wait_for_pair(client, run_id, key, *, seconds=3600, interval=10):

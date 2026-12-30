@@ -18,6 +18,10 @@ Action filters work normally: select All to see Hold rows. Rating filters do
 not hide cash equivalents. Refresh Trigger Prices includes these symbols;
 Preview also qualifies and obtains live quotes for them even when not owned.
 Missing or ambiguous quotes hold the row instead of inventing a price.
+An owned holding with no usable price shows an unavailable market value, together
+with the price-refresh warning, even when its action is Hold. Cash-equivalent
+blockers and funding shortfalls remain visible as ordinary summary warnings,
+including when a safety block prevents a row from being emitted.
 
 New purchases use actual cash minus funded stock buys, fulfilled manual
 reservations, the configured minimum raw-cash floor and the paper cash buffer

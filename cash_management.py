@@ -82,11 +82,12 @@ def overlay(rows, summary, portfolio, settings, instruments, *, cash_buffer=100)
         reason = ('Release cash-equivalent holdings to fund planned stock purchases. Sale proceeds must be settled before buying.'
                   if releasing else 'Park actual cash left after planned stock purchases, manual reservations and the cash buffer.')
         if holding:
-            reason = 'Cash-equivalent allocation. No executable addition or reduction is currently required.'
+            reason = ('Price refresh required. A usable cash-equivalent price is required to verify this allocation.'
+                      if price <= 0 else 'Cash-equivalent allocation. No executable addition or reduction is currently required.')
         blocked = price <= 0 or amount < minimum or quantity == 0
         status = ('Price refresh required' if price <= 0 else 'Below minimum trade amount' if blocked else
                   'Generates cash for stock buys' if releasing else 'Funded from residual actual cash')
-        if holding:
+        if holding and price > 0:
             status = 'No funding needed'
         row = dict(item, symbol=symbol, company_name=symbol+' cash equivalent',
             row_kind='cash_management', cash_management_version=VERSION,
@@ -128,7 +129,8 @@ def overlay(rows, summary, portfolio, settings, instruments, *, cash_buffer=100)
                   raw_cash_after=max(0, cash+sale_proceeds-buy_demand-result['buy_amount']+result['release_amount']),
                   funding_shortfall=shortage,
                   reason=next((r['funding_status'] for r in actions
-                               if not r['executable_action_amount'] and r['cash_management_action'] != 'hold'), None))
+                               if not r['executable_action_amount'] and (r['cash_management_action'] != 'hold'
+                                   or r['allocation_execution_blocked'])), None))
     if shortage > .005 and not result['reason']:
         result['reason'] = f'Cash-equivalent funding shortfall: ${shortage:,.2f}. Stock buys still require settled funds.'
     return actions, result

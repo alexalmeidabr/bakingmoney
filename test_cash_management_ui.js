@@ -29,6 +29,60 @@ test('Action Plan summary omits a separate Cash Management area', () => {
   assert.doesNotMatch(source,/function renderCashManagementSummary\(/);
 });
 
+test('cash-equivalent blockers remain visible in ordinary summaries without a separate area', () => {
+  const context = { escapeHtml, formatCurrencyValue:String, formatPercent:String, formatNumber:String };
+  vm.createContext(context);
+  vm.runInContext(['renderLinearActionPlanCommonSummary', 'renderActionPlanSummaryCards',
+    'renderManualReservationSummary', 'renderManualPlanSummary'].map(functionSource).join('\n'), context);
+  for (const reason of ['Short cash-equivalent positions require manual review.',
+    'Verified account cash and allocation data are required for cash management.',
+    'Cash-equivalent funding shortfall: $500.00. Stock buys still require settled funds.',
+    'Price refresh required', '<untrusted warning>']) {
+    const summary = { cash_management: { symbols:['SGOV'], destination:'SGOV', status:'hold', reason } };
+    for (const html of [context.renderActionPlanSummaryCards(summary, 'Linear Allocation'),
+      context.renderManualPlanSummary(summary)]) {
+      assert.ok(html.includes(escapeHtml(reason)), reason);
+      assert.match(html, /<p class="status warning">SGOV:/);
+      assert.doesNotMatch(html, /<section|cash-management-summary|<untrusted warning>/);
+    }
+  }
+  const disabled = context.renderLinearActionPlanCommonSummary({cash_management:{
+    symbols:[], status:'disabled', reason:'Treatment is disabled.'}});
+  assert.doesNotMatch(disabled, /Treatment is disabled/);
+});
+
+test('normal allocation table retains unavailable owned SGOV value in both trigger modes', () => {
+  let html = '';
+  const body = {innerHTML:'', appendChild:row=>{html=row.innerHTML;}, querySelectorAll:()=>[]};
+  const item = {symbol:'SGOV', row_kind:'cash_management', action:'Hold', recommended_action:'Hold',
+    current_position_market_value:null, current_price:null, funding_status:'Price refresh required',
+    suggested_share_count:0, action_amount_label:'-', allocation_execution_blocked:true};
+  const context = {actionPlanExecutionMode:'with', manualExecutionCalculationState:'current',
+    latestActionPlanPayload:{}, document:{createElement:()=>({innerHTML:''}), getElementById:()=>null},
+    window:{ActionPlanSorting:{getLinearCagrValue:()=>null}},
+    getDisplayedLinearActionPlanItems:()=>[item], getFilteredLinearActionPlanItems:()=>[item],
+    sortLinearActionPlanItems:rows=>rows, actionPlanLinearActionsTableBody:body,
+    actionPlanLinearDetailTableBody:null, getActionPlanPriceDisplay:()=>({price:'N/A', title:''}),
+    formatSuggestedShareCount:row=>String(row.suggested_share_count), escapeHtml,
+    formatLinearReleaseDate:()=>'-', renderLinearReleaseDateWarning:()=>'',
+    formatLinearCagrPercent:()=>'-', formatCoreConfidenceDisplay:()=>'-',
+    formatPotentialConfidenceDisplay:()=>'-', formatLinearMomentum:()=>'-', hasLinearTargetCap:()=>false};
+  vm.createContext(context);
+  // Use the real formatters so null cannot be accidentally coerced to zero by the test.
+  vm.runInContext(source.slice(source.indexOf('const formatNumber ='), source.indexOf('const formatConfidencePair ='))
+    + '\n' + ['getLinearActionTableExecutionDisplay', 'renderLinearAllocationRows'].map(functionSource).join('\n'), context);
+  for (const mode of ['with','without']) {
+    context.actionPlanExecutionMode = mode;
+    context.renderLinearAllocationRows();
+    assert.match(html, /class="market-value-cell">N\/A<\/td>/);
+    assert.match(html, /class="funding-cell">Price refresh required<\/td>/);
+    item.current_position_market_value = 0;
+    context.renderLinearAllocationRows();
+    assert.match(html, /class="market-value-cell">0 USD<\/td>/);
+    item.current_position_market_value = null;
+  }
+});
+
 test('rating filter retains cash management while action filtering still applies', () => {
   const rows = [{symbol:'A',rating:'Buy',action:'Add'},
     {symbol:'SGOV',rating:'Cash equivalent',action:'Add',row_kind:'cash_management'},

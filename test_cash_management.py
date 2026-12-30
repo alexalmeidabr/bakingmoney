@@ -146,6 +146,21 @@ class CashManagementTests(unittest.TestCase):
         self.instruments['SGOV']['owned_share_quantity']=100
         self.assertTrue(self.calculate()[0][0]['action_amount_label'].startswith('Trim about'))
 
+    def test_owned_hold_with_missing_price_keeps_value_unknown_and_price_warning(self):
+        self.portfolio['actual_cash'] = 100
+        self.instruments['SGOV'] = dict(current_price=None, owned_share_quantity=10)
+        added, summary = self.calculate(rows=[])
+        row = added[0]
+        self.assertEqual(row['action'], 'Hold')
+        for field in ('current_position_market_value', 'current_position_weight',
+                      'target_weight_mid', 'position_gap_to_mid'):
+            self.assertIsNone(row[field], field)
+        self.assertEqual(row['funding_status'], 'Price refresh required')
+        self.assertIn('Price refresh required', row['reason'])
+        self.assertTrue(row['allocation_execution_blocked'])
+        self.assertEqual(row['executable_action_amount'], 0)
+        self.assertEqual(summary['reason'], 'Price refresh required')
+
 
 class CashExecutionTests(unittest.TestCase):
     setUp = CashManagementTests.setUp

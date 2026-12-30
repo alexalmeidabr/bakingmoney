@@ -2721,7 +2721,8 @@ function hasCurrentExecutableManualAction(item) {
 
 function getTriggerAwareVisibleRows(items, showNonExecutable) {
   if (showNonExecutable) return items;
-  return items.filter((item) => !isUnderlyingTradeRecommendation(item) || hasCurrentExecutableManualAction(item));
+  return items.filter((item) => item.row_kind === 'cash_management'
+    || !isUnderlyingTradeRecommendation(item) || hasCurrentExecutableManualAction(item));
 }
 
 function getLinearActionTableExecutionDisplay(item, manualMode) {
@@ -3000,6 +3001,15 @@ async function clearManualTrigger(symbol) {
   }
 }
 
+function getActionPlanQuoteRefreshFailureReason(item) {
+  if (item.reason) return item.reason;
+  if (item.status === 'tws_unavailable') {
+    return 'TWS market data is unavailable for the selected account. Check its TWS/IB Gateway connection and API settings, then retry Refresh Trigger Prices.';
+  }
+  if (item.status === 'contract_unavailable') return 'A unique matching broker contract could not be qualified.';
+  return item.status || 'No usable market price was received.';
+}
+
 async function refreshTriggerPrices(onlySymbols = null) {
   if (isPortfolioAccountSelectionRequired()) {
     clearActionPlanDisplay(PORTFOLIO_ACCOUNT_SELECTION_REQUIRED_MESSAGE);
@@ -3036,7 +3046,7 @@ async function refreshTriggerPrices(onlySymbols = null) {
     }
     const refreshed = results.filter((item) => ['verified', 'updated'].includes(item.status)).length;
     const failed = results.filter((item) => !['verified', 'updated'].includes(item.status));
-    const details = failed.length ? ` ${failed.map((item) => `${item.symbol}: ${item.reason || item.status}`).join('; ')}.` : '';
+    const details = failed.length ? ` ${failed.map((item) => `${item.symbol}: ${getActionPlanQuoteRefreshFailureReason(item)}`).join('; ')}.` : '';
     setStatus(`${refreshed} ${refreshed === 1 ? 'price' : 'prices'} refreshed. ${failed.length} refresh ${failed.length === 1 ? 'failure' : 'failures'}.${details}`, failed.length ? 'status warning' : 'status success');
     const reloaded = await loadActionPlan({ preserveDetail: !actionPlanDetailViewEl.classList.contains('hidden') });
     if (requestId !== actionPlanQuoteRequestId || account !== selectedPortfolioAccountId) return;
@@ -3840,8 +3850,11 @@ function renderLinearAllocationRows() {
 function renderLinearActionPlanCommonSummary(summary, unavailableLabel = null) {
   const fundingValue = (value) => unavailableLabel || formatCurrencyValue(value, 'USD');
   const cash = summary.cash_management;
+  const cashPriceHelp = cash?.reason === 'Price refresh required'
+    ? ' Use Refresh Trigger Prices with the selected account\'s TWS/IB Gateway connected. Refresh Action Plan recalculates saved prices; it does not fetch quotes.'
+    : '';
   const cashWarning = cash?.symbols?.length && cash.status !== 'disabled' && cash.reason
-    ? `<p class="status warning">${escapeHtml(cash.destination || cash.symbols.join(', '))}: ${escapeHtml(cash.reason)}</p>`
+    ? `<p class="status warning">${escapeHtml(cash.destination || cash.symbols.join(', '))}: ${escapeHtml(cash.reason)}${escapeHtml(cashPriceHelp)}</p>`
     : '';
   const reserveShortfallWarning = (summary.reserve_shortfall || 0) > 0
     ? `<p class="status warning">Default Reserve Shortfall: ${fundingValue(summary.reserve_shortfall)}. ${(summary.opportunity_release_budget || 0) > 0 ? 'Qualifying buys may draw from this reserve down to the minimum cash floor.' : 'Cash is protected before ordinary buys.'}</p>`

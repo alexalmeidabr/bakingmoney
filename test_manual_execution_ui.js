@@ -513,7 +513,7 @@ test('explicit quote refresh reports partial success and reloads once', async ()
     },
     loadActionPlan: async () => { reloads += 1; return true; },
   };
-  await vm.runInNewContext(`${functionSource('refreshTriggerPrices')}\nrefreshTriggerPrices()`, context);
+  await vm.runInNewContext(`${functionSource('getActionPlanQuoteRefreshFailureReason')}\n${functionSource('refreshTriggerPrices')}\nrefreshTriggerPrices()`, context);
   assert.equal(requests.length, 1);
   assert.deepEqual(JSON.parse(requests[0].options.body).symbols, ['NVDA', 'META']);
   assert.equal(reloads, 1);
@@ -537,7 +537,7 @@ test('an older account quote response cannot reload or overwrite the selected ac
     fetch: (url) => { requestedUrl = url; return new Promise((resolve) => { finish = resolve; }); },
     loadActionPlan: async () => { reloads += 1; return true; },
   };
-  const pending = vm.runInNewContext(`${functionSource('refreshTriggerPrices')}\nrefreshTriggerPrices()`, context);
+  const pending = vm.runInNewContext(`${functionSource('getActionPlanQuoteRefreshFailureReason')}\n${functionSource('refreshTriggerPrices')}\nrefreshTriggerPrices()`, context);
   assert.equal(new URL(requestedUrl, 'http://local').searchParams.get('account_id'), 'U_ACCOUNT_A');
   context.selectedPortfolioAccountId = 'U_ACCOUNT_B';
   finish({ ok: true, json: async () => ({ results: [{ symbol: 'NVDA', status: 'verified' }] }) });
@@ -567,7 +567,7 @@ test('a late verified quote for account A cannot replace account B confirmation 
     },
     loadActionPlan: async () => { reloadAccounts.push(context.selectedPortfolioAccountId); return true; },
   };
-  vm.runInNewContext(functionSource('refreshTriggerPrices'), context);
+  vm.runInNewContext(functionSource('getActionPlanQuoteRefreshFailureReason') + '\n' + functionSource('refreshTriggerPrices'), context);
   const pendingA = context.refreshTriggerPrices();
   context.selectedPortfolioAccountId = 'U_ACCOUNT_B';
   await context.refreshTriggerPrices();

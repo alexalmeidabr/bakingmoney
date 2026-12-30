@@ -15,13 +15,24 @@ Cash Management summary area. The primary configured symbol is included as Hold
 when no addition or reduction is needed; held secondary symbols remain visible
 too. Rows use the standard Add/Trim amount labels and Action Detail title.
 Action filters work normally: select All to see Hold rows. Rating filters do
-not hide cash equivalents. Refresh Trigger Prices includes these symbols;
+not hide cash equivalents. Cash-equivalent rows remain visible when blocked,
+including with Show non-executable stock recommendations off. The Target Gap shows the
+planned cash requirement; a missing price leaves executable amounts and shares
+at zero until sizing is possible. Refresh Trigger Prices includes these symbols;
 Preview also qualifies and obtains live quotes for them even when not owned.
 Missing or ambiguous quotes hold the row instead of inventing a price.
 An owned holding with no usable price shows an unavailable market value, together
 with the price-refresh warning, even when its action is Hold. Cash-equivalent
 blockers and funding shortfalls remain visible as ordinary summary warnings,
 including when a safety block prevents a row from being emitted.
+
+For a missing SGOV price, connect the TWS/IB Gateway session corresponding to the
+selected account (paper TWS for a paper account), then use **Refresh Trigger
+Prices** in Action Plan. A failed refresh retains any previous usable quote and
+reports the failure; it cannot supply a new price while that connection is
+unavailable. **Refresh Action Plan** recalculates using saved observations and
+does not contact TWS. **Analysis > Update Current Prices** refreshes analysed
+companies, so it does not fetch an unanalyzed cash-equivalent-only symbol.
 
 New purchases use actual cash minus funded stock buys, fulfilled manual
 reservations, the configured minimum raw-cash floor and the paper cash buffer

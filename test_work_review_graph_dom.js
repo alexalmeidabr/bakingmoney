@@ -33,9 +33,9 @@ test('actual META fixture renders running remediation, factual blockers and sepa
  const record=JSON.parse(execFileSync(process.env.PYTHON || 'python3',['tests/fixtures/project_meta_review.py'],{encoding:'utf8'}));
  const b=browser(async()=>new Response('{}'));
  b.renderer.render(record,{mode:'company',runs:[record]});
- assert.match(b.host.querySelector('.wr-outcome').textContent,/Running – resolving blockers/);
- assert.match(b.host.querySelector('.wr-outcome').textContent,/Execution runtime: \d+h \d+m \d+s \(estimated\)/);
- assert.match(b.host.querySelector('.wr-outcome').textContent,/Total elapsed time:/);
+ assert.equal(b.host.querySelector('.wr-outcome'),null);
+ assert.match(b.host.querySelector('.wr-runtime').textContent,/Execution runtime: \d+h \d+m \d+s \(estimated\)/);
+ assert.match(b.host.querySelector('.wr-runtime').textContent,/Total elapsed time:/);
  const blockers=b.host.querySelector('.wr-blockers');
  assert.match(blockers.textContent,/dividend date contradicts its primary source/);
  assert.match(blockers.textContent,/UK interim WhatsApp access directions/);
@@ -63,7 +63,7 @@ test('actual META fixture renders running remediation, factual blockers and sepa
 function browser(fetcher,onMode=()=>{},layout=false,media=null) {
  const doc={listeners:{},activeElement:null};
  class Element {
-  constructor(tag){this.tagName=tag;this.children=[];this.attrs={};this.dataset={};this.className='';this.listeners={};this.open=false;this.parent=null;this.ownText='';this.scrollLeft=0;this.scrollTop=0;this.clientLeft=1;this.clientTop=1;this.clientWidth=600;this.clientHeight=400;this.captured=null;}
+  constructor(tag){this.ownerDocument=doc;this.tagName=tag;this.children=[];this.attrs={};this.dataset={};this.className='';this.listeners={};this.open=false;this.parent=null;this.ownText='';this.scrollLeft=0;this.scrollTop=0;this.clientLeft=1;this.clientTop=1;this.clientWidth=600;this.clientHeight=400;this.captured=null;}
   get textContent(){return this.ownText+this.children.map(n=>n.textContent).join('');}
   set textContent(text){this.ownText=String(text);this.children=[];}
   get isConnected(){return this===doc.body||Boolean(this.parent?.isConnected);}
@@ -79,7 +79,7 @@ function browser(fetcher,onMode=()=>{},layout=false,media=null) {
   showModal(){this.open=true;}
   close(){this.open=false;queueMicrotask(()=>this.dispatch('close'));}
   getBoundingClientRect(){return {left:0,top:0,width:0,height:0};}
-  closest(selector){return selector.split(',').some(s=>s.trim()===this.tagName||s.trim()==='[role="button"]'&&this.attrs.role==='button'||s.trim()==='[contenteditable]'&&'contenteditable' in this.attrs)?this:this.parent?.closest(selector)||null;}
+  closest(selector){return selector.split(',').some(s=>s.trim()===this.tagName||s.trim().startsWith('.')&&this.className.split(' ').includes(s.trim().slice(1))||s.trim()==='[role="button"]'&&this.attrs.role==='button'||s.trim()==='[contenteditable]'&&'contenteditable' in this.attrs)?this:this.parent?.closest(selector)||null;}
   setPointerCapture(id){this.captured=id;}
   hasPointerCapture(id){return this.captured===id;}
   releasePointerCapture(id){if(this.captured===id){this.captured=null;this.dispatch('lostpointercapture',{pointerId:id});}}
@@ -109,6 +109,92 @@ function run(id='run') {return {id,symbol:'MU',base_version_id:1,status:'running
  {id:'b',kind:'system',label:'Save',status:'pending',artifacts:[]}
 ],edges:[]}};}
 
+test('graph keeps clocks fixed and coordinator details collapsed while duplicate notices are omitted',()=>{
+ const b=browser(async()=>new Response('{}'));
+ const record=run();record.execution_elapsed_seconds=2648;record.total_elapsed_seconds=2869;
+ record.execution_time_note='Based on recorded lifecycle transitions; unrecorded host/queue time is unknown.';
+ record.progress_warning_nodes=['a'];
+ b.renderer.render(record,{mode:'company'});
+ const frame=b.host.querySelector('.wr-graph-frame'),viewport=frame.querySelector('.wr-viewport');
+ assert.match(frame.querySelector('.wr-runtime').textContent,/Execution runtime: 00h 44m 08s.*Total elapsed time: 00h 47m 49s/);
+ assert.equal(viewport.querySelector('.wr-runtime'),null);
+ assert.equal(viewport.querySelector('.wr-coordinator-summary'),null);
+ const details=frame.querySelector('.wr-coordinator-details');
+ assert.equal(details.open,false);assert(details.querySelector('.wr-coordinator-summary'));
+ assert.equal(b.host.querySelectorAll('.wr-coordinator-summary').length,1);
+ assert.equal(b.host.querySelector('.wr-outcome'),null);
+ assert.doesNotMatch(b.host.textContent,/Based on recorded lifecycle transitions|Recorded workers have stale/);
+ viewport.scrollLeft=80;viewport.scrollTop=100;
+ b.renderer.render({...record,total_elapsed_seconds:2870},{mode:'company'});
+ assert.equal(b.host.querySelector('.wr-viewport').scrollLeft,80);
+ assert.match(b.host.querySelector('.wr-runtime').textContent,/00h 47m 50s/);
+ b.renderer.clear();
+});
+
+test('polling preserves keyboard focus on graph controls and coordinator disclosure state; navigation resets it',()=>{
+ const b=browser(async()=>new Response('{}')),record=run();
+ b.renderer.render(record,{mode:'company'});
+ b.button('Zoom in').click();b.renderer.render(record,{mode:'company'});
+ assert.equal(b.doc.activeElement,b.button('Zoom in'));
+ const details=b.host.querySelector('.wr-coordinator-details');details.open=true;details.dispatch('toggle');
+ details.querySelector('summary').focus();b.renderer.render(record,{mode:'company'});
+ assert.equal(b.host.querySelector('.wr-coordinator-details').open,true);
+ assert.equal(b.doc.activeElement,b.host.querySelector('.wr-coordinator-details').querySelector('summary'));
+ b.renderer.render(run('different'),{mode:'company'});
+ assert.equal(b.host.querySelector('.wr-coordinator-details').open,false);
+ b.renderer.clear();
+});
+
+test('focus reveals clipped cards through the outer viewport without scrolling the canvas',()=>{
+ const b=browser(async()=>new Response('{}'));b.renderer.render(run(),{mode:'company'});
+ const v=b.host.querySelector('.wr-viewport'),card=b.host.querySelector('.wr-node');
+ v.clientLeft=0;v.clientTop=0;v.clientWidth=600;v.clientHeight=400;
+ v.getBoundingClientRect=()=>({left:10,top:20});
+ card.getBoundingClientRect=()=>({left:850,right:1050,top:500,bottom:600});
+ v.dispatch('focusin',{target:card});
+ assert.equal(v.scrollLeft,440);assert.equal(v.scrollTop,180);
+ card.getBoundingClientRect=()=>({left:-100,right:100,top:-60,bottom:40});
+ v.dispatch('focusin',{target:card});
+ assert.equal(v.scrollLeft,330);assert.equal(v.scrollTop,100);
+ // A polling render restores focus with preventScroll before installing reveal.
+ card.focus();b.renderer.render(run(),{mode:'company'});
+ assert.equal(b.host.querySelector('.wr-viewport').scrollLeft,330);
+ assert.equal(b.host.querySelector('.wr-viewport').scrollTop,100);
+ b.renderer.clear();
+});
+
+test('selection highlights only the card and incident arrows, survives refresh and ignores inspectors',()=>{
+ const b=browser(async()=>new Response('{}'),()=>{},true),record=run();
+ record.workflow.nodes=['a','b','c','d'].map(id=>({id,kind:'agent',label:id,status:'completed',artifacts:[]}));
+ record.workflow.edges=[{source:'a',target:'b',kind:'handoff',artifacts:[]},
+  {source:'b',target:'c',kind:'dependency',artifacts:[]},{source:'d',target:'c',kind:'dependency',artifacts:[]}];
+ const card=id=>b.host.querySelectorAll('.wr-node').find(n=>n.dataset.workflowCard===id);
+ const arrows=()=>b.host.querySelectorAll('.wr-connected');
+ const selected=()=>b.host.querySelectorAll('.wr-selected');
+ b.renderer.render(record,{mode:'company'});
+ let viewport=b.host.querySelector('.wr-viewport');
+ viewport.dispatch('click',{target:card('b').querySelector('strong')});
+ assert.deepEqual(selected().map(n=>n.dataset.workflowCard),['b']);assert.equal(arrows().length,2);
+ viewport.dispatch('click',{target:card('b').querySelector('button')});assert.equal(arrows().length,2);
+ viewport.dispatch('click',{target:arrows()[0]});assert.equal(arrows().length,2);
+ card('b').focus();b.renderer.render({...record,revision:2},{mode:'company'});
+ assert.equal(card('b').getAttribute('aria-current'),'true');assert.equal(arrows().length,2);
+ assert.equal(b.doc.activeElement,card('b'));
+ viewport=b.host.querySelector('.wr-viewport');
+ viewport.dispatch('click',{target:card('a')});assert.equal(arrows().length,1);
+ // Pan captures a stationary pointer; native clicks can target the viewport.
+ b.doc.elementFromPoint=()=>card('b').querySelector('strong');
+ viewport.dispatch('click',{target:viewport,clientX:100,clientY:100});assert.equal(arrows().length,2);
+ viewport.dispatch('click',{target:viewport,clientX:100,clientY:100});assert.equal(selected().length,0);
+ viewport.dispatch('keydown',{target:card('c'),key:'Enter',preventDefault(){},stopPropagation(){}});
+ assert.equal(arrows().length,2);
+ viewport.dispatch('keydown',{target:card('c'),key:'Escape',preventDefault(){},stopPropagation(){}});
+ assert.equal(selected().length,0);assert.equal(arrows().length,0);
+ viewport.dispatch('click',{target:card('b')});
+ b.renderer.render({...record,id:'another'},{mode:'company'});assert.equal(selected().length,0);
+ b.renderer.clear();
+});
+
 test('Work renderer redraws arrow direction on resize without replacing cards or losing scroll',()=>{
  const listeners=new Set(),media={matches:true,addEventListener:(_,fn)=>listeners.add(fn),removeEventListener:(_,fn)=>listeners.delete(fn)};
  const b=browser(async()=>new Response('{}'),()=>{},true,media);
@@ -134,7 +220,7 @@ test('evidence correction shows running label, exact finding, proposal, gap and 
    rationale:'Distinguish comparison bases.',verification_outcome:'accepted',
    gap:{detail:'Unsupported immaterial detail removed.',modeling_impact:'Remaining evidence independently sufficient.'}}}];
  b.renderer.render(record,{mode:'company',runs:[record]});
- assert.match(b.host.querySelector('.wr-outcome').textContent,/Running .* correcting evidence/);
+ assert.equal(b.host.querySelector('.wr-outcome'),null);
  b.button('Details and files for Evidence correction').click();
  const text=b.doc.body.textContent;
  assert.match(text,/VF01 at \/reporting_context\/material_facts\/2/);
@@ -150,9 +236,9 @@ test('prepared replacement shows awaiting start without counting its journal age
  prepared.workflow.nodes=[{id:'admin',kind:'coordinator',label:'Replacement prepared',status:'completed',artifacts:[]},
   {id:'a',kind:'agent',label:'Evidence assembler',status:'pending',attempt:0,artifacts:[]}];
  b.renderer.render(prepared,{mode:'company',runs:[prepared]});
- assert.match(b.host.querySelector('.wr-outcome').textContent,/Prepared – awaiting start/);
- assert.match(b.host.querySelector('.wr-outcome').textContent,/Execution runtime: Not started/);
- assert.match(b.host.querySelector('.wr-outcome').textContent,/Total elapsed time: 00h 11m 00s/);
+ assert.equal(b.host.querySelector('.wr-outcome'),null);
+ assert.match(b.host.querySelector('.wr-runtime').textContent,/Execution runtime: Not started/);
+ assert.match(b.host.querySelector('.wr-runtime').textContent,/Total elapsed time: 00h 11m 00s/);
  assert.match(b.host.querySelector('.wr-summary').textContent,/0 running/);
  const selector=b.host.querySelectorAll('select').find(s=>s.getAttribute('aria-label')==='Review run');
  assert.match(selector.textContent,/Prepared – awaiting start/);b.renderer.clear();
@@ -163,10 +249,10 @@ test('execution runtime uses recorded start while legacy duration remains availa
  const started={...run(),execution_status:'running',execution_started_at:1200,
   execution_elapsed_seconds:30,elapsed_seconds:230};
  b.renderer.render(started,{mode:'company'});
- assert.match(b.host.querySelector('.wr-outcome').textContent,/Execution runtime: 00h 00m 30s/);
- assert.match(b.host.querySelector('.wr-outcome').textContent,/Total elapsed time: 00h 03m 50s/);
+ assert.match(b.host.querySelector('.wr-runtime').textContent,/Execution runtime: 00h 00m 30s/);
+ assert.match(b.host.querySelector('.wr-runtime').textContent,/Total elapsed time: 00h 03m 50s/);
  b.renderer.render({...started,execution_elapsed_seconds:null},{mode:'company'});
- assert.match(b.host.querySelector('.wr-outcome').textContent,/Unavailable/);b.renderer.clear();
+ assert.match(b.host.querySelector('.wr-runtime').textContent,/Unavailable/);b.renderer.clear();
 });
 
 test('pending replacement reconciliation remains reachable after reload on new or abandoned review',()=>{
@@ -282,7 +368,7 @@ test('cancelled challenge status takes precedence over its earlier continuation 
  const b=browser(async()=>new Response('{}'));
  const cancelled={...run('cancelled'),review_kind:'challenge',status:'cancelled',review_outcome:'re_evaluation_required'};
  b.renderer.render(cancelled,{mode:'company',versionId:1,selectedRunId:null,runs:[cancelled]});
- assert.match(b.host.querySelector('.wr-outcome').textContent,/cancelled/i);
+ assert.equal(b.host.querySelector('.wr-outcome'),null);
  const selector=b.host.querySelectorAll('select').find(s=>s.getAttribute('aria-label')==='Review run');
  assert.match(selector.textContent,/cancelled/i);assert.doesNotMatch(b.host.textContent,/Re-evaluation in progress/);
  b.renderer.clear();

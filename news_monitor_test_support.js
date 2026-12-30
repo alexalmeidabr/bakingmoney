@@ -1,7 +1,7 @@
 function dom() {
  const document={listeners:{},activeElement:null};
  class Element {
-  constructor(tag){this.tagName=tag;this.children=[];this.parent=null;this.attrs={};this.dataset={};this.listeners={};this.className='';this.value='';this.ownText='';this.hidden=false;this.disabled=false;this.scrollLeft=0;this.scrollTop=0;this.clientLeft=1;this.clientTop=1;this.clientWidth=600;this.clientHeight=400;this.captured=null;}
+  constructor(tag){this.ownerDocument=document;this.tagName=tag;this.children=[];this.parent=null;this.attrs={};this.dataset={};this.listeners={};this.className='';this.value='';this.ownText='';this.hidden=false;this.disabled=false;this.scrollLeft=0;this.scrollTop=0;this.clientLeft=1;this.clientTop=1;this.clientWidth=600;this.clientHeight=400;this.captured=null;}
   get textContent(){return this.ownText+this.children.map(n=>n.textContent).join('');}
   get childElementCount(){return this.children.filter(n=>n.tagName!=='#text').length;}
   set textContent(value){this.ownText=String(value);this.children=[];}
@@ -19,7 +19,7 @@ function dom() {
   click(){if(!this.disabled){document.activeElement=this;this.dispatch('click');}}
   focus(){document.activeElement=this;}
   getBoundingClientRect(){return {left:0,top:0,width:0,height:0};}
-  closest(selector){return selector.split(',').some(s=>s.trim()===this.tagName||s.trim()==='[role="button"]'&&this.attrs.role==='button'||s.trim()==='[contenteditable]'&&'contenteditable' in this.attrs)?this:this.parent?.closest(selector)||null;}
+  closest(selector){return selector.split(',').some(s=>s.trim()===this.tagName||s.trim().startsWith('.')&&this.className.split(' ').includes(s.trim().slice(1))||s.trim()==='[role="button"]'&&this.attrs.role==='button'||s.trim()==='[contenteditable]'&&'contenteditable' in this.attrs)?this:this.parent?.closest(selector)||null;}
   setPointerCapture(id){this.captured=id;}
   hasPointerCapture(id){return this.captured===id;}
   releasePointerCapture(id){if(this.captured===id){this.captured=null;this.dispatch('lostpointercapture',{pointerId:id});}}

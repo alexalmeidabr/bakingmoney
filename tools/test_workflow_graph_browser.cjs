@@ -94,6 +94,8 @@ async function main(){
    await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
    for(const id of ['work','news']){
     await evaluate(`document.getElementById('work').style.display='${id==='work'?'':'none'}';document.getElementById('news').style.display='${id==='news'?'':'none'}'`);
+    // Work opens fitted; use natural scale for the existing path-coordinate checks.
+    if(id==='work')await evaluate(`[...document.querySelectorAll('#work button')].find(n=>n.textContent==='Actual size').click()`);
     const check=async()=>evaluate(`(()=>{
      const host=document.getElementById('${id}'),graph=host.querySelector('${id==='work'?'.wr-graph':'.news-graph'}');
      const cards=[...graph.querySelectorAll('.wr-node')],box=label=>cards.find(n=>n.querySelector('strong').textContent===label)?.getBoundingClientRect();
@@ -113,6 +115,28 @@ async function main(){
     // Hidden graphs redraw asynchronously; every() also accepts an empty arrow set.
     const value=await eventually(async()=>{const v=await check();return v.edges===edges.length&&v.direction&&v.geometry&&v;},id+' layout at '+width);
     assert(value.siblings,JSON.stringify(value));assert.equal(value.edges,edges.length);assert(value.overflow,JSON.stringify(value));
+    if(id==='work'){
+     for(const action of ['Fit graph','Zoom in']){
+      await evaluate(`[...document.querySelectorAll('#work button')].find(n=>n.textContent==='${action}').click()`);
+      await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+      const scaled=await evaluate(`(()=>{
+       const host=document.getElementById('work'),g=host.querySelector('.wr-graph'),v=host.querySelector('.wr-viewport');
+       const cards=[...g.querySelectorAll('.wr-node')],horizontal=innerWidth>=1024;
+       const scale=new DOMMatrix(getComputedStyle(g).transform).a;
+       const near=(a,b)=>Math.abs(a-b)<1;
+       const geometry=[...g.querySelectorAll('path[marker-end]')].every(p=>{
+        const start=p.getPointAtLength(0).matrixTransform(p.getScreenCTM());
+        const end=p.getPointAtLength(p.getTotalLength()).matrixTransform(p.getScreenCTM());
+        return cards.some(n=>{const r=n.getBoundingClientRect();return near(start.x,horizontal?r.right:r.left+r.width/2)&&near(start.y,horizontal?r.top+r.height/2:r.bottom);})&&
+         cards.some(n=>{const r=n.getBoundingClientRect();return near(end.x,horizontal?r.left-3*scale:r.left+r.width/2)&&near(end.y,horizontal?r.top+r.height/2:r.top-3*scale);});
+       });
+       return {geometry,fit:innerWidth<1024||v.scrollWidth<=v.clientWidth+1&&v.scrollHeight<=v.clientHeight+1,
+        green:cards.filter(n=>n.dataset.state==='completed').every(n=>getComputedStyle(n).backgroundColor==='rgb(237, 248, 241)')};
+      })()`);
+      assert(scaled.geometry&&scaled.green&&(action!=='Fit graph'||scaled.fit),JSON.stringify({width,action,...scaled}));
+     }
+     await evaluate(`[...document.querySelectorAll('#work button')].find(n=>n.textContent==='Actual size').click()`);
+    }
     // Coordinator collapse, visibility projection and expanded mode keep working.
     for(const text of ['Collapse coordinator tasks','Expand coordinator tasks','Hide coordinator & system steps','Show coordinator & system steps','Expand graph','Exit expanded view']){
      await evaluate(`[...document.getElementById('${id}').querySelectorAll('button')].find(n=>n.textContent==='${text}').click()`);
@@ -128,12 +152,76 @@ async function main(){
   // Real pointer input still pans desktop columns; graph redraw keeps its offset.
   await send('Emulation.setDeviceMetricsOverride',{width:1200,height:900,deviceScaleFactor:1,mobile:false});
   await evaluate("document.getElementById('work').style.display='';document.getElementById('news').style.display='none'");
+  await evaluate("[...document.querySelectorAll('#work button')].find(n=>n.textContent==='Actual size').click()");
   await evaluate("document.querySelector('#work .wr-viewport').scrollIntoView({block:'center'})");
   const point=await evaluate("(()=>{const v=document.querySelector('#work .wr-viewport');v.scrollLeft=0;const r=v.getBoundingClientRect();return {x:r.left+Math.min(400,r.width/2),y:r.top+80}})()");
   await send('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:1});
   await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:point.x-100,y:point.y,button:'left',buttons:1});
   await send('Input.dispatchMouseEvent',{type:'mouseReleased',x:point.x-100,y:point.y,button:'left',clickCount:1});
   assert(await evaluate("document.querySelector('#work .wr-viewport').scrollLeft>0"),'Desktop drag pans horizontally');
+  for(const id of ['work','news']){
+   await evaluate(`document.getElementById('work').style.display='${id==='work'?'':'none'}';document.getElementById('news').style.display='${id==='news'?'':'none'}'`);
+   if(id==='work')await evaluate(`[...document.querySelectorAll('#work button')].find(n=>n.textContent==='Fit graph').click()`);
+   const point=await evaluate(`(()=>{const card=document.querySelector('#${id} [data-workflow-card="a0"]');card.scrollIntoView({block:'center',inline:'center'});const r=card.getBoundingClientRect();return {x:r.left+r.width/2,y:r.bottom-15};})()`);
+   await send('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:1});
+   await send('Input.dispatchMouseEvent',{type:'mouseReleased',...point,button:'left',clickCount:1});
+   const selection=()=>evaluate(`(()=>{const h=document.getElementById('${id}'),paths=[...h.querySelectorAll('.wr-connected')];return {selected:h.querySelector('.wr-selected')?.dataset.workflowCard,count:paths.length,blue:paths.every(p=>getComputedStyle(p).stroke==='rgb(29, 78, 216)'&&getComputedStyle(p).strokeWidth==='4px')};})()`);
+   assert.deepEqual(await selection(),{selected:'a0',count:2,blue:true},id+' real card click selects connected incoming and outgoing arrows');
+   // Dragging a selected card must pan without toggling its selection.
+   await send('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:1});
+   await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:point.x-35,y:point.y,button:'left',buttons:1});
+   await send('Input.dispatchMouseEvent',{type:'mouseReleased',x:point.x-35,y:point.y,button:'left',clickCount:1});
+   assert.equal((await selection()).selected,'a0');
+   await evaluate(`document.querySelector('#${id} [data-workflow-card="a0"] .wr-info').click()`);
+   assert.equal((await selection()).selected,'a0');
+   await evaluate('document.querySelector("dialog[open]").close()');
+   if(id==='work'){
+    await evaluate("renderer.render({...record,revision:2},{mode:'company',runs:[record]})");
+    assert.deepEqual(await selection(),{selected:'a0',count:2,blue:true},'selection survives progress refresh');
+   }
+   await evaluate(`document.querySelector('#${id} [data-workflow-card="a0"]').focus()`);
+   await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+   await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+   assert.equal((await selection()).count,0,'keyboard toggles selection');
+  }
+  await evaluate("document.getElementById('work').style.display='';document.getElementById('news').style.display='none'");
+  // Fit includes coordinator and every analytical card. Runtime is unscaled and
+  // belongs to the graph header, so neither axis of panning can move it.
+  const timing=await evaluate(`(()=>{
+   const host=document.getElementById('work'),v=host.querySelector('.wr-viewport'),clock=host.querySelector('.wr-runtime');
+   const before=clock.getBoundingClientRect();v.scrollLeft=150;v.scrollTop=150;
+   const after=clock.getBoundingClientRect();
+   [...host.querySelectorAll('button')].find(n=>n.textContent==='Fit graph').click();
+   return {fixed:before.left===after.left&&before.top===after.top,
+    fits:v.scrollWidth<=v.clientWidth+1&&v.scrollHeight<=v.clientHeight+1,
+    size:{width:v.clientWidth,height:v.clientHeight,scrollWidth:v.scrollWidth,scrollHeight:v.scrollHeight,
+     graphWidth:host.querySelector('.wr-graph').getBoundingClientRect().width,graphHeight:host.querySelector('.wr-graph').getBoundingClientRect().height,
+     transform:host.querySelector('.wr-graph').style.transform},
+    coordinator:!!v.querySelector('.wr-coordinator-task')&&!host.querySelector('.wr-coordinator-details').open,
+    duplicate:!!host.querySelector('.wr-outcome')};
+  })()`);
+  assert(timing.fixed&&timing.fits&&timing.coordinator&&!timing.duplicate,JSON.stringify(timing));
+  await evaluate(`[...document.querySelectorAll('#work button')].find(n=>n.textContent==='Actual size').click()`);
+  const keyboardScroll=await evaluate(`(()=>{
+   const v=document.querySelector('#work .wr-viewport'),c=document.querySelector('#work [data-workflow-card="final"]');
+   v.scrollLeft=0;v.scrollTop=0;c.focus();
+   const r=c.getBoundingClientRect(),b=v.getBoundingClientRect();
+   return {visible:r.left>=b.left&&r.right<=b.right,viewportScroll:v.scrollLeft,shellScroll:document.querySelector('#work .wr-canvas').scrollLeft};
+  })()`);
+  assert(keyboardScroll.visible&&keyboardScroll.viewportScroll>0&&keyboardScroll.shellScroll===0,JSON.stringify({keyboardScroll}));
+  for(const width of [390,600,700,844,1200]){
+   await send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<1024});
+   await evaluate("document.querySelector('#work .wr-coordinator-details').open=true");
+   const popup=await evaluate(`(()=>{const p=document.querySelector('#work .wr-coordinator-details > .wr-coordinator-summary').getBoundingClientRect();return {left:p.left,right:p.right,width:innerWidth};})()`);
+   assert(popup.left>=0&&popup.right<=width,JSON.stringify({coordinatorPopup:popup}));
+   await evaluate("document.querySelector('#work .wr-coordinator-details').open=false");
+  }
+  for(const height of [280,520]){
+   await send('Emulation.setDeviceMetricsOverride',{width:1200,height,deviceScaleFactor:1,mobile:false});
+   await evaluate(`[...document.querySelectorAll('#work button')].find(n=>n.textContent==='Fit graph').click()`);
+   await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+   assert(await evaluate(`(()=>{const v=document.querySelector('#work .wr-viewport');return v.scrollWidth<=v.clientWidth+1&&v.scrollHeight<=v.clientHeight+1;})()`),'Fit in short viewport: '+height);
+  }
   assert.deepEqual(exceptions,[]);console.log(JSON.stringify({passed:true,results,desktopPan:true,exceptions}));
  }finally{
   ws?.close();if(chrome){chrome.kill();await Promise.race([once(chrome,'exit'),pause(1000)]);}

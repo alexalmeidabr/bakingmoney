@@ -28,6 +28,31 @@ there are no visible task cards, the empty collapse/expand control is omitted.
 
 ## Recording real invocations
 
+Work Review opens with the entire desktop graph fitted to the available width
+and graph height. Fit graph restores automatic fitting after manual zoom; Actual
+size, Zoom in and Zoom out allow closer inspection. Mobile retains readable
+vertical rows and native scrolling. The chosen zoom survives progress refreshes
+for the same view. Coordinator task cards remain in the flow. Overall recorded
+status and task/history controls are available under the collapsed **Coordinator
+details** control in the graph header, without a duplicate summary card taking
+space in the canvas. Completed cards have a light-green background; warning,
+blocked and failed states retain their distinct colors.
+
+Select a card to highlight it and all directly incoming/outgoing arrows. Select
+another card to change the selection; select the same card or the canvas
+background to clear it. Focus a card and press Enter or Space to select it,
+or Escape to clear. Selection survives Work Review progress refreshes and
+resizing, and resets when navigating to another review. Inspectors and graph
+panning retain their existing actions. Card state colors remain visible under
+the selection outline. The same selection controls are available in News flows.
+
+Execution runtime and total elapsed time appear at the upper right of the graph
+header, outside the scrolling canvas. Panning and zooming do not move or scale
+the clocks. Duplicate review-status and generic timing/stale-worker notices are
+omitted here; the review header, individual worker states and unresolved blockers
+retain their existing meanings. No status, runtime or coordinator liveness is
+inferred by the layout.
+
 The inspector also displays explicit execution measurements from
 `action: measurement`, with coordinator observations distinct from archived
 host/tool-reported timestamps. Ready/dispatch/host/validation/archive/delivery

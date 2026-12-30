@@ -184,7 +184,12 @@ def review_dispositions(answer, value, originals, history_sources):
 
 
 def review_outcomes(answer, value, originals, history_sources, searches):
-    citations = review_dispositions(answer, value, originals, history_sources)
+    review_dispositions(answer, value, originals, history_sources)
     urls = {s['source_id']: s['url'] for s in value['source_manifest'] if s['status'] == 'accessible'}
-    opened = opened_sources(searches)
-    require(all(urls.get(key) in opened for key in citations), 'Missing matching source page opens')
+    try:
+        opened = opened_sources(searches)
+    except RunConflict as exc:
+        raise OutcomeConflict('Missing or failed source research. Inspect native page-open evidence.') from exc
+    for index, key in enumerate(answer['source_checks']):
+        if urls.get(key) not in opened:
+            raise OutcomeConflict(f'Missing matching source page opens for source_checks[{index}].')

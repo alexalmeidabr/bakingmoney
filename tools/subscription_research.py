@@ -226,7 +226,9 @@ def coordinate(client, host, root, run_id, *, reconcile=False, expected=None, co
                 from review_drafts import coordinator_check
                 from tools.subscription_drafts import DraftSession, require_version
                 require_version(run)
-                host.drafts = DraftSession(root, key, coordinator_check(key, seed, originals, sources))
+                opened = set()
+                check = coordinator_check(key, seed, originals, sources, opened=opened)
+                host.drafts = DraftSession(root, key, check, opened=opened)
             thread, model = host.open_thread()
             require(thread not in [stages[s]['agent_id'] for s in STAGES], 'Coordinator must be isolated')
             activity = dict(id=key, label='Reconcile independent research', kind='coordinator',

@@ -316,6 +316,8 @@ class CodexHost:
                 self.child.stdin.write(json.dumps(response).encode() + b"\n")
                 self.child.stdin.flush()
                 continue
+            if self.drafts and msg.get("method") == "item/completed":
+                self.drafts.observe(msg.get("params", {}), thread, turn)
             found = status_from(msg, name, thread, turn)
             if found:
                 return found

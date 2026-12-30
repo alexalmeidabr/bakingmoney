@@ -136,6 +136,18 @@ class DraftTests(unittest.TestCase):
             self.assertEqual(params['approvalPolicy'], 'never')
             self.assertEqual(params['sandbox'], 'read-only')
 
+    def test_only_confirmed_page_opens_in_current_turn_count_for_hints(self):
+        opened = set()
+        session = DraftSession(self.root, 'key', json.loads, opened=opened)
+        item = dict(type='webSearch', action=dict(type='openPage', url='https://example.com/filing'))
+        params = dict(threadId='t', turnId='u', item=item)
+        for override in (dict(turnId='peer'), dict(threadId='peer'), dict(item=dict(item, status='failed')),
+                         dict(item=dict(item, action=dict(type='search', query='filing')))):
+            session.observe(dict(params, **override), 't', 'u')
+        self.assertFalse(opened)
+        session.observe(params, 't', 'u')
+        self.assertEqual(opened, {'https://example.com/filing'})
+
     def test_stdio_one_turn_and_denied_permissions(self):
         host = CodexHost(resolve_drafts=True)
         self.addCleanup(host.close)
@@ -287,6 +299,8 @@ class Integration(unittest.TestCase):
                     call = tool_item(host.drafts, thread, turn, text, n)
                     outcome = json.loads(call['contentItems'][0]['text'])
                     self.assertEqual(outcome['status'], 'revise' if n == 1 else 'checked', outcome)
+                    if stage == 'coordinator' and n == 2:
+                        self.assertIn('source_manifest indexes [0]', outcome['guidance'])
                     if stage != 'coordinator' and n == 1:
                         self.assertIn('Resolving identified draft issues', fixture.run_state()['stages'][stage]['message'])
                     items.insert(-1, call)

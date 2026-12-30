@@ -58,7 +58,7 @@ the ordinary final checks even when the draft was valid.
 | --- | --- |
 | Evidence assembler | Contracted JSON, identity, draft claims, history and cash bridge arithmetic |
 | Omission auditor | Original coverage, findings and source references |
-| Research coordinator | Both original passes, candidate structure and finding dispositions. Actual page opens are checked on final host readback. |
+| Research coordinator | Both original passes, candidate structure and finding dispositions. Missing page-open signals prompt a reminder during drafting. Final host readback remains mandatory. |
 | Independent verifier | Binding and claim coverage. Negative verdicts and correction requests must be retained. |
 | Three variable reviewers | Own role, score-blind identity, complete predecessor coverage and required reasoning |
 | Five scenario authors | Own original and companion, scenario identity, model arithmetic and run hash |

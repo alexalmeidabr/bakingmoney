@@ -28,7 +28,7 @@ def need(ok, explanation):
         raise DraftIssue(explanation)
 
 
-def coordinator_check(key, seed, originals, sources):
+def coordinator_check(key, seed, originals, sources, *, opened=None):
     from review_proposal import _check_source_inventory
     from subscription_research import candidate_structure, coordinator_answer
 
@@ -39,7 +39,14 @@ def coordinator_check(key, seed, originals, sources):
         need(answer['pair_id'] == key, 'Use the exact supplied pair_id.')
         value, _ = candidate_structure(key, seed['symbol'], answer, seed, originals)
         _check_source_inventory(value)
-        review_dispositions(answer, value, originals, sources)
+        cited = review_dispositions(answer, value, originals, sources)
+        if opened is not None:
+            missing = [i for i, row in enumerate(value['source_manifest'])
+                       if row['source_id'] in cited and row.get('url') not in opened]
+            if missing:
+                return ('No matching completed page-open signal yet for source_manifest indexes '
+                        + str(missing[:20]) + '. Reopen exact public URLs before final submission. '
+                        'Only the final host transcript establishes access.')
     return check
 
 
@@ -72,6 +79,11 @@ def check_research(stage, identity, record, files, seed):
              and record.get('input_hash') == identity['input_hash']
              and record.get('run_id') == identity['agent_id'],
              'Check independent first pass, role, run_id and input_hash against your assignment.')
+    fields = ('draft_pack', 'draft_claims', 'findings') if role == 'assembler' else ('coverage', 'findings')
+    for field in fields:
+        if field in record:
+            need(field in output and same_binding(output[field], record[field]),
+                 f'The original and its envelope disagree on {field}.')
     validate_findings(output.get('findings'), role)
     if role == 'assembler':
         for name in (CASH, GROWTH):
@@ -94,7 +106,23 @@ def author_check(body, formats):
     outputs = body['outputs']
 
     def check(text):
-        files = output_texts([text], outputs, formats=formats)
+        try:
+            files = output_texts([text], outputs, formats=formats)
+        except MalformedOutput:
+            # Give the author a precise private diagnostic. Never put file text in a status update.
+            proposed = checked_json(text.encode())
+            need(isinstance(proposed, dict), 'Return a single JSON object mapping filenames to text.')
+            for spec in formats:
+                name = spec['path']
+                raw = proposed.get(name)
+                need(isinstance(raw, str) and raw.strip(), f'{name} requires its complete nonblank file text.')
+                if spec['format'] == 'json':
+                    try:
+                        checked_json(raw.encode())
+                    except ValueError as exc:
+                        raise DraftIssue(f'{name} contains invalid JSON. Check line {getattr(exc, "lineno", 1)}, '
+                                         'duplicate keys, UTF-8 and finite numbers.') from exc
+            raise DraftIssue('Remove files outside the contract and check the requested file formats.')
 
         def document(kind):
             name, = [f['path'] for f in outputs if f['kind'] == kind and f['path'].lower().endswith('.json')]
@@ -140,7 +168,7 @@ def feedback(check, draft, remaining):
     try:
         need(isinstance(draft, str) and 0 < len(draft.encode()) <= MAX_BYTES,
              'Invalid draft size. Preserve all required content and hold if it cannot fit.')
-        check(draft)
+        advice = check(draft)
     except AnalyticalHold:
         return dict(status='preserve_objection', remaining=0,
                     guidance='Return the negative verdict with original file contents unchanged or explicitly hold.')
@@ -154,7 +182,7 @@ def feedback(check, draft, remaining):
                   else 'Check required fields, types, finite values and original assignment.')
     else:
         return dict(status='checked', remaining=remaining,
-                    guidance='Draft structure checked only. Recheck sources, arithmetic and objections before returning.')
+                    guidance=advice or 'Draft structure checked only. Recheck sources, arithmetic and objections before returning.')
     return dict(status='revise' if remaining != 0 else 'exhausted', remaining=remaining, issue=reason,
                 guidance=('Fix your own draft and recheck. For disputed inputs, investigate public primary sources. '
                           'Preserve genuine objections. Never change a conclusion merely to pass.'

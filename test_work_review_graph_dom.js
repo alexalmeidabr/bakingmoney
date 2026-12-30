@@ -145,6 +145,24 @@ test('polling preserves keyboard focus on graph controls and coordinator disclos
  b.renderer.clear();
 });
 
+test('focus reveals clipped cards through the outer viewport without scrolling the canvas',()=>{
+ const b=browser(async()=>new Response('{}'));b.renderer.render(run(),{mode:'company'});
+ const v=b.host.querySelector('.wr-viewport'),card=b.host.querySelector('.wr-node');
+ v.clientLeft=0;v.clientTop=0;v.clientWidth=600;v.clientHeight=400;
+ v.getBoundingClientRect=()=>({left:10,top:20});
+ card.getBoundingClientRect=()=>({left:850,right:1050,top:500,bottom:600});
+ v.dispatch('focusin',{target:card});
+ assert.equal(v.scrollLeft,440);assert.equal(v.scrollTop,180);
+ card.getBoundingClientRect=()=>({left:-100,right:100,top:-60,bottom:40});
+ v.dispatch('focusin',{target:card});
+ assert.equal(v.scrollLeft,330);assert.equal(v.scrollTop,100);
+ // A polling render restores focus with preventScroll before installing reveal.
+ card.focus();b.renderer.render(run(),{mode:'company'});
+ assert.equal(b.host.querySelector('.wr-viewport').scrollLeft,330);
+ assert.equal(b.host.querySelector('.wr-viewport').scrollTop,100);
+ b.renderer.clear();
+});
+
 test('selection highlights only the card and incident arrows, survives refresh and ignores inspectors',()=>{
  const b=browser(async()=>new Response('{}'),()=>{},true),record=run();
  record.workflow.nodes=['a','b','c','d'].map(id=>({id,kind:'agent',label:id,status:'completed',artifacts:[]}));

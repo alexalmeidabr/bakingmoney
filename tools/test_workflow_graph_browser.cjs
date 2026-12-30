@@ -201,6 +201,21 @@ async function main(){
     duplicate:!!host.querySelector('.wr-outcome')};
   })()`);
   assert(timing.fixed&&timing.fits&&timing.coordinator&&!timing.duplicate,JSON.stringify(timing));
+  await evaluate(`[...document.querySelectorAll('#work button')].find(n=>n.textContent==='Actual size').click()`);
+  const keyboardScroll=await evaluate(`(()=>{
+   const v=document.querySelector('#work .wr-viewport'),c=document.querySelector('#work [data-workflow-card="final"]');
+   v.scrollLeft=0;v.scrollTop=0;c.focus();
+   const r=c.getBoundingClientRect(),b=v.getBoundingClientRect();
+   return {visible:r.left>=b.left&&r.right<=b.right,viewportScroll:v.scrollLeft,shellScroll:document.querySelector('#work .wr-canvas').scrollLeft};
+  })()`);
+  assert(keyboardScroll.visible&&keyboardScroll.viewportScroll>0&&keyboardScroll.shellScroll===0,JSON.stringify({keyboardScroll}));
+  for(const width of [390,600,700,844,1200]){
+   await send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<1024});
+   await evaluate("document.querySelector('#work .wr-coordinator-details').open=true");
+   const popup=await evaluate(`(()=>{const p=document.querySelector('#work .wr-coordinator-details > .wr-coordinator-summary').getBoundingClientRect();return {left:p.left,right:p.right,width:innerWidth};})()`);
+   assert(popup.left>=0&&popup.right<=width,JSON.stringify({coordinatorPopup:popup}));
+   await evaluate("document.querySelector('#work .wr-coordinator-details').open=false");
+  }
   for(const height of [280,520]){
    await send('Emulation.setDeviceMetricsOverride',{width:1200,height,deviceScaleFactor:1,mobile:false});
    await evaluate(`[...document.querySelectorAll('#work button')].find(n=>n.textContent==='Fit graph').click()`);

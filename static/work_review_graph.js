@@ -225,6 +225,17 @@
    }
   });
  }
+ function revealGraphFocus(viewport) {
+  viewport.addEventListener('focusin',event=>{
+   // The scaled shell uses overflow:clip, so native focus scrolling stops at
+   // its clip boundary. Move the outer viewport, keeping the canvas stationary.
+   const r=event.target.getBoundingClientRect(),v=viewport.getBoundingClientRect();
+   const left=v.left+viewport.clientLeft,top=v.top+viewport.clientTop;
+   const right=left+viewport.clientWidth,bottom=top+viewport.clientHeight;
+   viewport.scrollLeft+=r.left<left?r.left-left:r.right>right?Math.min(r.right-right,r.left-left):0;
+   viewport.scrollTop+=r.top<top?r.top-top:r.bottom>bottom?Math.min(r.bottom-bottom,r.top-top):0;
+  });
+ }
  function create(win, host, onModeChange) {
   const doc = win.document, NS='http://www.w3.org/2000/svg';
   let showSystem = true, showHistory = false, showCoordinatorHistory = false, expanded = false, tasksExpanded = true, currentRun = null, context = {};
@@ -654,11 +665,13 @@
    if(focused) [...host.querySelectorAll('[data-workflow-node]')].find(n=>n.dataset.workflowNode===focused)?.focus({preventScroll:true});
    if(focusedControl)[...host.querySelectorAll('button'),...host.querySelectorAll('summary')].find(n=>n.dataset.graphControl===focusedControl)?.focus({preventScroll:true});
    if(focusedCard)cards.get(focusedCard)?.focus({preventScroll:true});
+   // Install after restoring existing focus so polling preserves the user's pan.
+   revealGraphFocus(viewport);
   }
   doc.addEventListener('keydown',e=>{if(e.key==='Escape'&&expanded&&!dialog?.open){expanded=false;render(currentRun,context);}});
   return {render,clear};
  }
- const api={selectRun,visibleGraph,levels,edgePath,horizontalGraph,fitScale,observeGraph,readArtifact,enablePan,enableSelection,highlightConnections,reviewStatus,duration,runtimeText,blockerText,infrastructurePanel,nodeKind,coordinatorTask,coordinatorPanel,create};
+ const api={selectRun,visibleGraph,levels,edgePath,horizontalGraph,fitScale,observeGraph,readArtifact,enablePan,enableSelection,highlightConnections,revealGraphFocus,reviewStatus,duration,runtimeText,blockerText,infrastructurePanel,nodeKind,coordinatorTask,coordinatorPanel,create};
  if(typeof module!=='undefined')module.exports=api;
  if(scope)scope.WorkReviewGraph=api;
 })(typeof window!=='undefined'?window:null);

@@ -1409,6 +1409,7 @@ test('broker retries are separate from minute-based spread checks and can be dis
 const completedExecutionStatus=()=>{
   const data=status(), plan=data.current_plan;
   data.control.revision=2;
+  data.control.operation_receipts.preview.revision=0;
   data.control.reason='Manual paper cycle completed; automatic trading remains off.';
   data.control.settings.schedule_mode='manual';
   Object.assign(plan,{state:'completed',next_index:2,blocked:[],orders:[],interruption_reason:null});
@@ -1470,6 +1471,9 @@ test('completion never conceals pauses, incomplete fills, blocked rows or missin
     d=>d.current_plan.plan.rows=[],
     d=>d.current_plan.orders=undefined,
     d=>d.current_plan.revision=undefined,
+    d=>d.control.operation_receipts.preview.revision=undefined,
+    d=>d.control.operation_receipts.preview.revision=-1,
+    d=>d.control.operation_receipts.preview.revision='0',
     d=>d.control.operation_receipts.preview={id:'p2',status:'failed'},
     d=>d.activity={pending_orders:1,working:true},
   ];
@@ -1490,4 +1494,42 @@ test('starting a new preview immediately replaces Completed while the request is
   assert.notEqual(h.el('paper-preview-status').textContent,'Executed');
   release({ok:true,status:202,json:async()=>({})});await pending;
   assert.notEqual(h.el('paper-execution-status').textContent,'Completed');
+});
+
+
+test('pausing after a scheduled execution never reports successful manual completion',async()=>{
+  const data=completedExecutionStatus();
+  // Executing a preview with the schedule on does not advance its revision.
+  // A subsequent explicit Pause advances controls by one, just as completion
+  // does for a manual run. The preview receipt distinguishes the two paths.
+  data.control.settings.schedule_mode='daily';
+  data.control.operation_receipts.preview.revision=data.current_plan.revision;
+  data.control.reason='Paused locally; open orders continue to be monitored.';
+  const h=harness(()=>response(data));await h.app.refresh();
+  assert.equal(h.el('paper-execution-status').textContent,'Paused');
+  assert.equal(h.el('paper-execution-message').hidden,false);
+  assert.match(h.el('paper-execution-message').textContent,/Paused locally/);
+  assert.notEqual(h.el('paper-preview-status').textContent,'Executed');
+});
+
+
+test('Pause replaces Completed immediately while its request is in flight',async()=>{
+  const data=completedExecutionStatus();let release;
+  const h=harness((url,opts)=>opts.method==='POST'?new Promise(resolve=>{release=resolve;}):response(data));
+  await h.app.refresh();assert.equal(h.el('paper-execution-status').textContent,'Completed');
+  const pending=h.app.mutate('pause');
+  assert.equal(h.el('paper-execution-status').textContent,'Pausing execution');
+  assert.notEqual(h.el('paper-preview-status').textContent,'Executed');
+  data.control.revision++;
+  data.control.reason='Paused locally; open orders continue to be monitored.';
+  release({ok:true,status:200,json:async()=>({})});await pending;
+  assert.equal(h.el('paper-execution-status').textContent,'Paused');
+  assert.equal(h.el('paper-execution-message').hidden,false);
+});
+
+test('manual execution with a configured daily schedule still displays Completed with schedule off',async()=>{
+  const data=completedExecutionStatus();data.control.settings.schedule_mode='daily';
+  const h=harness(()=>response(data));await h.app.refresh();
+  assert.equal(h.el('paper-execution-status').textContent,'Completed');
+  assert.match(h.el('paper-mode-summary').textContent,/Schedule off/);
 });

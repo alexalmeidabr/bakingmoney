@@ -75,7 +75,7 @@
       const quote=quoteProgress();
       if(quote)return `${quote.symbol} quote retry ${quote.attempt} of ${quote.limit}`;
       const command = pendingAction || data?.control?.operation || data?.control?.command?.name;
-      if (command) return ({preview:'Preparing preview',reconcile:'Syncing broker',recover:'Reconciling reviewed holdings',run:'Executing plan',arm:'Enabling schedule',stop:'Cancelling orders',settings:'Saving settings'})[command] || '';
+      if (command) return ({preview:'Preparing preview',reconcile:'Syncing broker',recover:'Reconciling reviewed holdings',run:'Executing plan',arm:'Enabling schedule',stop:'Cancelling orders',pause:'Pausing execution',settings:'Saving settings'})[command] || '';
       if (data?.control?.busy) return 'Checking paper account';
       if (!['manual','running'].includes(data?.control?.state)) return '';
       const plan=data?.current_plan, count=data?.activity?.pending_orders || 0;
@@ -90,13 +90,15 @@
     function completedExecution() {
       const c=data?.control, plan=data?.current_plan, rows=plan?.plan?.rows, orders=plan?.orders;
       const preview=c?.operation_receipts?.preview;
-      // The manual completion pause advances the cycle revision once. A later
-      // Pause, Stop, settings change or restart must retain its own status.
+      // Manual activation advances the preview revision, then completion
+      // advances controls once more. Scheduled execution skips the first bump.
+      // A later Pause, Stop, settings change or restart retains its own status.
       return valid && exactAccount() && c.state==='paused' && !operation() && !working()
         && !localOperations.preview && !c.cancel_requested && !c.baseline_recovery
         && !c.order_resolution_conflict && !c.order_resolution_requires_preview
         && plan?.state==='completed' && Number.isInteger(plan.revision) && c.revision===plan.revision+1
         && preview?.status==='completed' && preview.cycle_id===plan.id
+        && Number.isInteger(preview.revision) && preview.revision>=0 && plan.revision===preview.revision+1
         && plan.plan.account===c.account && !plan.interruption_reason
         && !plan.blocked?.length && !plan.spread_retries?.length && !plan.quote_retries?.length
         && Array.isArray(rows) && rows.length>0 && plan.next_index===rows.length

@@ -105,7 +105,10 @@ def dispatch(web, handler, method):
         if command not in {'preview', 'arm', 'run', 'reconcile', 'recover', 'pause', 'stop'}:
             handler._send_json({'error': 'Unknown paper execution command.'}, 404); return True
         arguments = {'account', 'expected_revision', 'recovery_id'} if command == 'recover' else {'account', 'expected_revision'} if command in {'arm', 'run'} else set()
+        if command == 'run': arguments.add('preview_id')
         if set(body) != arguments: raise ValueError('Unexpected paper control arguments.')
+        if command == 'run' and not re.fullmatch(r'[a-f0-9]{32}', str(body['preview_id'])):
+            raise ValueError('The exact validated preview identifier is required.')
         if command == 'recover' and not re.fullmatch(r'[a-f0-9]{32}', str(body['recovery_id'])):
             raise ValueError('A current baseline review identifier is required.')
         if command in {'arm', 'run', 'recover'} and (isinstance(body['expected_revision'], bool)
@@ -120,7 +123,8 @@ def dispatch(web, handler, method):
                 handler._send_json({'error': 'Exact paper account confirmation is required.'}, 403); return True
             service.request(command, account=body['account'], expected_revision=body['expected_revision'], recovery_id=body['recovery_id'])
         elif command in {'arm', 'run'}:
-            service.request(command, account=body['account'], expected_revision=body['expected_revision'])
+            service.request(command, account=body['account'], expected_revision=body['expected_revision'],
+                            **({'preview_id':body['preview_id']} if command == 'run' else {}))
         else: service.request(command, account=body.get('account'))
         handler._send_json({'control': store.control(), 'message': 'Paper command queued; inspect monitor results.'}, 200 if command == 'pause' else 202)
         return True

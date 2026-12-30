@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import Mock
 
 from paper_execution import DEFAULTS, PaperEngine, PaperStore, PreparationSuperseded, TradingBlocked, settings_patch
+from test_paper_execution import begin_execution_fixture
 from test_paper_working_orders import WorkingBroker
 
 
@@ -32,7 +33,7 @@ class SnapshotRecoveryTests(unittest.TestCase):
         self.b.now += timedelta(seconds=seconds)
 
     def execute(self):
-        self.engine.command("run", account=self.b.account)
+        begin_execution_fixture(self.engine)
         self.engine.step()
 
     def plan(self):

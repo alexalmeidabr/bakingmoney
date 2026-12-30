@@ -12,7 +12,8 @@ class Element {
   showModal(){this.open=true;} close(){this.open=false;}
 }
 const response = data => ({ok: true, json: async () => data});
-const status = (patch = {}) => ({control: {state: 'paused', revision:1, account: 'DU123', settings: {schedule_mode: 'daily', interval_minutes: 30}, last_snapshot: {nav: 10000, observed_at: '2026-12-16T12:00:00Z'}}, permission: {allowed: true, configured: true, account: 'DU123', client_id: 21}, csrf_token: 'secret', cycles: [], orders: [], fills: [], events: [], total_orders: 0, ...patch});
+const previewProof = (time='2026-12-16T12:00:00Z') => ({version:'validated_preview_v1',validated_at:time,expires_at:new Date(Date.parse(time)+300000).toISOString()});
+const status = (patch = {}) => ({server_time:'2026-12-16T12:00:00Z',current_plan:{id:'a'.repeat(32),state:'preview',revision:1,preview_status:'complete',validation:previewProof(),plan:{rows:[]}},control: {state: 'paused', revision:1, account: 'DU123', settings: {schedule_mode: 'daily', interval_minutes: 30}, last_snapshot: {nav: 10000, observed_at: '2026-12-16T12:00:00Z'}}, permission: {allowed: true, configured: true, account: 'DU123', client_id: 21}, csrf_token: 'secret', cycles: [], orders: [], fills: [], events: [], total_orders: 0, ...patch});
 function harness(fetcher, options = {}) {
   const elements = new Map(), timers = new Map(); let timerId = 0;
   const document = {hidden: false, getElementById(id) { if (!elements.has(id)) elements.set(id, new Element(elements)); return elements.get(id); }, createElement: () => new Element(elements), addEventListener() {}};
@@ -356,7 +357,7 @@ test('submission outcomes and delayed broker messages remain visible without pre
 });
 
 const workflowData=()=>{
-  const data=status({current_plan:currentPlan({revision:1})});
+  const data=status({server_time:'2026-12-25T10:02:00Z',current_plan:currentPlan({revision:1,validation:previewProof('2026-12-25T10:01:00Z')})});
   data.control.operation_receipts={
     reconcile:{id:'s1',status:'completed',finished_at:'2026-12-25T10:00:00Z'},
     preview:{id:'p1',status:'completed',cycle_id:'latest',finished_at:'2026-12-25T10:01:00Z'}};
@@ -376,8 +377,8 @@ test('historical preview never looks ready even when the current plan stale flag
 test('only a current bound preview with executable trades is shown ready',async()=>{
   const data=workflowData();const h=harness(()=>response(data));await h.app.refresh();
   assert.equal(h.el('paper-preview-status').textContent,'Ready');
-  for(const change of [()=>data.broker_connection.preview_id=null,()=>data.current_plan.id='different',
-      ()=>data.current_plan.revision=2,()=>data.current_plan.preview_status='checking',()=>data.broker_connection.state='disconnected',
+  for(const change of [()=>data.current_plan.validation=null,()=>data.current_plan.id='different',
+      ()=>data.current_plan.revision=2,()=>data.current_plan.preview_status='checking',()=>data.current_plan.validation.expires_at=data.server_time,
       ()=>data.control.command={name:'reconcile'}]){
     Object.assign(data,workflowData());change();await h.app.refresh();
     assert.doesNotMatch(h.el('paper-preview-status').className,/completed/);
@@ -415,6 +416,32 @@ test('all-blocked holiday preview completes without claiming executable readines
   assert.equal(h.el('paper-preview-status').textContent,'No executable trades');
   assert.doesNotMatch(h.el('paper-preview-status').className,/completed/);
   assert.match(h.el('paper-preview-detail').textContent,/0 planned.*1 blocked/);
+});
+
+test('Execute requires a validated preview and ages to disabled without another request',async()=>{
+  let now=Date.parse('2030-01-01T10:00:00Z');
+  const data=workflowData();const h=harness(()=>response(data),{now:()=>now});
+  await h.app.refresh();assert.equal(h.el('paper-run').disabled,false);
+  await h.app.mutate('run');
+  assert.match(h.el('paper-confirm-description').textContent,/validated preview.*Allocation targets stay fixed/);
+  now+=241000;[...h.timers.values()].find(t=>t.ms===15000).fn();
+  assert.equal(h.el('paper-run').disabled,true);
+  assert.equal(h.el('paper-confirm-submit').disabled,true);
+  await h.el('paper-confirm-submit').events.click();
+  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+  data.current_plan=null;await h.app.refresh();
+  await h.app.mutate('run');assert.equal(h.el('paper-run').disabled,true);
+  assert.match(h.el('paper-readiness').textContent,/Preview plan before Execute/);
+});
+
+test('replacing a preview at the same control revision invalidates open Execute consent',async()=>{
+  const data=workflowData();const h=harness(()=>response(data));
+  await h.app.refresh();await h.app.mutate('run');
+  data.current_plan.id='b'.repeat(32);data.control.operation_receipts.preview.cycle_id=data.current_plan.id;
+  await h.app.refresh();assert.equal(h.el('paper-confirm-submit').disabled,true);
+  await h.el('paper-confirm-submit').events.click();
+  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+  assert.match(h.el('paper-message').textContent,/preview changed/);
 });
 
 test('fresh sync is a muted manual resync action and ages without new requests',async()=>{
@@ -948,7 +975,7 @@ test('confirmation becomes invalid when the execution revision changes', async (
   let data=status();data.control.revision=1;const h=harness(()=>response(data));await h.app.refresh();await h.app.mutate('run');
   data=status();data.control.revision=2;await h.app.refresh();await h.el('paper-confirm-submit').events.click();
   assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
-  assert.match(h.el('paper-message').textContent,/state changed/);
+  assert.match(h.el('paper-message').textContent,/state changed|no longer available/);
 });
 
 test('confirmation carries its original revision even if another tab changes unseen server state', async () => {
@@ -1012,7 +1039,7 @@ test('manual run confirms identified account without typing and posts only after
   await h.el('paper-confirm-submit').events.click();
   const post = h.calls.find(([, o]) => o.method === 'POST');
   assert.equal(post[0], '/api/paper-trading/run');
-  assert.deepEqual(JSON.parse(post[1].body), {account: 'DU123',expected_revision:1});
+  assert.deepEqual(JSON.parse(post[1].body), {account: 'DU123',expected_revision:1,preview_id:'a'.repeat(32)});
   assert.equal(h.el('paper-confirm-dialog').open,false);
 });
 

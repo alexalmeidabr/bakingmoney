@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from paper_execution import PaperEngine, PaperStore, DEFAULTS, TradingBlocked, settings_patch
-from test_paper_execution import FakeBroker, NOW, row, quote
+from test_paper_execution import FakeBroker, NOW, row, quote, begin_execution_fixture
 
 
 class WorkingBroker(FakeBroker):
@@ -67,7 +67,7 @@ class WorkingOrderTests(unittest.TestCase):
 
     def run_cycle(self, cap=5):
         self.store.configure({'max_working_orders':cap})
-        self.engine.command('run', account=self.broker.account)
+        begin_execution_fixture(self.engine)
         self.engine.step()
 
     def test_unfilled_first_order_does_not_block_following_distinct_trades(self):

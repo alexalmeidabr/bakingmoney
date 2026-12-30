@@ -13,7 +13,7 @@ from paper_sessions import automatic_session
 from test_paper_broker import BrokerFixture
 from test_paper_performance import ConcurrentIB
 from test_paper_working_orders import WorkingBroker
-from test_paper_execution import NOW, quote, row
+from test_paper_execution import NOW, quote, row, begin_execution_fixture
 
 
 class QuoteRetryTests(unittest.TestCase):
@@ -47,7 +47,7 @@ class QuoteRetryTests(unittest.TestCase):
                      observed_at=self.b.now.isoformat(), **self.fields)
 
     def execute(self):
-        self.engine.command('run', account=self.b.account)
+        begin_execution_fixture(self.engine)
         self.engine.step()
 
     def tick(self, seconds=2):
@@ -105,7 +105,8 @@ class QuoteRetryTests(unittest.TestCase):
         self.b.quote = pricing
         self.b.before_preview = estimate
         self.b.after_submit = lambda intent:self.b.fill_order(len(self.b.sent)-1)
-        self.engine.command(mode, account=self.b.account)
+        if mode == 'run': begin_execution_fixture(self.engine)
+        else: self.engine.command(mode, account=self.b.account)
         if mode == 'run':
             self.engine.step()
         self.assertEqual(self.reads, [('BKNG',False), ('BKNG',True)])
@@ -467,7 +468,7 @@ class StreamTests(BrokerFixture):
             mock = patch(target, value)
             mock.start()
             self.addCleanup(mock.stop)
-        engine.command('run', account=broker.account)
+        begin_execution_fixture(engine)
         engine.step()
         self.assertEqual([o['symbol'] for o in broker.sent], ['S01'])
         self.assertEqual([t.contract.symbol for t in self.requests], ['S01','S00'])

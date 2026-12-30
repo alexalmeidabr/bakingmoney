@@ -14,7 +14,7 @@ from paper_broker import PaperBroker, utcnow
 from paper_execution import PaperEngine, PaperStore
 from paper_ib_compat import execution_clock, install_execution_clock
 from test_paper_broker import BrokerFixture
-from test_paper_execution import FakeBroker, NOW
+from test_paper_execution import FakeBroker, NOW, begin_execution_fixture
 import test_paper_performance as performance
 
 
@@ -126,6 +126,30 @@ class WaveTests(BrokerFixture):
         self.b.refresh_quotes(self.rows[:1],self.snapshot,max_quote_age_seconds=1)
         self.b._quote_evidence[1000]['observed_at']=(utcnow()-timedelta(seconds=2)).isoformat()
         self.b.quote(self.rows[0],self.snapshot)
+        self.assertEqual(self.ib.stream_calls,2)
+
+    def test_execution_wave_keeps_fresh_preview_receipts_and_refreshes_only_expired_rows(self):
+        self.b.refresh_quotes(self.rows,self.snapshot)
+        first = self.b._quote_evidence[1000]['observed_at']
+        self.b._quote_evidence[1001]['observed_at'] = (utcnow()-timedelta(seconds=11)).isoformat()
+        self.b.refresh_quotes(self.rows,self.snapshot)
+        self.assertEqual(self.ib.stream_calls,7)
+        self.assertEqual(self.b._quote_evidence[1000]['observed_at'],first)
+        self.assertFalse(self.ib.live_streams)
+
+    def test_execution_wave_never_reuses_future_or_delayed_or_halted_receipts(self):
+        self.b.refresh_quotes(self.rows[:3],self.snapshot)
+        self.b._quote_evidence[1000]['observed_at'] = (utcnow()+timedelta(seconds=1)).isoformat()
+        self.b._quote_evidence[1001]['live'] = False
+        self.b._quote_evidence[1002]['halted'] = True
+        self.b.refresh_quotes(self.rows[:3],self.snapshot)
+        self.assertEqual(self.ib.stream_calls,6)
+        self.assertFalse(self.ib.live_streams)
+
+    def test_execution_wave_refreshes_when_session_window_changes(self):
+        self.b.refresh_quotes(self.rows[:1],self.snapshot)
+        self.b._quote_evidence[1000]['session_end'] = (utcnow()+timedelta(minutes=1)).isoformat()
+        self.b.refresh_quotes(self.rows[:1],self.snapshot)
         self.assertEqual(self.ib.stream_calls,2)
 
 
@@ -307,7 +331,7 @@ class EngineWaveTests(unittest.TestCase):
                 from paper_preparation import PreparationCancelled
                 if kwargs['cancelled']():raise PreparationCancelled('superseded')
             broker.refresh_quotes=refresh
-            engine.command('run',account=broker.account);engine.step()
+            begin_execution_fixture(engine);engine.step()
             self.assertEqual(broker.sent,[])
             self.assertEqual(store.control()['reason'],'User paused during quote wave.')
 

@@ -795,6 +795,16 @@ class PaperBroker:
                     if len(result) != 1 or result[0].contract.conId != c.conId:
                         raise ValueError('Ambiguous/missing contract details')
                     details = result[0]
+                # Preview and Execute share this owner. An unchanged, live
+                # receipt remains evidence only for the configured quote age
+                # and the exact broker-reported session window. Never redate it.
+                fields = self._session_fields(details, trading_session)
+                cached = self._quote_evidence.get(c.conId)
+                if (cached and cached['live'] and not cached['halted']
+                        and all(cached.get(k) == fields.get(k) for k in ('trading_session', 'session_start', 'session_end'))
+                        and 0 <= (utcnow()-datetime.fromisoformat(cached['observed_at'])).total_seconds() <= self._quote_age_limit):
+                    self._quote_evidence[c.conId] = {**cached, **fields}
+                    return
                 self._quote_failures.pop((c.conId, trading_session), None)
                 await self._quote_async(row, snapshot, details, trading_session)
             except PreparationCancelled:

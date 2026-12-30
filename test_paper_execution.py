@@ -12,6 +12,22 @@ from paper_execution import PaperStore, PaperEngine, PaperService, ExecutionLock
 NOW = datetime(2026, 12, 16, 15, 5, tzinfo=timezone.utc)
 
 
+def execute_preview(engine, account):
+    identity = engine.command('preview')
+    return engine.command('run', account=account, expected_revision=engine.store.control()['revision'], preview_id=identity)
+
+
+def begin_execution_fixture(engine):
+    """Enter the low-level execution stage without spending preview quote budgets.
+
+    Used by snapshot/retry/working-order unit fixtures. Public manual admission
+    and reuse of validated previews are tested in test_paper_validated_preview.
+    """
+    import uuid
+    return engine._begin(engine.reconcile(), 'fixture:'+uuid.uuid4().hex,
+                         manual=engine.store.control()['state']=='paused')
+
+
 def snapshot(**changes):
     return dict(account='DU12345', nav=117000, cash=117000, settled_cash=117000,
                 available_funds=117000, positions={}, orders=[], fills=[], observed_at=NOW.isoformat(), **changes)
@@ -298,7 +314,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.store.orders(), [])
 
     def test_current_plan_and_its_orders_ignore_history_pagination(self):
-        self.engine.command('run', account=self.broker.account)
+        execute_preview(self.engine, self.broker.account)
         self.engine.step()
         cycle_id = self.store.control()['last_cycle_id']
         page = self.store.status(offset=100, limit=1)
@@ -344,7 +360,7 @@ class EngineTests(unittest.TestCase):
         self.store.configure({'schedule_mode': 'manual'})
         with self.assertRaises(TradingBlocked): self.engine.command('arm', account=self.broker.account)
         self.assertEqual(self.store.control()['state'], 'paused')
-        self.engine.command('run', account=self.broker.account)
+        execute_preview(self.engine, self.broker.account)
         self.engine.step()
         self.assertEqual(len(self.broker.sent), 1)
         self.assertEqual(self.store.control()['state'], 'manual')
@@ -360,7 +376,7 @@ class EngineTests(unittest.TestCase):
         self.assertTrue(status['activity']['working'])
 
     def test_manual_cycle_runs_from_paused_and_returns_to_paused_after_fill(self):
-        self.engine.command('run', account=self.broker.account)
+        execute_preview(self.engine, self.broker.account)
         self.assertEqual(self.store.control()['state'], 'manual')
         self.engine.step()
         self.assertEqual(len(self.broker.sent), 1)
@@ -391,7 +407,7 @@ class EngineTests(unittest.TestCase):
             self.engine.command('stop')
             return original(data)
         self.broker.plan = delayed
-        with self.assertRaises(TradingBlocked): self.engine.command('run', account=self.broker.account)
+        with self.assertRaises(TradingBlocked): execute_preview(self.engine, self.broker.account)
         self.assertEqual(self.store.control()['state'], 'paused')
         self.assertTrue(self.store.control()['cancel_requested'])
         self.engine.step()
@@ -399,7 +415,7 @@ class EngineTests(unittest.TestCase):
 
     def test_manual_run_outside_regular_hours_completes_without_orders(self):
         self.broker.quote = lambda *a: quote(regular_hours=False)
-        self.engine.command('run', account=self.broker.account)
+        execute_preview(self.engine, self.broker.account)
         self.engine.step()
         self.assertEqual(self.store.control()['state'], 'paused')
         cycle = self.store.cycle(self.store.control()['last_cycle_id'])
@@ -408,7 +424,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.broker.sent, [])
 
     def test_restart_abandons_manual_authorization_without_submitting(self):
-        self.engine.command('run', account=self.broker.account)
+        execute_preview(self.engine, self.broker.account)
         self.engine.startup()
         self.engine.step()
         self.assertEqual(self.store.control()['state'], 'paused')
@@ -419,7 +435,7 @@ class EngineTests(unittest.TestCase):
         self.broker.plan = lambda d: dict(account=self.broker.account, fingerprint='frozen',
             observed_at=NOW.isoformat(), rows=[], summary={})
         self.engine.command('arm', account=self.broker.account)
-        self.engine.command('run', account=self.broker.account)
+        execute_preview(self.engine, self.broker.account)
         self.engine.step()
         self.assertEqual(self.store.control()['state'], 'running')
         self.assertEqual(self.store.cycle(self.store.control()['last_cycle_id'])['state'], 'completed')
@@ -499,9 +515,10 @@ class EngineTests(unittest.TestCase):
         self.broker = FakeBroker()
         self.engine = PaperEngine(self.store, self.broker, clock=lambda: NOW)
         self.engine.startup()
+        clock = mock.patch('paper_execution.now_utc', return_value=NOW); clock.start(); self.addCleanup(clock.stop)
     def arm_and_run(self):
         self.engine.command('arm', account=self.broker.account)
-        self.engine.command('run', account=self.broker.account)
+        execute_preview(self.engine, self.broker.account)
         self.engine.step()
 
     def test_disabled_default_preview_never_submits(self):
@@ -558,7 +575,7 @@ class EngineTests(unittest.TestCase):
 
     def test_fingerprint_change_blocks_pending_plan(self):
         self.engine.command('arm', account=self.broker.account)
-        self.engine.command('run', account=self.broker.account)
+        execute_preview(self.engine, self.broker.account)
         self.broker.hash = 'changed'
         self.engine.step()
         self.assertEqual(self.broker.sent, [])
@@ -586,8 +603,11 @@ class EngineTests(unittest.TestCase):
         def what_if(intent):
             self.broker.data.update(cash=100, settled_cash=100, available_funds=100)
             return {'commission': 1}
+        self.engine.command('arm', account=self.broker.account)
+        identity = self.engine.command('preview')
+        self.engine.command('run', account=self.broker.account, preview_id=identity)
         self.broker.preview_order = what_if
-        self.arm_and_run()
+        self.engine.step()
         self.assertEqual(self.broker.sent, [])
 
     def test_stop_cancels_owned_order_even_when_external_order_is_open(self):
@@ -609,7 +629,7 @@ class EngineTests(unittest.TestCase):
 
     def test_preview_cannot_orphan_an_active_execution_cycle(self):
         self.engine.command('arm', account=self.broker.account)
-        self.engine.command('run', account=self.broker.account)
+        execute_preview(self.engine, self.broker.account)
         identity = self.store.control()['last_cycle_id']
         with self.assertRaises(TradingBlocked): self.engine.command('preview')
         self.assertEqual(self.store.control()['last_cycle_id'], identity)

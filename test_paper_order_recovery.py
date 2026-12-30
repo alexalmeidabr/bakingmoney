@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from paper_execution import PaperEngine, PaperStore, TradingBlocked
 from paper_order_recovery import prepare, resolve, RESOLVED
-from test_paper_execution import FakeBroker, NOW
+from test_paper_execution import FakeBroker, NOW, execute_preview
 
 
 class OrderRecoveryTests(unittest.TestCase):
@@ -19,7 +19,7 @@ class OrderRecoveryTests(unittest.TestCase):
         self.store=PaperStore(Path(tmp.name)/'paper.db');self.broker=FakeBroker();self.now=NOW
         self.engine=PaperEngine(self.store,self.broker,clock=lambda:self.now)
         self.engine.startup();self.store.configure({'schedule_mode':'manual'})
-        self.engine.command('run',account=self.broker.account);self.engine.step()
+        execute_preview(self.engine, self.broker.account);self.engine.step()
         self.original=self.store.orders()[0];self.ref=self.original['ref']
         self.engine.command('pause');self.store.update_order(self.ref,state='UNCERTAIN',reason='Missing original receipt')
         self.broker.data['orders']=[];self.now+=timedelta(seconds=700)
@@ -361,7 +361,7 @@ class OrderRecoveryTests(unittest.TestCase):
         resolve(self.engine,self.request());self.assertEqual(self.store.orders(active=True),[])
         with self.assertRaisesRegex(TradingBlocked,'new preview'):self.engine.command('run',account=self.broker.account)
         self.engine.command('preview')
-        self.engine.command('run',account=self.broker.account);self.engine.step()
+        execute_preview(self.engine, self.broker.account);self.engine.step()
         self.assertEqual(len(self.broker.sent),2);self.assertNotEqual(self.broker.sent[-1]['ref'],self.ref)
         self.assertEqual(len(self.store.orders()),2)
 

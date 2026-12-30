@@ -2111,6 +2111,15 @@ th.sortable[data-sort-direction='desc']::after {
 .wr-summary { font-weight: 600; }
 .wr-legend { font-size: .8rem; color: #677489; margin: .45rem 0; }
 .wr-viewport { max-height: 34rem; overflow: auto; border: 1px solid #e1e7f0; border-radius: .6rem; padding: 1rem; background: #f7f9fd; cursor: grab; }
+.wr-graph-frame { min-width: 0; border: 1px solid #e1e7f0; border-radius: .6rem; overflow: hidden; background: #f7f9fd; }
+.wr-graph-header { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .6rem; border-bottom: 1px solid #e1e7f0; background: #fff; }
+.wr-graph-header button { font-size: .8rem; }
+.wr-runtime { margin: 0 0 0 auto; text-align: right; font-size: .85rem; overflow-wrap: anywhere; }
+.wr-graph-frame > .wr-viewport { border: 0; border-radius: 0; max-height: 70vh; }
+.wr-coordinator-overview > .wr-coordinator-summary { width: 100%; box-sizing: border-box; margin: 0; padding: .75rem; }
+.wr-coordinator-overview .wr-legend, .wr-coordinator-overview .wr-coordinator-latest { font-size: .75rem; }
+.wr-coordinator-overview h4 { font-size: .92rem; }
+.wr-with-coordinator > .wr-coordinator-overview { display: flex; }
 .wr-viewport.wr-panning, .wr-viewport.wr-panning * { cursor: grabbing; user-select: none; }
 .wr-info { cursor: pointer; }
 .wr-graph { position: relative; display: grid; gap: 3rem; padding: .5rem; }
@@ -2153,6 +2162,7 @@ th.sortable[data-sort-direction='desc']::after {
 .wr-edges marker path { fill: currentColor; }
 .wr-expanded { position: fixed; inset: 1.5rem; z-index: 950; background: #fff; padding: 1.2rem; border: 1px solid #d5deeb; border-radius: .8rem; box-shadow: 0 0 0 2rem #172a4b70; overflow: auto; }
 .wr-expanded .wr-viewport { max-height: calc(100vh - 16rem); }
+.wr-expanded .wr-graph-frame > .wr-viewport { max-height: 70vh; }
 .wr-dialog { width: min(62rem, 92vw); max-height: 86vh; border: 1px solid #d5deeb; border-radius: .75rem; padding: 1.5rem; overflow: auto; color: #233044; }
 .wr-dialog::backdrop { background: #172a4b70; }
 .wr-dialog .wr-close { float: right; }

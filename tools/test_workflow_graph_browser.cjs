@@ -94,6 +94,8 @@ async function main(){
    await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
    for(const id of ['work','news']){
     await evaluate(`document.getElementById('work').style.display='${id==='work'?'':'none'}';document.getElementById('news').style.display='${id==='news'?'':'none'}'`);
+    // Work opens fitted; use natural scale for the existing path-coordinate checks.
+    if(id==='work')await evaluate(`[...document.querySelectorAll('#work button')].find(n=>n.textContent==='Actual size').click()`);
     const check=async()=>evaluate(`(()=>{
      const host=document.getElementById('${id}'),graph=host.querySelector('${id==='work'?'.wr-graph':'.news-graph'}');
      const cards=[...graph.querySelectorAll('.wr-node')],box=label=>cards.find(n=>n.querySelector('strong').textContent===label)?.getBoundingClientRect();
@@ -128,12 +130,26 @@ async function main(){
   // Real pointer input still pans desktop columns; graph redraw keeps its offset.
   await send('Emulation.setDeviceMetricsOverride',{width:1200,height:900,deviceScaleFactor:1,mobile:false});
   await evaluate("document.getElementById('work').style.display='';document.getElementById('news').style.display='none'");
+  await evaluate("[...document.querySelectorAll('#work button')].find(n=>n.textContent==='Actual size').click()");
   await evaluate("document.querySelector('#work .wr-viewport').scrollIntoView({block:'center'})");
   const point=await evaluate("(()=>{const v=document.querySelector('#work .wr-viewport');v.scrollLeft=0;const r=v.getBoundingClientRect();return {x:r.left+Math.min(400,r.width/2),y:r.top+80}})()");
   await send('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:1});
   await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:point.x-100,y:point.y,button:'left',buttons:1});
   await send('Input.dispatchMouseEvent',{type:'mouseReleased',x:point.x-100,y:point.y,button:'left',clickCount:1});
   assert(await evaluate("document.querySelector('#work .wr-viewport').scrollLeft>0"),'Desktop drag pans horizontally');
+  // Fit includes coordinator and every analytical card. Runtime is unscaled and
+  // belongs to the graph header, so neither axis of panning can move it.
+  const timing=await evaluate(`(()=>{
+   const host=document.getElementById('work'),v=host.querySelector('.wr-viewport'),clock=host.querySelector('.wr-runtime');
+   const before=clock.getBoundingClientRect();v.scrollLeft=150;v.scrollTop=150;
+   const after=clock.getBoundingClientRect();
+   [...host.querySelectorAll('button')].find(n=>n.textContent==='Fit graph').click();
+   return {fixed:before.left===after.left&&before.top===after.top,
+    fits:v.scrollWidth<=v.clientWidth+1&&v.scrollHeight<=v.clientHeight+1,
+    coordinator:!!v.querySelector('.wr-coordinator-summary'),
+    duplicate:!!host.querySelector('.wr-outcome')};
+  })()`);
+  assert(timing.fixed&&timing.fits&&timing.coordinator&&!timing.duplicate,JSON.stringify(timing));
   assert.deepEqual(exceptions,[]);console.log(JSON.stringify({passed:true,results,desktopPan:true,exceptions}));
  }finally{
   ws?.close();if(chrome){chrome.kill();await Promise.race([once(chrome,'exit'),pause(1000)]);}

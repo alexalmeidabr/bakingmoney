@@ -123,6 +123,9 @@
  // Keep this breakpoint aligned with the graph media rules in styles.css.
  const horizontalQuery='(min-width: 1024px)';
  const horizontalGraph = win => Boolean(win.matchMedia?.(horizontalQuery).matches);
+ const fitScale = (width,height,availableWidth,availableHeight,horizontal) =>
+  horizontal&&width>0&&height>0&&availableWidth>0&&availableHeight>0?
+   Math.min(1,availableWidth/width,availableHeight/height):1;
  function edgePath(a,b,root,horizontal) {
   const x1=(horizontal?a.left+a.width:a.left+a.width/2)-root.left;
   const y1=(horizontal?a.top+a.height/2:a.bottom)-root.top;
@@ -131,12 +134,14 @@
   return horizontal ? `M ${x1} ${y1} C ${(x1+x2)/2} ${y1}, ${(x1+x2)/2} ${y2}, ${x2} ${y2}` :
    `M ${x1} ${y1} C ${x1} ${(y1+y2)/2}, ${x2} ${(y1+y2)/2}, ${x2} ${y2}`;
  }
- function observeGraph(win,drawing,draw) {
+ function observeGraph(win,drawing,draw,viewport) {
   const observer=win.ResizeObserver?new win.ResizeObserver(draw):null;
   observer?.observe(drawing);
+  if(viewport)observer?.observe(viewport);
+  if(viewport)win.addEventListener?.('resize',draw);
   const media=win.matchMedia?.(horizontalQuery);
   media?.addEventListener('change',draw);
-  return {disconnect(){observer?.disconnect();media?.removeEventListener('change',draw);}};
+  return {disconnect(){observer?.disconnect();media?.removeEventListener('change',draw);if(viewport)win.removeEventListener?.('resize',draw);}};
  }
  async function readArtifact(fetcher, crypto, url, pin, signal) {
   if (!Number.isSafeInteger(pin.bytes) || pin.bytes < 0 || pin.bytes > 2 * 1024 * 1024) throw new Error('Use Download original for files larger than 2 MB.');
@@ -198,6 +203,7 @@
   let showSystem = true, showHistory = false, showCoordinatorHistory = false, expanded = false, tasksExpanded = true, currentRun = null, context = {};
   let observer = null, dialog = null, stopPan = null, replacementDialog = null;
   let dragging = false, pendingRender = null, renderTimer = null;
+  let graphZoom = null;
   const requests = new WeakMap();
   const el = (tag,text,cls) => { const n=doc.createElement(tag); if (text !== undefined) n.textContent=text; if (cls) n.className=cls; return n; };
   const button = (text,fn) => {const n=el('button',text);n.type='button';n.addEventListener('click',fn);return n;};
@@ -393,14 +399,14 @@
    if (node.status==='running' && ['warning','blocked'].includes(node.health)) return 'Running · '+(node.health==='warning'?'progress overdue':'no recent progress');
    return node.status==='pending'?'Pending':node.status[0].toUpperCase()+node.status.slice(1);
   }
-  function coordinatorSummary(run) {
+  function coordinatorSummary(run, target) {
    // Older servers/historical receipts may lack this projection. Never fall
    // back to review status, analytical agents or the last completed task.
    const recorded=run.workflow?.coordinator;
    const tasks=(run.workflow?.nodes||[]).filter(coordinatorTask);
    const taskVisibility={currentCount:tasks.filter(n=>!n.historical).length,
     historicalCount:tasks.filter(n=>n.historical).length,historyShown:showHistory||showCoordinatorHistory};
-   host.append(coordinatorPanel(doc,recorded,{expanded:tasksExpanded,historical:run.version_view?.historical,taskVisibility,
+   target.append(coordinatorPanel(doc,recorded,{expanded:tasksExpanded,historical:run.version_view?.historical,taskVisibility,
     onHistoryToggle:showHistory?undefined:()=>{showCoordinatorHistory=!showCoordinatorHistory;render(currentRun,context);},onDetails:summary=>{
     const box=openDialog('Workflow coordinator');
     box.append(el('p',summary.label),el('p',summary.reason),el('p',summary.scope||'No live coordinator status is available.'));
@@ -412,6 +418,7 @@
   }
   function render(run, nextContext) {
    const sameView=currentRun?.id===run?.id&&context.mode===nextContext.mode&&context.versionId===nextContext.versionId;
+   if(!sameView)graphZoom=null;
    if(sameView&&dragging){pendingRender={run,context:{...nextContext}};return;}
    discardPendingRender();
    stopPan?.();stopPan=null;
@@ -465,9 +472,6 @@
    toolbar.append(button(expanded?'Exit expanded view':'Expand graph',()=>{expanded=!expanded;render(currentRun,context);}));
    host.append(toolbar);
    if (!run) {host.append(el('p',context.mode==='viewed'?'No recorded review produced this version. Select Company reviews to inspect other work.':context.mode==='company'?'No reviews recorded yet. New work will appear while this section is open.':'No active review is recorded for this company.','status'));return;}
-   host.append(el('p',(run.review_kind==='challenge'?'Challenge review':'Review')+' · '+
-    outcomeLabel(run)+' · '+runtimeText(run),'wr-outcome'));
-   if(run.execution_time_note)host.append(el('p',run.execution_time_note,'wr-legend'));
      const infra=infrastructurePanel(doc,run.infrastructure_recovery,context.mode==='viewed'?null:async decision=>{
       const event={action:'infrastructure_control',task_id:run.infrastructure_recovery.id,
        expected_revision:run.revision,event_id:'infra-control-'+win.crypto.randomUUID(),decision,
@@ -478,7 +482,6 @@
       render(data.run,context);
      });
      if(infra)host.append(infra);
-   if(run.progress_warning_nodes?.length)host.append(el('p','Recorded workers have stale progress or heartbeat signals. This does not confirm an interruption.','wr-progress-warning'));
    if(run.unresolved_blockers?.length) {
     const blockers=el('section',undefined,'wr-blockers');blockers.append(el('h4','Unresolved blockers'));
     for(const blocker of run.unresolved_blockers)blockers.append(el('p',blockerText(blocker)));
@@ -492,7 +495,6 @@
    if (run.version_view?.historical) host.append(el('p',run.version_view.snapshot_available
     ? 'Historical producing attempt. Select Active review for current progress.'
     : 'Historical producing attempt: retained save receipt only. The earlier graph was not captured. Select Active review for current progress.','wr-version-context wr-legend'));
-   if(showSystem)coordinatorSummary(run);
    const graph=visibleGraph(run.workflow||{nodes:[],edges:[]},showSystem,showHistory,showCoordinatorHistory);
    const nodes=graph.nodes, count=s=>nodes.filter(n=>!n.historical&&
     (awaitingReturn(n)?n.presentation_status:n.status)===s).length;
@@ -504,11 +506,19 @@
    host.append(el('p','Solid arrows: recorded file handoffs. Dashed arrows: workflow dependencies. Select a card’s ⓘ or an arrow for details. Drag the background or a card to pan.','wr-legend'));
    if (run.workflow?.historical_gaps) host.append(el('p','Only recorded activity is shown. Some agent invocations, older attempts or handoffs may not have been recorded.','wr-legend'));
    const viewport=el('div',undefined,'wr-viewport');viewport.setAttribute('tabindex','0');viewport.setAttribute('aria-label','Work review graph');
+   const frame=el('section',undefined,'wr-graph-frame'),header=el('div',undefined,'wr-graph-header');
+   header.append(button('Fit graph',()=>{graphZoom=null;draw();viewport.scrollLeft=0;viewport.scrollTop=0;}),
+    button('Actual size',()=>{graphZoom=1;draw();}),
+    button('Zoom out',()=>{graphZoom=Math.max(.05,(graphZoom||Number(drawing.style.zoom)||1)-.1);draw();}),
+    button('Zoom in',()=>{graphZoom=Math.min(2,(graphZoom||Number(drawing.style.zoom)||1)+.1);draw();}));
+   const clocks=el('p',runtimeText(run),'wr-runtime');clocks.setAttribute('aria-label','Review timing');header.append(clocks);
+   frame.append(header,viewport);host.append(frame);
    const drawing=el('div',undefined,'wr-graph'),svg=doc.createElementNS(NS,'svg');svg.classList.add('wr-edges');
    const hasTasks=nodes.some(coordinatorTask);
    if(hasTasks)drawing.classList.add('wr-with-coordinator');
    if(!tasksExpanded)drawing.classList.add('wr-tasks-collapsed');
-   drawing.append(svg);viewport.append(drawing);host.append(viewport);
+   drawing.append(svg);viewport.append(drawing);
+   if(showSystem){const overview=el('div',undefined,'wr-level wr-coordinator-overview');coordinatorSummary(run,overview);drawing.append(overview);}
    stopPan=enablePan(viewport,{
     onStart:()=>{dragging=true;},
     onFinish:()=>{
@@ -554,6 +564,9 @@
     drawing.append(line);
    }
    function draw() {
+    // Measure and route in unscaled coordinates. CSS zoom scales cards and SVG
+    // together while participating in scroll layout (no invisible oversized canvas).
+    if(drawing.style){drawing.style.zoom=1;drawing.style.width='';drawing.style.minWidth='';}
     const root=drawing.getBoundingClientRect();if(!root.width||!root.height)return;
     svg.setAttribute('viewBox','0 0 '+root.width+' '+root.height);svg.replaceChildren();
     const defs=doc.createElementNS(NS,'defs'),marker=doc.createElementNS(NS,'marker');
@@ -571,8 +584,16 @@
      path.addEventListener('click',()=>showEdge(edge));path.addEventListener('keydown',e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();showEdge(edge);}});
      svg.append(path);
     }
+    if(drawing.style){
+     // Freeze the measured canvas dimensions: percentage min-width would
+     // otherwise expand the grid inside its zoomed containing block.
+     drawing.style.width=root.width+'px';drawing.style.minWidth='0';
+     const available=viewport.clientWidth-32;
+     const height=Math.max(280,(win.innerHeight||900)*.7)-32;
+     drawing.style.zoom=String(graphZoom??fitScale(root.width,root.height,available,height,horizontalGraph(win)));
+    }
    }
-   observer=observeGraph(win,drawing,draw);
+   observer=observeGraph(win,drawing,draw,viewport);
    draw();viewport.scrollTop=position.top;viewport.scrollLeft=position.left;
    if(viewportFocused) viewport.focus({preventScroll:true});
    if(focused) [...host.querySelectorAll('[data-workflow-node]')].find(n=>n.dataset.workflowNode===focused)?.focus({preventScroll:true});
@@ -580,7 +601,7 @@
   doc.addEventListener('keydown',e=>{if(e.key==='Escape'&&expanded&&!dialog?.open){expanded=false;render(currentRun,context);}});
   return {render,clear};
  }
- const api={selectRun,visibleGraph,levels,edgePath,horizontalGraph,observeGraph,readArtifact,enablePan,reviewStatus,duration,runtimeText,blockerText,infrastructurePanel,nodeKind,coordinatorTask,coordinatorPanel,create};
+ const api={selectRun,visibleGraph,levels,edgePath,horizontalGraph,fitScale,observeGraph,readArtifact,enablePan,reviewStatus,duration,runtimeText,blockerText,infrastructurePanel,nodeKind,coordinatorTask,coordinatorPanel,create};
  if(typeof module!=='undefined')module.exports=api;
  if(scope)scope.WorkReviewGraph=api;
 })(typeof window!=='undefined'?window:null);

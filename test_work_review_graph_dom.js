@@ -33,9 +33,9 @@ test('actual META fixture renders running remediation, factual blockers and sepa
  const record=JSON.parse(execFileSync(process.env.PYTHON || 'python3',['tests/fixtures/project_meta_review.py'],{encoding:'utf8'}));
  const b=browser(async()=>new Response('{}'));
  b.renderer.render(record,{mode:'company',runs:[record]});
- assert.match(b.host.querySelector('.wr-outcome').textContent,/Running – resolving blockers/);
- assert.match(b.host.querySelector('.wr-outcome').textContent,/Execution runtime: \d+h \d+m \d+s \(estimated\)/);
- assert.match(b.host.querySelector('.wr-outcome').textContent,/Total elapsed time:/);
+ assert.equal(b.host.querySelector('.wr-outcome'),null);
+ assert.match(b.host.querySelector('.wr-runtime').textContent,/Execution runtime: \d+h \d+m \d+s \(estimated\)/);
+ assert.match(b.host.querySelector('.wr-runtime').textContent,/Total elapsed time:/);
  const blockers=b.host.querySelector('.wr-blockers');
  assert.match(blockers.textContent,/dividend date contradicts its primary source/);
  assert.match(blockers.textContent,/UK interim WhatsApp access directions/);
@@ -109,6 +109,26 @@ function run(id='run') {return {id,symbol:'MU',base_version_id:1,status:'running
  {id:'b',kind:'system',label:'Save',status:'pending',artifacts:[]}
 ],edges:[]}};}
 
+test('graph owns the coordinator and clocks, while clocks stay outside the pannable canvas and duplicate notices are omitted',()=>{
+ const b=browser(async()=>new Response('{}'));
+ const record=run();record.execution_elapsed_seconds=2648;record.total_elapsed_seconds=2869;
+ record.execution_time_note='Based on recorded lifecycle transitions; unrecorded host/queue time is unknown.';
+ record.progress_warning_nodes=['a'];
+ b.renderer.render(record,{mode:'company'});
+ const frame=b.host.querySelector('.wr-graph-frame'),viewport=frame.querySelector('.wr-viewport');
+ assert.match(frame.querySelector('.wr-runtime').textContent,/Execution runtime: 00h 44m 08s.*Total elapsed time: 00h 47m 49s/);
+ assert.equal(viewport.querySelector('.wr-runtime'),null);
+ assert(viewport.querySelector('.wr-graph').querySelector('.wr-coordinator-summary'));
+ assert.equal(b.host.querySelectorAll('.wr-coordinator-summary').length,1);
+ assert.equal(b.host.querySelector('.wr-outcome'),null);
+ assert.doesNotMatch(b.host.textContent,/Based on recorded lifecycle transitions|Recorded workers have stale/);
+ viewport.scrollLeft=80;viewport.scrollTop=100;
+ b.renderer.render({...record,total_elapsed_seconds:2870},{mode:'company'});
+ assert.equal(b.host.querySelector('.wr-viewport').scrollLeft,80);
+ assert.match(b.host.querySelector('.wr-runtime').textContent,/00h 47m 50s/);
+ b.renderer.clear();
+});
+
 test('Work renderer redraws arrow direction on resize without replacing cards or losing scroll',()=>{
  const listeners=new Set(),media={matches:true,addEventListener:(_,fn)=>listeners.add(fn),removeEventListener:(_,fn)=>listeners.delete(fn)};
  const b=browser(async()=>new Response('{}'),()=>{},true,media);
@@ -134,7 +154,7 @@ test('evidence correction shows running label, exact finding, proposal, gap and 
    rationale:'Distinguish comparison bases.',verification_outcome:'accepted',
    gap:{detail:'Unsupported immaterial detail removed.',modeling_impact:'Remaining evidence independently sufficient.'}}}];
  b.renderer.render(record,{mode:'company',runs:[record]});
- assert.match(b.host.querySelector('.wr-outcome').textContent,/Running .* correcting evidence/);
+ assert.equal(b.host.querySelector('.wr-outcome'),null);
  b.button('Details and files for Evidence correction').click();
  const text=b.doc.body.textContent;
  assert.match(text,/VF01 at \/reporting_context\/material_facts\/2/);
@@ -150,9 +170,9 @@ test('prepared replacement shows awaiting start without counting its journal age
  prepared.workflow.nodes=[{id:'admin',kind:'coordinator',label:'Replacement prepared',status:'completed',artifacts:[]},
   {id:'a',kind:'agent',label:'Evidence assembler',status:'pending',attempt:0,artifacts:[]}];
  b.renderer.render(prepared,{mode:'company',runs:[prepared]});
- assert.match(b.host.querySelector('.wr-outcome').textContent,/Prepared – awaiting start/);
- assert.match(b.host.querySelector('.wr-outcome').textContent,/Execution runtime: Not started/);
- assert.match(b.host.querySelector('.wr-outcome').textContent,/Total elapsed time: 00h 11m 00s/);
+ assert.equal(b.host.querySelector('.wr-outcome'),null);
+ assert.match(b.host.querySelector('.wr-runtime').textContent,/Execution runtime: Not started/);
+ assert.match(b.host.querySelector('.wr-runtime').textContent,/Total elapsed time: 00h 11m 00s/);
  assert.match(b.host.querySelector('.wr-summary').textContent,/0 running/);
  const selector=b.host.querySelectorAll('select').find(s=>s.getAttribute('aria-label')==='Review run');
  assert.match(selector.textContent,/Prepared – awaiting start/);b.renderer.clear();
@@ -163,10 +183,10 @@ test('execution runtime uses recorded start while legacy duration remains availa
  const started={...run(),execution_status:'running',execution_started_at:1200,
   execution_elapsed_seconds:30,elapsed_seconds:230};
  b.renderer.render(started,{mode:'company'});
- assert.match(b.host.querySelector('.wr-outcome').textContent,/Execution runtime: 00h 00m 30s/);
- assert.match(b.host.querySelector('.wr-outcome').textContent,/Total elapsed time: 00h 03m 50s/);
+ assert.match(b.host.querySelector('.wr-runtime').textContent,/Execution runtime: 00h 00m 30s/);
+ assert.match(b.host.querySelector('.wr-runtime').textContent,/Total elapsed time: 00h 03m 50s/);
  b.renderer.render({...started,execution_elapsed_seconds:null},{mode:'company'});
- assert.match(b.host.querySelector('.wr-outcome').textContent,/Unavailable/);b.renderer.clear();
+ assert.match(b.host.querySelector('.wr-runtime').textContent,/Unavailable/);b.renderer.clear();
 });
 
 test('pending replacement reconciliation remains reachable after reload on new or abandoned review',()=>{
@@ -282,7 +302,7 @@ test('cancelled challenge status takes precedence over its earlier continuation 
  const b=browser(async()=>new Response('{}'));
  const cancelled={...run('cancelled'),review_kind:'challenge',status:'cancelled',review_outcome:'re_evaluation_required'};
  b.renderer.render(cancelled,{mode:'company',versionId:1,selectedRunId:null,runs:[cancelled]});
- assert.match(b.host.querySelector('.wr-outcome').textContent,/cancelled/i);
+ assert.equal(b.host.querySelector('.wr-outcome'),null);
  const selector=b.host.querySelectorAll('select').find(s=>s.getAttribute('aria-label')==='Review run');
  assert.match(selector.textContent,/cancelled/i);assert.doesNotMatch(b.host.textContent,/Re-evaluation in progress/);
  b.renderer.clear();

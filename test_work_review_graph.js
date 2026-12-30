@@ -2,6 +2,15 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { visibleGraph, levels, readArtifact, selectRun } = require('./static/work_review_graph');
 
+test('desktop fit includes the whole graph in both dimensions without enlarging small graphs; mobile keeps readable rows',()=>{
+ const {fitScale}=require('./static/work_review_graph');
+ assert.equal(fitScale(3200,700,1920,600,true),.6);
+ assert.equal(fitScale(1800,1200,1920,600,true),.5);
+ assert.equal(fitScale(900,400,1920,600,true),1);
+ assert.equal(fitScale(3200,700,390,600,false),1);
+ assert.equal(fitScale(0,0,0,0,true),1);
+});
+
 test('arrows attach to right/left on desktop and bottom/top on mobile with scrolled bounds',()=>{
  const {edgePath}=require('./static/work_review_graph');
  const root={left:-100,top:-200};

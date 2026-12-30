@@ -28,6 +28,21 @@ there are no visible task cards, the empty collapse/expand control is omitted.
 
 ## Recording real invocations
 
+Work Review opens with the entire desktop graph fitted to the available width
+and graph height. Fit graph restores automatic fitting after manual zoom; Actual
+size, Zoom in and Zoom out allow closer inspection. Mobile retains readable
+vertical rows and native scrolling. The chosen zoom survives progress refreshes
+for the same view. The workflow coordinator summary is a separate overview card
+inside the canvas; it is not an analytical dependency and adds no invented arrows.
+Its information icon and recorded task/history controls remain available.
+
+Execution runtime and total elapsed time appear at the upper right of the graph
+header, outside the scrolling canvas. Panning and zooming do not move or scale
+the clocks. Duplicate review-status and generic timing/stale-worker notices are
+omitted here; the review header, individual worker states and unresolved blockers
+retain their existing meanings. No status, runtime or coordinator liveness is
+inferred by the layout.
+
 The inspector also displays explicit execution measurements from
 `action: measurement`, with coordinator observations distinct from archived
 host/tool-reported timestamps. Ready/dispatch/host/validation/archive/delivery

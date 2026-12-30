@@ -372,11 +372,14 @@ const CompanyNews = (() => {
     svg.classList.add('news-edges');
     svg.setAttribute('aria-hidden','true');
     graph.append(svg);
-    const nodes = new Map();
+    const nodes = new Map(),links=[];
+    let selectedNode=null;
+    reviewUI.enableSelection(viewport,()=>selectedNode,id=>{selectedNode=id;reviewUI.highlightConnections(nodes,links,selectedNode);});
     let visible;
     function renderNodes(){
     nodes.clear();graph.replaceChildren(svg);
     visible=reviewUI.visibleGraph(recorded,showSystem,true);
+    if(!visible.nodes.some(n=>n.id===selectedNode))selectedNode=null;
     const hasTasks=visible.nodes.some(node=>actorKind(node)==='coordinator'&&!analyticalLead(node));
     graph.classList.toggle('wr-with-coordinator',hasTasks);
     for (const level of reviewUI.levels(visible)) {
@@ -387,6 +390,8 @@ const CompanyNews = (() => {
         row.append(taskLane,workLane);}
       for (const actor of level) {
         const card = el('section',undefined,'wr-node news-node');
+        card.dataset.workflowCard=actor.id;card.setAttribute('tabindex','0');card.setAttribute('role','group');
+        card.setAttribute('aria-label',actor.label+'. Press Enter to highlight connected arrows.');
         card.dataset.state=actor.state;
         const task=actorKind(actor)==='coordinator'&&!analyticalLead(actor);
         if(task)card.classList.add('wr-coordinator-task');
@@ -419,7 +424,7 @@ const CompanyNews = (() => {
       const tip=document.createElementNS(svgNS,'path');
       tip.setAttribute('d','M 0 0 L 10 5 L 0 10 Z');
       marker.append(tip); defs.append(marker);
-      svg.replaceChildren(defs);
+      svg.replaceChildren(defs);links.length=0;
       const bounds = id => {
         return nodes.get(id).getBoundingClientRect();
       };
@@ -434,7 +439,9 @@ const CompanyNews = (() => {
         path.setAttribute('marker-end','url(#'+markerId+')');
         path.dataset.kind=edge.kind;
         svg.append(path);
+        links.push({edge,path});
       }
+      reviewUI.highlightConnections(nodes,links,selectedNode);
     }
     const observer = reviewUI.observeGraph(window,graph,draw);
     const escape = event => {

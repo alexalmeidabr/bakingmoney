@@ -2146,6 +2146,8 @@ th.sortable[data-sort-direction='desc']::after {
 .wr-lane-label { position: relative; width: 100%; color: #536884; font-size: .75rem; }
 .wr-node.wr-coordinator-task { border-style: dashed; background: #f9fbfe; }
 .wr-node.wr-coordinator-task[data-state="completed"] { background: #edf8f1; }
+.wr-node.wr-selected { outline: 3px solid #1d4ed8; outline-offset: 2px; box-shadow: 0 0 0 5px #1d4ed81c; }
+.wr-node:focus-visible { outline: 3px solid #1d4ed8; outline-offset: 2px; }
 .wr-node.wr-analytical-review { border-left: 4px solid #7863ad; }
 .wr-tasks-collapsed { --wr-coordinator-width: 11rem; }
 .wr-tasks-collapsed .wr-coordinator-task { padding: .4rem; width: 100%; box-shadow: none; }
@@ -2161,6 +2163,7 @@ th.sortable[data-sort-direction='desc']::after {
 .wr-edges > path[data-kind="dependency"] { stroke-dasharray: 5 5; }
 .wr-edges > path[data-kind="handoff"] { color: #356bd6; stroke-width: 2.5; }
 .wr-edges > path:hover, .wr-edges > path:focus { stroke: #1d4ed8; stroke-width: 5; outline: none; }
+.wr-edges > path.wr-connected, .news-edges > path.wr-connected { color: #1d4ed8; stroke: #1d4ed8; stroke-width: 4; }
 .wr-edges marker path { fill: currentColor; }
 .wr-expanded { position: fixed; inset: 1.5rem; z-index: 950; background: #fff; padding: 1.2rem; border: 1px solid #d5deeb; border-radius: .8rem; box-shadow: 0 0 0 2rem #172a4b70; overflow: auto; }
 .wr-expanded .wr-viewport { max-height: calc(100vh - 16rem); }

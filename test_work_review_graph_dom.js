@@ -63,7 +63,7 @@ test('actual META fixture renders running remediation, factual blockers and sepa
 function browser(fetcher,onMode=()=>{},layout=false,media=null) {
  const doc={listeners:{},activeElement:null};
  class Element {
-  constructor(tag){this.tagName=tag;this.children=[];this.attrs={};this.dataset={};this.className='';this.listeners={};this.open=false;this.parent=null;this.ownText='';this.scrollLeft=0;this.scrollTop=0;this.clientLeft=1;this.clientTop=1;this.clientWidth=600;this.clientHeight=400;this.captured=null;}
+  constructor(tag){this.ownerDocument=doc;this.tagName=tag;this.children=[];this.attrs={};this.dataset={};this.className='';this.listeners={};this.open=false;this.parent=null;this.ownText='';this.scrollLeft=0;this.scrollTop=0;this.clientLeft=1;this.clientTop=1;this.clientWidth=600;this.clientHeight=400;this.captured=null;}
   get textContent(){return this.ownText+this.children.map(n=>n.textContent).join('');}
   set textContent(text){this.ownText=String(text);this.children=[];}
   get isConnected(){return this===doc.body||Boolean(this.parent?.isConnected);}
@@ -79,7 +79,7 @@ function browser(fetcher,onMode=()=>{},layout=false,media=null) {
   showModal(){this.open=true;}
   close(){this.open=false;queueMicrotask(()=>this.dispatch('close'));}
   getBoundingClientRect(){return {left:0,top:0,width:0,height:0};}
-  closest(selector){return selector.split(',').some(s=>s.trim()===this.tagName||s.trim()==='[role="button"]'&&this.attrs.role==='button'||s.trim()==='[contenteditable]'&&'contenteditable' in this.attrs)?this:this.parent?.closest(selector)||null;}
+  closest(selector){return selector.split(',').some(s=>s.trim()===this.tagName||s.trim().startsWith('.')&&this.className.split(' ').includes(s.trim().slice(1))||s.trim()==='[role="button"]'&&this.attrs.role==='button'||s.trim()==='[contenteditable]'&&'contenteditable' in this.attrs)?this:this.parent?.closest(selector)||null;}
   setPointerCapture(id){this.captured=id;}
   hasPointerCapture(id){return this.captured===id;}
   releasePointerCapture(id){if(this.captured===id){this.captured=null;this.dispatch('lostpointercapture',{pointerId:id});}}
@@ -142,6 +142,38 @@ test('polling preserves keyboard focus on graph controls and coordinator disclos
  assert.equal(b.doc.activeElement,b.host.querySelector('.wr-coordinator-details').querySelector('summary'));
  b.renderer.render(run('different'),{mode:'company'});
  assert.equal(b.host.querySelector('.wr-coordinator-details').open,false);
+ b.renderer.clear();
+});
+
+test('selection highlights only the card and incident arrows, survives refresh and ignores inspectors',()=>{
+ const b=browser(async()=>new Response('{}'),()=>{},true),record=run();
+ record.workflow.nodes=['a','b','c','d'].map(id=>({id,kind:'agent',label:id,status:'completed',artifacts:[]}));
+ record.workflow.edges=[{source:'a',target:'b',kind:'handoff',artifacts:[]},
+  {source:'b',target:'c',kind:'dependency',artifacts:[]},{source:'d',target:'c',kind:'dependency',artifacts:[]}];
+ const card=id=>b.host.querySelectorAll('.wr-node').find(n=>n.dataset.workflowCard===id);
+ const arrows=()=>b.host.querySelectorAll('.wr-connected');
+ const selected=()=>b.host.querySelectorAll('.wr-selected');
+ b.renderer.render(record,{mode:'company'});
+ let viewport=b.host.querySelector('.wr-viewport');
+ viewport.dispatch('click',{target:card('b').querySelector('strong')});
+ assert.deepEqual(selected().map(n=>n.dataset.workflowCard),['b']);assert.equal(arrows().length,2);
+ viewport.dispatch('click',{target:card('b').querySelector('button')});assert.equal(arrows().length,2);
+ viewport.dispatch('click',{target:arrows()[0]});assert.equal(arrows().length,2);
+ card('b').focus();b.renderer.render({...record,revision:2},{mode:'company'});
+ assert.equal(card('b').getAttribute('aria-current'),'true');assert.equal(arrows().length,2);
+ assert.equal(b.doc.activeElement,card('b'));
+ viewport=b.host.querySelector('.wr-viewport');
+ viewport.dispatch('click',{target:card('a')});assert.equal(arrows().length,1);
+ // Pan captures a stationary pointer; native clicks can target the viewport.
+ b.doc.elementFromPoint=()=>card('b').querySelector('strong');
+ viewport.dispatch('click',{target:viewport,clientX:100,clientY:100});assert.equal(arrows().length,2);
+ viewport.dispatch('click',{target:viewport,clientX:100,clientY:100});assert.equal(selected().length,0);
+ viewport.dispatch('keydown',{target:card('c'),key:'Enter',preventDefault(){},stopPropagation(){}});
+ assert.equal(arrows().length,2);
+ viewport.dispatch('keydown',{target:card('c'),key:'Escape',preventDefault(){},stopPropagation(){}});
+ assert.equal(selected().length,0);assert.equal(arrows().length,0);
+ viewport.dispatch('click',{target:card('b')});
+ b.renderer.render({...record,id:'another'},{mode:'company'});assert.equal(selected().length,0);
  b.renderer.clear();
 });
 

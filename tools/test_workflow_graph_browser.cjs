@@ -159,6 +159,32 @@ async function main(){
   await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:point.x-100,y:point.y,button:'left',buttons:1});
   await send('Input.dispatchMouseEvent',{type:'mouseReleased',x:point.x-100,y:point.y,button:'left',clickCount:1});
   assert(await evaluate("document.querySelector('#work .wr-viewport').scrollLeft>0"),'Desktop drag pans horizontally');
+  for(const id of ['work','news']){
+   await evaluate(`document.getElementById('work').style.display='${id==='work'?'':'none'}';document.getElementById('news').style.display='${id==='news'?'':'none'}'`);
+   if(id==='work')await evaluate(`[...document.querySelectorAll('#work button')].find(n=>n.textContent==='Fit graph').click()`);
+   const point=await evaluate(`(()=>{const card=document.querySelector('#${id} [data-workflow-card="a0"]');card.scrollIntoView({block:'center',inline:'center'});const r=card.getBoundingClientRect();return {x:r.left+r.width/2,y:r.bottom-15};})()`);
+   await send('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:1});
+   await send('Input.dispatchMouseEvent',{type:'mouseReleased',...point,button:'left',clickCount:1});
+   const selection=()=>evaluate(`(()=>{const h=document.getElementById('${id}'),paths=[...h.querySelectorAll('.wr-connected')];return {selected:h.querySelector('.wr-selected')?.dataset.workflowCard,count:paths.length,blue:paths.every(p=>getComputedStyle(p).stroke==='rgb(29, 78, 216)'&&getComputedStyle(p).strokeWidth==='4px')};})()`);
+   assert.deepEqual(await selection(),{selected:'a0',count:2,blue:true},id+' real card click selects connected incoming and outgoing arrows');
+   // Dragging a selected card must pan without toggling its selection.
+   await send('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:1});
+   await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:point.x-35,y:point.y,button:'left',buttons:1});
+   await send('Input.dispatchMouseEvent',{type:'mouseReleased',x:point.x-35,y:point.y,button:'left',clickCount:1});
+   assert.equal((await selection()).selected,'a0');
+   await evaluate(`document.querySelector('#${id} [data-workflow-card="a0"] .wr-info').click()`);
+   assert.equal((await selection()).selected,'a0');
+   await evaluate('document.querySelector("dialog[open]").close()');
+   if(id==='work'){
+    await evaluate("renderer.render({...record,revision:2},{mode:'company',runs:[record]})");
+    assert.deepEqual(await selection(),{selected:'a0',count:2,blue:true},'selection survives progress refresh');
+   }
+   await evaluate(`document.querySelector('#${id} [data-workflow-card="a0"]').focus()`);
+   await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+   await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+   assert.equal((await selection()).count,0,'keyboard toggles selection');
+  }
+  await evaluate("document.getElementById('work').style.display='';document.getElementById('news').style.display='none'");
   // Fit includes coordinator and every analytical card. Runtime is unscaled and
   // belongs to the graph header, so neither axis of panning can move it.
   const timing=await evaluate(`(()=>{

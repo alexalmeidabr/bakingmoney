@@ -198,12 +198,40 @@
    },true);
    return finish;
   }
+ function highlightConnections(cards,links,selected) {
+  for(const [id,card] of cards){
+   card.classList.toggle('wr-selected',id===selected);
+   card.setAttribute('aria-current',String(id===selected));
+  }
+  for(const {edge,path} of links)path.classList.toggle('wr-connected',Boolean(selected)&&(edge.source===selected||edge.target===selected));
+ }
+ function enableSelection(viewport,getSelected,onSelect) {
+  viewport.addEventListener('click',event=>{
+   // A stationary mouse click can be retargeted to the viewport by pan's
+   // pointer capture. Hit-test the release point to recover the actual card.
+   const target=event.target===viewport?
+    viewport.ownerDocument.elementFromPoint?.(event.clientX,event.clientY):event.target;
+   if(!target||target.closest('button, a, input, select, textarea, path'))return;
+   const id=target.closest('.wr-node')?.dataset.workflowCard;
+   onSelect(id&&id!==getSelected()?id:null);
+  });
+  viewport.addEventListener('keydown',event=>{
+   if(event.key==='Escape'&&getSelected()){
+    event.preventDefault();event.stopPropagation();onSelect(null);return;
+   }
+   const id=event.target.dataset.workflowCard;
+   if(id&&['Enter',' '].includes(event.key)){
+    event.preventDefault();event.stopPropagation();onSelect(id===getSelected()?null:id);
+   }
+  });
+ }
  function create(win, host, onModeChange) {
   const doc = win.document, NS='http://www.w3.org/2000/svg';
   let showSystem = true, showHistory = false, showCoordinatorHistory = false, expanded = false, tasksExpanded = true, currentRun = null, context = {};
   let observer = null, dialog = null, stopPan = null, replacementDialog = null;
   let dragging = false, pendingRender = null, renderTimer = null;
   let graphZoom = null;
+  let selectedNode = null;
   const requests = new WeakMap();
   const el = (tag,text,cls) => { const n=doc.createElement(tag); if (text !== undefined) n.textContent=text; if (cls) n.className=cls; return n; };
   const button = (text,fn) => {const n=el('button',text);n.type='button';n.addEventListener('click',fn);return n;};
@@ -219,7 +247,7 @@
    stopPan?.();stopPan=null;
    observer?.disconnect(); observer=null; closeDialog();
    replacementDialog?.close();replacementDialog=null;
-   currentRun=null; host.replaceChildren(); host.classList.remove('wr-expanded'); expanded=false;
+   currentRun=null;selectedNode=null; host.replaceChildren(); host.classList.remove('wr-expanded'); expanded=false;
   }
   function openDialog(title) {
    closeDialog();
@@ -418,7 +446,7 @@
   }
   function render(run, nextContext) {
    const sameView=currentRun?.id===run?.id&&context.mode===nextContext.mode&&context.versionId===nextContext.versionId;
-   if(!sameView)graphZoom=null;
+   if(!sameView){graphZoom=null;selectedNode=null;}
    if(sameView&&dragging){pendingRender={run,context:{...nextContext}};return;}
    discardPendingRender();
    stopPan?.();stopPan=null;
@@ -429,6 +457,7 @@
    currentRun=run;context=nextContext;observer?.disconnect();
    const focused=doc.activeElement?.dataset?.workflowNode;
    const focusedControl=doc.activeElement?.dataset?.graphControl;
+   const focusedCard=doc.activeElement?.dataset?.workflowCard;
    const coordinatorDetailsOpen=sameView&&Boolean(host.querySelector('.wr-coordinator-details')?.open);
    host.replaceChildren();host.classList.toggle('wr-expanded',expanded);
    const toolbar=el('div',undefined,'wr-toolbar');
@@ -543,7 +572,9 @@
    });
    let rows;
    try {rows=levels(graph);} catch(e) {drawing.append(el('p',e.message,'status error'));return;}
-   const cards=new Map();
+   const cards=new Map(),links=[];
+   if(!nodes.some(n=>n.id===selectedNode))selectedNode=null;
+   enableSelection(viewport,()=>selectedNode,id=>{selectedNode=id;highlightConnections(cards,links,selectedNode);});
    for(const row of rows) {
     const line=el('div',undefined,'wr-level');
     const taskLane=el('div',undefined,'wr-coordinator-lane'),workLane=el('div',undefined,'wr-analytical-lane');
@@ -554,6 +585,8 @@
     }
     for(const node of row) {
      const card=el('section',undefined,'wr-node');card.dataset.state=awaitingReturn(node)?'pending':node.presentation_status==='running_progress_warning'?'warning':node.presentation_status==='running'?'running':node.health==='ok'?node.status:node.health||node.status;
+     card.dataset.workflowCard=node.id;card.setAttribute('tabindex','0');card.setAttribute('role','group');
+     card.setAttribute('aria-label',node.label+'. Press Enter to highlight connected arrows.');
      if(coordinatorTask(node))card.classList.add('wr-coordinator-task');
      if(analyticalCoordination(node))card.classList.add('wr-analytical-review');
      if(node.historical) card.classList.add('wr-historical');
@@ -589,7 +622,7 @@
      drawing.style.transform='none';drawing.style.width='';drawing.style.minWidth='';
     }
     const root=drawing.getBoundingClientRect();if(!root.width||!root.height)return;
-    svg.setAttribute('viewBox','0 0 '+root.width+' '+root.height);svg.replaceChildren();
+    svg.setAttribute('viewBox','0 0 '+root.width+' '+root.height);svg.replaceChildren();links.length=0;
     const defs=doc.createElementNS(NS,'defs'),marker=doc.createElementNS(NS,'marker');
     for(const [k,v] of Object.entries({id:'wr-arrow',viewBox:'0 0 10 10',refX:'9',refY:'5',markerWidth:'6',markerHeight:'6',orient:'auto'}))marker.setAttribute(k,v);
     const tip=doc.createElementNS(NS,'path');tip.setAttribute('d','M 0 0 L 10 5 L 0 10 Z');marker.append(tip);defs.append(marker);svg.append(defs);
@@ -604,6 +637,7 @@
      title.textContent=label;path.setAttribute('aria-label',label);path.append(title);
      path.addEventListener('click',()=>showEdge(edge));path.addEventListener('keydown',e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();showEdge(edge);}});
      svg.append(path);
+     links.push({edge,path});
     }
     if(drawing.style){
      drawing.style.width=root.width+'px';drawing.style.minWidth='0';
@@ -612,17 +646,19 @@
      canvas.style.width=root.width*scale+'px';canvas.style.height=root.height*scale+'px';
     }
     viewport.scrollLeft=pan.left;viewport.scrollTop=pan.top;
+    highlightConnections(cards,links,selectedNode);
    }
    observer=observeGraph(win,drawing,draw,viewport);
-   draw();viewport.scrollTop=position.top;viewport.scrollLeft=position.left;
+   draw();highlightConnections(cards,links,selectedNode);viewport.scrollTop=position.top;viewport.scrollLeft=position.left;
    if(viewportFocused) viewport.focus({preventScroll:true});
    if(focused) [...host.querySelectorAll('[data-workflow-node]')].find(n=>n.dataset.workflowNode===focused)?.focus({preventScroll:true});
    if(focusedControl)[...host.querySelectorAll('button'),...host.querySelectorAll('summary')].find(n=>n.dataset.graphControl===focusedControl)?.focus({preventScroll:true});
+   if(focusedCard)cards.get(focusedCard)?.focus({preventScroll:true});
   }
   doc.addEventListener('keydown',e=>{if(e.key==='Escape'&&expanded&&!dialog?.open){expanded=false;render(currentRun,context);}});
   return {render,clear};
  }
- const api={selectRun,visibleGraph,levels,edgePath,horizontalGraph,fitScale,observeGraph,readArtifact,enablePan,reviewStatus,duration,runtimeText,blockerText,infrastructurePanel,nodeKind,coordinatorTask,coordinatorPanel,create};
+ const api={selectRun,visibleGraph,levels,edgePath,horizontalGraph,fitScale,observeGraph,readArtifact,enablePan,enableSelection,highlightConnections,reviewStatus,duration,runtimeText,blockerText,infrastructurePanel,nodeKind,coordinatorTask,coordinatorPanel,create};
  if(typeof module!=='undefined')module.exports=api;
  if(scope)scope.WorkReviewGraph=api;
 })(typeof window!=='undefined'?window:null);

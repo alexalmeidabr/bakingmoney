@@ -18,21 +18,69 @@ function functionSource(name) {
 
 const escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
-test('cash summary keeps stock funding separate and escapes symbols and warnings', () => {
-  const context = { escapeHtml, formatCurrencyValue:value => '$'+value.toFixed(2) };
+test('Action Plan summary omits a separate Cash Management area', () => {
+  const context = { escapeHtml, formatCurrencyValue:value => '$'+Number(value).toFixed(2),
+    formatPercent:String,formatNumber:String };
   vm.createContext(context);
-  vm.runInContext(functionSource('renderCashManagementSummary'), context);
-  const html = context.renderCashManagementSummary({symbols:['SGOV'], destination:'<SGOV>',
-    buy_amount:15800, release_amount:0, raw_cash_after:128.92, reason:'<quote unavailable>'});
-  assert.match(html, /Cash-equivalent purchase/);
-  assert.match(html, /\$15800.00/);
-  assert.match(html, /\$128.92/);
-  assert.match(html, /&lt;SGOV&gt;/);
-  assert.doesNotMatch(html, /<quote unavailable>|<SGOV>/);
-  const stale = context.renderCashManagementSummary({symbols:['SGOV'],destination:'SGOV',
-    buy_amount:15800,release_amount:0,raw_cash_after:128.92}, 'Outdated');
-  assert.doesNotMatch(stale, /15800|128.92/);
-  assert.equal(context.renderCashManagementSummary({symbols:[]}), '');
+  vm.runInContext(functionSource('renderLinearActionPlanCommonSummary'), context);
+  const html = context.renderLinearActionPlanCommonSummary({cash_management:{symbols:['SGOV'],destination:'SGOV',buy_amount:15800}});
+  assert.match(html,/Available Buy Budget/);
+  assert.doesNotMatch(html,/Cash Management|cash-management-summary|Cash-equivalent purchase|Projected uninvested cash/);
+  assert.doesNotMatch(source,/function renderCashManagementSummary\(/);
+});
+
+test('cash-equivalent blockers remain visible in ordinary summaries without a separate area', () => {
+  const context = { escapeHtml, formatCurrencyValue:String, formatPercent:String, formatNumber:String };
+  vm.createContext(context);
+  vm.runInContext(['renderLinearActionPlanCommonSummary', 'renderActionPlanSummaryCards',
+    'renderManualReservationSummary', 'renderManualPlanSummary'].map(functionSource).join('\n'), context);
+  for (const reason of ['Short cash-equivalent positions require manual review.',
+    'Verified account cash and allocation data are required for cash management.',
+    'Cash-equivalent funding shortfall: $500.00. Stock buys still require settled funds.',
+    'Price refresh required', '<untrusted warning>']) {
+    const summary = { cash_management: { symbols:['SGOV'], destination:'SGOV', status:'hold', reason } };
+    for (const html of [context.renderActionPlanSummaryCards(summary, 'Linear Allocation'),
+      context.renderManualPlanSummary(summary)]) {
+      assert.ok(html.includes(escapeHtml(reason)), reason);
+      assert.match(html, /<p class="status warning">SGOV:/);
+      assert.doesNotMatch(html, /<section|cash-management-summary|<untrusted warning>/);
+    }
+  }
+  const disabled = context.renderLinearActionPlanCommonSummary({cash_management:{
+    symbols:[], status:'disabled', reason:'Treatment is disabled.'}});
+  assert.doesNotMatch(disabled, /Treatment is disabled/);
+});
+
+test('normal allocation table retains unavailable owned SGOV value in both trigger modes', () => {
+  let html = '';
+  const body = {innerHTML:'', appendChild:row=>{html=row.innerHTML;}, querySelectorAll:()=>[]};
+  const item = {symbol:'SGOV', row_kind:'cash_management', action:'Hold', recommended_action:'Hold',
+    current_position_market_value:null, current_price:null, funding_status:'Price refresh required',
+    suggested_share_count:0, action_amount_label:'-', allocation_execution_blocked:true};
+  const context = {actionPlanExecutionMode:'with', manualExecutionCalculationState:'current',
+    latestActionPlanPayload:{}, document:{createElement:()=>({innerHTML:''}), getElementById:()=>null},
+    window:{ActionPlanSorting:{getLinearCagrValue:()=>null}},
+    getDisplayedLinearActionPlanItems:()=>[item], getFilteredLinearActionPlanItems:()=>[item],
+    sortLinearActionPlanItems:rows=>rows, actionPlanLinearActionsTableBody:body,
+    actionPlanLinearDetailTableBody:null, getActionPlanPriceDisplay:()=>({price:'N/A', title:''}),
+    formatSuggestedShareCount:row=>String(row.suggested_share_count), escapeHtml,
+    formatLinearReleaseDate:()=>'-', renderLinearReleaseDateWarning:()=>'',
+    formatLinearCagrPercent:()=>'-', formatCoreConfidenceDisplay:()=>'-',
+    formatPotentialConfidenceDisplay:()=>'-', formatLinearMomentum:()=>'-', hasLinearTargetCap:()=>false};
+  vm.createContext(context);
+  // Use the real formatters so null cannot be accidentally coerced to zero by the test.
+  vm.runInContext(source.slice(source.indexOf('const formatNumber ='), source.indexOf('const formatConfidencePair ='))
+    + '\n' + ['getLinearActionTableExecutionDisplay', 'renderLinearAllocationRows'].map(functionSource).join('\n'), context);
+  for (const mode of ['with','without']) {
+    context.actionPlanExecutionMode = mode;
+    context.renderLinearAllocationRows();
+    assert.match(html, /class="market-value-cell">N\/A<\/td>/);
+    assert.match(html, /class="funding-cell">Price refresh required<\/td>/);
+    item.current_position_market_value = 0;
+    context.renderLinearAllocationRows();
+    assert.match(html, /class="market-value-cell">0 USD<\/td>/);
+    item.current_position_market_value = null;
+  }
 });
 
 test('rating filter retains cash management while action filtering still applies', () => {
@@ -52,6 +100,24 @@ test('rating filter retains cash management while action filtering still applies
   assert.equal(context.getFilteredLinearActionPlanItems().length, 0);
 });
 
+test('SGOV Hold appears with All actions in both modes and follows the ordinary Add filter', () => {
+  const rows=[{symbol:'AAA',rating:'Buy',action:'Add',recommended_action:'Add',suggested_share_count:1,executable_action_amount:100},
+    {symbol:'SGOV',row_kind:'cash_management',rating:'Cash equivalent',action:'Hold',recommended_action:'Hold',suggested_share_count:0,executable_action_amount:0}];
+  const context={latestActionPlanPayload:{},actionPlanExecutionMode:'with',manualExecutionCalculationState:'current',
+    actionPlanShowNonExecutableRecommendations:false,getDisplayedLinearActionPlanItems:()=>rows,
+    getSelectedActionPlanRatings:()=>new Set(['all']),RATING_FILTER_OPTIONS:['all'],RATING_FILTER_LABEL_BY_KEY:{},
+    getSelectedActionPlanActions:()=>new Set(['add','hold']),ACTION_PLAN_ACTION_FILTER_OPTIONS:['add','hold'],
+    getActionPlanActionFilterKey:a=>a.toLowerCase()};
+  vm.createContext(context);
+  vm.runInContext(['isUnderlyingTradeRecommendation','hasCurrentExecutableManualAction','getTriggerAwareVisibleRows','getFilteredLinearActionPlanItems'].map(functionSource).join('\n'),context);
+  for (const mode of ['with','without']) {
+    context.actionPlanExecutionMode=mode;
+    assert.deepEqual(Array.from(context.getFilteredLinearActionPlanItems(),r=>r.symbol),['AAA','SGOV']);
+  }
+  context.getSelectedActionPlanActions=()=>new Set(['add']);
+  assert.deepEqual(Array.from(context.getFilteredLinearActionPlanItems(),r=>r.symbol),['AAA']);
+});
+
 test('cash detail has no stock-model explanation and hides outdated trade amounts', () => {
   const context = { actionPlanExecutionMode:'with', manualExecutionCalculationState:'current',
     actionPlanDetailTitleEl:{}, actionPlanDetailStatusEl:{}, actionPlanDetailContentEl:{},
@@ -63,7 +129,7 @@ test('cash detail has no stock-model explanation and hides outdated trade amount
     reason:'Residual cash',action_amount_label:'Park about $15800',suggested_share_count:158,
     funding_status:'Funded',current_position_market_value:0};
   context.renderActionPlanDetail(item);
-  assert.equal(context.actionPlanDetailTitleEl.textContent,'Cash Management: SGOV');
+  assert.equal(context.actionPlanDetailTitleEl.textContent,'Action Detail: SGOV');
   assert.match(context.actionPlanDetailContentEl.innerHTML,/Park about \$15800/);
   assert.doesNotMatch(context.actionPlanDetailContentEl.innerHTML,/Scenario Context|Linear Score/);
   context.manualExecutionCalculationState = 'outdated';

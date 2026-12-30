@@ -20,7 +20,7 @@ class FundingPlanTests(unittest.TestCase):
         before = copy.deepcopy(rows)
         instruments = {'SGOV':dict(current_price=100, owned_share_quantity=100)}
         actions, summary = overlay(rows, {}, portfolio, settings, instruments)
-        self.assertEqual(actions, [])
+        self.assertEqual([(r['symbol'],r['action'],r['executable_action_amount']) for r in actions], [('SGOV','Hold',0)])
         self.assertEqual(summary['release_amount'], 0)
         self.assertEqual(summary['funding_shortfall'], 0)
         self.assertEqual(summary['raw_cash_after'], 1000)

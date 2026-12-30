@@ -57,3 +57,12 @@ class CashValidatedPreviewTests(unittest.TestCase):
         with self.assertRaisesRegex(TradingBlocked,'expired'):self.execute(identity)
         self.assertFalse(self.broker.sent)
         self.assertEqual(self.broker.plan.call_count,1)
+
+    def test_sgov_hold_is_display_only_and_never_enters_the_trade_cycle(self):
+        self.broker.rows[0] = dict(self.park,action='Hold',cash_management_action='hold',
+            cash_management_max_buy_amount=0,executable_action_amount=0,suggested_share_count=0)
+        identity = self.preview_then_forbid_replanning()
+        self.assertEqual([r['symbol'] for r in self.original['rows']],['STK1'])
+        self.execute(identity)
+        self.engine.step()
+        self.assertEqual([o['symbol'] for o in self.broker.sent],['STK1'])

@@ -3054,10 +3054,10 @@ function renderActionPlanDetail(item) {
   if (item.row_kind === 'cash_management') {
     const outdated = actionPlanExecutionMode === 'with' && manualExecutionCalculationState !== 'current';
     selectedActionPlanDetail = item;
-    actionPlanDetailTitleEl.textContent = 'Cash Management: ' + item.symbol;
+    actionPlanDetailTitleEl.textContent = 'Action Detail: ' + item.symbol;
     actionPlanDetailStatusEl.textContent = item.reason;
     actionPlanDetailStatusEl.className = 'status';
-    actionPlanDetailContentEl.innerHTML = `<section class="detail-card"><h4>Cash-equivalent ${item.cash_management_action === 'release' ? 'release' : 'purchase'}</h4>${renderActionPlanMetricList([
+    actionPlanDetailContentEl.innerHTML = `<section class="detail-card"><h4>Cash-equivalent ${item.cash_management_action === 'hold' ? 'allocation' : item.cash_management_action === 'release' ? 'release' : 'purchase'}</h4>${renderActionPlanMetricList([
       ['Action', outdated ? 'Outdated; refresh Action Plan' : escapeHtml(item.action_amount_label)],
       ['Shares', outdated ? '-' : formatSuggestedShareCount(item)],
       ['Funding', outdated ? 'Outdated' : escapeHtml(item.funding_status)],
@@ -3765,7 +3765,7 @@ function renderLinearAllocationRows() {
       const displayedPrice = getActionPlanPriceDisplay(item, manualMode);
       const execution = getLinearActionTableExecutionDisplay(item, manualMode);
       const shares = execution.shares === '—' ? '—' : formatSuggestedShareCount({ suggested_share_count: execution.shares });
-      row.innerHTML = `<td class="symbol-cell"><button class="symbol-link linear-allocation-symbol" data-symbol="${escapeHtml(item.symbol)}">${escapeHtml(item.symbol)}</button></td><td class="action-cell">${escapeHtml((manualMode ? item.recommended_action : item.action) || 'Hold')}</td><td class="market-value-cell">${formatCurrencyValue(item.current_position_market_value ?? 0, 'USD')}</td><td class="target-gap-cell">${formatCurrencyValue(item.target_gap_amount, 'USD')}</td><td class="action-amount-cell">${escapeHtml(execution.actionAmount)}</td><td class="shares-cell">${shares}</td><td class="funding-cell">${escapeHtml(execution.funding)}</td><td class="current-price-cell" title="${escapeHtml(displayedPrice.title)}">${displayedPrice.price}${displayedPrice.warning ? ' ⚠' : ''}</td><td class="rating-cell">${escapeHtml(item.rating || 'Hold')}</td><td class="release-date-cell" title="${escapeHtml(releaseTitle)}">${escapeHtml(formatLinearReleaseDate(item))}${renderLinearReleaseDateWarning(item)}</td><td class="upside-cell ${valueClass(item.upside)}">${formatPercent(item.upside)}</td><td class="cagr-cell ${valueClass(cagr)}">${formatLinearCagrPercent(item)}</td><td class="core-confidence-cell">${formatCoreConfidenceDisplay(item)}</td><td class="potential-confidence-cell">${formatPotentialConfidenceDisplay(item)}</td><td class="momentum-cell" title="${escapeHtml(momentumTitle)}">${escapeHtml(formatLinearMomentum(item))}</td><td class="current-weight-cell">${formatPercent(item.current_position_weight)}</td><td class="target-band-cell">${targetBand}</td><td class="gap-cell ${valueClass(item.position_gap_to_mid)}">${formatPercent(item.position_gap_to_mid)}</td><td class="linear-score-cell">${formatNumber(item.linear_allocation_score)}</td>`;
+      row.innerHTML = `<td class="symbol-cell"><button class="symbol-link linear-allocation-symbol" data-symbol="${escapeHtml(item.symbol)}">${escapeHtml(item.symbol)}</button></td><td class="action-cell">${escapeHtml((manualMode ? item.recommended_action : item.action) || 'Hold')}</td><td class="market-value-cell">${formatCurrencyValue(item.current_position_market_value, 'USD')}</td><td class="target-gap-cell">${formatCurrencyValue(item.target_gap_amount, 'USD')}</td><td class="action-amount-cell">${escapeHtml(execution.actionAmount)}</td><td class="shares-cell">${shares}</td><td class="funding-cell">${escapeHtml(execution.funding)}</td><td class="current-price-cell" title="${escapeHtml(displayedPrice.title)}">${displayedPrice.price}${displayedPrice.warning ? ' ⚠' : ''}</td><td class="rating-cell">${escapeHtml(item.rating || 'Hold')}</td><td class="release-date-cell" title="${escapeHtml(releaseTitle)}">${escapeHtml(formatLinearReleaseDate(item))}${renderLinearReleaseDateWarning(item)}</td><td class="upside-cell ${valueClass(item.upside)}">${formatPercent(item.upside)}</td><td class="cagr-cell ${valueClass(cagr)}">${formatLinearCagrPercent(item)}</td><td class="core-confidence-cell">${formatCoreConfidenceDisplay(item)}</td><td class="potential-confidence-cell">${formatPotentialConfidenceDisplay(item)}</td><td class="momentum-cell" title="${escapeHtml(momentumTitle)}">${escapeHtml(formatLinearMomentum(item))}</td><td class="current-weight-cell">${formatPercent(item.current_position_weight)}</td><td class="target-band-cell">${targetBand}</td><td class="gap-cell ${valueClass(item.position_gap_to_mid)}">${formatPercent(item.position_gap_to_mid)}</td><td class="linear-score-cell">${formatNumber(item.linear_allocation_score)}</td>`;
       if (manualMode && manualExecutionCalculationState !== 'current') {
         const label = manualExecutionCalculationState === 'recalculating' ? 'Recalculating' : 'Outdated';
         for (const selector of ['.action-amount-cell', '.shares-cell', '.funding-cell']) row.querySelector(selector).textContent = label;
@@ -3839,6 +3839,10 @@ function renderLinearAllocationRows() {
 
 function renderLinearActionPlanCommonSummary(summary, unavailableLabel = null) {
   const fundingValue = (value) => unavailableLabel || formatCurrencyValue(value, 'USD');
+  const cash = summary.cash_management;
+  const cashWarning = cash?.symbols?.length && cash.status !== 'disabled' && cash.reason
+    ? `<p class="status warning">${escapeHtml(cash.destination || cash.symbols.join(', '))}: ${escapeHtml(cash.reason)}</p>`
+    : '';
   const reserveShortfallWarning = (summary.reserve_shortfall || 0) > 0
     ? `<p class="status warning">Default Reserve Shortfall: ${fundingValue(summary.reserve_shortfall)}. ${(summary.opportunity_release_budget || 0) > 0 ? 'Qualifying buys may draw from this reserve down to the minimum cash floor.' : 'Cash is protected before ordinary buys.'}</p>`
     : '';
@@ -3858,17 +3862,7 @@ function renderLinearActionPlanCommonSummary(summary, unavailableLabel = null) {
     <div class="summary-item"><div class="label">Unfunded Linear Add Demand</div><div class="value">${fundingValue(summary.unfunded_add_demand)}</div></div>
     <div class="summary-item"><div class="label">Eligible Stocks</div><div class="value">${formatNumber(summary.eligible_stock_count, 0)}</div></div>
     <div class="summary-item"><div class="label">Capped Stocks</div><div class="value">${formatNumber(summary.capped_stock_count, 0)}</div></div></div>
-    ${allocationNotice}${reserveShortfallWarning}${releaseNote}${summary.cash_management ? renderCashManagementSummary(summary.cash_management, unavailableLabel) : ''}`;
-}
-
-function renderCashManagementSummary(cash, unavailableLabel = null) {
-  if (!cash?.symbols?.length) return '';
-  const amount = value => unavailableLabel || formatCurrencyValue(value, 'USD');
-  return `<section class="detail-card cash-management-summary"><h4>Cash Management · ${escapeHtml(cash.destination)}</h4><p>Unused actual cash is proposed for ${escapeHtml(cash.destination)} after stock buys, reservations and the cash buffer. Cash-equivalent holdings remain part of the reserve.</p><div class="summary-grid">${[
-    ['Cash-equivalent purchase', cash.buy_amount],
-    ['Cash-equivalent release', cash.release_amount],
-    ['Projected uninvested cash', cash.raw_cash_after],
-  ].map(([label, value]) => `<div class="summary-item"><div class="label">${label}</div><div class="value">${amount(value)}</div></div>`).join('')}</div>${cash.reason ? `<p class="status warning">${escapeHtml(cash.reason)}</p>` : ''}<p class="form-help">Whole shares and minimum trades can leave a cash remainder. Preview and Execute apply the configured paper-trading limits, fees and settled-cash checks.</p></section>`;
+    ${allocationNotice}${reserveShortfallWarning}${releaseNote}${cashWarning}`;
 }
 
 function renderActionPlanSummaryCards(summary, modeLabel) {

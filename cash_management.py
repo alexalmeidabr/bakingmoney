@@ -69,40 +69,48 @@ def overlay(rows, summary, portfolio, settings, instruments, *, cash_buffer=100)
         owned = max(0, number(item.get('owned_share_quantity')))
         releasing = shortage > .005 and owned >= 1
         parking = shortage <= .005 and symbol == symbols[0] and surplus > .005
-        if not releasing and not parking:
+        holding = not releasing and not parking
+        if holding and symbol != symbols[0] and owned == 0:
             continue
-        desired = shortage if releasing else surplus
+        desired = 0 if holding else shortage if releasing else surplus
         quantity = (min(math.floor(owned), shares_for(desired, price, up=True)) if releasing
                     else shares_for(desired, price)) if price > 0 else 0
         amount = float(Decimal(str(price)) * quantity)
-        target_value = max(0, owned * price + (-amount if releasing else amount))
-        target = min(100, target_value / total * 100)
+        market_value = owned * price if price > 0 else None if owned else 0
+        target_value = max(0, market_value + (-amount if releasing else amount)) if market_value is not None else None
+        target = min(100, target_value / total * 100) if target_value is not None else None
         reason = ('Release cash-equivalent holdings to fund planned stock purchases. Sale proceeds must be settled before buying.'
                   if releasing else 'Park actual cash left after planned stock purchases, manual reservations and the cash buffer.')
+        if holding:
+            reason = ('Price refresh required. A usable cash-equivalent price is required to verify this allocation.'
+                      if price <= 0 else 'Cash-equivalent allocation. No executable addition or reduction is currently required.')
         blocked = price <= 0 or amount < minimum or quantity == 0
         status = ('Price refresh required' if price <= 0 else 'Below minimum trade amount' if blocked else
                   'Generates cash for stock buys' if releasing else 'Funded from residual actual cash')
+        if holding and price > 0:
+            status = 'No funding needed'
         row = dict(item, symbol=symbol, company_name=symbol+' cash equivalent',
             row_kind='cash_management', cash_management_version=VERSION,
-            cash_management_action='release' if releasing else 'park',
+            cash_management_action='hold' if holding else 'release' if releasing else 'park',
             cash_management_max_buy_amount=amount if not releasing else 0,
             cash_management_max_sell_shares=quantity if releasing else 0,
             linear_model_version=None, allocation_status='ready' if price > 0 else 'pending_data',
             linear_allocation_score=None,
             allocation_execution_blocked=price <= 0, rating='Cash equivalent',
-            action='Watch' if blocked else 'Trim' if releasing else 'Add',
-            recommended_action='Trim' if releasing else 'Add',
-            executable_action='Watch' if blocked else 'Trim' if releasing else 'Add',
-            action_amount_direction='trim' if releasing else 'add',
+            action='Hold' if holding else 'Watch' if blocked else 'Trim' if releasing else 'Add',
+            recommended_action='Hold' if holding else 'Trim' if releasing else 'Add',
+            executable_action='Hold' if holding else 'Watch' if blocked else 'Trim' if releasing else 'Add',
+            action_amount_direction='none' if holding else 'trim' if releasing else 'add',
             target_weight_mid=target, target_weight_low=target, target_weight_high=target,
             final_target_mid=target, final_target_low=target, final_target_high=target,
-            current_position_market_value=owned * price, current_position_weight=owned * price / total * 100,
-            target_gap_amount=desired, position_gap_to_mid=target-owned * price / total * 100,
+            current_position_market_value=market_value,
+            current_position_weight=market_value / total * 100 if market_value is not None else None,
+            target_gap_amount=desired, position_gap_to_mid=target-market_value / total * 100 if market_value is not None else None,
             action_amount=0 if blocked else amount, executable_action_amount=0 if blocked else amount,
             suggested_share_count=0 if blocked else quantity,
-            minimum_trade_size_blocked=blocked and price > 0,
+            minimum_trade_size_blocked=not holding and blocked and price > 0,
             minimum_execution_amount=minimum, funding_status=status, reason=reason,
-            action_amount_label='—' if blocked else ('Release' if releasing else 'Park')+f' about ${amount:,.2f}',
+            action_amount_label='—' if blocked else ('Trim' if releasing else 'Add')+f' about ${amount:,.2f}',
             manual_trigger_status='no_manual_trigger', manual_trigger_blocked=False,
             requested_reservation=0., fulfilled_reservation=0., unfulfilled_reservation=0.,
             manual_executable=not blocked, manual_triggers_supported=False,
@@ -120,7 +128,9 @@ def overlay(rows, summary, portfolio, settings, instruments, *, cash_buffer=100)
     result.update(status='planned' if any(r['executable_action_amount'] for r in actions) else 'hold',
                   raw_cash_after=max(0, cash+sale_proceeds-buy_demand-result['buy_amount']+result['release_amount']),
                   funding_shortfall=shortage,
-                  reason=next((r['funding_status'] for r in actions if not r['executable_action_amount']), None))
+                  reason=next((r['funding_status'] for r in actions
+                               if not r['executable_action_amount'] and (r['cash_management_action'] != 'hold'
+                                   or r['allocation_execution_blocked'])), None))
     if shortage > .005 and not result['reason']:
         result['reason'] = f'Cash-equivalent funding shortfall: ${shortage:,.2f}. Stock buys still require settled funds.'
     return actions, result

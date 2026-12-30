@@ -71,3 +71,40 @@ test('cash detail has no stock-model explanation and hides outdated trade amount
   assert.doesNotMatch(context.actionPlanDetailContentEl.innerHTML,/15800|Shares:158/);
   assert.match(context.actionPlanDetailContentEl.innerHTML,/Outdated/);
 });
+
+test('opening cash-management detail never rebuilds an ignored trigger editor', async () => {
+  for (const simulation of [false,true]) {
+    let editorCalls=0;
+    const cash={symbol:'SGOV',row_kind:'cash_management'};
+    const context={navigationRenderGeneration:0,simulatorActive:simulation,
+      simulationTriggerDirty:()=>false,isPortfolioAccountSelectionRequired:()=>false,
+      selectedPortfolioAccountId:'A',actionPlanDetailRequestId:0,actionPlanExecutionMode:'with',
+      latestActionPlanPayload:{},manualTriggerDetailEl:{innerHTML:'',replaceChildren(){this.innerHTML='';}},
+      getDisplayedLinearActionPlanItems:()=>[cash],renderActionPlanDetail:()=>{},actionPlanDetailStatusEl:{},
+      withSelectedPortfolioAccount:p=>p,
+      fetch:async p=>({ok:true,status:200,json:async()=>p.includes('manual-execution')?{trigger:{buy_trigger_price:90}}:
+        {action_detail:cash,manual_execution_detail:cash}}),
+      renderManualTriggerDetail:()=>{editorCalls++;}};
+    vm.createContext(context);
+    vm.runInContext(functionSource('renderSelectedActionPlanDetail')+'\nasync '+functionSource('openActionPlanDetail'),context);
+    await context.openActionPlanDetail('SGOV');
+    assert.equal(editorCalls,0);
+    assert.equal(context.manualTriggerDetailEl.innerHTML,'');
+  }
+});
+
+test('opening ordinary stock detail retains the normal trigger editor', async () => {
+  let editorCalls=0;
+  const stock={symbol:'AAA',action:'Add'};
+  const context={navigationRenderGeneration:0,simulatorActive:false,
+    isPortfolioAccountSelectionRequired:()=>false,selectedPortfolioAccountId:'A',actionPlanDetailRequestId:0,
+    actionPlanExecutionMode:'with',latestActionPlanPayload:{},manualTriggerDetailEl:{innerHTML:''},
+    getDisplayedLinearActionPlanItems:()=>[stock],renderActionPlanDetail:()=>{},renderSelectedActionPlanDetail:()=>{},
+    actionPlanDetailStatusEl:{},withSelectedPortfolioAccount:p=>p,
+    fetch:async p=>({ok:true,status:200,json:async()=>p.includes('manual-execution')?{trigger:{buy_trigger_price:90}}:{action_detail:stock}}),
+    renderManualTriggerDetail:(symbol,trigger)=>{editorCalls++;assert.equal(symbol,'AAA');assert.equal(trigger.buy_trigger_price,90);}};
+  vm.createContext(context);
+  vm.runInContext('async '+functionSource('openActionPlanDetail'),context);
+  await context.openActionPlanDetail('AAA');
+  assert.equal(editorCalls,1);
+});

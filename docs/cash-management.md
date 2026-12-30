@@ -26,6 +26,12 @@ configuration order, never exceeding owned whole shares. No row simultaneously
 buys and sells a cash equivalent. Missing release prices or insufficient holdings
 remain disclosed as a funding shortfall.
 
+Planned executable stock-sale proceeds reduce the proposed SGOV release so the
+same purchases are not funded by two liquidations. They are included in projected
+uninvested cash, but never in the certified settled cash used to submit an order.
+If a stock sale fails or settlement is delayed, normal cash checks may reduce or
+block buys. A later plan reconciles the remaining requirement.
+
 The cash section shows purchases, releases and projected uninvested cash before
 fees and paper execution constraints. A strategic cash-like reserve may be held
 in SGOV; cash management does not increase equity targets to use it up. Small
@@ -40,10 +46,24 @@ plan before that exception is available. The per-order limit is retained, so a
 large parking requirement can take more than one normal action-plan cycle.
 
 Release orders precede stock buys. The executor waits for their terminal broker
-evidence before checking the buys, and still requires fresh settled funds. A
+evidence before checking the buys, including when a release is waiting for its
+bounded quote or spread retry. Dependent rows are not consumed while waiting.
+The executor still requires fresh settled funds. A
 settlement delay can block buys until another preview/cycle. Parking runs last,
 after working orders and quote/spread retries finish. Its fixed original budget
 prevents failed stock trades from turning their intended funding into extra
 cash-equivalent purchases. Orders use the existing journal and reconciliation;
 uncertain submissions are never replayed. A later plan recalculates from verified
 holdings and actual cash. This PR places no orders and changes no saved settings.
+
+Reserve protection uses current reconciled cash-equivalent quantities and
+contract-matched live bids, again after the final broker reconciliation. Sold or
+sell-committed holdings cannot protect cash. Missing, stale, halted or mismatched
+prices never reduce the required cash reserve. Original plan values are not used
+as evidence that SGOV is still held.
+
+Manual price triggers do not apply to cash-management rows. The detail view
+explains this and omits the trigger editor in Action Plan and Simulator. New
+trigger writes for currently configured cash-management symbols are rejected.
+Previously saved preferences remain stored for history and can still be deleted;
+they do not authorize a cash-management trade or silently override its funding.

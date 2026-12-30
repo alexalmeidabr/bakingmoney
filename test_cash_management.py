@@ -28,7 +28,7 @@ class CashManagementTests(unittest.TestCase):
         row = added[0]
         self.assertEqual((row['symbol'], row['action'], row['suggested_share_count']), ('SGOV', 'Add', 158))
         self.assertAlmostEqual(summary['buy_amount'], 15800)
-        self.assertAlmostEqual(summary['raw_cash_after'], 128.92)
+        self.assertAlmostEqual(summary['raw_cash_after'], 9128.92)
         self.assertEqual(row['rating'], 'Cash equivalent')
 
     def test_existing_holdings_are_not_spent_or_bought_twice(self):

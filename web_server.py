@@ -5377,6 +5377,8 @@ def validate_manual_execution_trigger(payload):
 def save_manual_execution_trigger(conn, account_id, symbol, payload):
     resolved = _manual_execution_account(conn, account_id)
     normalized = _manual_execution_symbol(symbol)
+    if normalized in cash_management.configured_symbols(get_action_plan_settings(conn)):
+        raise ValueError('Cash-management symbols do not support manual price triggers')
     buy_price, sell_price, direction, reserve_enabled, reserve_percentage = validate_manual_execution_trigger(payload)
     now = utc_now_iso()
     conn.execute(
@@ -5542,6 +5544,8 @@ def get_simulation_trigger(conn, account_id, simulation_id, symbol):
 def save_simulation_trigger(conn, account_id, simulation_id, symbol, payload):
     current = get_action_plan_simulation(conn, account_id, simulation_id)
     normalized = _manual_execution_symbol(symbol)
+    if normalized in cash_management.configured_symbols(get_action_plan_settings(conn)):
+        raise ValueError('Cash-management symbols do not support manual price triggers')
     values = validate_manual_execution_trigger(payload)
     now = utc_now_iso()
     with conn:

@@ -46,9 +46,10 @@ def overlay(rows, summary, portfolio, settings, instruments, *, cash_buffer=100)
     cash = number(portfolio.get('actual_cash'))
     floor = max(0, total * number(settings.get('action_min_cash_unallocated_target')) / 100) + cash_buffer
     buy_demand = sum(max(0, number(r.get('executable_action_amount'))) for r in rows if r.get('action') in BUY)
+    sale_proceeds = sum(max(0, number(r.get('executable_action_amount'))) for r in rows if r.get('action') in SELL)
     reservations = max(0, number(summary.get('fulfilled_reservations')))
     result.update(status='hold', raw_cash_floor=floor, equity_buy_amount=buy_demand,
-                  reserved_cash=reservations, reason=None)
+                  planned_stock_sale_proceeds=sale_proceeds, reserved_cash=reservations, reason=None)
     if (total <= 0 or portfolio.get('actual_cash_source') == 'unknown'
             or summary.get('allocation_account_blocked')):
         result['reason'] = 'Verified account cash and allocation data are required for cash management.'
@@ -57,7 +58,9 @@ def overlay(rows, summary, portfolio, settings, instruments, *, cash_buffer=100)
         result['reason'] = 'Short cash-equivalent positions require manual review.'
         return [], result
     minimum = max(0, number(settings.get('action_min_executable_trade_amount')))
-    shortage = max(0, buy_demand + reservations + floor - cash)
+    # Planned sells reduce the release proposal, not the cash certified for an
+    # order. Execution still requires actual settled funds after reconciliation.
+    shortage = max(0, buy_demand + reservations + floor - cash - sale_proceeds)
     surplus = max(0, cash - buy_demand - reservations - floor)
     actions = []
     for symbol in symbols:
@@ -102,7 +105,8 @@ def overlay(rows, summary, portfolio, settings, instruments, *, cash_buffer=100)
             action_amount_label='—' if blocked else ('Release' if releasing else 'Park')+f' about ${amount:,.2f}',
             manual_trigger_status='no_manual_trigger', manual_trigger_blocked=False,
             requested_reservation=0., fulfilled_reservation=0., unfulfilled_reservation=0.,
-            manual_executable=not blocked, price_verification_status='not_applicable',
+            manual_executable=not blocked, manual_triggers_supported=False,
+            price_verification_status='not_applicable',
             decision_path=[dict(title='Cash management', text=reason)],
             linear_explanation=reason, guardrails={})
         actions.append(row)
@@ -114,7 +118,7 @@ def overlay(rows, summary, portfolio, settings, instruments, *, cash_buffer=100)
                 result['buy_amount'] += amount
                 surplus = max(0, surplus-amount)
     result.update(status='planned' if any(r['executable_action_amount'] for r in actions) else 'hold',
-                  raw_cash_after=max(0, cash-buy_demand-result['buy_amount']+result['release_amount']),
+                  raw_cash_after=max(0, cash+sale_proceeds-buy_demand-result['buy_amount']+result['release_amount']),
                   funding_shortfall=shortage,
                   reason=next((r['funding_status'] for r in actions if not r['executable_action_amount']), None))
     if shortage > .005 and not result['reason']:

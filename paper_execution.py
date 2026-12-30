@@ -1254,6 +1254,44 @@ class PaperEngine:
             check['checked_at'] = stamp(self.clock())
             self.store.record_check(cycle['id'], cycle['next_index'] if row_index is None else row_index, check)
 
+    def _cash_reserve(self, cycle, item, data):
+        linear = cycle['plan'].get('summary', {}).get('linear_summary', {})
+        minimum = number(linear.get('minimum_cash_reserve_amount', 0))
+        if item.get('row_kind') == 'cash_management':
+            return max(0, minimum)
+        reserve = max(0, minimum, number(linear.get('protected_cash_after_release', linear.get('target_reserve_amount', 0))))
+        symbols = linear.get('cash_management', {}).get('symbols', [])
+        if reserve <= 0 or not symbols:
+            return reserve
+        equivalent_value = 0
+        session = quote_session(cycle['plan']['settings'])
+        for key, position in data.get('positions', {}).items():
+            if position.get('symbol') not in symbols:
+                continue
+            quantity = number(position.get('quantity'))
+            if quantity <= 0:
+                continue
+            # A position committed to another sell cannot protect future cash.
+            if any(str(order.get('conid')) == str(key) and order.get('side') == 'SELL'
+                   and order.get('status') not in {'Filled', 'Cancelled', 'ApiCancelled'}
+                   for order in data.get('orders', [])):
+                continue
+            try:
+                options = {} if session == 'regular' else dict(trading_session=session)
+                quote = self.broker.quote({'symbol':position['symbol']}, data, **options)
+                age = (self.clock()-date(quote.get('observed_at'))).total_seconds()
+                bid, ask = number(quote.get('bid')), number(quote.get('ask'))
+                if (str(quote.get('conid')) != str(key) or quote.get('symbol') != position['symbol']
+                        or quote.get('currency') != 'USD' or quote.get('sec_type') != 'STK'
+                        or not quote.get('live') or quote.get('halted') or bid <= 0 or ask < bid
+                        or not 0 <= age <= cycle['plan']['settings']['max_quote_age_seconds']):
+                    continue
+                equivalent_value += quantity * bid
+            except (TradingBlocked, ValueError):
+                # Unknown holdings value never reduces the required cash.
+                continue
+        return max(0, reserve-equivalent_value)
+
     def _checked_intent(self, cycle, item, data, check, retry):
         settings = cycle['plan']['settings']
         session = quote_session(settings)
@@ -1285,16 +1323,9 @@ class PaperEngine:
             elif self.stop_event.is_set() or self.store.control()['revision'] != cycle['revision']:
                 raise PreparationSuperseded('New controls stopped the quote retry.')
         linear = cycle['plan'].get('summary', {}).get('linear_summary', {})
-        reserve = number(linear.get('protected_cash_after_release', linear.get('target_reserve_amount', 0)))
-        reserve = max(0, reserve, number(linear.get('minimum_cash_reserve_amount', 0)))
+        reserve = self._cash_reserve(cycle, item, data)
         cash = linear.get('cash_management', {})
         cash_symbols = cash.get('symbols', [])
-        if item.get('row_kind') == 'cash_management':
-            reserve = max(0, number(linear.get('minimum_cash_reserve_amount', 0)))
-        elif cash_symbols:
-            equivalent_value = sum(max(0, number(p.get('market_value', 0)))
-                for p in cycle['plan'].get('summary', {}).get('cash_equivalent_positions', []))
-            reserve = max(0, reserve-equivalent_value)
         if item.get('minimum_execution_amount') is None:
             item = {**item, 'minimum_execution_amount': cycle['plan'].get('settings_min_trade_usd', 0)}
         args = dict(reserve=reserve + self.store.buy_commitments(data['account']),
@@ -1369,7 +1400,7 @@ class PaperEngine:
                 detail = str(exc).strip() or fallback
                 raise RuntimeError(f"{item['symbol']} was not submitted. {detail} Sync broker and preview again.") from exc
             if budget.attempts == before:
-                return intent, quote, reserve
+                return intent, quote, self._cash_reserve(cycle, item, preflight.snapshot)
             # The recovered snapshot is a new starting point, never authority
             # to submit with the quote and fee from the discarded connection.
             if cycle['plan']['fingerprint'] != self.broker.fingerprint():
@@ -1461,9 +1492,18 @@ class PaperEngine:
                 # Keep the existing spread rechecks behind first-pass rows.
                 first_pass = index < len(cycle['plan']['rows'])
                 parking = first_pass and cycle['plan']['rows'][index].get('cash_management_action') == 'park'
-                retry = min((b for b in cycle['blocked'] if b.get('retry_at')
-                             and (not first_pass or parking or b.get('kind') == 'quote')),
-                            key=lambda b:date(b['retry_at']), default=None)
+                releases = [b for b in cycle['blocked'] if b.get('retry_at')
+                            and cycle['plan']['rows'][b['row_index']].get('cash_management_action') == 'release']
+                needs_funding = not first_pass or cycle['plan']['rows'][index].get('action') in {'Add', 'Strong Add', 'Starter Buy'}
+                if releases and needs_funding:
+                    retry = min(releases, key=lambda b:date(b['retry_at']))
+                    if self.clock() < date(retry['retry_at']):
+                        self.next_quote_due = date(retry['retry_at'])
+                        return  # Keep the dependent row unconsumed while funding retries.
+                else:
+                    retry = min((b for b in cycle['blocked'] if b.get('retry_at')
+                                 and (not first_pass or parking or b.get('kind') == 'quote')),
+                                key=lambda b:date(b['retry_at']), default=None)
                 if retry and self.clock() >= date(retry['retry_at']):
                     index = retry['row_index']
                 elif first_pass:

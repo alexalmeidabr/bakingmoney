@@ -3062,7 +3062,7 @@ function renderActionPlanDetail(item) {
       ['Shares', outdated ? '-' : formatSuggestedShareCount(item)],
       ['Funding', outdated ? 'Outdated' : escapeHtml(item.funding_status)],
       ['Current holding', formatCurrencyValue(item.current_position_market_value, 'USD')],
-    ])}<p>Cash management follows the configured cash-equivalent symbols. Stock targets and ratings are unchanged. Paper execution verifies quotes, commissions, settled cash and execution limits before placing an order.</p></section>`;
+    ])}<p>Cash management follows the configured cash-equivalent symbols. Manual price triggers do not apply to cash management. Stock targets and ratings are unchanged. Paper execution verifies quotes, commissions, settled cash and execution limits before placing an order.</p></section>`;
     showActionPlanDetailView();
     return;
   }
@@ -3249,7 +3249,9 @@ async function openActionPlanDetail(symbol, options = {}) {
     if (!triggerResponse.ok && triggerResponse.status !== 404) throw createPortfolioApiError(triggerPayload, 'Unable to load manual triggers');
     latestActionPlanDetailPayload = payload;
     renderSelectedActionPlanDetail(payload);
-    renderManualTriggerDetail(symbol, triggerPayload.trigger || null);
+    if (payload.action_detail?.row_kind !== 'cash_management') {
+      renderManualTriggerDetail(symbol, triggerPayload.trigger || null);
+    }
   } catch (error) {
     if (requestId !== actionPlanDetailRequestId || requestAccount !== selectedPortfolioAccountId
         || (options.navigationGeneration != null && options.navigationGeneration !== navigationRenderGeneration)) return false;

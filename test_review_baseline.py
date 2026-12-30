@@ -78,6 +78,30 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(after['validation_phases']['economic_challenge']['seconds'], 14)
         self.assertEqual(after['covered_stage_seconds'], b['covered_stage_seconds'])
 
+    def test_retries_preserve_first_start_but_cancelled_reservations_do_not(self):
+        run = journal()
+        run['execution_started_at'] = 60
+        run['stage_history'] = [
+            dict(stage='evidence_assembler', state=dict(status='failed', started_at=70, lease_id='waiting')),
+            dict(stage='omission_auditor', state=dict(status='failed', started_at=80, lease_id='ran'))]
+        run['reservation_reconciliations'] = [
+            dict(action='reconcile_reservation', binding=dict(stage='evidence_assembler', lease_id='waiting'))]
+        report = baseline(run)
+        self.assertEqual(report['setup_seconds'], 30)
+        self.assertEqual(report['through_validation_seconds'], 83)
+        self.assertIsNone(report['outside_stage_seconds'])
+        run['stage_history'][1]['state'].update(started_at=None, execution_attempts=1)
+        self.assertIsNone(baseline(run)['through_validation_seconds'])
+
+    def test_reversed_phase_updates_are_unknown_even_if_endpoints_look_valid(self):
+        run = journal()
+        run['activities']['dry'] = activity('final_dry_run', 145, 162, updates=[
+            dict(status='running', at=145), dict(status='blocked', at=156),
+            dict(status='running', at=155), dict(status='completed', at=162)])
+        phase = baseline(run)['validation_phases']['final_dry_run']
+        self.assertIsNone(phase['seconds'])
+        self.assertEqual(phase['measured_completions'], 0)
+
     def test_partial_or_replaced_intervals_never_turn_into_gaps(self):
         for state in [dict(status='running'), dict(started_at=None), dict(finished_at=99)]:
             run = journal()
@@ -167,15 +191,54 @@ class ObservationTests(unittest.TestCase):
         self.run = self.store.get('test')
         self.assertEqual(self.run['revision'], result['revision'])
 
-    def test_three_distinct_phases_never_complete_validation(self):
+    def start_validation(self):
         for stage in STAGES:
             self.event(action='start', stage=stage, agent_id='worker-' + stage, input_hash='a'*64)
             lease = self.run['stages'][stage]['lease_id']
             if stage == 'scenario_validation':
-                break
+                return stage, lease
             self.now += 1
             self.event(action='complete', stage=stage, lease_id=lease,
                        artifacts=[dict(path='test.json', sha256='a'*64, bytes=3)])
+
+    def test_administrative_activity_does_not_move_the_first_stage_boundary(self):
+        self.now += 2
+        self.event(action='activity', activity=dict(id='prep', label='Prepare', kind='system', status='running'))
+        self.now += 60
+        self.event(action='activity', activity=dict(id='prep', status='completed'))
+        self.now += 3
+        first = self.now
+        stage, lease = self.start_validation()
+        self.now += 31
+        self.event(action='complete', stage=stage, lease_id=lease,
+                   artifacts=[dict(path='test.json', sha256='a'*64, bytes=3)])
+        b = self.run['workflow']['execution_baseline']
+        self.assertEqual(self.run['execution_started_at'], 102)
+        self.assertEqual(b['setup_seconds'], first - 100)
+        self.assertEqual(b['through_validation_seconds'], 45)
+        self.assertEqual(b['covered_stage_seconds'], 45)
+        self.assertEqual(b['outside_stage_seconds'], 0)
+
+    def test_only_running_validation_intervals_count(self):
+        stage, _ = self.start_validation()
+        for name, updates, expected in (
+                ('final_dry_run', [('blocked', 30), ('running', 2)], 2),
+                ('payload_preparation', [('blocked', 4)], None),
+                ('economic_challenge', [('running', 3), ('running', 1), ('blocked', 9), ('running', 2)], 6)):
+            for status, duration in updates:
+                self.event(action='activity', activity=dict(id=name, phase=name, label=name, stage=stage,
+                           kind='agent', agent_id='worker-' + name, input_hash='b'*64, status=status))
+                self.now += duration
+            self.event(action='activity', activity=dict(id=name, status='completed'))
+            graph = self.run['workflow']
+            b = graph['execution_baseline']
+            self.assertEqual(b['validation_phases'][name]['seconds'], expected)
+            self.assertEqual(b['validation_phases'][name]['measured_completions'], int(expected is not None))
+            self.assertEqual(graph['phase_timings'][name]['recorded_seconds'], expected)
+            self.assertEqual(name in b['missing_phase_timings'], expected is None)
+
+    def test_three_distinct_phases_never_complete_validation(self):
+        stage, lease = self.start_validation()
         for name in ('payload_preparation', 'economic_challenge', 'final_dry_run'):
             body = dict(id=name, phase=name, kind='agent' if name == 'economic_challenge' else 'coordinator',
                         label=name, agent_id='worker-' + name, input_hash='b'*64,
@@ -210,12 +273,41 @@ class ObservationTests(unittest.TestCase):
                 self.note(node_id=node, **params)
         self.assertEqual(self.store.get('test')['revision'], self.run['revision'])
 
+    def test_blocked_unactivated_lease_cannot_acquire_execution_markers(self):
+        from unittest.mock import Mock
+        client = Mock()
+        state = dict(status='blocked', reservation=dict(phase='reserved'), lease_id='waiting')
+        run = dict(id='sample', revision=1, stages={'scenario_b': state}, workflow=dict(nodes=[
+            dict(state, id='stage:scenario_b:waiting', origin='stage')]))
+        client.get.return_value = run
+        with self.assertRaisesRegex(ValueError, 'Waiting reservations'):
+            observe_transfer(client, run, 'scenario_b', 'local_validated')
+        with self.assertRaisesRegex(ValueError, 'Waiting reservations'):
+            observe(client, dict(run_id='sample', node_id='stage:scenario_b:waiting',
+                                 milestone='output_written', expected_revision=1, event_id='note'))
+        client.update.assert_not_called()
+
+    def test_unavailable_observation_does_not_repeat_a_write_or_use_a_stale_revision(self):
+        stage = 'evidence_assembler'
+        self.event(action='start', stage=stage, agent_id='worker', input_hash='a'*64)
+        with patch.object(self.store, 'update', side_effect=TimeoutError) as write, \
+                patch.object(self.store, 'get', side_effect=TimeoutError) as read:
+            with self.assertRaisesRegex(ValueError, 'Reconcile the journal'):
+                observe_transfer(self.store, self.run, stage, 'local_validated')
+            write.assert_called_once()
+            self.assertEqual(read.call_count, 2)
+        with patch.object(self.store, 'update', side_effect=TimeoutError) as write:
+            unchanged = observe_transfer(self.store, self.run, stage, 'local_validated')
+            write.assert_called_once()
+            self.assertEqual(unchanged, self.run)
+
     def test_competing_update_cannot_rebase_transfer(self):
         stage = 'evidence_assembler'
         self.event(action='start', stage=stage, agent_id='worker', input_hash='a'*64)
         prior = self.run
         self.event(action='progress', message='Work observed', stage=stage,
                    lease_id=self.run['stages'][stage]['lease_id'])
-        result = observe_transfer(self.store, prior, stage, 'output_written')
-        self.assertEqual(result['revision'], prior['revision'])
+        with self.assertRaisesRegex(ValueError, 'Reconcile the journal'):
+            observe_transfer(self.store, prior, stage, 'output_written')
+        self.assertEqual(self.store.get('test')['revision'], self.run['revision'])
         self.assertNotIn('execution_measurements', self.store.get('test'))

@@ -135,6 +135,8 @@ def transfer(root, spec, client, *, require_utf8=False, measure=False):
         identity = binding(run, stage)
         if not same_binding(identity, spec['binding']) or state.get('output_bundle'):
             raise ValueError('Require exact current unsealed invocation')
+        # Reject waiting reservations before publishing even a local handoff report.
+        validate_upload(run, name, identity)
         handoff = spec['handoff']
         dependencies = state['output_contract']['dependencies']
         package = state.get('package', {})
@@ -160,9 +162,6 @@ def transfer(root, spec, client, *, require_utf8=False, measure=False):
         if len(report['outputs']) >= MAX_FILES:
             raise ValueError('Leave one file slot for the handoff report')
         files = pins(report['outputs'] + [write_once(root, name, report)])
-        if measure:
-            run = observe_transfer(client, run, stage, 'local_validated')
-            event['expected_revision'] = run['revision']
         event.update(lease_id=identity['lease_id'], files=files)
     else:
         raise ValueError('Expected prepare_assignment or checkpoint_assignment')
@@ -180,6 +179,11 @@ def transfer(root, spec, client, *, require_utf8=False, measure=False):
         else:
             validate_upload(run, pin['path'], identity)
             uploads.append(pin)
+    # local_validated is evidence of execution for reservation safety. Check
+    # every destination and the active lease before recording it.
+    if identity and measure:
+        run = observe_transfer(client, run, stage, 'local_validated')
+        event['expected_revision'] = run['revision']
     roles = {name: 'audit'}
     if uploads:
         preserve_files(prefix, root, uploads, client.request, roles=roles, output_binding=identity)

@@ -61,8 +61,8 @@ class Integration(unittest.TestCase):
     transfer_fixture = test_work_supervisor.ControlHTTPTests.transfer_fixture
 
     def setUp(self):
-        files, self.client, self.spec = self.transfer_fixture()
-        self.root = files.root
+        self.files, self.client, self.spec = self.transfer_fixture()
+        self.root = self.files.root
         self.run_id = self.spec['run_id']
         self.stage = self.spec['stage']
         del self.spec['agent_id']
@@ -113,6 +113,54 @@ class Integration(unittest.TestCase):
         self.assertNotIn('execution_measurements', self.host.read(self.host.sent[0])['items'][0]['content'][0]['text'])
         self.recover()
         self.assertEqual(self.client.get(self.run_id)['revision'], run['revision'])
+
+    def test_rejected_waiting_checkpoint_leaves_lease_eligible_for_activation(self):
+        from review_reservations import activation_evidence
+        from tools.review_control import transfer
+        files, client, spec = self.files, self.client, dict(self.spec, agent_id='test')
+        stage, run_id = spec['stage'], spec['run_id']
+        prepared = transfer(files.root, spec, client, measure=True)
+        binding = prepared['contract']['binding']
+        prior = client.get(run_id)
+        handoff = dict(version='review_handoff_v1', dispatch=prepared['dispatch'],
+                       outputs=[files.file('a.json', {'result': 1}), files.file('h.json', {'id': 'test'})])
+        checkpoint = dict(action='checkpoint_assignment', run_id=run_id, stage=stage, event_id='premature',
+                          expected_revision=prior['revision'], report='audit.json', binding=binding, handoff=handoff)
+        with self.assertRaisesRegex(ValueError, 'before activation'):
+            transfer(files.root, checkpoint, client, measure=True)
+        self.assertFalse((files.root / checkpoint['report']).exists())
+        run = client.get(run_id)
+        self.assertEqual(run['revision'], prior['revision'])
+        self.assertFalse(activation_evidence(run, stage, run['stages'][stage]))
+        activated = client.update(run_id, dict(action='activate', stage=stage, lease_id=binding['lease_id'],
+                                  activation_id='abc', expected_revision=run['revision'], event_id='activate-test'))
+        self.assertEqual(activated['stages'][stage]['execution_attempts'], 1)
+
+    def test_lost_marker_replies_and_first_reads_still_checkpoint_once(self):
+        update, read = self.client.update, self.client.get
+        failed_reads, requests = [], []
+
+        def lost_reply(run_id, event):
+            response = update(run_id, event)
+            if event.get('milestone') in ('output_written', 'local_validated'):
+                requests.append(event['milestone'])
+                raise TimeoutError('Lost reply after commit')
+            return response
+
+        def unavailable(run_id):
+            if len(failed_reads) < len(requests):
+                failed_reads.append(requests[-1])
+                raise TimeoutError('First reconciliation read unavailable')
+            return read(run_id)
+
+        with patch.object(self.client, 'update', lost_reply), patch.object(self.client, 'get', unavailable):
+            controller.launch(self.client, self.host, self.root, self.spec, measure=True)
+        self.assertEqual(requests, ['output_written', 'local_validated'])
+        self.assertEqual(failed_reads, requests)
+        self.assertEqual(len(self.host.sent), 1)
+        run = read(self.run_id)
+        self.assertTrue(run['stages'][self.stage]['output_bundle'])
+        self.assertEqual(sum(e['action'] == 'checkpoint_assignment' for e in run['events']), 1)
 
     def test_no_dispatch_measurement_for_activation_without_send(self):
         with patch.object(self.host, 'start', side_effect=TimeoutError):

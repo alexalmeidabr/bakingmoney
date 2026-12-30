@@ -405,7 +405,7 @@
    if (baseline && node.origin==='stage' && node.stage==='scenario_validation' && !node.historical) {
     const time=s=>Number.isFinite(s)?duration(s):'Unknown';
     box.append(el('h4','Review baseline'),
-     el('p','Execution start through validation: '+time(baseline.through_validation_seconds)),
+     el('p','First stage through validation: '+time(baseline.through_validation_seconds)),
      el('p','Time covered by stages: '+time(baseline.covered_stage_seconds)+
       ' / Outside recorded stages: '+time(baseline.outside_stage_seconds)),
      el('p','Scenario start spread: '+time(baseline.groups.scenarios.start_spread_seconds)));

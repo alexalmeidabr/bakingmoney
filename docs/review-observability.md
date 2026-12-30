@@ -23,12 +23,12 @@ comparing results. Keep receipts and role identities in their existing archives.
 
 | Field | Interpretation |
 | --- | --- |
-| `setup_seconds`, `validation_to_readback_seconds` | Creation to execution start, and validation finish to completed readback. The latter remains unknown on a read-only review. |
-| `through_validation_seconds` | Server execution start through the completed scenario validation stage. Excludes initial setup and subsequent approval, save and readback. This is wall time, so pauses inside the window remain visible. |
+| `setup_seconds`, `validation_to_readback_seconds` | Creation to the first main stage start, and validation finish to completed readback. The latter remains unknown on a read-only review. |
+| `through_validation_seconds` | First recorded main stage start through completed scenario validation. Includes earlier attempts. Excludes setup activities, never-activated reservations and subsequent approval, save and readback. This is wall time, so pauses inside the window remain visible. |
 | `covered_stage_seconds` | Union of the 15 main stage intervals through validation. Overlap counts once. Nested activities add no time to this total. |
 | `outside_stage_seconds` | Remainder of that window. Missing, reversed, out-of-window or retired stage intervals leave coverage and gaps unknown. |
 | `groups` | Research, verification, evidence preflight, blind reviews, lead and variable gate, scenarios and validation. Each group reports first start to last finish, union and first to last start. |
-| `validation_phases` | Current attempts and separately timed completions per phase. Seconds cover the union of measured completions inside validation. The original graph retains failed, cancelled and superseded attempts. |
+| `validation_phases` | Current attempts and separately timed completions per phase. Seconds cover the union of running intervals for measured completions inside validation. A block closes the interval until a recorded restart. A block alone cannot establish a start. The original graph retains failed, cancelled and superseded attempts. |
 | `missing_phase_timings` | Labels without a timed completion. An accepted preview cannot supply a missing activity. |
 | `primary_authors` | Counts across 11 current author stages. A host span requires two supervisor-bound receipts in clock order. The independent economic review is a separate validation activity. |
 | `volume` | Recorded dependency references, bytes with multiplicity and distinct bytes by digest, declared outputs and complete bundle entries including companions. Counts use current main stages and validation activities. Incomplete runs report only recorded work. |
@@ -98,7 +98,9 @@ recovery procedures for interrupted work. Inspect missing phase timings before
 closing validation. Leave missed observations unknown. Never manufacture a
 completion, substitute an activity for a stage gate or repeat a submission.
 
-Serialize writes using current revisions. A lost observation reply can be
-checked by a read. Resolve a conflict against the actual journal and original
-event ID before continuing. Never resend an uncertain assignment. The normal
-progress and heartbeat requirements still apply.
+Serialize writes using current revisions. Before checkpointing, the helper
+can make up to two read-only checks after a lost observation reply. It advances
+only over its own exact event on the same lease. If the revision is unchanged,
+the observation can remain missing. If the journal is unavailable or another
+writer intervenes, reconcile before continuing. Never resend an uncertain
+assignment. The normal progress and heartbeat requirements still apply.

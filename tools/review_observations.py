@@ -13,27 +13,48 @@ def measurement(node_id, milestone, revision, event_id):
                 milestone=milestone, expected_revision=revision, event_id=event_id)
 
 
+def _check_reservation(state, milestone):
+    waiting = state['status'] == 'reserved' or state.get('reservation', {}).get('phase') == 'reserved'
+    if waiting and milestone != 'dependencies_ready':
+        raise ValueError('Waiting reservations may only record dependency readiness')
+
+
 def observe_transfer(client, run, stage, milestone):
     """One attempt at a witnessed boundary. Never advance past a competing revision."""
-    node = stage_node_id(stage, run['stages'][stage])
+    state = run['stages'][stage]
+    _check_reservation(state, milestone)
+    node = stage_node_id(stage, state)
     if milestone in run.get('execution_measurements', {}).get(node, {}):
         return run
     key = hashlib.sha256((node + '/' + milestone).encode()).hexdigest()
     event = measurement(node, milestone, run['revision'], 'observe-' + key)
     errors = (ValueError, KeyError, TypeError, OSError, HTTPException)
-    try:
+    # Only these two observations feed a subsequent checkpoint revision.
+    # A lost acknowledgement and a failed first read must not strand the output.
+    before_checkpoint = milestone in ('output_written', 'local_validated')
+    reads = 2 if before_checkpoint else 1
+    for attempt in range(1 + reads):
         try:
-            latest = client.update(run['id'], event)
+            latest = client.update(run['id'], event) if attempt == 0 else client.get(run['id'])
+            if latest['id'] != run['id'] or stage_node_id(stage, latest['stages'][stage]) != node:
+                break
+            if latest['revision'] == run['revision']:
+                # No journal change. Leave the observation missing.
+                print(f'Unrecorded {milestone} for {node}. No retry.', file=sys.stderr)
+                return run
+            if (latest['revision'] == run['revision'] + 1
+                    and any(row.get('revision') == latest['revision']
+                            and all(row.get(k) == v for k, v in event.items())
+                            for row in latest.get('events', []))):
+                return latest
+            break  # Never rebase a transfer over an unrelated writer.
         except errors:
-            # Reconcile a lost reply once by reading, never by repeating the event or dispatch.
-            latest = client.get(run['id'])
-        if (latest['id'] == run['id'] and latest['revision'] == run['revision'] + 1
-                and any(all(row.get(k) == v for k, v in event.items())
-                        and row['revision'] == latest['revision'] for row in latest.get('events', []))):
-            return latest
-    except errors:
-        pass
-    print(f'Unconfirmed {milestone} for {node}. Check the journal. No retry.', file=sys.stderr)
+            continue
+    message = f'Unconfirmed {milestone} for {node}. Reconcile the journal before continuing.'
+    if before_checkpoint:
+        raise ValueError(message)
+    # A dispatch may already be in flight, or the transfer already sealed.
+    print(message, file=sys.stderr)
     return run
 
 
@@ -52,9 +73,9 @@ def observe(client, spec):
         target = next((n for n in run['workflow']['nodes'] if n['id'] == node
                        and not n.get('historical') and n['origin'] in ('stage', 'activity')), None)
         if (not target or target['status'] in ('pending', 'cancelled')
-                or (target['status'] == 'reserved' and milestone != 'dependencies_ready')
                 or (target['status'] == 'completed' and milestone not in ('archive_verified', 'delivered'))):
             raise ValueError('Require a current invocation at the observed boundary')
+        _check_reservation(target, milestone)
         event = measurement(node, milestone, revision, key)
     elif set(spec) == common | {'lease_id', 'activity'}:
         stage = run['stages']['scenario_validation']

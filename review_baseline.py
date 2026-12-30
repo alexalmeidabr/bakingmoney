@@ -1,8 +1,9 @@
 """Descriptive Work review baseline from the current journal snapshot only."""
 from math import isfinite
 
+from review_execution import stage_start_records
 from review_workflow import (HOST_MILESTONES, MILESTONES, VALIDATION_PHASES,
-                             execution_timings, stage_node_id, timing_markers)
+                             execution_timings, phase_running_intervals, stage_node_id, timing_markers)
 
 
 def _interval(start, end):
@@ -34,6 +35,7 @@ def _phase(phase, activities, validation):
     """Report only closed, separately timed successes within this validation lease."""
     attempts = [a for a in activities if a.get('phase') == phase]
     periods = []
+    measured = 0
     for a in attempts:
         if a.get('status') != 'completed':
             continue
@@ -41,8 +43,11 @@ def _phase(phase, activities, validation):
         if (period and _interval(validation.get('started_at'), period[0])
                 and (validation.get('finished_at') is None or _interval(period[1], validation['finished_at']))
                 and (phase != 'economic_challenge' or a.get('kind') == 'agent')):
-            periods.append(period)
-    return dict(attempts=len(attempts), measured_completions=len(periods),
+            spans = phase_running_intervals(a)
+            if spans:
+                measured += 1
+                periods.extend(spans)
+    return dict(attempts=len(attempts), measured_completions=measured,
                 seconds=_union(periods) if periods else None)
 
 
@@ -81,6 +86,21 @@ def _authors(run, names):
     return dict(expected=len(names), leased=active, recorded=coverage, bound_host_spans=host_spans)
 
 
+def _first_stage_start(run, names):
+    # Administrative activities can start the server clock before any stage.
+    # Retain earlier attempts and leave an uncertain stage origin unknown.
+    starts = []
+    for at, required in stage_start_records(run, names):
+        if _interval(run.get('created_at'), at):
+            starts.append(at)
+        elif required:
+            return None
+    first = min(starts, default=None)
+    if run.get('execution_started_at') is not None and not _interval(run['execution_started_at'], first):
+        return None
+    return first
+
+
 def execution_baseline(run, stages):
     """Exclude setup, approval, save/readback and nested activities from stage time."""
     groups = dict(research=stages['evidence_verifier'], verification=['evidence_verifier'],
@@ -90,13 +110,14 @@ def execution_baseline(run, stages):
     states = run['stages']
     validation = states.get('scenario_validation', {})
     completed = validation.get('status') == 'completed'
-    window = _interval(run.get('execution_started_at'), validation.get('finished_at')) if completed else None
     periods = {}
     for names in groups.values():
         for name in names:
             s = states.get(name, {})
             periods[name] = (_interval(s.get('started_at'), s.get('finished_at'))
                              if s.get('status') == 'completed' else None)
+    first = _first_stage_start(run, periods)
+    window = _interval(first, validation.get('finished_at')) if completed else None
     history = sum(h.get('stage') in periods for h in run.get('stage_history', []))
     # A missing or retired interval cannot safely be counted as a gap.
     span = window[1] - window[0] if window else None
@@ -110,7 +131,7 @@ def execution_baseline(run, stages):
     phases = {name: _phase(name, activities, validation) for name in VALIDATION_PHASES}
     authors = [name for key in ('research', 'verification', 'blind_reviews', 'scenarios')
                for name in groups[key]]
-    setup = _interval(run.get('created_at'), run.get('execution_started_at'))
+    setup = _interval(run.get('created_at'), first)
     readback = states.get('readback', {})
     after = (_interval(validation.get('finished_at'), readback.get('finished_at'))
              if completed and readback.get('status') == 'completed' and run.get('save_required') else None)

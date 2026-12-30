@@ -209,7 +209,7 @@ def runtime_accounting(run, now, end, origin, events):
         execution_excluded_seconds=excluded, execution_clock_running=not paused and end is None)
 
 
-def execution_state(run, now, end, stage_names, closed_activity_updates=None):
+def stage_start_records(run, names=None):
     # A reservation is waiting, not an execution. Retired attempts retain their
     # original starts so retry/invalidation cannot silently restart the clock.
     never_activated = {(record['binding']['stage'], record['binding']['lease_id'])
@@ -217,15 +217,18 @@ def execution_state(run, now, end, stage_names, closed_activity_updates=None):
                        if record['action'] in {'cancel_reservation', 'reconcile_reservation'}}
     stages = [state for name, state in [*run.get('stages', {}).items(),
               *((entry['stage'], entry['state']) for entry in run.get('stage_history', []))]
-              if (name, state.get('lease_id')) not in never_activated]
-    # Stage start/activation timestamps have explicit lifecycle meaning. Activity
-    # started_at does not: record_activity also synthesizes it on direct closure.
-    records = []
+              if (names is None or name in names) and (name, state.get('lease_id')) not in never_activated]
     for node in stages:
         if (node.get('started_at') is not None
                 or node.get('execution_attempts', node.get('attempt', 0)) > 0
                 or node.get('status') in {'running', 'completed'}):
-            records.append((node.get('started_at'), node.get('status') not in {'pending', 'reserved'}))
+            yield node.get('started_at'), node.get('status') not in {'pending', 'reserved'}
+
+
+def execution_state(run, now, end, stage_names, closed_activity_updates=None):
+    # Stage start/activation timestamps have explicit lifecycle meaning. Activity
+    # started_at does not: record_activity also synthesizes it on direct closure.
+    records = list(stage_start_records(run))
     for name, node in run.get('activities', {}).items():
         updates, status = node.get('updates', []), node.get('status')
         if closed_activity_updates is not None:

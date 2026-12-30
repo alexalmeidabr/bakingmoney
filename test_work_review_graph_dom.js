@@ -292,7 +292,7 @@ test('validation inspector reports overlap-aware time and missing phase coverage
    final_dry_run:{seconds:0,measured_completions:1,attempts:1}}};
  b.renderer.render(current,{mode:'company',versionId:1});b.button('Details and files for Author').click();
  const text=b.doc.body.querySelector('dialog').textContent;
- assert.match(text,/Execution start through validation: 00h 01m 30s/);
+ assert.match(text,/First stage through validation: 00h 01m 30s/);
  assert.match(text,/Outside recorded stages: 00h 00m 11s/);
  assert.match(text,/Payload preparation: Unknown/);
  assert.match(text,/Independent economic challenge: 00h 00m 41s/);

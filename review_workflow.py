@@ -94,6 +94,38 @@ def receipt(value):
     return copy.deepcopy(value)
 
 
+def phase_running_intervals(activity):
+    """Return witnessed running intervals for a closed validation activity."""
+    start, end = activity.get('started_at'), activity.get('finished_at')
+    if (type(start) not in (int, float) or type(end) not in (int, float)
+            or not math.isfinite(start) or not math.isfinite(end) or end < start):
+        return []
+    if 'updates' not in activity:
+        # Older summaries retain only the explicit phase boundaries.
+        return [(start, end)]
+    # The first non-pending update also sets started_at when it is a block.
+    # Require running evidence and close each span at the next interruption.
+    periods = []
+    opened = previous = None
+    for update in activity['updates']:
+        at, status = update.get('at'), update.get('status')
+        if (type(at) not in (int, float) or not math.isfinite(at) or at > end
+                or (previous is not None and at < previous)):
+            return []
+        previous = at
+        if status == 'running':
+            if at < start:
+                return []
+            if opened is None:
+                opened = at
+        elif opened is not None:
+            periods.append((opened, at))
+            opened = None
+    if opened is not None:
+        periods.append((opened, end))
+    return periods
+
+
 def workflow(run, stages):
     nodes, edges, current = [], [], {}
     for name, state in run['stages'].items():
@@ -130,9 +162,9 @@ def workflow(run, stages):
     for phase in VALIDATION_PHASES:
         measured = [node for node in nodes if node.get('phase') == phase and not node.get('historical')]
         finished = [node for node in measured if node.get('finished_at') is not None]
-        timed = [node for node in finished if node.get('started_at') is not None]
+        timed = [interval for node in finished for interval in phase_running_intervals(node)]
         timings[phase] = dict(status='recorded' if measured else 'not_recorded',
-            recorded_seconds=sum(max(0, n['finished_at'] - n['started_at']) for n in timed) if timed else None,
+            recorded_seconds=sum(end - start for start, end in timed) if timed else None,
             invocation_ids=[node['id'] for node in measured],
             unfinished_count=len(measured) - len(finished))
     return dict(nodes=nodes, edges=edges, historical_gaps=True, phase_timings=timings)

@@ -193,7 +193,8 @@ def spread_limit(settings, mode):
     return settings['max_spread_pct']
 
 
-def evaluate_order(row, quote, snapshot, settings, *, reserve, daily_used, fee, now, turnover_pct=None):
+def evaluate_order(row, quote, snapshot, settings, *, reserve, daily_used, fee, now, turnover_pct=None,
+                   cash_equivalent_symbols=()):
     if not is_paper_account_id(snapshot.get('account')):
         raise TradingBlocked('Execution is restricted to the verified DU paper account.')
     action = row.get('action')
@@ -250,9 +251,22 @@ def evaluate_order(row, quote, snapshot, settings, *, reserve, daily_used, fee, 
     target = number(row.get('target_weight_mid'))
     if not 0 <= target <= 100: raise TradingBlocked('Invalid target weight.')
     cap = min(settings['max_position_pct'], number(row.get('linear_effective_cap', settings['max_position_pct'])))
+    cash_management = row.get('row_kind') == 'cash_management'
+    if cash_management:
+        if (row.get('symbol') not in cash_equivalent_symbols
+                or row.get('cash_management_version') != 'cash_management_v1'
+                or row.get('cash_management_action') not in {'park', 'release'}
+                or buy != (row.get('cash_management_action') == 'park')):
+            raise TradingBlocked('Cash-management instrument or action is not configured.')
+        # Configured cash equivalents represent the reserve, not an equity bet.
+        # Per-order, daily, cash, fee, quote and settlement limits still apply.
+        cap = 100
     if buy: target = min(target, cap)
     if action in {'Sell', 'Strong Sell'}: target = 0
     quantity = math.floor(max(0, nav * target / 100 / limit - owned) if buy else max(0, owned - nav * target / 100 / limit))
+    if cash_management:
+        quantity = (math.floor(max(0, number(row.get('cash_management_max_buy_amount'))) / limit) if buy else
+                    min(math.floor(owned), int(number(row.get('cash_management_max_sell_shares')))))
     remaining = max(0, nav * (turnover_pct or settings['daily_turnover_pct']) / 100 - daily_used)
     quantity = min(quantity, math.floor(nav * settings['max_order_pct'] / 100 / limit), math.floor(remaining / limit))
     fee = number(fee)
@@ -1139,7 +1153,8 @@ class PaperEngine:
         if not 0 <= (self.clock() - date(plan.get('observed_at'))).total_seconds() <= 180:
             raise TradingBlocked('Plan preparation exceeded its freshness budget.')
         rows = [r for r in plan['rows'] if r.get('action') in {'Add', 'Strong Add', 'Starter Buy', 'Trim', 'Strong Trim', 'Sell', 'Strong Sell'}]
-        rows.sort(key=lambda r: r.get('action') in {'Add', 'Strong Add', 'Starter Buy'})
+        rows.sort(key=lambda r: (r.get('row_kind') == 'cash_management' and r.get('cash_management_action') == 'park',
+                                 r.get('action') in {'Add', 'Strong Add', 'Starter Buy'}))
         plan = {**plan, 'rows': rows, 'settings': control['settings'], 'account_snapshot': data}
         if preview: plan.update(preview_status='checking', preview_results=[])
         bootstrap = bool(control['settings']['initial_deployment_enabled'] and not any(number(p['quantity']) for p in data['positions'].values()) and not self.store.orders())
@@ -1239,6 +1254,44 @@ class PaperEngine:
             check['checked_at'] = stamp(self.clock())
             self.store.record_check(cycle['id'], cycle['next_index'] if row_index is None else row_index, check)
 
+    def _cash_reserve(self, cycle, item, data):
+        linear = cycle['plan'].get('summary', {}).get('linear_summary', {})
+        minimum = number(linear.get('minimum_cash_reserve_amount', 0))
+        if item.get('row_kind') == 'cash_management':
+            return max(0, minimum)
+        reserve = max(0, minimum, number(linear.get('protected_cash_after_release', linear.get('target_reserve_amount', 0))))
+        symbols = linear.get('cash_management', {}).get('symbols', [])
+        if reserve <= 0 or not symbols:
+            return reserve
+        equivalent_value = 0
+        session = quote_session(cycle['plan']['settings'])
+        for key, position in data.get('positions', {}).items():
+            if position.get('symbol') not in symbols:
+                continue
+            quantity = number(position.get('quantity'))
+            if quantity <= 0:
+                continue
+            # A position committed to another sell cannot protect future cash.
+            if any(str(order.get('conid')) == str(key) and order.get('side') == 'SELL'
+                   and order.get('status') not in {'Filled', 'Cancelled', 'ApiCancelled'}
+                   for order in data.get('orders', [])):
+                continue
+            try:
+                options = {} if session == 'regular' else dict(trading_session=session)
+                quote = self.broker.quote({'symbol':position['symbol']}, data, **options)
+                age = (self.clock()-date(quote.get('observed_at'))).total_seconds()
+                bid, ask = number(quote.get('bid')), number(quote.get('ask'))
+                if (str(quote.get('conid')) != str(key) or quote.get('symbol') != position['symbol']
+                        or quote.get('currency') != 'USD' or quote.get('sec_type') != 'STK'
+                        or not quote.get('live') or quote.get('halted') or bid <= 0 or ask < bid
+                        or not 0 <= age <= cycle['plan']['settings']['max_quote_age_seconds']):
+                    continue
+                equivalent_value += quantity * bid
+            except (TradingBlocked, ValueError):
+                # Unknown holdings value never reduces the required cash.
+                continue
+        return max(0, reserve-equivalent_value)
+
     def _checked_intent(self, cycle, item, data, check, retry):
         settings = cycle['plan']['settings']
         session = quote_session(settings)
@@ -1270,11 +1323,13 @@ class PaperEngine:
             elif self.stop_event.is_set() or self.store.control()['revision'] != cycle['revision']:
                 raise PreparationSuperseded('New controls stopped the quote retry.')
         linear = cycle['plan'].get('summary', {}).get('linear_summary', {})
-        reserve = number(linear.get('protected_cash_after_release', linear.get('target_reserve_amount', 0)))
-        reserve = max(0, reserve, number(linear.get('minimum_cash_reserve_amount', 0)))
+        reserve = self._cash_reserve(cycle, item, data)
+        cash = linear.get('cash_management', {})
+        cash_symbols = cash.get('symbols', [])
         if item.get('minimum_execution_amount') is None:
             item = {**item, 'minimum_execution_amount': cycle['plan'].get('settings_min_trade_usd', 0)}
         args = dict(reserve=reserve + self.store.buy_commitments(data['account']),
+                    cash_equivalent_symbols=cash_symbols,
                     daily_used=self.store.daily_used(self.clock()), now=self.clock(),
                     turnover_pct=settings['initial_turnover_pct'] if cycle['bootstrap'] else settings['daily_turnover_pct'])
         intent = evaluate_order(item, quote, data, settings, fee=0, **args)
@@ -1345,7 +1400,7 @@ class PaperEngine:
                 detail = str(exc).strip() or fallback
                 raise RuntimeError(f"{item['symbol']} was not submitted. {detail} Sync broker and preview again.") from exc
             if budget.attempts == before:
-                return intent, quote, reserve
+                return intent, quote, self._cash_reserve(cycle, item, preflight.snapshot)
             # The recovered snapshot is a new starting point, never authority
             # to submit with the quote and fee from the discarded connection.
             if cycle['plan']['fingerprint'] != self.broker.fingerprint():
@@ -1436,9 +1491,19 @@ class PaperEngine:
                 # Short quote windows can expire during a long first pass.
                 # Keep the existing spread rechecks behind first-pass rows.
                 first_pass = index < len(cycle['plan']['rows'])
-                retry = min((b for b in cycle['blocked'] if b.get('retry_at')
-                             and (not first_pass or b.get('kind') == 'quote')),
-                            key=lambda b:date(b['retry_at']), default=None)
+                parking = first_pass and cycle['plan']['rows'][index].get('cash_management_action') == 'park'
+                releases = [b for b in cycle['blocked'] if b.get('retry_at')
+                            and cycle['plan']['rows'][b['row_index']].get('cash_management_action') == 'release']
+                needs_funding = not first_pass or cycle['plan']['rows'][index].get('action') in {'Add', 'Strong Add', 'Starter Buy'}
+                if releases and needs_funding:
+                    retry = min(releases, key=lambda b:date(b['retry_at']))
+                    if self.clock() < date(retry['retry_at']):
+                        self.next_quote_due = date(retry['retry_at'])
+                        return  # Keep the dependent row unconsumed while funding retries.
+                else:
+                    retry = min((b for b in cycle['blocked'] if b.get('retry_at')
+                                 and (not first_pass or parking or b.get('kind') == 'quote')),
+                                key=lambda b:date(b['retry_at']), default=None)
                 if retry and self.clock() >= date(retry['retry_at']):
                     index = retry['row_index']
                 elif first_pass:
@@ -1460,6 +1525,17 @@ class PaperEngine:
                     self._warm_quotes(cycle, data, index)
                     warm_until = index + 6
                 item = cycle['plan']['rows'][index]
+                if item.get('row_kind') != 'cash_management' and item.get('action') in {'Add', 'Strong Add', 'Starter Buy'}:
+                    active_rows = {o['row_index'] for o in self.store.orders(active=True) if o['cycle_id'] == cycle['id']}
+                    if any(cycle['plan']['rows'][i].get('cash_management_action') == 'release' for i in active_rows):
+                        return  # Reconcile the cash-equivalent sale before checking funded stock buys.
+                if item.get('cash_management_action') == 'park':
+                    # Parking cannot race unfinished stock orders or their retries.
+                    waits = [b for b in cycle['blocked'] if b.get('retry_at') and b['row_index'] != index]
+                    if self.store.orders(active=True) or waits:
+                        if waits:
+                            self.next_quote_due = min(date(b['retry_at']) for b in waits)
+                        return
                 item = {**item, 'minimum_execution_amount': max(number(item.get('minimum_execution_amount') or 0),
                             number(cycle['plan'].get('settings_min_trade_usd') or 0))}
                 budget = SnapshotBudget(f"Before submitting {item['symbol']}",
@@ -1481,6 +1557,7 @@ class PaperEngine:
                     if retry and self.clock() >= expires:
                         raise TradingBlocked(expiry_reason(retry))
                     updated = evaluate_order(item, quote, preflight.snapshot, cycle['plan']['settings'],
+                        cash_equivalent_symbols=cycle['plan'].get('summary', {}).get('linear_summary', {}).get('cash_management', {}).get('symbols', []),
                         reserve=reserve + self.store.buy_commitments(preflight.snapshot['account']),
                         daily_used=self.store.daily_used(self.clock()), fee=intent['estimated_fee'], now=self.clock(),
                         turnover_pct=cycle['plan']['settings']['initial_turnover_pct'] if cycle['bootstrap'] else None)

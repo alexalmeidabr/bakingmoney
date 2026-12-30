@@ -62,6 +62,7 @@ from key_variable_review_drafts import (
     revise_review_draft,
 )
 import action_plan_prices
+import cash_management
 from background_jobs import JobManager, JobConflict, report_progress
 from request_concurrency import ActivityGate, MaintenanceBusy
 from tws_worker import TwsWorker, TwsCapacity
@@ -3999,7 +4000,7 @@ def validate_action_plan_settings(settings):
         if key in ACTION_PLAN_BOOL_SETTINGS or key in ACTION_PLAN_TEXT_SETTINGS:
             if key in ACTION_PLAN_TEXT_SETTINGS:
                 raw_symbols = str(effective.get(key, "") or "")
-                normalized_symbols = sorted({normalize_symbol(part) for part in raw_symbols.split(",") if normalize_symbol(part)})
+                normalized_symbols = list(dict.fromkeys(normalize_symbol(part) for part in raw_symbols.split(",") if normalize_symbol(part)))
                 effective[key] = ",".join(normalized_symbols)
             continue
         try:
@@ -5376,6 +5377,8 @@ def validate_manual_execution_trigger(payload):
 def save_manual_execution_trigger(conn, account_id, symbol, payload):
     resolved = _manual_execution_account(conn, account_id)
     normalized = _manual_execution_symbol(symbol)
+    if normalized in cash_management.configured_symbols(get_action_plan_settings(conn)):
+        raise ValueError('Cash-management symbols do not support manual price triggers')
     buy_price, sell_price, direction, reserve_enabled, reserve_percentage = validate_manual_execution_trigger(payload)
     now = utc_now_iso()
     conn.execute(
@@ -5541,6 +5544,8 @@ def get_simulation_trigger(conn, account_id, simulation_id, symbol):
 def save_simulation_trigger(conn, account_id, simulation_id, symbol, payload):
     current = get_action_plan_simulation(conn, account_id, simulation_id)
     normalized = _manual_execution_symbol(symbol)
+    if normalized in cash_management.configured_symbols(get_action_plan_settings(conn)):
+        raise ValueError('Cash-management symbols do not support manual price triggers')
     values = validate_manual_execution_trigger(payload)
     now = utc_now_iso()
     with conn:
@@ -12090,7 +12095,7 @@ def load_portfolio_summary_cache(conn, account_id=None):
 
 def _parse_cash_equivalent_symbols(settings):
     raw = settings.get("action_cash_equivalent_symbols", "")
-    return sorted({normalize_symbol(part) for part in str(raw or "").split(",") if normalize_symbol(part)})
+    return list(dict.fromkeys(normalize_symbol(part) for part in str(raw or "").split(",") if normalize_symbol(part)))
 
 
 def build_portfolio_cash_summary(conn, positions, settings=None, account_id=None):
@@ -14746,7 +14751,7 @@ def _finish_linear_action_plan(rows, candidates, total_portfolio_value, cash_lik
     return result
 
 @sm.timed('plan.calculate')
-def build_action_plan(conn, account_id=None, include_manual_execution=False,
+def _build_equity_action_plan(conn, account_id=None, include_manual_execution=False,
                       additional_cash_usd=0, manual_trigger_preferences=None,
                       detail_symbol=None):
     detail_symbol = normalize_symbol(detail_symbol)
@@ -15331,6 +15336,49 @@ def build_action_plan(conn, account_id=None, include_manual_execution=False,
             "price_verification": manual["price_verification"],
         }
     return payload
+
+def build_action_plan(conn, account_id=None, include_manual_execution=False,
+                      additional_cash_usd=0, manual_trigger_preferences=None,
+                      detail_symbol=None):
+    payload = _build_equity_action_plan(conn, account_id, include_manual_execution,
+        additional_cash_usd, manual_trigger_preferences, detail_symbol)
+    settings = payload['settings']
+    symbols = cash_management.configured_symbols(settings)
+    if not symbols:
+        return payload
+    account = resolve_portfolio_account(conn, account_id)
+    positions = {normalize_symbol(p.get('symbol')): p for p in load_positions_cache(conn, account_id=account)}
+    saved = action_plan_prices.load_observations(conn, account) if account else {}
+    selected = action_plan_prices.load_contract_selections(conn, account) if account else {}
+    key = (str(DB_PATH), account)
+    instruments = {}
+    for symbol in symbols:
+        position = positions.get(symbol)
+        observations = [dict(p, symbol=symbol) for p in (
+            *saved.get(symbol, []), _session_manual_verified_quotes.get(key, {}).get(symbol),
+            _session_manual_explicit_quotes.get(key, {}).get(symbol)) if p]
+        proof = resolve_action_plan_price(position, {'symbol': symbol}, observations, selected.get(symbol))
+        instruments[symbol] = dict(proof, symbol=symbol, current_price=proof['price'],
+            position_price_status=proof['price_status'],
+            owned_share_quantity=(position or {}).get('position', 0))
+    variants = [(payload['linear_action_plan'], payload['summary']['linear_summary'])]
+    cash_buffer = 100.0
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='paper_control'").fetchone():
+        record = conn.execute('SELECT data FROM paper_control WHERE id=1').fetchone()
+        if record:
+            control = json.loads(record[0])
+            if control.get('account') in (None, account):
+                cash_buffer = max(cash_buffer, safe_number(control.get('settings', {}).get('cash_buffer_usd')) or 0)
+    if include_manual_execution:
+        manual = payload['manual_execution']
+        variants.append((manual['linear_action_plan'], manual['summary']))
+    for rows, summary in variants:
+        added, cash = cash_management.overlay(rows, summary, payload['summary'], settings, instruments,
+                                              cash_buffer=cash_buffer)
+        rows.extend(added)
+        summary['cash_management'] = cash
+    return payload
+
 
 def build_simulation_action_plan(conn, account_id, simulation_id, detail_symbol=None):
     simulation = get_action_plan_simulation(conn, account_id, simulation_id)
@@ -19380,6 +19428,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
                     "AND EXISTS (SELECT 1 FROM analysis_versions v WHERE v.analysis_root_id = r.id)",
                     tuple(symbols),
                 ).fetchall()}
+                analyzed.update(cash_management.configured_symbols(get_action_plan_settings(conn)))
             finally:
                 conn.close()
         except PortfolioAccountResolutionError as exc:

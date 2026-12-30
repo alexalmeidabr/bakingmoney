@@ -14,6 +14,22 @@ from test_paper_execution import FakeBroker, NOW, execute_preview
 
 
 class OrderRecoveryTests(unittest.TestCase):
+    def test_size_limit_rejection_still_requires_explicit_review_and_new_preview(self):
+        self.store.order_evidence(self.ref, 'error', {'code': 383, 'message': '719 exceeds Size Limit 500'})
+        self.engine.reconcile(strict=False)
+        self.assertEqual(self.store.orders()[0]['state'], 'REJECTION_PENDING')
+        p = self.proposal()
+        self.assertTrue(p['eligible'])
+        self.assertGreater(self.store.buy_commitments(self.broker.account), 0)
+        receipt = resolve(self.engine, self.request(p))
+        self.assertFalse(receipt['broker_terminal_receipt'])
+        self.assertEqual(self.store.orders()[0]['state'], RESOLVED)
+        self.assertEqual(self.store.orders()[0]['broker_issue']['code'], 383)
+        self.assertEqual(self.store.control()['state'], 'paused')
+        self.assertEqual(len(self.broker.sent), 1)
+        with self.assertRaisesRegex(TradingBlocked, 'new preview'):
+            self.engine.command('run', account=self.broker.account)
+
     def setUp(self):
         tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)
         self.store=PaperStore(Path(tmp.name)/'paper.db');self.broker=FakeBroker();self.now=NOW

@@ -331,6 +331,8 @@
         orderReviewKey=key;el('paper-order-attest').checked=false;el('paper-order-ack').checked=false;
       }
       const parent=el('paper-order-evidence');parent.replaceChildren();
+      const selected=(data.open_orders || []).find(o=>o.ref===ref);
+      renderBrokerIssue(parent,selected?.broker_issue);
       if(c.last_order_resolution?.ref===ref && !(data.open_orders || []).some(o=>o.ref===ref)){
         node('p','Manual resolution recorded. Execution remains paused. Sync broker and run a new preview.',parent);return;
       }
@@ -370,6 +372,11 @@
       for(const reason of e.blockers || [])node('p',reason,parent);
       table('Verified holdings',[['symbol','Symbol'],['expected','Expected shares'],['actual','Broker shares']],e.holdings || [],parent);
     }
+    function renderBrokerIssue(parent,issue){
+      if(!issue)return;
+      node('p',issue.summary,parent);
+      if(issue.guidance)node('p',issue.guidance,parent);
+    }
     function table(title, columns, rows, parent) {
       node('h3', title, parent);
       const wrap = node('div', undefined, parent); wrap.className = 'table-wrap';
@@ -382,10 +389,11 @@
         const cell = node('td',undefined,tr);
         if (key === 'state') {
           const badge = node('span',text,cell); badge.className = `paper-state ${row.tone || 'neutral'}`;
-        } else if (key === 'reason' && (row.check || row.submission?.length || row.resolution)) {
+        } else if (key === 'reason' && (row.check || row.submission?.length || row.resolution || row.broker_issue)) {
           const check=row.check || {}, broker=check.broker_preview, q=check.quote;
+          renderBrokerIssue(cell,row.broker_issue);
           const detail=reasonDetails(cell,row);
-          node('summary',row[key] ? text : row.submission?.length ? 'Submission details / broker messages' : broker?.commission_source==='maximum_range' ? 'Fee range used / check details' : broker?.warningText || broker?.messages?.length ? 'Broker warning / check details' : 'Check details',detail);
+          node('summary',row.broker_issue ? 'Reconciliation / broker evidence' : row[key] ? text : row.submission?.length ? 'Submission details / broker messages' : broker?.commission_source==='maximum_range' ? 'Fee range used / check details' : broker?.warningText || broker?.messages?.length ? 'Broker warning / check details' : 'Check details',detail);
           if(row[key])node('p',row[key],detail);
           if(row.resolution){
             node('p',`Manual review: ${new Date(row.resolution.resolved_at).toLocaleString()}. No broker cancellation receipt.`,detail);
@@ -423,7 +431,7 @@
             }
           }
           if(row.submission?.length){
-            const raw=node('details',undefined,detail);node('summary','Recorded submission evidence (dispatch and latest 50 events)',raw);
+            const raw=node('details',undefined,detail);node('summary','Recorded submission evidence (dispatch, latest errors and latest 50 events)',raw);
             node('pre',JSON.stringify(row.submission,null,2),raw);
           }
         } else if (key === 'reason' && row[key] && text !== row[key]) {

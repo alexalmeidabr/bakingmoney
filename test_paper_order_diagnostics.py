@@ -15,6 +15,29 @@ from test_paper_execution import FakeBroker, NOW, quote, row, execute_preview
 
 
 class CommissionDiagnosticsTests(unittest.TestCase):
+    def test_matching_size_limit_error_blocks_preview_even_with_a_valid_fee(self):
+        state = OrderState(status='PreSubmitted', commission=1.25, commissionCurrency='USD')
+        broker = self.broker(state)
+        def preview(*args):
+            request_id = broker.ib.client.getReqId()
+            broker.ib.errorEvent.emit(request_id, 383, '719 exceeds the Size Limit of 500', None)
+            return state
+        broker.ib.whatIfOrder = preview
+        with self.assertRaisesRegex(ValueError, 'TWS error 383') as raised:
+            broker.preview_order({})
+        self.assertEqual(raised.exception.diagnostics['broker_preview']['messages'][0]['code'], 383)
+        self.assertEqual(len(broker.ib.errorEvent), 0)
+
+    def test_foreign_size_limit_error_cannot_block_a_different_preview(self):
+        state = OrderState(status='PreSubmitted', commission=1.25, commissionCurrency='USD')
+        broker = self.broker(state)
+        def preview(*args):
+            request_id = broker.ib.client.getReqId()
+            broker.ib.errorEvent.emit(request_id + 1, 383, 'Foreign Size Limit error', None)
+            return state
+        broker.ib.whatIfOrder = preview
+        self.assertEqual(broker.preview_order({})['commission'], 1.25)
+
     def broker(self,state):
         broker=object.__new__(PaperBroker)
         broker._intent=lambda intent:(None,None)

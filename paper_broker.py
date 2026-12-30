@@ -19,7 +19,7 @@ import cash_management
 from broker_logging import install_paper_snapshot_logging, quiet_connection_refusals
 from linear_model_v2 import LINEAR_MODEL_V2
 from paper_execution import (MissingQuote, OrderNotSubmitted, QUOTE_EXPIRED, SPREAD_EXPIRED, is_paper_account_id,
-                             diagnostic_value, quote_binding, quote_exhausted)
+                             diagnostic_value, quote_binding, quote_exhausted, TWS_REJECTION_CODES, submission_issue)
 from paper_preparation import Preparation, PreparationCancelled
 from paper_sessions import session_window, automatic_session
 
@@ -304,7 +304,7 @@ class PaperBroker:
         if not intent or (contract is not None and contract.conId != intent['conid']): return
         self._record_submission(intent['ref'], 'error', dict(order_id=order_id,
             code=diagnostic_value(code), message=diagnostic_value(message)))
-        if code == 201: self._submission_rejections.add(intent['ref'])
+        if code in TWS_REJECTION_CODES: self._submission_rejections.add(intent['ref'])
 
     def _submission_trade(self, trade, kind):
         intent = self._submission_ids.get(trade.order.orderId)
@@ -1109,6 +1109,9 @@ class PaperBroker:
             ('status','commission','minCommission','maxCommission','commissionCurrency','warningText',
              'initMarginBefore','initMarginChange','initMarginAfter','maintMarginBefore','maintMarginChange','maintMarginAfter')}
         response['messages'] = messages
+        issue = submission_issue([dict(kind='error', data=message) for message in messages])
+        if issue and issue['code'] in TWS_REJECTION_CODES:
+            raise BrokerPreviewError(issue['summary'], response)
         raw = getattr(state, 'commission', None)
         # TWS can provide a fee range instead of a single estimate. Reserve
         # its validated upper end; never invent a fee or use the lower bound.

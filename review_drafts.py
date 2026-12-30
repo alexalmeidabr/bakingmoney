@@ -4,7 +4,8 @@ No dispatch, archive mutation, network access, publication, verdict or budget re
 Only the final original goes through the normal, independent admission gates.
 """
 from agentic_review_provenance import canonical_hash, validate_variable_reviewer
-from economic_review import SCENARIOS, _model
+from analysis_service import validate_scenario_rows
+from economic_review import _model
 from evidence_provenance import (validate_audit_coverage, validate_findings,
                                  validate_supervised_draft, validate_supervised_pack)
 from review_recovery import check_evidence_identity, same_binding
@@ -52,21 +53,35 @@ def coordinator_check(key, seed, originals, sources, *, opened=None):
 
 def check_scenario(record, model, identity, common):
     need(model.get('run_id') == identity['agent_id'], 'Use your own agent ID as model.run_id.')
-    rows = record.get('scenarios')
-    need(isinstance(rows, list) and len(rows) == 3 and
-         {r.get('name', r.get('scenario_name')) for r in rows} == SCENARIOS,
-         'Supply Bear, Base and Bull once each.')
+    if record.get('symbol') and identity.get('symbol'):
+        need(isinstance(record['symbol'], str) and record['symbol'].strip().upper() == identity['symbol'],
+             'Use the assigned company symbol.')
+    checked = validate_scenario_rows(record)
+    need(checked['ok'], 'Scenario response: ' + str(checked['reason']))
     assets = None
     if 'asset_inventory' in common:
         from economic_assets import inventory
-        # The complete manifest is checked at economic review. This tool only
-        # has the author's frozen input and can check the inventory and flows.
         rows = common['asset_inventory']
-        allowed = {source for row in rows for source in row['source_ids']}
+        # The opening inventory can cite different sources from annual flows or
+        # terminal values. Only the full assigned manifest can establish accessibility.
+        manifest = common.get('source_manifest')
+        if manifest is not None:
+            allowed = {s['source_id'] for s in manifest if s['status'] == 'accessible'}
+        else:
+            references = list(rows)
+            for scenario in model['scenarios']:
+                for year in scenario['years']:
+                    references.extend(year['asset_flows'])
+                    references.extend(year['asset_transfers'])
+                references.extend(scenario['valuation']['nonoperating_assets'])
+            allowed = {source for row in references for source in row['source_ids']}
         assets = dict(inventory=inventory(rows, allowed), allowed=allowed)
     _model(model, record, 'model', assets=assets)
     digest = canonical_hash(record)
     need(model.get('run_hash') == digest, 'Use the hash of this exact scenario response: ' + digest)
+    if assets is not None and common.get('source_manifest') is None:
+        return ('Draft structure checked. Source manifest unavailable in this assignment. '
+                'Recheck citations. Final economic review must verify source access.')
 
 
 def check_research(stage, identity, record, files, seed):
@@ -97,6 +112,23 @@ def check_research(stage, identity, record, files, seed):
         validate_audit_coverage(output)
 
 
+def negative_verdict(record):
+    if not isinstance(record, dict):
+        return False
+    for report in (record, record.get('output')):
+        if not isinstance(report, dict):
+            continue
+        checks = report.get('checks')
+        if (report.get('correction_requests') or report.get('outcome') in ('rejected', 'broader_review')
+                or report.get('material_change') is True or report.get('contrary_evidence_removed') is True
+                or report.get('remaining_evidence_sufficient') is False
+                or report.get('affected_conclusions_supported') is False
+                or isinstance(checks, list) and any(isinstance(row, dict)
+                    and row.get('status') in ('unsupported', 'uncertain') for row in checks)):
+            return True
+    return False
+
+
 def author_check(body, formats):
     """Bind the check to the existing assignment. Never accept a path or role from a tool call."""
     identity = body['binding']
@@ -106,6 +138,21 @@ def author_check(body, formats):
     outputs = body['outputs']
 
     def check(text):
+        if stage == 'evidence_verifier':
+            # A negative finding remains material even if a separate file or
+            # the assignment binding needs repair. Do not coach it into a pass.
+            try:
+                proposed = checked_json(text.encode())
+                for spec in outputs:
+                    if spec['kind'] != 'output' or not spec['path'].lower().endswith('.json'):
+                        continue
+                    verdict = checked_json(proposed[spec['path']].encode())
+                    if negative_verdict(verdict):
+                        raise AnalyticalHold('Forward the original independent objection.')
+            except AnalyticalHold:
+                raise
+            except (ValueError, KeyError, AttributeError, TypeError, RecursionError):
+                pass  # Give ordinary file diagnostics for unparseable input.
         try:
             files = output_texts([text], outputs, formats=formats)
         except MalformedOutput:
@@ -142,10 +189,6 @@ def author_check(body, formats):
             for item in (record, report):
                 check_evidence_identity(item, 'claim_verifier', identity)
             require_verdict_binding(dict(package=body['assignment']), report, identity)
-            # Negative verdicts must reach the correction workflow unchanged.
-            if (report.get('correction_requests') or report.get('outcome') in ('rejected', 'broader_review')
-                    or any(row.get('status') in ('unsupported', 'uncertain') for row in report.get('checks', []))):
-                raise AnalyticalHold('Forward the original independent objection.')
             from evidence_provenance import validate_verifier_checks
             paths = [row['path'] for row in report['checks']]
             need(len(set(paths)) == len(paths) and set(paths) == {c['path'] for c in common['claims']},
@@ -157,7 +200,7 @@ def author_check(body, formats):
             validate_variable_reviewer(record, identity['input_hash'],
                                        {row['source_variable_id'] for row in common['variables']})
         elif stage.startswith('scenario_'):
-            check_scenario(record, document('companion'), identity, common)
+            return check_scenario(record, document('companion'), identity, common)
         else:
             raise DraftIssue('Unsupported assignment. Hold for contract review.')
     return check

@@ -51,6 +51,79 @@ def _safe_tenth_0_10(value: Any, name: str) -> float:
     return round(number, 1)
 
 
+def validate_scenario_rows(payload):
+    """Check a single raw scenario response before server enrichment or draft model checks."""
+    if not isinstance(payload, dict):
+        return {"ok": False, "reason": "payload_not_json", "parsed": None}
+
+    assumptions = payload.get("assumptions")
+    if not isinstance(assumptions, str) or not assumptions.strip():
+        return {"ok": False, "reason": "missing_assumptions", "parsed": None}
+
+    scenarios = payload.get("scenarios")
+    if not isinstance(scenarios, list) or len(scenarios) != 3:
+        return {"ok": False, "reason": "invalid_scenarios_shape", "parsed": None}
+
+    # A percentage-scale set uses percentages for every entry, including
+    # exactly 1 (one percent, not a unit fraction). Match the accepted
+    # 90–110% total before normalizing to avoid a different rounding rule.
+    try:
+        raw_probability_sum = sum(float(item["probability"]) for item in scenarios)
+    except (TypeError, ValueError, KeyError, OverflowError):
+        raw_probability_sum = None
+    percentage_input = raw_probability_sum is not None and 90.0 <= raw_probability_sum <= 110.0
+
+    seen = set()
+    normalized = []
+    prob_sum_pct = 0.0
+    for item in scenarios:
+        if not isinstance(item, dict):
+            return {"ok": False, "reason": "invalid_scenario_item", "parsed": None}
+
+        name = item.get("name")
+        if not isinstance(name, str) or name not in {"Bear", "Base", "Bull"} or name in seen:
+            return {"ok": False, "reason": "invalid_scenario_names", "parsed": None}
+
+        try:
+            price_low = float(item.get("price_low"))
+            price_high = float(item.get("price_high"))
+            probability = float(item.get("probability"))
+        except (TypeError, ValueError, OverflowError):
+            return {"ok": False, "reason": "invalid_numeric_field", "parsed": None}
+
+        if not all(math.isfinite(v) for v in [price_low, price_high, probability]):
+            return {"ok": False, "reason": "non_finite_numeric_field", "parsed": None}
+        if price_low <= 0 or price_high <= 0:
+            return {"ok": False, "reason": "non_positive_price", "parsed": None}
+        probability_normalized = probability / 100.0 if percentage_input or probability > 1 else probability
+        if probability_normalized < 0 or probability_normalized > 1:
+            return {"ok": False, "reason": "invalid_probability_range", "parsed": None}
+        if price_low > price_high:
+            return {"ok": False, "reason": "price_low_gt_price_high", "parsed": None}
+
+        seen.add(name)
+        prob_sum_pct += probability_normalized
+        normalized.append(
+            {
+                "scenario_name": name,
+                "price_low": price_low,
+                "price_high": price_high,
+                "probability": probability_normalized,
+            }
+        )
+
+    if seen != {"Bear", "Base", "Bull"}:
+        return {"ok": False, "reason": "missing_required_scenarios", "parsed": None}
+    if prob_sum_pct < 0.9 or prob_sum_pct > 1.1:
+        return {"ok": False, "reason": "probability_total_out_of_range", "parsed": None}
+
+    normalized = sorted(normalized, key=lambda s: ["Bear", "Base", "Bull"].index(s["scenario_name"]))
+    mids = {s["scenario_name"]: (s["price_low"] + s["price_high"]) / 2.0 for s in normalized}
+    if not (mids["Bear"] <= mids["Base"] <= mids["Bull"]):
+        return {"ok": False, "reason": "scenario_midpoint_order_invalid", "parsed": None}
+    return {"ok": True, "reason": None, "parsed": normalized}
+
+
 def _normalize_probability(value: float) -> float:
     return value / 100.0 if value > 1 else value
 

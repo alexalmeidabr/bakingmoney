@@ -7,6 +7,7 @@ from review_preparation import _json, write_once
 from review_recovery import same_binding
 
 TOOL = 'check_review_draft'
+CLOSED = [dict(type='inputText', text='Draft checks closed. Preserve the outstanding issue and hold.')]
 SPEC = dict(type='function', name=TOOL, description=(
     'Check your own provisional final text against the assigned contract, privately. '
     'No submission, source verification or approval. Up to three checks total.'),
@@ -79,8 +80,7 @@ class DraftSession:
                 or not isinstance(args['draft'], str) or len(args['draft'].encode()) > MAX_BYTES):
             raise RuntimeError('Unexpected host request. No permissions granted.')
         if self.closed or len(self.ids) >= MAX_CHECKS:
-            return dict(id=request['id'], result=dict(success=False, contentItems=[
-                dict(type='inputText', text='Draft checks closed. Preserve the outstanding issue and hold.')]))
+            return dict(id=request['id'], result=dict(success=False, contentItems=CLOSED))
         self.ids.add(call)
         index = len(self.ids)
         result = feedback(self.check, args['draft'], MAX_CHECKS - index)
@@ -110,7 +110,12 @@ def read_activity(root, key, thread, turn):
     if not calls and not records:
         return clean, {}
     seen = set()
-    clean = clean and len(calls) == len(records)
+    from subscription_evidence import MalformedOutput, draft_outcomes
+    try:
+        statuses = draft_outcomes(records, key, thread, turn['id'])
+    except MalformedOutput:
+        return False, dict(draft_checks=records, draft_calls=calls)
+    clean = clean and len(calls) >= len(records)
     for call, record in zip(calls, records):
         identity = call.get('id')
         expected = dict(version=VERSION, thread=thread, turn=turn['id'], key=key, call=identity,
@@ -121,6 +126,24 @@ def read_activity(root, key, thread, turn):
                  and same_binding(record, expected))
         if clean:
             seen.add(identity)
+    # A refused fourth request (or a request after an objection) cannot turn
+    # an analytical hold into a malformed-output retry. It grants no check.
+    denied = calls[len(records):]
+    if denied:
+        clean = clean and (len(records) == MAX_CHECKS or statuses[-1] == 'preserve_objection')
+        for call in denied:
+            identity = call.get('id')
+            args = call.get('arguments')
+            clean = (clean and isinstance(identity, str) and identity and identity not in seen
+                     and call.get('tool') == TOOL and call.get('namespace') is None
+                     and call.get('status') in ('completed', 'failed') and call.get('success') is False
+                     and isinstance(args, dict) and set(args) == {'draft'}
+                     and isinstance(args['draft'], str) and len(args['draft'].encode()) <= MAX_BYTES
+                     and same_binding(call.get('contentItems'), CLOSED))
+            if clean:
+                seen.add(identity)
+        if clean:
+            return True, dict(draft_checks=records, draft_calls=denied)
     if clean:
         return True, dict(draft_checks=records)
     return False, dict(draft_checks=records, draft_calls=calls)

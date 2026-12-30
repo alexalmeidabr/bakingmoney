@@ -95,6 +95,11 @@ def coordinator_answer(result):
             if any(not isinstance(answer.get(name), kind) for name, kind in fields.items()):
                 raise ValueError('Incomplete coordinator envelope')
     except (ValueError, RecursionError) as exc:
+        # A truncated final message cannot erase a verified earlier objection.
+        if result.get('clean') is True:
+            issue = draft_blocker(result, None)
+            if issue:
+                raise AnalyticalHold(issue) from exc
         raise MalformedOutput('Malformed coordinator return. Inspect the archived response.') from exc
     if answer['decision'] == 'hold':
         reason = answer.get('reason')

@@ -100,18 +100,55 @@ class DraftTests(unittest.TestCase):
         from subscription_evidence import AnalyticalHold, output_texts
         from subscription_research import coordinator_answer
         verdict = json.dumps({'a.json': '{"outcome":"rejected"}'})
-        audit = dict(draft_checks=[dict(content=[dict(text=json.dumps(dict(status='preserve_objection')))],
-                                        arguments=dict(draft=verdict))])
+        def hold(text):
+            raise AnalyticalHold('Rejected')
+        key = 'sub-' + 'a' * 64
+        session = DraftSession(self.root, key, hold)
+        call = tool_item(session, 'thread', 'turn', verdict, 1)
+        clean, audit = read_activity(self.root, key, 'thread', dict(id='turn', items=[call]))
+        self.assertTrue(clean)
+        audit.update(binding=dict(agent_id='thread'), prompt_sha256=key[4:], turn_id='turn')
         opts = dict(outputs=[dict(path='a.json')], formats=[dict(path='a.json', format='json')], audit=audit)
         self.assertEqual(output_texts([verdict], **opts), json.loads(verdict))
         self.assertRaises(AnalyticalHold, output_texts, ['{"a.json":"{}"}'], **opts)
-        audit['draft_checks'][0]['content'][0]['text'] = json.dumps(dict(status='exhausted'))
-        self.assertRaisesRegex(AnalyticalHold, 'exhausted', output_texts, [verdict], **opts)
+        def fail(text):
+            raise ValueError('bad draft')
+        session = DraftSession(self.root, 'pair', fail)
+        calls = [tool_item(session, 'thread', 'turn', 'bad', n) for n in range(1, MAX_CHECKS+1)]
+        clean, audit = read_activity(self.root, 'pair', 'thread', dict(id='turn', items=calls))
+        self.assertTrue(clean)
+        audit.update(pair_id='pair', thread='thread', turn=dict(id='turn'))
+        self.assertRaisesRegex(AnalyticalHold, 'exhausted', output_texts, [verdict], outputs=opts['outputs'],
+                               formats=opts['formats'], audit=audit)
         ready = dict(decision='ready', pair_id='key', reading_complete=True, outstanding=[],
                      claims=[], findings={}, companion_review={}, source_checks={}, core_evidence_pack={},
                      source_manifest=[])
-        self.assertRaisesRegex(AnalyticalHold, 'exhausted', coordinator_answer,
-                               dict(audit, clean=True, messages=[json.dumps(ready)]))
+        for messages in ([json.dumps(ready)], ['{'], []):
+            self.assertRaisesRegex(AnalyticalHold, 'exhausted', coordinator_answer,
+                                   dict(audit, clean=True, messages=messages))
+
+    def test_refused_extra_calls_keep_the_objection_and_cannot_grant_a_check(self):
+        from subscription_evidence import AnalyticalHold, draft_blocker, MalformedOutput
+        def hold(draft):
+            raise AnalyticalHold('Missing support')
+        session = DraftSession(self.root, 'pair', hold)
+        calls = [tool_item(session, 'thread', 'turn', 'HOLD', n) for n in (1, 2)]
+        self.assertFalse(calls[-1]['success'])
+        self.assertEqual(len(session.ids), 1)
+        clean, audit = read_activity(self.root, 'pair', 'thread', dict(id='turn', items=calls))
+        self.assertTrue(clean)
+        audit.update(pair_id='pair', thread='thread', turn=dict(id='turn'))
+        self.assertIn('Unresolved objection', draft_blocker(audit, '{}'))
+        for change in (dict(turn={}), dict(thread=None), dict(binding={})):
+            self.assertRaises(MalformedOutput, draft_blocker, dict(audit, **change), '{}')
+        for field in ('key', 'thread', 'turn', 'version', 'content', 'arguments'):
+            with self.subTest(field=field):
+                other = deepcopy(audit)
+                other['draft_checks'][0][field] = [] if field == 'content' else 'foreign'
+                self.assertRaises(MalformedOutput, draft_blocker, other, '{}')
+        for change in (dict(success=True), dict(contentItems=[]), dict(id=calls[0]['id']), dict(tool='other')):
+            items = [calls[0],dict(calls[1], **change)]
+            self.assertFalse(read_activity(self.root, 'pair', 'thread', dict(id='turn', items=items))[0])
 
     def test_unsupported_version_and_legacy_turn_cannot_invoke_checker(self):
         from tools.subscription_drafts import require_version
@@ -179,6 +216,9 @@ class DraftTests(unittest.TestCase):
         texts = list(controller_answers(json.dumps(dict(messages=['final'], **audit)).encode(),
                                         [dict(path='review.json')]))
         self.assertIn('{"old":"private"}', texts)
+        from review_runs import RunConflict
+        with self.assertRaises(RunConflict):
+            list(controller_answers(b'{"messages":[],"draft_checks":null}', []))
         for change in (dict(id='other'), dict(tool='shell'), dict(contentItems=[]), dict(status='failed'),
                        dict(arguments=dict(draft='changed'))):
             self.assertFalse(read_activity(self.root, 'key', 'thread',
@@ -192,6 +232,10 @@ class DraftTests(unittest.TestCase):
         def result(**fields):
             return checked_author('evidence_verifier', common, fields)['status']
         self.assertEqual(result(outcome='rejected'), 'preserve_objection')
+        self.assertEqual(result(binding=dict(stage='foreign'), outcome='rejected'), 'preserve_objection')
+        self.assertEqual(result(output=dict(remaining_evidence_sufficient=False)), 'preserve_objection')
+        self.assertEqual(result(material_change=True, outcome='accepted'), 'preserve_objection')
+        self.assertEqual(result(checks=[None, dict(status='uncertain')]), 'preserve_objection')
         self.assertEqual(result(checks=[dict(path='/a',status='unsupported')]), 'preserve_objection')
         self.assertEqual(result(correction_requests=[dict(path='/a')]), 'preserve_objection')
         self.assertEqual(result(checks=[]), 'revise')
@@ -217,6 +261,37 @@ class DraftTests(unittest.TestCase):
         self.assertEqual(resolution_route({}, dict(blocker, category='host_uncertain'), cycle)[0], 'reconcile_host')
         self.assertEqual(resolution_route(dict(evidence_correction=dict(escalation=True)),
                                           blocker, cycle)[0], 'escalate')
+
+    def test_scenario_checks_match_submission_and_allow_distinct_financing_sources(self):
+        import test_agent_scenario_submission as submission
+        from agentic_review_provenance import canonical_hash
+        from economic_assets_test_support import upgrade
+        from web_server import validate_scenario_output
+        fixture = submission.AgentScenarioSubmissionTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        payload = upgrade(fixture.v2_payload(), fixture.conn)
+        review = payload['economic_review']
+        model = review['scenario_models'][0]
+        record = payload['scenario_runs'][0]
+        identity = dict(agent_id=model['run_id'], symbol='TEST')
+        common = dict(asset_inventory=review['asset_inventory'])
+        model['scenarios'][0]['years'][0]['asset_flows'][0]['source_ids'] = ['second-filing']
+        self.assertIn('Source manifest unavailable', check_scenario(record, model, identity, common))
+        common['source_manifest'] = deepcopy(payload['evidence_provenance']['source_manifest'])
+        self.assertRaisesRegex(ValueError, 'accessible evidence', check_scenario, record, model, identity, common)
+        common['source_manifest'].append(dict(status='accessible', source_id='second-filing'))
+        check_scenario(record, model, identity, common)
+        for override in (dict(probability=-1), dict(probability=900), dict(name='Unknown'),
+                         dict(price_low=-1), dict(price_high=0)):
+            raw = deepcopy(record)
+            raw['scenarios'][0].update(override)
+            validation = validate_scenario_output(raw, 'TEST')
+            self.assertFalse(validation['ok'])
+            self.assertRaisesRegex(ValueError, validation['reason'], check_scenario, raw,
+                                   dict(model, run_hash=canonical_hash(raw)), identity, common)
+        self.assertRaisesRegex(ValueError, 'symbol', check_scenario, dict(record, symbol='OTHER'),
+                               model, identity, common)
 
     def test_lead_and_challenger_on_pinned_drafts(self):
         import test_agent_scenario_submission as submission
@@ -260,6 +335,7 @@ class Integration(unittest.TestCase):
             items = host.threads[thread]['items']
             for n in range(1, MAX_CHECKS + 1):
                 items.insert(-1, tool_item(host.drafts, thread, turn, '{}', n))
+            items.insert(-1, tool_item(host.drafts, thread, turn, '{}', MAX_CHECKS + 1))
             raise TimeoutError('Lost response')
 
         host.wait = wait

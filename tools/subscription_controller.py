@@ -324,7 +324,7 @@ def reconcile(client, host, root, run_id, stage, expected=None, activation_id=No
         if not clean:
             raise MalformedOutput('Unexpected host activity. Inspect the archived response.')
         files = output_texts(messages, state['output_contract']['outputs'],
-                             formats=dispatch['plan']['outputs'], audit=audit)
+                             formats=dispatch['plan']['outputs'], audit=dict(**intent, turn_id=turn['id'], **audit))
     except (AnalyticalHold, MalformedOutput) as exc:
         block_return(client, run, stage, activation, result, exc.kind, str(exc))
         raise

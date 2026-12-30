@@ -821,6 +821,8 @@ def controller_answers(raw, outputs):
         return
     names = {p['path'] for p in outputs}
     # Rejected drafts remain private peer answers, including their individual files.
+    if any(not isinstance(envelope.get(key, []), list) for key in ('draft_checks', 'draft_calls')):
+        raise RunConflict('Malformed private draft history in the archived response')
     drafts = [row['arguments'].get('draft') for key in ('draft_checks', 'draft_calls')
               for row in envelope.get(key, []) if isinstance(row, dict)
               and isinstance(row.get('arguments'), dict)]

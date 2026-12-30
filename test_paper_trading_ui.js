@@ -1406,3 +1406,88 @@ test('broker retries are separate from minute-based spread checks and can be dis
   const post=h.calls.find(([,o])=>o.method==='POST');
   assert.deepEqual(JSON.parse(post[1].body).settings,{snapshot_retries:0,snapshot_retry_seconds:7});
 });
+const completedExecutionStatus=()=>{
+  const data=status(), plan=data.current_plan;
+  data.control.revision=2;
+  data.control.reason='Manual paper cycle completed; automatic trading remains off.';
+  data.control.settings.schedule_mode='manual';
+  Object.assign(plan,{state:'completed',next_index:2,blocked:[],orders:[],interruption_reason:null});
+  plan.plan={account:'DU123',rows:[{symbol:'NU'},{symbol:'SGOV'}]};
+  plan.orders=plan.plan.rows.map((r,i)=>({symbol:r.symbol,cycle_id:plan.id,account:'DU123',
+    row_index:i,state:'FILLED',quantity:10+i,filled:10+i}));
+  data.activity={pending_orders:0,active_cycles:0,working:false};
+  return data;
+};
+
+test('all filled manual cycle displays Completed through refresh and history pagination until next preview',async()=>{
+  let data=completedExecutionStatus();
+  const h=harness(()=>response(data));await h.app.refresh();
+  assert.match(texts(h.el('paper-summary')),/Execution Completed/);
+  assert.equal(h.el('paper-preview-status').textContent,'Executed');
+  assert.equal(h.el('paper-execution-message').hidden,true);
+  assert.match(h.el('paper-readiness').textContent,/All orders filled/);
+  assert.doesNotMatch(h.el('paper-readiness').textContent,/expire|paused|Run Preview plan before Execute/);
+  assert.equal(h.el('paper-run').disabled,true);
+  assert.equal(h.el('paper-preview').disabled,false);
+  assert.match(h.el('paper-mode-summary').textContent,/Schedule off/);
+  // The current cycle contains complete order evidence even on another history page.
+  data.orders=[{state:'FILLED',cycle_id:'older'}];data.cycles=[];
+  data.server_time='2026-12-17T12:00:00Z';
+  data.control.reason='Broker sync completed; execution remains paused.';
+  await h.app.refresh();assert.match(texts(h.el('paper-summary')),/Execution Completed/);
+  const reloaded=harness(()=>response(data));await reloaded.app.refresh();
+  assert.match(texts(reloaded.el('paper-summary')),/Execution Completed/);
+  data.control.operation='preview';data.control.busy=true;
+  data.control.operation_receipts.preview={id:'p2',status:'running'};
+  await h.app.refresh();assert.doesNotMatch(texts(h.el('paper-summary')),/Execution Completed/);
+  assert.match(texts(h.el('paper-summary')),/Preparing preview/);
+  data=status();await h.app.refresh();
+  assert.doesNotMatch(texts(h.el('paper-summary')),/Execution Completed/);
+  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
+});
+
+test('completion never conceals pauses, incomplete fills, blocked rows or missing evidence',async()=>{
+  const changes=[
+    d=>d.control.revision++,
+    d=>d.control.cancel_requested=true,
+    d=>d.control.baseline_recovery={id:'review'},
+    d=>d.control.order_resolution_conflict=true,
+    d=>d.control.order_resolution_requires_preview=true,
+    d=>d.current_plan.blocked=[{row_index:0,reason:'Quote unavailable'}],
+    d=>d.current_plan.interruption_reason='Broker disconnected',
+    d=>d.current_plan.orders[0].state='REJECTED',
+    d=>d.current_plan.orders[0].state='CANCELLED',
+    d=>d.current_plan.orders[0].state='REVIEWED_NOT_EXECUTED',
+    d=>d.current_plan.orders[0].state='UNCERTAIN',
+    d=>d.current_plan.orders[0].filled--,
+    d=>d.current_plan.orders[0].quantity=0,
+    d=>d.current_plan.orders.pop(),
+    d=>d.current_plan.orders[1].row_index=0,
+    d=>d.current_plan.orders[0].account='DU999',
+    d=>d.current_plan.orders[0].cycle_id='older',
+    d=>d.current_plan.next_index=1,
+    d=>d.current_plan.state='active',
+    d=>d.current_plan.plan.rows=[],
+    d=>d.current_plan.orders=undefined,
+    d=>d.current_plan.revision=undefined,
+    d=>d.control.operation_receipts.preview={id:'p2',status:'failed'},
+    d=>d.activity={pending_orders:1,working:true},
+  ];
+  for(const change of changes){
+    const data=completedExecutionStatus();change(data);
+    const h=harness(()=>response(data));await h.app.refresh();
+    assert.doesNotMatch(texts(h.el('paper-summary')),/Execution Completed/,String(change));
+    assert.notEqual(h.el('paper-preview-status').textContent,'Executed',String(change));
+  }
+});
+
+test('starting a new preview immediately replaces Completed while the request is in flight',async()=>{
+  const data=completedExecutionStatus();let release;
+  const h=harness((url,opts)=>opts.method==='POST'?new Promise(resolve=>{release=resolve;}):response(data));
+  await h.app.refresh();assert.equal(h.el('paper-execution-status').textContent,'Completed');
+  const pending=h.app.mutate('preview');
+  assert.equal(h.el('paper-execution-status').textContent,'Preparing preview');
+  assert.notEqual(h.el('paper-preview-status').textContent,'Executed');
+  release({ok:true,status:202,json:async()=>({})});await pending;
+  assert.notEqual(h.el('paper-execution-status').textContent,'Completed');
+});

@@ -109,7 +109,7 @@ function run(id='run') {return {id,symbol:'MU',base_version_id:1,status:'running
  {id:'b',kind:'system',label:'Save',status:'pending',artifacts:[]}
 ],edges:[]}};}
 
-test('graph owns the coordinator and clocks, while clocks stay outside the pannable canvas and duplicate notices are omitted',()=>{
+test('graph keeps clocks fixed and coordinator details collapsed while duplicate notices are omitted',()=>{
  const b=browser(async()=>new Response('{}'));
  const record=run();record.execution_elapsed_seconds=2648;record.total_elapsed_seconds=2869;
  record.execution_time_note='Based on recorded lifecycle transitions; unrecorded host/queue time is unknown.';
@@ -118,7 +118,9 @@ test('graph owns the coordinator and clocks, while clocks stay outside the panna
  const frame=b.host.querySelector('.wr-graph-frame'),viewport=frame.querySelector('.wr-viewport');
  assert.match(frame.querySelector('.wr-runtime').textContent,/Execution runtime: 00h 44m 08s.*Total elapsed time: 00h 47m 49s/);
  assert.equal(viewport.querySelector('.wr-runtime'),null);
- assert(viewport.querySelector('.wr-graph').querySelector('.wr-coordinator-summary'));
+ assert.equal(viewport.querySelector('.wr-coordinator-summary'),null);
+ const details=frame.querySelector('.wr-coordinator-details');
+ assert.equal(details.open,false);assert(details.querySelector('.wr-coordinator-summary'));
  assert.equal(b.host.querySelectorAll('.wr-coordinator-summary').length,1);
  assert.equal(b.host.querySelector('.wr-outcome'),null);
  assert.doesNotMatch(b.host.textContent,/Based on recorded lifecycle transitions|Recorded workers have stale/);
@@ -126,6 +128,20 @@ test('graph owns the coordinator and clocks, while clocks stay outside the panna
  b.renderer.render({...record,total_elapsed_seconds:2870},{mode:'company'});
  assert.equal(b.host.querySelector('.wr-viewport').scrollLeft,80);
  assert.match(b.host.querySelector('.wr-runtime').textContent,/00h 47m 50s/);
+ b.renderer.clear();
+});
+
+test('polling preserves keyboard focus on graph controls and coordinator disclosure state; navigation resets it',()=>{
+ const b=browser(async()=>new Response('{}')),record=run();
+ b.renderer.render(record,{mode:'company'});
+ b.button('Zoom in').click();b.renderer.render(record,{mode:'company'});
+ assert.equal(b.doc.activeElement,b.button('Zoom in'));
+ const details=b.host.querySelector('.wr-coordinator-details');details.open=true;details.dispatch('toggle');
+ details.querySelector('summary').focus();b.renderer.render(record,{mode:'company'});
+ assert.equal(b.host.querySelector('.wr-coordinator-details').open,true);
+ assert.equal(b.doc.activeElement,b.host.querySelector('.wr-coordinator-details').querySelector('summary'));
+ b.renderer.render(run('different'),{mode:'company'});
+ assert.equal(b.host.querySelector('.wr-coordinator-details').open,false);
  b.renderer.clear();
 });
 

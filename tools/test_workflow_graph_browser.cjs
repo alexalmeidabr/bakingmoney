@@ -115,6 +115,28 @@ async function main(){
     // Hidden graphs redraw asynchronously; every() also accepts an empty arrow set.
     const value=await eventually(async()=>{const v=await check();return v.edges===edges.length&&v.direction&&v.geometry&&v;},id+' layout at '+width);
     assert(value.siblings,JSON.stringify(value));assert.equal(value.edges,edges.length);assert(value.overflow,JSON.stringify(value));
+    if(id==='work'){
+     for(const action of ['Fit graph','Zoom in']){
+      await evaluate(`[...document.querySelectorAll('#work button')].find(n=>n.textContent==='${action}').click()`);
+      await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+      const scaled=await evaluate(`(()=>{
+       const host=document.getElementById('work'),g=host.querySelector('.wr-graph'),v=host.querySelector('.wr-viewport');
+       const cards=[...g.querySelectorAll('.wr-node')],horizontal=innerWidth>=1024;
+       const scale=new DOMMatrix(getComputedStyle(g).transform).a;
+       const near=(a,b)=>Math.abs(a-b)<1;
+       const geometry=[...g.querySelectorAll('path[marker-end]')].every(p=>{
+        const start=p.getPointAtLength(0).matrixTransform(p.getScreenCTM());
+        const end=p.getPointAtLength(p.getTotalLength()).matrixTransform(p.getScreenCTM());
+        return cards.some(n=>{const r=n.getBoundingClientRect();return near(start.x,horizontal?r.right:r.left+r.width/2)&&near(start.y,horizontal?r.top+r.height/2:r.bottom);})&&
+         cards.some(n=>{const r=n.getBoundingClientRect();return near(end.x,horizontal?r.left-3*scale:r.left+r.width/2)&&near(end.y,horizontal?r.top+r.height/2:r.top-3*scale);});
+       });
+       return {geometry,fit:innerWidth<1024||v.scrollWidth<=v.clientWidth+1&&v.scrollHeight<=v.clientHeight+1,
+        green:cards.filter(n=>n.dataset.state==='completed').every(n=>getComputedStyle(n).backgroundColor==='rgb(237, 248, 241)')};
+      })()`);
+      assert(scaled.geometry&&scaled.green&&(action!=='Fit graph'||scaled.fit),JSON.stringify({width,action,...scaled}));
+     }
+     await evaluate(`[...document.querySelectorAll('#work button')].find(n=>n.textContent==='Actual size').click()`);
+    }
     // Coordinator collapse, visibility projection and expanded mode keep working.
     for(const text of ['Collapse coordinator tasks','Expand coordinator tasks','Hide coordinator & system steps','Show coordinator & system steps','Expand graph','Exit expanded view']){
      await evaluate(`[...document.getElementById('${id}').querySelectorAll('button')].find(n=>n.textContent==='${text}').click()`);
@@ -146,10 +168,19 @@ async function main(){
    [...host.querySelectorAll('button')].find(n=>n.textContent==='Fit graph').click();
    return {fixed:before.left===after.left&&before.top===after.top,
     fits:v.scrollWidth<=v.clientWidth+1&&v.scrollHeight<=v.clientHeight+1,
-    coordinator:!!v.querySelector('.wr-coordinator-summary'),
+    size:{width:v.clientWidth,height:v.clientHeight,scrollWidth:v.scrollWidth,scrollHeight:v.scrollHeight,
+     graphWidth:host.querySelector('.wr-graph').getBoundingClientRect().width,graphHeight:host.querySelector('.wr-graph').getBoundingClientRect().height,
+     transform:host.querySelector('.wr-graph').style.transform},
+    coordinator:!!v.querySelector('.wr-coordinator-task')&&!host.querySelector('.wr-coordinator-details').open,
     duplicate:!!host.querySelector('.wr-outcome')};
   })()`);
   assert(timing.fixed&&timing.fits&&timing.coordinator&&!timing.duplicate,JSON.stringify(timing));
+  for(const height of [280,520]){
+   await send('Emulation.setDeviceMetricsOverride',{width:1200,height,deviceScaleFactor:1,mobile:false});
+   await evaluate(`[...document.querySelectorAll('#work button')].find(n=>n.textContent==='Fit graph').click()`);
+   await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+   assert(await evaluate(`(()=>{const v=document.querySelector('#work .wr-viewport');return v.scrollWidth<=v.clientWidth+1&&v.scrollHeight<=v.clientHeight+1;})()`),'Fit in short viewport: '+height);
+  }
   assert.deepEqual(exceptions,[]);console.log(JSON.stringify({passed:true,results,desktopPan:true,exceptions}));
  }finally{
   ws?.close();if(chrome){chrome.kill();await Promise.race([once(chrome,'exit'),pause(1000)]);}

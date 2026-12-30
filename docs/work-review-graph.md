@@ -32,9 +32,11 @@ Work Review opens with the entire desktop graph fitted to the available width
 and graph height. Fit graph restores automatic fitting after manual zoom; Actual
 size, Zoom in and Zoom out allow closer inspection. Mobile retains readable
 vertical rows and native scrolling. The chosen zoom survives progress refreshes
-for the same view. The workflow coordinator summary is a separate overview card
-inside the canvas; it is not an analytical dependency and adds no invented arrows.
-Its information icon and recorded task/history controls remain available.
+for the same view. Coordinator task cards remain in the flow. Overall recorded
+status and task/history controls are available under the collapsed **Coordinator
+details** control in the graph header, without a duplicate summary card taking
+space in the canvas. Completed cards have a light-green background; warning,
+blocked and failed states retain their distinct colors.
 
 Execution runtime and total elapsed time appear at the upper right of the graph
 header, outside the scrolling canvas. Panning and zooming do not move or scale

@@ -428,6 +428,8 @@
    if (currentRun?.id!==run?.id) {closeDialog();replacementDialog?.close();replacementDialog=null;expanded=false;}
    currentRun=run;context=nextContext;observer?.disconnect();
    const focused=doc.activeElement?.dataset?.workflowNode;
+   const focusedControl=doc.activeElement?.dataset?.graphControl;
+   const coordinatorDetailsOpen=sameView&&Boolean(host.querySelector('.wr-coordinator-details')?.open);
    host.replaceChildren();host.classList.toggle('wr-expanded',expanded);
    const toolbar=el('div',undefined,'wr-toolbar');
    const selector=el('select');selector.setAttribute('aria-label','Review to display');
@@ -507,18 +509,26 @@
    if (run.workflow?.historical_gaps) host.append(el('p','Only recorded activity is shown. Some agent invocations, older attempts or handoffs may not have been recorded.','wr-legend'));
    const viewport=el('div',undefined,'wr-viewport');viewport.setAttribute('tabindex','0');viewport.setAttribute('aria-label','Work review graph');
    const frame=el('section',undefined,'wr-graph-frame'),header=el('div',undefined,'wr-graph-header');
-   header.append(button('Fit graph',()=>{graphZoom=null;draw();viewport.scrollLeft=0;viewport.scrollTop=0;}),
-    button('Actual size',()=>{graphZoom=1;draw();}),
-    button('Zoom out',()=>{graphZoom=Math.max(.05,(graphZoom||Number(drawing.style.zoom)||1)-.1);draw();}),
-    button('Zoom in',()=>{graphZoom=Math.min(2,(graphZoom||Number(drawing.style.zoom)||1)+.1);draw();}));
+   let scale=1;
+   const control=(name,action)=>{const n=button(name,action);n.dataset.graphControl=name;return n;};
+   header.append(control('Fit graph',()=>{graphZoom=null;draw();viewport.scrollLeft=0;viewport.scrollTop=0;}),
+    control('Actual size',()=>{graphZoom=1;draw();}),
+    control('Zoom out',()=>{graphZoom=Math.max(.05,scale-.1);draw();}),
+    control('Zoom in',()=>{graphZoom=Math.min(2,scale+.1);draw();}));
+   if(showSystem){
+    const details=el('details',undefined,'wr-coordinator-details');details.open=coordinatorDetailsOpen;
+    const summary=el('summary','Coordinator details');summary.dataset.graphControl='Coordinator details';
+    details.append(summary);coordinatorSummary(run,details);
+    header.append(details);
+   }
    const clocks=el('p',runtimeText(run),'wr-runtime');clocks.setAttribute('aria-label','Review timing');header.append(clocks);
    frame.append(header,viewport);host.append(frame);
    const drawing=el('div',undefined,'wr-graph'),svg=doc.createElementNS(NS,'svg');svg.classList.add('wr-edges');
    const hasTasks=nodes.some(coordinatorTask);
    if(hasTasks)drawing.classList.add('wr-with-coordinator');
    if(!tasksExpanded)drawing.classList.add('wr-tasks-collapsed');
-   drawing.append(svg);viewport.append(drawing);
-   if(showSystem){const overview=el('div',undefined,'wr-level wr-coordinator-overview');coordinatorSummary(run,overview);drawing.append(overview);}
+   const canvas=el('div',undefined,'wr-canvas');
+   drawing.append(svg);canvas.append(drawing);viewport.append(canvas);
    stopPan=enablePan(viewport,{
     onStart:()=>{dragging=true;},
     onFinish:()=>{
@@ -564,9 +574,20 @@
     drawing.append(line);
    }
    function draw() {
-    // Measure and route in unscaled coordinates. CSS zoom scales cards and SVG
-    // together while participating in scroll layout (no invisible oversized canvas).
-    if(drawing.style){drawing.style.zoom=1;drawing.style.width='';drawing.style.minWidth='';}
+    // Measure at natural size; transforms preserve text wrapping and card/arrow
+    // geometry at fractional scales. The clipped shell owns scaled scroll bounds.
+    const pan={left:viewport.scrollLeft,top:viewport.scrollTop};
+    const css=win.getComputedStyle?.(viewport),px=value=>parseFloat(value)||0;
+    const paddingX=css?px(css.paddingLeft)+px(css.paddingRight):32;
+    const paddingY=css?px(css.paddingTop)+px(css.paddingBottom):32;
+    const available=Math.max(1,viewport.clientWidth-paddingX);
+    const limit=css?parseFloat(css.maxHeight):(win.innerHeight||900)*.7;
+    const height=Number.isFinite(limit)?Math.max(1,limit-(css?.boxSizing==='content-box'?0:
+     paddingY+px(css?.borderTopWidth)+px(css?.borderBottomWidth))):Infinity;
+    if(drawing.style){
+     canvas.style.width=available+'px';canvas.style.height='';
+     drawing.style.transform='none';drawing.style.width='';drawing.style.minWidth='';
+    }
     const root=drawing.getBoundingClientRect();if(!root.width||!root.height)return;
     svg.setAttribute('viewBox','0 0 '+root.width+' '+root.height);svg.replaceChildren();
     const defs=doc.createElementNS(NS,'defs'),marker=doc.createElementNS(NS,'marker');
@@ -585,18 +606,18 @@
      svg.append(path);
     }
     if(drawing.style){
-     // Freeze the measured canvas dimensions: percentage min-width would
-     // otherwise expand the grid inside its zoomed containing block.
      drawing.style.width=root.width+'px';drawing.style.minWidth='0';
-     const available=viewport.clientWidth-32;
-     const height=Math.max(280,(win.innerHeight||900)*.7)-32;
-     drawing.style.zoom=String(graphZoom??fitScale(root.width,root.height,available,height,horizontalGraph(win)));
+     scale=graphZoom??fitScale(root.width,root.height,available,height,horizontalGraph(win));
+     drawing.style.transform='scale('+scale+')';
+     canvas.style.width=root.width*scale+'px';canvas.style.height=root.height*scale+'px';
     }
+    viewport.scrollLeft=pan.left;viewport.scrollTop=pan.top;
    }
    observer=observeGraph(win,drawing,draw,viewport);
    draw();viewport.scrollTop=position.top;viewport.scrollLeft=position.left;
    if(viewportFocused) viewport.focus({preventScroll:true});
    if(focused) [...host.querySelectorAll('[data-workflow-node]')].find(n=>n.dataset.workflowNode===focused)?.focus({preventScroll:true});
+   if(focusedControl)[...host.querySelectorAll('button'),...host.querySelectorAll('summary')].find(n=>n.dataset.graphControl===focusedControl)?.focus({preventScroll:true});
   }
   doc.addEventListener('keydown',e=>{if(e.key==='Escape'&&expanded&&!dialog?.open){expanded=false;render(currentRun,context);}});
   return {render,clear};

@@ -18,21 +18,15 @@ function functionSource(name) {
 
 const escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
-test('cash summary keeps stock funding separate and escapes symbols and warnings', () => {
-  const context = { escapeHtml, formatCurrencyValue:value => '$'+value.toFixed(2) };
+test('Action Plan summary omits a separate Cash Management area', () => {
+  const context = { escapeHtml, formatCurrencyValue:value => '$'+Number(value).toFixed(2),
+    formatPercent:String,formatNumber:String };
   vm.createContext(context);
-  vm.runInContext(functionSource('renderCashManagementSummary'), context);
-  const html = context.renderCashManagementSummary({symbols:['SGOV'], destination:'<SGOV>',
-    buy_amount:15800, release_amount:0, raw_cash_after:128.92, reason:'<quote unavailable>'});
-  assert.match(html, /Cash-equivalent purchase/);
-  assert.match(html, /\$15800.00/);
-  assert.match(html, /\$128.92/);
-  assert.match(html, /&lt;SGOV&gt;/);
-  assert.doesNotMatch(html, /<quote unavailable>|<SGOV>/);
-  const stale = context.renderCashManagementSummary({symbols:['SGOV'],destination:'SGOV',
-    buy_amount:15800,release_amount:0,raw_cash_after:128.92}, 'Outdated');
-  assert.doesNotMatch(stale, /15800|128.92/);
-  assert.equal(context.renderCashManagementSummary({symbols:[]}), '');
+  vm.runInContext(functionSource('renderLinearActionPlanCommonSummary'), context);
+  const html = context.renderLinearActionPlanCommonSummary({cash_management:{symbols:['SGOV'],destination:'SGOV',buy_amount:15800}});
+  assert.match(html,/Available Buy Budget/);
+  assert.doesNotMatch(html,/Cash Management|cash-management-summary|Cash-equivalent purchase|Projected uninvested cash/);
+  assert.doesNotMatch(source,/function renderCashManagementSummary\(/);
 });
 
 test('rating filter retains cash management while action filtering still applies', () => {
@@ -52,6 +46,24 @@ test('rating filter retains cash management while action filtering still applies
   assert.equal(context.getFilteredLinearActionPlanItems().length, 0);
 });
 
+test('SGOV Hold appears with All actions in both modes and follows the ordinary Add filter', () => {
+  const rows=[{symbol:'AAA',rating:'Buy',action:'Add',recommended_action:'Add',suggested_share_count:1,executable_action_amount:100},
+    {symbol:'SGOV',row_kind:'cash_management',rating:'Cash equivalent',action:'Hold',recommended_action:'Hold',suggested_share_count:0,executable_action_amount:0}];
+  const context={latestActionPlanPayload:{},actionPlanExecutionMode:'with',manualExecutionCalculationState:'current',
+    actionPlanShowNonExecutableRecommendations:false,getDisplayedLinearActionPlanItems:()=>rows,
+    getSelectedActionPlanRatings:()=>new Set(['all']),RATING_FILTER_OPTIONS:['all'],RATING_FILTER_LABEL_BY_KEY:{},
+    getSelectedActionPlanActions:()=>new Set(['add','hold']),ACTION_PLAN_ACTION_FILTER_OPTIONS:['add','hold'],
+    getActionPlanActionFilterKey:a=>a.toLowerCase()};
+  vm.createContext(context);
+  vm.runInContext(['isUnderlyingTradeRecommendation','hasCurrentExecutableManualAction','getTriggerAwareVisibleRows','getFilteredLinearActionPlanItems'].map(functionSource).join('\n'),context);
+  for (const mode of ['with','without']) {
+    context.actionPlanExecutionMode=mode;
+    assert.deepEqual(Array.from(context.getFilteredLinearActionPlanItems(),r=>r.symbol),['AAA','SGOV']);
+  }
+  context.getSelectedActionPlanActions=()=>new Set(['add']);
+  assert.deepEqual(Array.from(context.getFilteredLinearActionPlanItems(),r=>r.symbol),['AAA']);
+});
+
 test('cash detail has no stock-model explanation and hides outdated trade amounts', () => {
   const context = { actionPlanExecutionMode:'with', manualExecutionCalculationState:'current',
     actionPlanDetailTitleEl:{}, actionPlanDetailStatusEl:{}, actionPlanDetailContentEl:{},
@@ -63,7 +75,7 @@ test('cash detail has no stock-model explanation and hides outdated trade amount
     reason:'Residual cash',action_amount_label:'Park about $15800',suggested_share_count:158,
     funding_status:'Funded',current_position_market_value:0};
   context.renderActionPlanDetail(item);
-  assert.equal(context.actionPlanDetailTitleEl.textContent,'Cash Management: SGOV');
+  assert.equal(context.actionPlanDetailTitleEl.textContent,'Action Detail: SGOV');
   assert.match(context.actionPlanDetailContentEl.innerHTML,/Park about \$15800/);
   assert.doesNotMatch(context.actionPlanDetailContentEl.innerHTML,/Scenario Context|Linear Score/);
   context.manualExecutionCalculationState = 'outdated';

@@ -3054,10 +3054,10 @@ function renderActionPlanDetail(item) {
   if (item.row_kind === 'cash_management') {
     const outdated = actionPlanExecutionMode === 'with' && manualExecutionCalculationState !== 'current';
     selectedActionPlanDetail = item;
-    actionPlanDetailTitleEl.textContent = 'Cash Management: ' + item.symbol;
+    actionPlanDetailTitleEl.textContent = 'Action Detail: ' + item.symbol;
     actionPlanDetailStatusEl.textContent = item.reason;
     actionPlanDetailStatusEl.className = 'status';
-    actionPlanDetailContentEl.innerHTML = `<section class="detail-card"><h4>Cash-equivalent ${item.cash_management_action === 'release' ? 'release' : 'purchase'}</h4>${renderActionPlanMetricList([
+    actionPlanDetailContentEl.innerHTML = `<section class="detail-card"><h4>Cash-equivalent ${item.cash_management_action === 'hold' ? 'allocation' : item.cash_management_action === 'release' ? 'release' : 'purchase'}</h4>${renderActionPlanMetricList([
       ['Action', outdated ? 'Outdated; refresh Action Plan' : escapeHtml(item.action_amount_label)],
       ['Shares', outdated ? '-' : formatSuggestedShareCount(item)],
       ['Funding', outdated ? 'Outdated' : escapeHtml(item.funding_status)],
@@ -3858,17 +3858,7 @@ function renderLinearActionPlanCommonSummary(summary, unavailableLabel = null) {
     <div class="summary-item"><div class="label">Unfunded Linear Add Demand</div><div class="value">${fundingValue(summary.unfunded_add_demand)}</div></div>
     <div class="summary-item"><div class="label">Eligible Stocks</div><div class="value">${formatNumber(summary.eligible_stock_count, 0)}</div></div>
     <div class="summary-item"><div class="label">Capped Stocks</div><div class="value">${formatNumber(summary.capped_stock_count, 0)}</div></div></div>
-    ${allocationNotice}${reserveShortfallWarning}${releaseNote}${summary.cash_management ? renderCashManagementSummary(summary.cash_management, unavailableLabel) : ''}`;
-}
-
-function renderCashManagementSummary(cash, unavailableLabel = null) {
-  if (!cash?.symbols?.length) return '';
-  const amount = value => unavailableLabel || formatCurrencyValue(value, 'USD');
-  return `<section class="detail-card cash-management-summary"><h4>Cash Management · ${escapeHtml(cash.destination)}</h4><p>Unused actual cash is proposed for ${escapeHtml(cash.destination)} after stock buys, reservations and the cash buffer. Cash-equivalent holdings remain part of the reserve.</p><div class="summary-grid">${[
-    ['Cash-equivalent purchase', cash.buy_amount],
-    ['Cash-equivalent release', cash.release_amount],
-    ['Projected uninvested cash', cash.raw_cash_after],
-  ].map(([label, value]) => `<div class="summary-item"><div class="label">${label}</div><div class="value">${amount(value)}</div></div>`).join('')}</div>${cash.reason ? `<p class="status warning">${escapeHtml(cash.reason)}</p>` : ''}<p class="form-help">Whole shares and minimum trades can leave a cash remainder. Preview and Execute apply the configured paper-trading limits, fees and settled-cash checks.</p></section>`;
+    ${allocationNotice}${reserveShortfallWarning}${releaseNote}`;
 }
 
 function renderActionPlanSummaryCards(summary, modeLabel) {

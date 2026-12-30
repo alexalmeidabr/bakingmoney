@@ -10,8 +10,12 @@ cash-equivalent treatment or clearing the list disables these recommendations.
 The overlay runs after stock targets, triggers, whole-share sizing and funding.
 It preserves every stock recommendation and keeps equity counts and funding
 totals separate. Both trigger modes and Simulator use the same overlay.
-Cash-management rows have their own explanation and appear with Add/Trim filters;
-rating filters do not hide them. Refresh Trigger Prices includes these symbols;
+Cash equivalents appear in the ordinary allocation table, without a separate
+Cash Management summary area. The primary configured symbol is included as Hold
+when no addition or reduction is needed; held secondary symbols remain visible
+too. Rows use the standard Add/Trim amount labels and Action Detail title.
+Action filters work normally: select All to see Hold rows. Rating filters do
+not hide cash equivalents. Refresh Trigger Prices includes these symbols;
 Preview also qualifies and obtains live quotes for them even when not owned.
 Missing or ambiguous quotes hold the row instead of inventing a price.
 
@@ -32,8 +36,9 @@ uninvested cash, but never in the certified settled cash used to submit an order
 If a stock sale fails or settlement is delayed, normal cash checks may reduce or
 block buys. A later plan reconciles the remaining requirement.
 
-The cash section shows purchases, releases and projected uninvested cash before
-fees and paper execution constraints. A strategic cash-like reserve may be held
+The normal row shows the action, funding, shares, current holding and target.
+Internal funding diagnostics retain projected cash before fees and execution
+constraints without adding a separate area to the page. A cash-like reserve may be held
 in SGOV; cash management does not increase equity targets to use it up. Small
 residuals, minimum trades, the buffer and commissions can leave real cash.
 

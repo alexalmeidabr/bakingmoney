@@ -209,6 +209,7 @@ class BrokerTests(BrokerFixture):
         self.assertEqual(snapshot['cash'], 50000)
         self.assertEqual(snapshot['settled_cash'], 49000)
         self.assertEqual(snapshot['positions']['123']['quantity'], 4)
+        self.assertEqual(snapshot['read_started_at'], '2026-12-17T18:00:00+00:00')
 
     def test_dated_settlement_is_cumulative_and_excludes_future_cash_at_new_york_cutoff(self):
         self.ib.tags.pop('SettledCash')
@@ -618,6 +619,42 @@ class DispatchTests(BrokerFixture):
             updated_at=(datetime.fromisoformat(data['observed_at'])+timedelta(seconds=1)).isoformat())
         with self.assertRaisesRegex(ValueError,'portfolio changed'):
             b.plan(data)
+
+    def test_plan_fence_includes_updates_saved_during_the_snapshot_read(self):
+        from datetime import timedelta
+        b=self.broker()
+        c=self.conn()
+        try:
+            paper_broker.action_plan_prices.init_schema(c)
+            c.commit()
+        finally:
+            c.close()
+        data=b.snapshot()
+        finished=datetime.fromisoformat(data['observed_at'])
+        data['read_started_at']=(finished-timedelta(seconds=2)).isoformat()
+        self.web.load_portfolio_summary_cache=lambda c,a:dict(actual_cash=1,
+            updated_at=(finished-timedelta(seconds=1)).isoformat())
+        with self.assertRaisesRegex(ValueError,'portfolio changed'):
+            b.plan(data)
+        data.pop('read_started_at')
+        with self.assertRaisesRegex(ValueError,'portfolio changed'):
+            b.plan(data)
+
+    def test_plan_accepts_its_own_matching_published_snapshot(self):
+        from datetime import timedelta
+        b=self.broker()
+        c=self.conn()
+        try:
+            paper_broker.action_plan_prices.init_schema(c)
+            c.commit()
+        finally:
+            c.close()
+        data=b.snapshot()
+        self.web.load_portfolio_summary_cache=lambda c,a:dict(actual_cash=data['cash'],
+            updated_at=(datetime.fromisoformat(data['observed_at'])+timedelta(seconds=1)).isoformat())
+        self.web.build_action_plan=lambda c,**k:dict(linear_action_plan=[dict(symbol='ABC',action='Add')],
+            summary={},settings=dict(action_min_executable_trade_amount=300))
+        self.assertEqual(b.plan(data)['rows'][0]['symbol'], 'ABC')
 
     def test_plan_missing_quote_explicitly_blocks_row(self):
         b=self.broker(); c=self.conn(); paper_broker.action_plan_prices.init_schema(c); c.commit(); c.close()

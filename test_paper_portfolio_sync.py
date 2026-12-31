@@ -40,6 +40,7 @@ class PortfolioSyncTests(unittest.TestCase):
         self.data = dict(account=self.account, nav=115619.48, cash=442.07, settled_cash=24383.77,
             available_funds=86742.88, observed_at=web.utc_now_iso(), orders=[], fills=[],
             positions={'123': dict(symbol='SGOV', conid=123, quantity=27, avg_cost=100.45, currency='USD')})
+        self.data['read_started_at'] = self.data['observed_at']
 
     def state(self, account=None):
         with closing(web.get_db_connection()) as conn:
@@ -127,11 +128,39 @@ class PortfolioSyncTests(unittest.TestCase):
 
     def test_older_publication_and_foreign_account_cannot_replace_portfolio(self):
         before = self.state()
-        old = dict(self.data, observed_at=(datetime.now(timezone.utc)-timedelta(days=1)).isoformat())
+        old_time = (datetime.now(timezone.utc)-timedelta(days=1)).isoformat()
+        old = dict(self.data, read_started_at=old_time, observed_at=old_time)
         portfolio_refresh.publish_paper_portfolio(web, old)
         self.assertEqual(self.state(), before)
         with self.assertRaises(ValueError):
             portfolio_refresh.publish_paper_portfolio(web, dict(self.data, account='U_OTHER'))
+
+    def test_older_paper_read_finishing_after_a_newer_refresh_cannot_roll_it_back(self):
+        older = copy.deepcopy(self.data)
+        newer = copy.deepcopy(self.data)
+        newer['positions']['123']['quantity'] = 28
+        newer['cash'] = 341.67
+        newer['read_started_at'] = web.utc_now_iso()
+        newer['observed_at'] = web.utc_now_iso()
+        portfolio_refresh.publish_paper_portfolio(web, newer)
+        saved = self.state()
+        # The old read's completion time is later than the new cache write.
+        older['observed_at'] = web.utc_now_iso()
+        portfolio_refresh.publish_paper_portfolio(web, older)
+        self.assertEqual(self.state(), saved)
+        self.assertEqual(self.state()[1][0]['position'], 28)
+        # A genuinely later read can still publish a new position and cash.
+        older['read_started_at'] = web.utc_now_iso()
+        older['observed_at'] = web.utc_now_iso()
+        portfolio_refresh.publish_paper_portfolio(web, older)
+        self.assertEqual(self.state()[1][0]['position'], 27)
+
+    def test_unknown_read_start_cannot_overwrite_saved_portfolio(self):
+        before = self.state()
+        data = dict(self.data)
+        data.pop('read_started_at')
+        portfolio_refresh.publish_paper_portfolio(web, data)
+        self.assertEqual(self.state(), before)
 
     def test_unpriced_cash_equivalent_is_disclosed_without_fabricating_a_price(self):
         data = copy.deepcopy(self.data)

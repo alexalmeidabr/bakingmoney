@@ -28,24 +28,36 @@ def fresh_positions(ib):
 
 
 def fresh_summary(ib):
-    """Collect rows received during a new summary request and cancel it on exit."""
-    rows = []
-    def observe(row):
-        rows.append(row)
+    """Collect only this completed request's callbacks, preserving SDK delivery."""
+    from ib_insync import AccountValue
+    rows = {}
     req_id = ib.client.getReqId()
     future = ib.wrapper.startReq(req_id)
-    ib.accountSummaryEvent += observe
+    wrapper = ib.wrapper
+    original = wrapper.accountSummary
+    absent = object()
+    previous_override = wrapper.__dict__.get('accountSummary', absent)
+    def observe(received_id, account, tag, value, currency):
+        # The public event drops reqId. Capture it at the native callback while
+        # forwarding every request's original SDK cache and event behavior.
+        if received_id == req_id and not future.done():
+            rows[(account, tag, currency)] = AccountValue(account, tag, value, currency, '')
+        original(received_id, account, tag, value, currency)
+    wrapper.accountSummary = observe
     try:
         ib.client.reqAccountSummary(req_id, 'All', SUMMARY_TAGS)
         ib._run(asyncio.wait_for(future, ib.RequestTimeout or 10))
         if not rows:
             raise ValueError('The completed broker summary contained no balances.')
-        return rows
+        return list(rows.values())
     finally:
+        if previous_override is absent:
+            del wrapper.accountSummary
+        else:
+            wrapper.accountSummary = previous_override
         try:
             ib.client.cancelAccountSummary(req_id)
         finally:
-            ib.accountSummaryEvent -= observe
             ib.wrapper._endReq(req_id)
 
 
@@ -74,8 +86,12 @@ def publish_paper_portfolio(web, snapshot):
             saved_account = web.get_ib_account(conn, account)
             if not saved_account or saved_account.get('connection_profile') != 'paper':
                 raise ValueError('Portfolio publication requires the verified paper account.')
+            read_started_at = snapshot.get('read_started_at')
+            if not read_started_at:
+                # Completion alone cannot order a read against another writer.
+                return
             summary = web.load_portfolio_summary_cache(conn, account)
-            if cache_is_newer(summary, snapshot['observed_at']):
+            if cache_is_newer(summary, read_started_at):
                 return
             cached = web.load_positions_cache(conn, account)
             positions = []

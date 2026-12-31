@@ -399,6 +399,7 @@ class PaperBroker:
         self._thread()
         if not self.ib.isConnected():
             raise ConnectionError('TWS disconnected before the broker snapshot.')
+        read_started_at = utcnow().isoformat()
         self._identity()
         self.ib.client.cancelPositions()
         try:
@@ -522,7 +523,8 @@ class PaperBroker:
         self._identity()
         self._last_snapshot = dict(account=self.account, nav=values['NetLiquidation'], cash=values['CashBalance'],
             settled_cash=values['SettledCash'], available_funds=values['AvailableFunds'],
-            positions=normalized, orders=list(orders.values()), fills=list(fills.values()), observed_at=utcnow().isoformat())
+            positions=normalized, orders=list(orders.values()), fills=list(fills.values()),
+            read_started_at=read_started_at, observed_at=utcnow().isoformat())
         return self._last_snapshot
 
     def _fingerprint(self, conn):
@@ -1050,7 +1052,8 @@ class PaperBroker:
                 raise ValueError('Analysis/settings changed while refreshing paper plan')
             self._binding()
             saved_summary = self.web.load_portfolio_summary_cache(conn, self.account)
-            if (portfolio_refresh.cache_is_newer(saved_summary, snapshot['observed_at'])
+            read_started_at = snapshot.get('read_started_at')
+            if (saved_summary and (not read_started_at or portfolio_refresh.cache_is_newer(saved_summary, read_started_at))
                     and not portfolio_refresh.paper_portfolio_matches(saved_summary, self.web.load_positions_cache(conn, self.account), snapshot)):
                 raise ValueError('The portfolio changed while preparing this plan. Preview again.')
             self.web.save_positions_cache(conn, positions, account_id=self.account, commit=False, reconcile_legacy=False)

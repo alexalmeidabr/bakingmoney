@@ -8,7 +8,12 @@ be sold before their proceeds can fund a purchase. IBKR's margin-based
 AvailableFunds remains in broker evidence and execution checks.
 
 A Positions refresh requests a completed positions download and a new account
-summary, including USD ledger balances. It does not read the SDK's cached
+summary, including USD ledger balances. Summary rows are bound to their actual
+request ID at the native SDK callback. Late callbacks from other requests still
+reach the SDK but cannot enter the completed portfolio download. Repeated tags
+within the current request retain the latest received value. The original callback
+is restored on success, failure and cancellation. The refresh does not read the
+SDK's cached
 positions() or accountSummary() as fresh evidence. New summary subscriptions are
 cancelled on completion or failure. The reader's position subscription continues
 after a successful download. Missing completion, connection failure or missing
@@ -24,8 +29,12 @@ Unpriced cash-equivalent holdings display Price unavailable on Paper Trading.
 Identical idle snapshots do not rewrite the portfolio.
 
 A slower Positions refresh cannot overwrite a portfolio saved after that refresh
-began. It returns the newer saved portfolio with an explanation. Preview also
-refuses to overwrite a newer, different portfolio while collecting its quotes.
+began. It returns the newer saved portfolio with an explanation. Paper broker
+snapshots record read_started_at before requesting positions or balances. A paper
+publication cannot overwrite a portfolio saved after that read began, including
+when its completion timestamp is later than the cache write. Missing start
+timestamps leave the saved portfolio intact. Preview also refuses to overwrite a
+different saved portfolio if its read began earlier or its start time is unknown.
 Paper Trading displays the saved portfolio time separately from the broker
 snapshot time. Cached valuations can still differ from the latest broker NAV.
 
@@ -36,5 +45,5 @@ capacity never replace these execution checks.
 
 Tests use temporary databases, native SDK callbacks with mocked socket methods,
 and synthetic UI responses. They cover cached-versus-downloaded quantities,
-timeout cleanup, fills during refresh, account isolation, transaction rollback,
-shared cash totals and execution cash limits.
+timeout cleanup, late callbacks, both refresh/publication orderings, account
+isolation, transaction rollback, shared cash totals and execution cash limits.

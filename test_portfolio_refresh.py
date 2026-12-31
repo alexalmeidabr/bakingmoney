@@ -51,6 +51,61 @@ class FreshDownloadTests(unittest.TestCase):
         self.assertEqual(len(self.ib.accountSummaryEvent), 0)
         self.assertFalse(self.ib.wrapper._futures)
 
+    def test_summary_excludes_late_callbacks_from_an_earlier_request(self):
+        original_callback = self.ib.wrapper.accountSummary
+        def download(req_id, group, tags):
+            def receive(request, tag, value):
+                self.ib.client.decoder.interpret(['63', '1', str(request), 'DU_TEST', tag, value, 'USD'])
+            receive(req_id + 100, 'CashBalance', '9000')
+            receive(req_id, 'CashBalance', '442.07')
+            receive(req_id, 'NetLiquidation', '115619.48')
+            receive(req_id + 100, 'CashBalance', '8000')
+            self.ib.client.decoder.interpret(['64', '1', str(req_id)])
+        with patch.object(self.ib.client, 'reqAccountSummary', side_effect=download), \
+                patch.object(self.ib.client, 'cancelAccountSummary'):
+            rows = portfolio_refresh.fresh_summary(self.ib)
+        self.assertEqual([(r.tag, r.value) for r in rows],
+                         [('CashBalance', '442.07'), ('NetLiquidation', '115619.48')])
+        self.assertEqual(self.ib.wrapper.accountSummary, original_callback)
+        self.assertNotIn('accountSummary', self.ib.wrapper.__dict__)
+        # All callbacks still reach the SDK and its other subscribers.
+        self.assertEqual(self.ib.wrapper.acctSummary[('DU_TEST', 'CashBalance', 'USD')].value, '8000')
+
+    def test_an_empty_current_response_cannot_borrow_rows_from_an_earlier_request(self):
+        def download(req_id, group, tags):
+            self.ib.wrapper.accountSummary(req_id + 100, 'DU_TEST', 'CashBalance', '9000', 'USD')
+            self.ib.wrapper.accountSummaryEnd(req_id)
+        with patch.object(self.ib.client, 'reqAccountSummary', side_effect=download), \
+                patch.object(self.ib.client, 'cancelAccountSummary'):
+            with self.assertRaisesRegex(ValueError, 'no balances'):
+                portfolio_refresh.fresh_summary(self.ib)
+        self.assertNotIn('accountSummary', self.ib.wrapper.__dict__)
+
+    def test_repeated_values_from_the_current_request_use_the_latest_callback(self):
+        def download(req_id, group, tags):
+            self.ib.wrapper.accountSummary(req_id, 'DU_TEST', 'CashBalance', '442.07', 'USD')
+            self.ib.wrapper.accountSummary(req_id, 'DU_TEST', 'CashBalance', '441.07', 'USD')
+            self.ib.wrapper.accountSummaryEnd(req_id)
+        with patch.object(self.ib.client, 'reqAccountSummary', side_effect=download), \
+                patch.object(self.ib.client, 'cancelAccountSummary'):
+            rows = portfolio_refresh.fresh_summary(self.ib)
+        self.assertEqual([r.value for r in rows], ['441.07'])
+
+    def test_existing_callback_override_is_restored_even_when_subscription_cancel_fails(self):
+        from unittest.mock import Mock
+        override = Mock(wraps=self.ib.wrapper.accountSummary)
+        self.ib.wrapper.accountSummary = override
+        def download(req_id, group, tags):
+            self.ib.wrapper.accountSummary(req_id, 'DU_TEST', 'CashBalance', '442.07', 'USD')
+            self.ib.wrapper.accountSummaryEnd(req_id)
+        with patch.object(self.ib.client, 'reqAccountSummary', side_effect=download), \
+                patch.object(self.ib.client, 'cancelAccountSummary', side_effect=TimeoutError('Cancel failed')):
+            with self.assertRaisesRegex(TimeoutError, 'Cancel failed'):
+                portfolio_refresh.fresh_summary(self.ib)
+        self.assertIs(self.ib.wrapper.accountSummary, override)
+        override.assert_called_once()
+        self.assertFalse(self.ib.wrapper._futures)
+
     def test_incomplete_download_never_returns_cached_balances_or_holdings(self):
         for request, cancel, read in (
                 ('reqAccountSummary', 'cancelAccountSummary', portfolio_refresh.fresh_summary),
@@ -62,6 +117,7 @@ class FreshDownloadTests(unittest.TestCase):
                 self.assertTrue(cancelled.called)
                 self.assertFalse(self.ib.wrapper._futures)
         self.assertEqual(len(self.ib.accountSummaryEvent), 0)
+        self.assertNotIn('accountSummary', self.ib.wrapper.__dict__)
 
 
 if __name__ == '__main__':

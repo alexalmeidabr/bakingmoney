@@ -545,8 +545,6 @@
     (count('blocked')?' / '+count('blocked')+' blocked':'')+
     (count('awaiting_validation')?' / '+count('awaiting_validation')+' awaiting validation':'')+
     (showSystem?'':' · Coordinator/system steps hidden'),'wr-summary'));
-   host.append(el('p','Solid arrows: recorded file handoffs. Dashed arrows: workflow dependencies. Select a card’s ⓘ or an arrow for details. Drag the background or a card to pan.','wr-legend'));
-   if (run.workflow?.historical_gaps) host.append(el('p','Only recorded activity is shown. Some agent invocations, older attempts or handoffs may not have been recorded.','wr-legend'));
    const viewport=el('div',undefined,'wr-viewport');viewport.setAttribute('tabindex','0');viewport.setAttribute('aria-label','Work review graph');
    const frame=el('section',undefined,'wr-graph-frame'),header=el('div',undefined,'wr-graph-header');
    let scale=1;

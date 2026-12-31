@@ -915,6 +915,14 @@ test('a separate intermediate task retains dependencies and does not restore the
  assert.match(b.host.textContent,/Independent check/);
  assert.match(b.host.textContent,/Stage progress overdue/);
  assert.doesNotMatch(b.host.textContent,/Running – progress warning/);
+ assert.equal(b.host.querySelector('.wr-validation-group'),null);
+ const validation=b.host.querySelectorAll('.wr-node').find(c=>c.dataset.workflowCard===r.validation_context.parent_id);
+ b.host.querySelector('.wr-viewport').dispatch('click',{target:validation});
+ assert.deepEqual(b.host.querySelectorAll('.wr-connected').map(path=>path.getAttribute('aria-label')).sort(),[
+  'Workflow dependency from Author to Scenario validation',
+  'Workflow dependency from Collect original models to Scenario validation',
+  'Workflow dependency from Review original economics to Scenario validation'
+ ]);
  b.renderer.clear();
 });
 
@@ -928,6 +936,79 @@ test('hiding concurrent coordinator phases keeps their actual count and individu
  b.button('Hide coordinator & system steps').click();
  assert.match(b.host.querySelector('.wr-summary').textContent,/2 running/);
  assert.match(b.host.textContent,/Prepare models and aggregate.*progress warning/);
+ b.renderer.clear();
+});
+
+test('a hidden preparation phase keeps the dependency from an external agent to validation',()=>{
+ const b=browser(undefined,undefined,true),r=validationRecord();
+ r.workflow.nodes.push({id:'outside',kind:'agent',origin:'activity',label:'Independent input',status:'completed'});
+ r.workflow.edges.push({source:'outside',target:'prep',kind:'handoff',artifacts:r.workflow.nodes[0].artifacts});
+ b.renderer.render(r,{mode:'company'});
+ b.button('Collapse phases').click();
+ const collapsed=b.host.querySelectorAll('path').filter(p=>p.getAttribute('aria-label')?.includes('from Independent input'));
+ assert.deepEqual(collapsed.map(p=>p.getAttribute('aria-label')),['Workflow dependency from Independent input to Scenario validation']);
+ b.button('Expand phases').click();
+ assert(b.host.querySelectorAll('path').some(p=>p.dataset.kind==='handoff'&&
+  p.getAttribute('aria-label')?.includes('from Independent input to Prepare models and aggregate')));
+ b.button('Hide coordinator & system steps').click();
+ const arrows=b.host.querySelectorAll('path').filter(p=>p.getAttribute('aria-label')?.includes('from Independent input'));
+ assert(arrows.some(p=>p.getAttribute('aria-label')==='Workflow dependency from Independent input to Scenario validation'));
+ assert(arrows.every(p=>p.dataset.kind==='dependency'));
+ b.renderer.clear();
+});
+
+test('phase durations exclude holds and distinguish measured zero from missing running evidence',()=>{
+ const b=browser(),r=validationRecord();
+ r.workflow.nodes[2].phase_running_seconds=null;
+ r.workflow.nodes[3].phase_running_seconds=2;
+ b.renderer.render(r,{mode:'company'});
+ const group=()=>b.host.querySelector('.wr-validation-group');
+ assert.match(group().textContent,/Independent model audit · 00h 00m 02s/);
+ assert.match(group().textContent,/Prepare models and aggregate.*Not recorded/);
+ assert.doesNotMatch(group().textContent,/00h 03m 20s|00h 01m 59s/);
+ r.workflow.nodes[3].phase_running_seconds=0;
+ b.renderer.render(r,{mode:'company'});
+ assert.match(group().textContent,/Independent model audit · 00h 00m 00s/);
+ b.renderer.clear();
+});
+
+test('a closed review shows one last recorded task without claiming live work or host termination',()=>{
+ const b=browser(),r=validationRecord();
+ r.status='cancelled';r.presentation_label='Cancelled';delete r.validation_context;
+ for(const replaced of [false,true]){
+  if(replaced)r.abandonment={worker_termination:'unverified',reason:'Replaced',replacement_run_id:'new'};
+  b.renderer.render(r,{mode:'company'});
+  b.button('Collapse phases')?.click();
+  assert.match(b.host.querySelector('.wr-summary').textContent,/1 last reported running/);
+  const group=b.host.querySelector('.wr-validation-group');
+  assert.match(group.textContent,/Last reported running/);
+  assert.doesNotMatch(group.textContent,/Running – progress warning/);
+  assert.match(b.host.textContent,/worker termination unverified/i);
+ }
+ b.renderer.clear();
+});
+
+test('mobile links out of expanded validation clear the following phases',()=>{
+ const b=browser(undefined,undefined,true,{matches:false,addEventListener(){},removeEventListener(){}}),r=validationRecord();
+ r.save_required=true;
+ const create=b.doc.createElement,parent=r.validation_context.parent_id;
+ const positions={[parent]:100,prep:240,audit:380,save:560,readback:700};
+ b.doc.createElement=tag=>{
+  const node=create(tag),original=node.getBoundingClientRect;
+  node.getBoundingClientRect=()=>{
+   const y=positions[node.dataset.workflowCard];
+   if(y!==undefined)return {left:50,top:y,width:200,height:100,bottom:y+100};
+   if(node.className==='wr-validation-group')return {left:40,top:90,width:220,height:400,bottom:490};
+   if(node.className.includes('wr-graph'))return {left:0,top:0,width:300,height:820,bottom:820};
+   return original();
+  };
+  return node;
+ };
+ r.workflow.edges.push({source:'prep',target:'save',kind:'handoff',artifacts:r.workflow.nodes[0].artifacts});
+ b.renderer.render(r,{mode:'company'});
+ const path=from=>b.host.querySelectorAll('path').find(p=>p.getAttribute('aria-label')?.includes('from '+from+' to SAVE')).getAttribute('d');
+ assert.match(path('Scenario validation'),/^M 150 490 /,'stage exits from the group boundary');
+ assert.match(path('Prepare models and aggregate'),/^M 250 290 H 2[6-9]\d V /,'earlier phase exits along the right');
  b.renderer.clear();
 });
 
@@ -946,6 +1027,12 @@ test('phase header replaces only generic supervisor work, preserving an explicit
  try{
   await controller.showCompany('MU',1);
   assert.match(summary.textContent,/Independent model audit.*Reconcile restored state first/);
+  r.validation_context.supervisor_hold=r.supervision.summary;
+  await controller.showCompany('MU',1);
+  assert.equal(summary.textContent.split('Reconcile restored state first').length,2);
+  b.button('Collapse phases').click();
+  assert.match(b.host.querySelector('.wr-validation-group').textContent,/Reconcile restored state first/);
+  delete r.validation_context.supervisor_hold;
   r.supervision.summary='Current work — scenario validation / continue current task';
   await controller.showCompany('MU',1);
   assert.doesNotMatch(summary.textContent,/continue current task/);

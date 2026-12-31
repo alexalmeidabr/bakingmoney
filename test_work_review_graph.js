@@ -145,6 +145,9 @@ test('current phase is shared by Work Review and linked News Monitor without inv
    unresolved_blockers:[{category:'analytical_validation',reason:'Still unresolved'}]};
  assert.match(ui.reviewStatus(r),/Running.*Independent model audit/);
  assert.match(news.failureText(r),/Independent model audit.*Stage progress overdue.*Still unresolved/);
+ r.validation_context.supervisor_hold='Reconcile committed host dispatch before retiring its binding';
+ assert.match(ui.reviewStatus(r),/Independent model audit.*Reconcile committed host dispatch/);
+ assert.match(news.failureText(r),/Reconcile committed host dispatch.*Still unresolved/);
  delete r.validation_context;
  assert.equal(ui.reviewStatus(r),'Running');
  assert.doesNotMatch(news.failureText(r),/Independent model audit/);

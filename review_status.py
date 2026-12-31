@@ -16,7 +16,7 @@ NODE_FIELDS = ('status', 'health', 'attempt', 'execution_attempts', 'lease_id', 
                'message', 'failure_kind', 'reason', 'reserved_at', 'started_at',
                'progress_at', 'heartbeat_at', 'finished_at', 'no_progress_seconds',
                'saved_version_id', 'submission_hash', 'historical', 'retired_at',
-               'recorded_status', 'elapsed_seconds', 'presentation_status')
+               'recorded_status', 'elapsed_seconds', 'phase_running_seconds', 'presentation_status')
 
 
 def compact_status(run):

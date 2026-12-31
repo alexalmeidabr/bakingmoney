@@ -172,7 +172,8 @@
     if (summary) summary.textContent = run ? `Work review: ${reviewStatus}` : 'Work review status';
     // Keep hold and recovery guidance, even with a running validation lease.
     const phaseSummary = run?.validation_context &&
-     run.supervision?.summary==='Current work — scenario validation / continue current task';
+     (run.supervision?.summary==='Current work — scenario validation / continue current task' ||
+      run.supervision?.summary===run.validation_context.supervisor_hold);
     if (summary && run?.supervision && mode === 'company' && !phaseSummary) {
      summary.textContent += ' · ' + run.supervision.summary;
     }

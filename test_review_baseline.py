@@ -235,7 +235,23 @@ class ObservationTests(unittest.TestCase):
             self.assertEqual(b['validation_phases'][name]['seconds'], expected)
             self.assertEqual(b['validation_phases'][name]['measured_completions'], int(expected is not None))
             self.assertEqual(graph['phase_timings'][name]['recorded_seconds'], expected)
+            node = next(n for n in graph['nodes'] if n['id'] == name)
+            self.assertEqual(node['phase_running_seconds'], expected)
             self.assertEqual(name in b['missing_phase_timings'], expected is None)
+
+    def test_running_phase_clock_excludes_blocked_time_and_preserves_a_measured_zero(self):
+        stage, _ = self.start_validation()
+        self.event(action='activity', activity=dict(id='prep', phase='payload_preparation', label='Prepare',
+                   stage=stage, kind='system', status='blocked'))
+        self.now += 30
+        self.event(action='activity', activity=dict(id='prep', status='running'))
+        def clock():
+            return next(n for n in self.run['workflow']['nodes'] if n['id'] == 'prep')
+        self.assertEqual(clock()['phase_running_seconds'], 0)
+        self.now += 2
+        self.event(action='activity', activity=dict(id='prep', status='running'))
+        self.assertEqual(clock()['phase_running_seconds'], 2)
+        self.assertEqual(clock()['elapsed_seconds'], 32)
 
     def test_three_distinct_phases_never_complete_validation(self):
         stage, lease = self.start_validation()

@@ -17,7 +17,7 @@
   const label=run.presentation_label || (run.execution_status==='prepared' ? 'Prepared – awaiting start' : run.status);
   const context=run.validation_context;
   const phases=context?.active_phases?.map(p=>phaseText(run,p)).filter(Boolean);
-  return phases?.length ? [label,...phases,parentSignal(context)].filter(Boolean).join(' · ') : label;
+  return phases?.length ? [label,...phases,parentSignal(context),context.supervisor_hold].filter(Boolean).join(' · ') : label;
  }
  const outcomes={no_change:'No change',supplement_only:'Evidence supplement only',awaiting_approval:'Awaiting approval',
   re_evaluation_required:'Re-evaluation in progress',dry_run_complete:'Dry run complete'};
@@ -140,18 +140,24 @@
   const ids=new Set(run.validation_phase_ids||[]);
   const members=new Set(nodes.filter(n=>parent && ids.has(n.id) && n.origin==='activity' &&
    !n.historical && n.stage===parent.stage && phaseLabels.has(n.phase)).map(n=>n.id));
-  const edges=(raw.edges||[]).filter(e=>!(members.has(e.source)&&e.target===parent.id&&e.kind==='dependency'));
-  const graph=visibleGraph({nodes,edges},showSystem,showHistory,showCoordinatorHistory);
-  const phases=graph.nodes.filter(n=>members.has(n.id)).sort((a,b)=>a.started_at-b.started_at);
-  if(!phases.length)return {graph,layout:graph,parent:members.size?parent:null,phases};
+  // Resolve paths through hidden tasks before removing associations for grouped cards.
+  const original=visibleGraph({nodes,edges:raw.edges},showSystem,showHistory,showCoordinatorHistory);
+  const phases=original.nodes.filter(n=>members.has(n.id)).sort((a,b)=>a.started_at-b.started_at);
+  if(!phases.length)return {graph:original,layout:original,parent:members.size?parent:null,phases};
+  const graph={nodes:original.nodes,edges:original.edges.filter(e=>
+   !(members.has(e.source)&&e.target===parent.id&&e.kind==='dependency'))};
   const anchor=id=>members.has(id)?parent.id:id;
-  const layout={nodes:graph.nodes.filter(n=>!members.has(n.id)),
-   edges:graph.edges.map(e=>({source:anchor(e.source),target:anchor(e.target)})).filter(e=>e.source!==e.target)};
+  // When collapsed, external connections remain visible as dependencies.
+  // Transfers between individual tasks keep their file links only when expanded.
+  const groupedEdges=graph.edges.map(edge=>{
+   const source=anchor(edge.source),target=anchor(edge.target);
+   return source===edge.source&&target===edge.target?edge:{source,target,kind:'dependency',viaHidden:true};
+  }).filter(e=>e.source!==e.target);
+  const layout=visibleGraph({nodes:graph.nodes.filter(n=>!members.has(n.id)),edges:groupedEdges},true,true);
   // An unrelated operation can sit between two phases. Contracting that path
   // would produce a cycle, so retain the individual cards in that case.
   try {levels(layout);} catch {
-   const original=visibleGraph({nodes,edges:raw.edges},showSystem,showHistory,showCoordinatorHistory);
-   return {graph,layout:original,parent,phases:[]};
+   return {graph:original,layout:original,parent,phases:[]};
   }
   return {graph,layout,parent,phases};
  }
@@ -184,6 +190,12 @@
  function phasePath(a,b,root,horizontal,from,to) {
   const internal=from>=0&&to>=0;
   const incoming=!horizontal&&from<0&&to>=0;
+  if(!horizontal&&from>=0&&to<0){
+   const sx=a.left-root.left+a.width,sy=a.top-root.top+a.height/2;
+   const tx=b.left-root.left+b.width/2,ty=b.top-root.top-3;
+   const side=Math.min(root.width-3,sx+12+from*4);
+   return 'M '+sx+' '+sy+' H '+side+' V '+(ty-10-from*4)+' H '+tx+' V '+ty;
+  }
   if(!incoming&&(!internal||to===from+1))return edgePath(a,b,root,!internal&&horizontal);
   const sx=a.left-root.left+(incoming?a.width/2:a.width);
   const sy=a.top-root.top+(incoming?a.height:a.height/2);
@@ -407,10 +419,16 @@
   function nodeFiles(node) {
    return node.presentation_status==='awaiting_validation' ? node.output_bundle?.files||[] : node.artifacts||[];
   }
+  const phaseDuration=node=>node.phase_running_seconds===null?'Not recorded':
+   duration(node.phase_running_seconds??node.elapsed_seconds);
+  const closedReview=run=>Boolean(run.abandonment)||run.status==='cancelled';
   function showNode(node) {
    const run=currentRun,box=openDialog(node.label);
    const validation=run.validation_context?.parent_id===node.id;
-   box.append(el('p',nodeKind(node)+' · '+(validation?reviewStatus(run):status(node))+' · '+duration(node.elapsed_seconds)));
+   const last=closedReview(run)&&node.status==='running'&&!awaitingReturn(node);
+   const state=last?'Last reported running':validation?reviewStatus(run):status(node);
+   box.append(el('p',nodeKind(node)+' · '+state+' · Elapsed '+duration(node.elapsed_seconds)));
+   if(node.phase_running_seconds!==undefined)box.append(el('p','Recorded running time · '+phaseDuration(node)));
    if (node.agent_id) box.append(el('p','Agent: '+node.agent_id));
    if (node.attempt) box.append(el('p','Attempt '+node.attempt+(node.historical?' · Previous attempt':'')));
    if(node.reservation) box.append(el('p','Reservation '+node.reservation.phase.replaceAll('_',' ')));
@@ -504,7 +522,7 @@
    if (edge.kind==='handoff') {
     box.append(el('p','Recorded file handoff.'));
     void files(box,run,[],[{artifacts:edge.artifacts}]);
-   } else box.append(el('p',edge.viaHidden?'Workflow dependency through hidden coordinator/system steps. No direct file handoff is implied.':'Workflow dependency. Exact transferred files were not recorded for this connection.'));
+   } else box.append(el('p',edge.viaHidden?'Workflow dependency through hidden steps. No direct file handoff is implied.':'Workflow dependency. Exact transferred files were not recorded for this connection.'));
   }
   function awaitingReturn(node) {
    return ['awaiting_validation','awaiting_reconciliation'].includes(node.presentation_status);
@@ -620,15 +638,20 @@
     : 'Historical producing attempt: retained save receipt only. The earlier graph was not captured. Select Active review for current progress.','wr-version-context wr-legend'));
    const {graph,layout,parent,phases}=reviewLayout(run,showSystem,showHistory,showCoordinatorHistory);
    const validation=parent && run.validation_context?.parent_id===parent.id ? run.validation_context : null;
-   const active=(validation?.active_phases||[]).map(p=>run.workflow.nodes.find(n=>n.id===p.id&&n.phase===p.phase))
-    .filter(n=>n&&!n.historical&&n.status==='running'&&!awaitingReturn(n));
-   const collapsed=parent && collapsedValidation===parent.id;
+   const closed=closedReview(run);
+   const activeIds=closed&&parent?.status==='running'?run.validation_phase_ids:
+    validation?.active_phases?.map(p=>p.id);
+   const active=(run.workflow?.nodes||[]).filter(n=>activeIds?.includes(n.id)&&
+    !n.historical&&n.status==='running'&&!awaitingReturn(n));
+   const collapsed=phases.length>0&&collapsedValidation===parent.id;
    const phaseIds=new Set(phases.map(n=>n.id));
    const nodes=graph.nodes;
    const counted=active.length ? [...nodes.filter(n=>n!==parent),...active.filter(n=>!nodes.includes(n))] : nodes;
    const count=s=>counted.filter(n=>!n.historical&&
     (awaitingReturn(n)?n.presentation_status:n.status)===s).length;
-   host.append(el('p',count('running')+' running · '+count('completed')+' completed · '+count('pending')+' pending'+
+   const runningLabel=closed&&count('running')?' last reported running':' running';
+   if(closed&&count('running')&&!run.abandonment)host.append(el('p','Review closed. External worker termination unverified.','wr-legend'));
+   host.append(el('p',count('running')+runningLabel+' · '+count('completed')+' completed · '+count('pending')+' pending'+
     (count('awaiting_reconciliation')?' / '+count('awaiting_reconciliation')+' awaiting reconciliation':'')+
     (count('blocked')?' / '+count('blocked')+' blocked':'')+
     (count('awaiting_validation')?' / '+count('awaiting_validation')+' awaiting validation':'')+
@@ -684,16 +707,21 @@
      card.append(el('small',node===parent?'Validation stage':nodeKind(node),'wr-kind'));
      const info=button('ⓘ',()=>showNode(node));info.className='wr-info';info.dataset.workflowNode=node.id;
      info.setAttribute('aria-label','Details and files for '+node.label);card.append(info);
-     const current=node===parent&&parent.status==='running'&&active.length>0;
+     const last=closed&&node.status==='running'&&!awaitingReturn(node);
+     if(last)card.dataset.state='superseded';
+     const current=!closed&&node===parent&&parent.status==='running'&&active.length>0;
      if(current)card.dataset.state=active.some(n=>run.progress_warning_nodes?.includes(n.id))?'warning':'running';
-     const state=current ? active.map(n=>phaseText(run,n)+' · '+duration(n.elapsed_seconds)).join(' / ') : status(node);
+     const state=last?'Last reported running':current ?
+      active.map(n=>phaseText(run,n)+' · '+phaseDuration(n)).join(' / ') : status(node);
      card.append(el('strong',title),el('span',state,'wr-status'));
      if(current&&parentSignal(validation))card.append(el('small',parentSignal(validation),'wr-parent-signal'));
+     if(current&&validation.supervisor_hold)card.append(el('small',validation.supervisor_hold,'wr-parent-signal'));
      const observed=node.execution_timings?.observed_host_span?.seconds;
      const returned=awaitingReturn(node)||
       ((node.status==='blocked'||(node.status==='completed'&&node.checkpoint))&&node.reservation?.activation?.id?.startsWith('sub-'));
      const timing=returned?
-      (Number.isFinite(observed)?'Host '+duration(observed)+' / ':'Host timing unavailable / '):coordinatorTask(node)?(node.started_at!=null?duration(node.elapsed_seconds):node.status==='pending'?'Not started':'Unavailable')+' · ':
+      (Number.isFinite(observed)?'Host '+duration(observed)+' / ':'Host timing unavailable / '):isPhase?phaseDuration(node)+' · ':
+      coordinatorTask(node)?(node.started_at!=null?duration(node.elapsed_seconds):node.status==='pending'?'Not started':'Unavailable')+' · ':
       node.started_at?duration(node.elapsed_seconds)+' · ':'';
      if(node===parent)card.append(el('small','Stage elapsed · '+duration(node.elapsed_seconds)));
      card.append(el('small',(node===parent?'':timing)+nodeFiles(node).length+' files'+
@@ -701,8 +729,10 @@
      cards.set(node.id,card);
      return card;
    }
+   let groupCard=null;
    function validationGroup() {
     const group=el('section',undefined,'wr-validation-group');
+    groupCard=group;
     group.setAttribute('aria-label','Scenario validation and recorded phases');
     const toggle=control(collapsed?'Expand phases':'Collapse phases',()=>{
      collapsedValidation=collapsed?null:parent.id;
@@ -749,10 +779,12 @@
     const defs=doc.createElementNS(NS,'defs'),marker=doc.createElementNS(NS,'marker');
     for(const [k,v] of Object.entries({id:'wr-arrow',viewBox:'0 0 10 10',refX:'9',refY:'5',markerWidth:'6',markerHeight:'6',orient:'auto'}))marker.setAttribute(k,v);
     const tip=doc.createElementNS(NS,'path');tip.setAttribute('d','M 0 0 L 10 5 L 0 10 Z');marker.append(tip);defs.append(marker);svg.append(defs);
-    for(const edge of graph.edges) {
-     const a=cards.get(edge.source)?.getBoundingClientRect(),b=cards.get(edge.target)?.getBoundingClientRect();if(!a||!b)continue;
+    const horizontal=horizontalGraph(win);
+    for(const edge of (collapsed?layout:graph).edges) {
+     const source=!horizontal&&groupCard&&edge.source===parent.id?groupCard:cards.get(edge.source);
+     const a=source?.getBoundingClientRect(),b=cards.get(edge.target)?.getBoundingClientRect();if(!a||!b)continue;
      const path=doc.createElementNS(NS,'path'),title=doc.createElementNS(NS,'title');
-     path.setAttribute('d',phasePath(a,b,root,horizontalGraph(win),
+     path.setAttribute('d',phasePath(a,b,root,horizontal,
       phases.findIndex(p=>p.id===edge.source),phases.findIndex(p=>p.id===edge.target)));
      path.setAttribute('marker-end','url(#wr-arrow)');path.dataset.kind=edge.kind;
      path.setAttribute('tabindex','0');path.setAttribute('role','button');

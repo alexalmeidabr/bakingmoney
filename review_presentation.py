@@ -123,6 +123,9 @@ def _validation_phases(stage, activities, now, events):
     parent, closures, starts, finishes = None, [], {}, {}
     for i, event in enumerate(events or ()):
         action, at = event.get('action'), event.get('at')
+        # Cancellation preserves the lease. A later trace may have the same timestamp.
+        if action in ('cancel', 'abandon_and_replace'):
+            break
         if action == 'activity':
             key, status = event.get('activity_id'), event.get('activity_status')
             if status in ('running', 'blocked'):
@@ -163,7 +166,7 @@ def _validation_phases(stage, activities, now, events):
 def _validation_context(run, active, warning, now, members):
     """Keep the validation lease visible without counting it alongside its running phases."""
     stage = run.get('stages', {}).get('scenario_validation', {})
-    if not members or run.get('abandonment') or run['status'] in {'completed', 'historical', 'cancelled'}:
+    if not members or run['status'] in {'completed', 'historical'}:
         return None
     parent_id = stage_node_id('scenario_validation', stage)
     if not any(node['id'] == parent_id for node in active):
@@ -228,6 +231,14 @@ def presentation(run, now, stage_names, events=None):
     if validation:
         active = [node for node in active if node['id'] != validation['parent_id']]
         warning = [key for key in warning if key != validation['parent_id']]
+        if run.get('abandonment') or run['status'] == 'cancelled':
+            # Keep the last recorded count without asserting live work or host termination.
+            validation = None
+        elif run.get('supervisor_version'):
+            from work_supervisor import global_hold
+            hold = global_hold(run)
+            if hold:
+                validation['supervisor_hold'] = hold
     status = run['status']
     if run.get('abandonment'):
         state = 'abandoned'

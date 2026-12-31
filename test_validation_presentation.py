@@ -64,6 +64,34 @@ class ValidationPresentationTests(unittest.TestCase):
         self.assertTrue(result['validation_context']['parent_progress_warning'])
         self.assertEqual(result['progress_warning_nodes'], [])
 
+    def test_validation_preserves_a_pending_host_acknowledgement_without_a_typed_blocker(self):
+        self.run.update(supervisor_version='work_supervisor_v1',
+                        recovery_dispatches={'dispatch': dict(state='committed', binding=dict(stage=STAGE))})
+        result = presentation(self.run, 400, STAGES)
+        self.assertEqual(result['unresolved_blockers'], [])
+        self.assertEqual(result['validation_context']['supervisor_hold'],
+                         'Reconcile committed host dispatch before retiring its binding')
+        self.run['recovery_dispatches']['dispatch']['state'] = 'accepted'
+        self.assertNotIn('supervisor_hold', presentation(self.run, 400, STAGES)['validation_context'])
+
+    def test_cancelled_and_replaced_reviews_preserve_last_count_and_exclude_late_phases(self):
+        self.run.update(status='cancelled', finished_at=400)
+        first = dict(action='activity', activity_id='payload', activity_status='running', at=120)
+        for action in ('cancel', 'abandon_and_replace'):
+            run = copy.deepcopy(self.run)
+            if action == 'abandon_and_replace':
+                run['abandonment'] = dict(worker_termination='unverified')
+            events = [dict(action='start', stage=STAGE, at=100), first, dict(action=action, at=400)]
+            with self.subTest(action=action):
+                result = presentation(run, 400, STAGES, events)
+                self.assertEqual(result['active_work_count'], 1)
+                self.assertNotIn('validation_context', result)
+                self.assertEqual(result['presentation_status'], 'abandoned' if action != 'cancel' else 'cancelled')
+                self.assertEqual(run['activities']['payload']['status'], 'running')
+                run['activities']['late'] = dict(self.child, id='late', started_at=400, progress_at=400)
+                events.append(dict(first, activity_id='late', at=400))
+                self.assertEqual(presentation(run, 400, STAGES, events)['validation_phase_ids'], ['payload'])
+
     def test_equal_timestamps_do_not_bind_a_phase_started_before_the_lease(self):
         self.child['started_at'] = 100
         phase = dict(action='activity', activity_id='payload', activity_status='running', at=100)

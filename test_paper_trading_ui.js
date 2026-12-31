@@ -1459,6 +1459,65 @@ test('allocation stays visible through a funding block and never replaces an act
   assert.doesNotMatch(table(),/7 planned|\$700\.00/);
 });
 
+test('final balance check supersedes preview estimates for waits and terminal blocks',async()=>{
+  const data=workflowData(), plan=data.current_plan;
+  plan.plan.rows=[{symbol:'AAA',action:'Add',suggested_share_count:6,executable_action_amount:600}];
+  plan.checks={'0':{stage:'complete',quote:{trading_session:'regular'}}};
+  const block={row_index:0,reason:'Balance changed',retry_at:data.server_time,
+    funding:{affordable_shares:2,limit_price:101,budget:249,minimum:300}};
+  const h=harness(()=>response(data));
+  const row=()=>texts(h.el('paper-plan-table').children[1].children[0]);
+  for (const state of ['active','completed']) {
+    plan.state=state;
+    plan.funding_waits=state==='active'?[block]:[];
+    plan.blocked=state==='completed'?[block]:[];
+    await h.app.refresh();
+    assert.match(row(),/6 planned.*2 affordable.*\$600\.00.*\$101\.00.*last checked/);
+    assert.match(row(),/Minimum trade.*\$303\.00.*\$54\.00 short/);
+    assert.doesNotMatch(row(),/9,309\.30|100\.10/);
+  }
+  delete plan.plan.rows[0].executable_action_amount;
+  await h.app.refresh();
+  assert.doesNotMatch(row(),/9,309\.30/);
+  plan.orders=[{id:'one',cycle_id:plan.id,row_index:0,symbol:'AAA',side:'BUY',state:'PARTIAL',quantity:5,limit_price:102,filled:1}];
+  await h.app.refresh();
+  assert.match(row(),/5.*6 planned.*\$510\.00.*\$102\.00.*1.*Partially filled/);
+  assert.doesNotMatch(row(),/affordable|short|checked/i);
+});
+
+test('cash shortfall includes any unfunded reserve, buffer and fee',async()=>{
+  const data=workflowData(), plan=data.current_plan;
+  plan.plan.rows=[{symbol:'AAA',action:'Add',suggested_share_count:6,executable_action_amount:600}];
+  plan.preview_results=[{row_index:0,state:'blocked',reason:'No available cash.'}];
+  plan.checks={'0':{funding:{affordable_shares:0,limit_price:100,minimum:300,budget:0,
+    cash:500,settled_cash:50,available_funds:1000,reserve_and_commitments:30,buffer:100,fee:1}}};
+  const h=harness(()=>response(data));await h.app.refresh();
+  const text=texts(h.el('paper-plan-table'));
+  assert.match(text,/6 planned.*0 affordable/);
+  assert.match(text,/Action plan.*\$681\.00 short/);
+  assert.match(text,/Minimum trade.*\$381\.00 short/);
+});
+
+test('exact minimum at a decimal limit does not require an extra share',async()=>{
+  const data=workflowData(), plan=data.current_plan;
+  plan.plan.rows=[{symbol:'AAA',action:'Add',suggested_share_count:20,executable_action_amount:408}];
+  plan.preview_results=[{row_index:0,state:'blocked',reason:'Insufficient cash.'}];
+  plan.checks={'0':{funding:{affordable_shares:14,limit_price:20.40,minimum:306,budget:300}}};
+  const h=harness(()=>response(data));await h.app.refresh();
+  assert.match(texts(h.el('paper-plan-table')),/Minimum trade.*15 shares.*\$306\.00.*\$6\.00 short/);
+});
+
+test('a later spread block does not show the old preview size as an order',async()=>{
+  const data=workflowData(), plan=data.current_plan;
+  plan.plan.rows=[{symbol:'AAA',action:'Add',suggested_share_count:95,executable_action_amount:9500}];
+  plan.state='completed';
+  plan.blocked=[{row_index:0,reason:'Spread too wide'}];
+  const h=harness(()=>response(data));await h.app.refresh();
+  const text=texts(h.el('paper-plan-table'));
+  assert.match(text,/95 planned.*\$9,500\.00.*Blocked/);
+  assert.doesNotMatch(text,/9,309\.30|100\.10/);
+});
+
 test('spread wait shows the check number and due time without creating working orders',async()=>{
   const data=status({activity:{working:true,pending_orders:0,active_cycles:1},monitor_running:true});
   data.control.state='manual';

@@ -20,7 +20,7 @@ def lifecycle_events(connection, run):
         ' FROM work_review_events WHERE run_id=? AND revision<=? ORDER BY revision',
         (run['id'], run['revision'])).fetchall()
     events = [dict(revision=row[0], **dict(zip(fields, row[1:]))) for row in rows]
-    # Both reconciliation events complete an existing lease. Preserve the
+    # Reconciliation events complete an existing lease. Preserve the
     # distinct journal actions but project completion for runtime and closure.
     for event in events:
         # Only an activity update owns the nested activity ID. Some clients
@@ -29,7 +29,7 @@ def lifecycle_events(connection, run):
             event['activity_id'] = None
         if event['action'] != 'recover_output':
             event['activity_target'] = None
-        if event['action'] in {'reconcile_save', 'reconcile_readback'}:
+        if event['action'] in {'reconcile_validation', 'reconcile_save', 'reconcile_readback'}:
             event['action'] = 'complete'
     return events
 
@@ -283,7 +283,8 @@ def closed_activity_updates(connection, run):
     closed = connection.execute("""SELECT revision FROM work_review_events
         WHERE run_id=? AND revision<=? AND (
             json_extract(data,'$.action') IN ('cancel','abandon_and_replace') OR
-            (json_extract(data,'$.action') IN ('complete','reconcile_readback') AND json_extract(data,'$.stage')=?) OR
+            (json_extract(data,'$.action') IN ('complete','reconcile_validation','reconcile_readback')
+             AND json_extract(data,'$.stage')=?) OR
             (json_extract(data,'$.action')='challenge_decision' AND
              json_extract(data,'$.decision') IN ('no_change','supplement_only')))
         ORDER BY revision DESC LIMIT 1""", (run['id'], run['revision'], final)).fetchone()

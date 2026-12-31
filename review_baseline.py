@@ -109,11 +109,16 @@ def execution_baseline(run, stages):
                   scenarios=stages['scenario_validation'], final_validation=['scenario_validation'])
     states = run['stages']
     validation = states.get('scenario_validation', {})
+    # Journal reconciliation closes an earlier dry run. The intervening hold
+    # is not analytical time and does not create another validation phase.
+    reconciliation = validation.get('proposal', {}).get('reconciliation')
+    if reconciliation:
+        validation = dict(validation, finished_at=reconciliation['blocked_at'])
     completed = validation.get('status') == 'completed'
     periods = {}
     for names in groups.values():
         for name in names:
-            s = states.get(name, {})
+            s = validation if name == 'scenario_validation' else states.get(name, {})
             periods[name] = (_interval(s.get('started_at'), s.get('finished_at'))
                              if s.get('status') == 'completed' else None)
     first = _first_stage_start(run, periods)

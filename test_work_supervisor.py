@@ -4298,7 +4298,7 @@ class WorkSupervisorTests(unittest.TestCase):
         self.assertIn('omission_auditor', self.store.update('run', event)['supervision']['ready'])
 
     def setup_proposal(self, save=True, *, substitute_challenge=False, peer_dependency=False, correction=False,
-                       evidence_only=False, substitute_preview=False, assessment=None):
+                       evidence_only=False, substitute_preview=False, assessment=None, transport_block=False):
         from test_agent_scenario_submission import AgentScenarioSubmissionTests
         import web_server as web
         from unittest.mock import patch
@@ -4375,9 +4375,11 @@ class WorkSupervisorTests(unittest.TestCase):
             files = [self.put(item['path'], json.dumps(doc).encode()) for item,doc in zip(outputs,docs)]
             self.apply('checkpoint_assignment', files=files, lease_id=lease)
             self.apply('complete', artifacts=files, lease_id=lease)
-        return self.validate_proposal(substitute_challenge, correction, substitute_preview=substitute_preview)
+        return self.validate_proposal(substitute_challenge, correction, substitute_preview=substitute_preview,
+                                      transport_block=transport_block)
 
-    def validate_proposal(self, substitute_challenge=False, correction=False, prefix='', substitute_preview=False):
+    def validate_proposal(self, substitute_challenge=False, correction=False, prefix='', substitute_preview=False,
+                          transport_block=False):
         payload = self.payload
         self.stage = 'scenario_validation'
         challenge = payload['economic_review']['challenge']
@@ -4405,18 +4407,53 @@ class WorkSupervisorTests(unittest.TestCase):
         if substitute_challenge:
             files.append(self.put(prefix+'extra-challenge.json',json.dumps(challenge).encode()))
         self.apply('activity', activity=dict(body, status='completed',artifacts=files))
-        if substitute_preview:
+        if substitute_preview or transport_block:
             r = self.apply('start', input_hash=canonical_hash(self.research), agent_id='validator')
             lease = r['stages'][self.stage]['lease_id']
             self.apply('output_contract', lease_id=lease, dependencies=refs+[self.put('validator-input.json',
                        json.dumps(self.research).encode())], outputs=[
-                       dict(path='request.json', kind='output'), dict(path='declared.json', kind='output'),
+                       dict(path='request.json', kind='output'),
+                       dict(path='preview.json', kind='companion') if transport_block else
+                       dict(path='declared.json', kind='output'),
                        dict(path='validation-notes.json', kind='handoff')])
         else:
             r = self.apply('start', input_hash='2'*64, agent_id='validator')
-        preview = self.web.submit_agent_scenarios(self.conn, 'TEST', payload)
+        delivered = payload
+        if transport_block:
+            phase = dict(id='preview', kind='coordinator', stage=self.stage, label='Dry run',
+                         agent_id='validator', input_hash=canonical_hash(payload),
+                         phase='final_dry_run', status='running')
+            self.apply('activity', activity=phase)
+            delivered = json.loads(json.dumps(payload), parse_float=lambda x:
+                                   int(float(x)) if float(x).is_integer() else float(x))
+        preview = self.web.submit_agent_scenarios(self.conn, 'TEST', delivered)
         request = self.put(prefix+'request.json', json.dumps(payload).encode())
         response = self.put(prefix+'preview.json', json.dumps(dict(ok=True, **preview)).encode())
+        if transport_block:
+            import review_continuation as policy
+            files = [request, response, self.put('validation-notes.json', b'{"checked":true}')]
+            self.clock += 12
+            self.apply('checkpoint_assignment', lease_id=lease, files=files)
+            self.apply('adopt_recovery_policy', policy_version=policy.VERSION, reason='Bounded recovery',
+                       document=self.put('policy.md', policy.policy_document()))
+            self.apply('activity', activity=dict(phase, status='completed'))
+            event = self.event('complete', lease_id=lease, artifacts=files,
+                               proposal=dict(request=request, preview=response))
+            event['event_id'] = 'rejected-completion'
+            with self.assertRaisesRegex(RunConflict, 'Archived preview'):
+                self.store.update('run', event)
+            diagnostic = dict(run_id='run', stage=self.stage, status_code=409,
+                              rejected_event_id=event['event_id'], expected_revision=event['expected_revision'],
+                              error='Archived preview differs from current dry run',
+                              submission_hash=preview['submission_hash'], request=request, preview=response)
+            pin = self.put('diagnostic.json', json.dumps(diagnostic).encode())
+            blocked = self.apply('classify_blocker', lease_id=lease, blocker=dict(
+                id='transport', category='unsupported_contract', owner='validator', reason='Number format',
+                remediation='Compare fingerprints', completion_criteria='Exact reproduction',
+                evidence=[pin, request, response]))
+            return self.event('reconcile_validation', lease_id=lease, blocker_id='transport',
+                              manifest=blocked['stages'][self.stage]['checkpoint']['manifest'],
+                              diagnostic=pin, reason='Verify sealed preview')
         if substitute_preview:
             files = [request, self.put('declared.json', b'{"ok":false}'), self.put('validation-notes.json', b'{}')]
             self.apply('checkpoint_assignment', lease_id=lease, files=files)
@@ -4428,6 +4465,128 @@ class WorkSupervisorTests(unittest.TestCase):
         with self.assertRaisesRegex(RunConflict, 'Archived preview'):
             self.store.update('run', dict(event, artifacts=[request,bad], proposal=dict(request=request,preview=bad)))
         return self.store.update('run', event)['supervision']['proposal_id']
+
+    def test_reconcile_validation(self):
+        from review_recovery import validation_guidance
+        from review_validation_reconciliation import candidate, VERSION
+        from unittest.mock import patch
+        self.assertEqual(capabilities()['validation_reconciliation_version'], VERSION)
+        event = self.setup_proposal(save=False, transport_block=True)
+        before = self.get()
+        self.assertEqual(validation_guidance(before, self.stage, None), 'inspect_validation_reconciliation')
+        previous = dict(before['blockers']['transport'], status='resolved', id='prior')
+        self.assertIsNone(candidate(dict(before, blockers=dict(before['blockers'], prior=previous))))
+        self.assertIsNone(candidate(dict(before, recovery_dispatches={
+            'unknown': dict(state='committed', binding=dict(stage=self.stage))})))
+        self.clock += 900
+        with patch.object(self.store, 'preview_validator', wraps=self.store.preview_validator) as validator:
+            after = self.store.update('run', event)
+            self.assertEqual(self.store.update('run', event)['revision'], before['revision'] + 1)
+            validator.assert_called_once()
+        self.assertEqual(after['status'], 'completed')
+        self.assertEqual(after['review_outcome'], 'dry_run_complete')
+        self.assertEqual(after['blockers']['transport']['status'], 'resolved')
+        self.assertFalse(after['save_required'])
+        self.assertEqual(before['activities'], after['activities'])
+        for name, old in before['stages'].items():
+            stage = after['stages'][name]
+            self.assertEqual(old['attempt'], stage['attempt'])
+            for key in ('lease_id', 'output_bundle', 'checkpoint', 'execution_attempts'):
+                self.assertEqual(old.get(key), stage.get(key))
+        p = after['stages'][self.stage]['proposal']
+        audit = p['reconciliation']
+        self.assertEqual(audit['diagnostic'], event['diagnostic'])
+        self.assertEqual(p['submission_hash'], self.web._agent_submission_hash(self.payload))
+        self.assertNotEqual(p['submission_hash'], audit['transport_submission_hash'])
+        self.assertGreater(audit['converted_numbers'], 0)
+        self.assertEqual(after['workflow']['execution_baseline']['through_validation_seconds'], 12)
+        self.assertIn('preview', after['validation_phase_ids'])
+        self.assertEqual(after['workflow']['execution_baseline']['validation_phases']['final_dry_run']['seconds'], 12)
+        self.assertEqual(after['elapsed_seconds'], 912)
+        self.assertEqual(after['execution_elapsed_seconds'], 12)
+        graph = next(n for n in after['workflow']['nodes'] if n.get('stage') == self.stage and n['origin'] == 'stage')
+        self.assertEqual(graph['elapsed_seconds'], 12)
+        with self.assertRaises(RunConflict):
+            self.store.update('run', dict(event, event_id='again', expected_revision=after['revision']))
+
+    def test_reconcile_validation_rolls_back(self):
+        from unittest.mock import patch
+        import math
+        event = self.setup_proposal(save=False, transport_block=True)
+        before = self.get()
+        from review_preparation import _json
+        for mismatch in (dict(expected_revision=1), dict(rejected_event_id='request-1'),
+                         dict(run_id='other'), dict(status_code=409.0)):
+            with self.subTest(mismatch=mismatch), patch('review_validation_reconciliation._json',
+                    side_effect=lambda raw: dict(_json(raw), **mismatch)), self.assertRaises(RunConflict):
+                self.store.update('run', event)
+        for change in (dict(stage='save'), dict(lease_id='other'), dict(blocker_id='other'),
+                       dict(manifest=event['diagnostic']), dict(diagnostic=event['manifest']),
+                       dict(expected_revision=1), dict(artifacts=[]), dict(proposal={}),
+                       dict(saved_version_id=1), dict(reason='')):
+            with self.subTest(change=change), self.assertRaises((ValueError, RunConflict)):
+                self.store.update('run', dict(event, **change))
+        for name in ('base_validator', 'unsaved_validator'):
+            with patch.object(self.store, name, side_effect=RunConflict('not current')):
+                with self.assertRaisesRegex(RunConflict, 'not current'):
+                    self.store.update('run', event)
+        verify = self.store.preview_validator
+        def altered(run, request):
+            preview = verify(run, request)
+            mid = preview['scenarios'][0]
+            mid['price_mid'] = math.nextafter(mid['price_mid'], math.inf)
+            return preview
+        with patch.object(self.store, 'preview_validator', side_effect=altered):
+            with self.assertRaisesRegex(RunConflict, 'Archived preview differs'):
+                self.store.update('run', event)
+        for name in ('scenario_a-output.json', 'economic-challenge.json', 'request.json',
+                     'preview.json', 'diagnostic.json', event['manifest']['path']):
+            path = self.archive.path('TEST', 'run', name)
+            raw = path.read_bytes()
+            try:
+                path.write_bytes(b'{}')
+                with self.subTest(name=name), self.assertRaises((RunConflict, ValueError)):
+                    self.store.update('run', event)
+            finally:
+                path.write_bytes(raw)
+        self.assertEqual(self.get(), before)
+        extra = dict(before['blockers']['transport'], id='second', category='analytical_validation')
+        self.apply('classify_blocker', lease_id=event['lease_id'], blocker={k:extra[k] for k in
+                   ('id','category','owner','reason','remediation','completion_criteria','evidence')})
+        with self.assertRaises(RunConflict):
+            self.store.update('run', dict(event, expected_revision=self.get()['revision'], event_id='again'))
+        self.assertEqual(self.get()['blockers']['transport']['status'], 'open')
+
+    def test_reconcile_validation_cannot_enter_approval(self):
+        event = self.setup_proposal(save=True, transport_block=True)
+        with self.assertRaisesRegex(RunConflict, 'read-only'):
+            self.store.update('run', event)
+        self.assertNotIn('proposal', self.get()['stages'][self.stage])
+
+    def test_reconcile_validation_requires_exact_transport(self):
+        from review_proposal import read_saved_preview
+        from review_validation_reconciliation import compare_transport
+        from web_server import _agent_submission_hash
+        payload = dict(dry_run=True, samples=[1.0, False, '2.0', 0.125, dict(value=-3.0)])
+        wire = dict(payload, samples=[1, False, '2.0', 0.125, dict(value=-3)])
+        def result(request):
+            return dict(submission_hash=_agent_submission_hash(request))
+        audit = dict(transport_submission_hash=result(wire)['submission_hash'])
+        self.assertEqual(compare_transport(payload, result(payload), result(wire), audit), result(payload))
+        self.assertEqual(audit['converted_numbers'], 2)
+        for changed in (payload, dict(wire, extra=True), dict(wire, samples=[1, 0, '2.0', 0.125, dict(value=-3)]),
+                        dict(wire, samples=[1, False, '2.0', 0.12500000000000003, dict(value=-3)])):
+            with self.assertRaises(RunConflict):
+                compare_transport(payload, result(payload), result(changed),
+                                  dict(transport_submission_hash=result(changed)['submission_hash']))
+        with self.assertRaises(RunConflict):
+            compare_transport(payload, result(wire), result(wire), audit)
+        with self.assertRaises(RunConflict):
+            compare_transport(payload, result(payload), result(wire), dict(transport_submission_hash='0'*64))
+        with self.assertRaisesRegex(RunConflict, 'Unsafe'):
+            compare_transport(dict(payload, unsafe=2**53), result(payload), result(wire), audit)
+        with self.assertRaises(ValueError):
+            read_saved_preview(b'{"sample": 1.0000000000000000001}')
 
     def approve_and_start(self, pid):
         self.store.operator_decision('run', self.event('decide_proposal', operator='fixture',

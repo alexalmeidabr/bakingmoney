@@ -731,7 +731,7 @@ def _archived_preview(raw):
     return result
 
 
-def capture(store, run, event):
+def capture(store, run, event, *, reconciliation=None):
     from work_supervisor import require_current
     require_current(store, run)
     clear_for_proposal(run, store.archive, store)
@@ -742,7 +742,8 @@ def capture(store, run, event):
     if any(p not in event['artifacts'] for p in (request, preview)):
         raise ValueError('Retain request and preview as separate validation artifacts')
     _check_proposal_records(run, request, preview)
-    payload = _json(check_file(store.archive, run, request))
+    raw = check_file(store.archive, run, request)
+    payload = read_saved_preview(raw) if reconciliation is not None else _json(raw)
     result = _archived_preview(check_file(store.archive, run, preview))
     if (not isinstance(payload, dict) or payload.get('dry_run') is not True
             or payload.get('work_review_run_id') != run['id']
@@ -762,6 +763,9 @@ def capture(store, run, event):
     prices = {s['scenario_name']: s['price_mid'] for s in actual['scenarios']}
     if not prices['Bear'] < prices['Base'] < prices['Bull']:
         raise RunConflict('Aggregated scenario midpoints must increase from Bear to Base to Bull')
+    if reconciliation is not None:
+        from review_validation_reconciliation import compare_transport
+        result = compare_transport(payload, actual, result, reconciliation)
     if not _matches_preview(actual, result):
         raise RunConflict('Archived preview differs from current dry run')
     verify_authors(run, store.archive, payload)
@@ -771,6 +775,8 @@ def capture(store, run, event):
     proposal = dict(run_id=run['id'], base_version_id=run['base_version_id'],
                     lease_id=event['lease_id'], request=request, preview=preview,
                     submission_hash=actual['submission_hash'], result_hash=fingerprint(actual))
+    if reconciliation is not None:
+        proposal['reconciliation'] = reconciliation
     proposal['id'] = fingerprint(proposal)
     return proposal
 

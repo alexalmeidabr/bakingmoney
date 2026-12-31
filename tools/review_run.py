@@ -54,8 +54,12 @@ class HTTPStore:
 
 def print_cli_json(value, *, allow_nan=True):
     """Keep terminal text readable and redirected JSON safe for Windows and UTF-8 readers."""
-    isatty = getattr(sys.stdout, 'isatty', None)
-    interactive = callable(isatty) and isatty()
+    try:
+        isatty = getattr(sys.stdout, 'isatty', None)
+        interactive = callable(isatty) and isatty()
+    except (OSError, ValueError, NotImplementedError):
+        # A writable capture stream may not support terminal detection.
+        interactive = False
     print(json.dumps(value, ensure_ascii=not interactive, allow_nan=allow_nan))
 
 def atomic_json(path, value):

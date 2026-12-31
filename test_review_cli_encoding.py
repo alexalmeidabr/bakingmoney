@@ -1,7 +1,7 @@
 """Run the Work command-line entry points against disposable loopback storage."""
 from contextlib import redirect_stdout
 import hashlib
-from io import StringIO
+from io import StringIO, UnsupportedOperation
 import json
 import os
 from pathlib import Path
@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 import test_evaluation_archive_http as fixtures
-from tools import review_corrector, review_inputs
+from tools import review_corrector, review_inputs, review_run
 
 
 TEXT = 'Praça – € 東 📊\n"quoted" \\u2013'
@@ -27,6 +27,7 @@ class RedirectedWorkTests(unittest.TestCase):
     def cli(self, tool, *args, encoding='cp1252', code=0):
         result = subprocess.run(
             [sys.executable, f'tools/{tool}.py', *args, '--api', self.url],
+            cwd=Path(__file__).resolve().parent,
             env={**os.environ, 'PYTHONIOENCODING': encoding},
             capture_output=True, timeout=15)
         self.assertEqual(result.returncode, code, result.stderr)
@@ -96,6 +97,28 @@ class RedirectedWorkTests(unittest.TestCase):
 
 
 class WorkOutputStreamTests(unittest.TestCase):
+    def test_create_returns_committed_run_when_terminal_probe_is_unsupported(self):
+        with tempfile.TemporaryDirectory() as td:
+            db = Path(td) / 'ops.db'
+            spec = Path(td) / 'create.json'
+            spec.write_text(json.dumps(dict(symbol='TEST', base_version_id=1,
+                input_hashes={'old': 'a'*64}, run_id='cli', save_required=False)), encoding='utf-8')
+            with redirect_stdout(StringIO()) as out, \
+                    patch.object(out, 'isatty', side_effect=UnsupportedOperation('no terminal')):
+                self.assertEqual(review_run.main(['create', '--db', str(db), '--file', str(spec)]), 0)
+            self.assertTrue(out.getvalue().isascii())
+            receipt = json.loads(out.getvalue())
+            stored = review_run.ReviewRunStore(db).get('cli')
+            self.assertEqual((receipt['id'], receipt['revision']), ('cli', 0))
+            self.assertEqual(stored['revision'], receipt['revision'])
+
+    def test_output_failure_propagates_without_retry(self):
+        with redirect_stdout(StringIO()) as out, \
+                patch.object(out, 'write', side_effect=BrokenPipeError) as write, \
+                self.assertRaises(BrokenPipeError):
+            review_run.print_cli_json({'reason': TEXT})
+        write.assert_called_once()
+
     def test_correction_plan_keeps_unicode_and_json_types(self):
         finding = {'status': 'held', 'reason': TEXT, 'values': [False, 1, 1.0, None]}
         reply = {'run': {'evidence_correction': {'cycles': [finding]}}}

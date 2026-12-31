@@ -17,7 +17,7 @@ from evaluation_archive import token
 from review_continuation import VERSION, dispatch_identity, host_stop
 from review_recovery import binding, RECOVERABLE_FAILURES, validation_hold
 from tools.review_recovery import get_file, matches_invocation, put_file
-from tools.review_run import HTTPStore
+from tools.review_run import HTTPStore, print_cli_json
 
 
 def confirm_isolation(host, run, role, digest):
@@ -151,7 +151,7 @@ def main():
         module, factory = args.host_adapter.split(':', 1)
         host = getattr(importlib.import_module(module), factory)()
     result = orchestrate(args.run, HTTPStore(args.api).request, host=host, max_dispatches=args.max_dispatches)
-    print(json.dumps(result, ensure_ascii=False))
+    print_cli_json(result)
     return 2 if result['status'] == 'held' else 0
 
 

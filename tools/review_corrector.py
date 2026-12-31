@@ -13,7 +13,7 @@ from evaluation_archive import token
 from review_correction import current, assignment_record, dispatch_binding, continuation_already_started
 from tools.review_orchestrator import _preserve
 from tools.review_recovery import get_file
-from tools.review_run import HTTPStore
+from tools.review_run import HTTPStore, print_cli_json
 
 
 def orchestrate(run_id, request, host=None):
@@ -145,10 +145,9 @@ def main():
     if args.execute:
         module, factory = args.host_adapter.split(':', 1)
         host = getattr(importlib.import_module(module), factory)()
-    import json
     result = (drive(args.run, HTTPStore(args.api).request, host) if args.watch else
               orchestrate(args.run, HTTPStore(args.api).request, host))
-    print(json.dumps(result, ensure_ascii=False))
+    print_cli_json(result)
     return 2 if result['status'] == 'held' else 0
 
 

@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from evaluation_archive import CHUNK_BYTES, ROLES, token
 from evaluation_transfer import MAX_ENTRIES, VERSION
 from review_preparation import _read
-from tools.review_run import HTTPStore
+from tools.review_run import HTTPStore, print_cli_json
 
 
 def _upload(prefix, entries, request):
@@ -161,7 +161,7 @@ def main():
     result = preserve_files('/api/evaluations/' + token(args.symbol.upper()) + '/' + token(args.run),
                             args.root, read_json(args.files), HTTPStore(args.api).request,
                             output_binding=read_json(args.binding), roles=read_json(args.roles))
-    print(json.dumps(result, ensure_ascii=False))
+    print_cli_json(result)
 
 
 if __name__ == '__main__':

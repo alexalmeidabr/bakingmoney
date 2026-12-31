@@ -52,6 +52,12 @@ class HTTPStore:
             raise ValueError('Invalid run ID')
         return self.request('/api/review-runs/' + id + '/events', event)['run']
 
+def print_cli_json(value, *, allow_nan=True):
+    """Keep terminal text readable and redirected JSON safe for Windows and UTF-8 readers."""
+    isatty = getattr(sys.stdout, 'isatty', None)
+    interactive = callable(isatty) and isatty()
+    print(json.dumps(value, ensure_ascii=not interactive, allow_nan=allow_nan))
+
 def atomic_json(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -143,7 +149,7 @@ def main(argv=None):
         if args.api:
             existing = reconcile_create(store, body)
             if existing is not None:
-                print(json.dumps(existing, ensure_ascii=False))
+                print_cli_json(existing)
                 return 0 if existing.get('status') not in ('failed', 'blocked') else 2
             if not args.requirements:
                 parser.error('New API create requires --requirements; reconcile deployed contracts before starting work')
@@ -178,7 +184,7 @@ def main(argv=None):
                     return 2
                 time.sleep(min(10, max(0, deadline - time.monotonic())))
                 result = store.get(args.run)
-    print(json.dumps(result, ensure_ascii=False))
+    print_cli_json(result)
     return 0 if result.get('status') not in ('failed', 'blocked') else 2
 if __name__ == '__main__':
     try:

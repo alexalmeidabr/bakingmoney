@@ -6,7 +6,7 @@ import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from tools.review_run import HTTPStore
+from tools.review_run import HTTPStore, print_cli_json
 from work_review_preflight import check_startup
 
 
@@ -25,7 +25,7 @@ def main(argv=None):
         if not args.symbol or not re.fullmatch('[A-Za-z0-9._-]+', args.symbol):
             parser.error('candidate requires --symbol')
         result = client.request('/api/analysis/' + args.symbol.upper() + '/core-evidence/candidate-preflight', payload)
-    print(json.dumps(result, ensure_ascii=False, allow_nan=False))
+    print_cli_json(result, allow_nan=False)
     return 0
 
 

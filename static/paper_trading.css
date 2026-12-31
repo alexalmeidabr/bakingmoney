@@ -37,7 +37,7 @@
 #paper-trading .paper-settings-dialog #paper-unsaved{margin-right:auto}
 @media(max-width:750px){#paper-trading .paper-workflow-status,#paper-trading .paper-settings-dialog .paper-settings-layout{grid-template-columns:1fr}#paper-trading .paper-settings-body{padding:16px 14px 0}#paper-trading .paper-settings-heading{padding:18px}#paper-trading .paper-settings-dialog .paper-settings-footer{padding:14px}}
 #paper-trading .paper-sandbox-dot{width:9px;height:9px;border-radius:50%;background:var(--paper-accent)}
-#paper-trading .paper-kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}
+#paper-trading .paper-kpis{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:12px}
 #paper-trading .paper-kpi{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:17px 19px;min-width:0}
 #paper-trading .paper-kpi span{display:block;color:var(--muted);font-size:11px;font-weight:600;margin-bottom:10px}
 #paper-trading .paper-kpi strong{font-size:21px;font-weight:650;letter-spacing:-.6px;overflow-wrap:anywhere}
@@ -111,6 +111,7 @@
 #paper-trading .paper-toast{position:fixed;bottom:24px;right:24px;z-index:1000;display:flex;align-items:flex-start;gap:16px;max-width:min(460px,calc(100vw - 40px));padding:14px 16px;border:1px solid #cce4de;border-radius:12px;background:#f0faf6;color:#155e50;box-shadow:0 8px 28px #10182820;font-size:12px;line-height:1.6}
 #paper-trading .paper-toast.error{border-color:#f5c2bc;background:#fff6f5;color:#a33228}
 #paper-trading .paper-toast button{min-height:20px;padding:0 4px;border:0;background:transparent;color:inherit;font-size:19px}
+@media(max-width:1450px){#paper-trading .paper-kpis{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @media(max-width:1100px){#paper-trading .paper-settings-layout{grid-template-columns:1fr}#paper-trading .paper-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:650px){#paper-trading .paper-header{flex-direction:column}#paper-trading .paper-account-badge{align-self:stretch}#paper-trading .paper-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}#paper-trading .paper-fields{grid-template-columns:1fr}#paper-trading .paper-card{padding:17px}#paper-trading .paper-help{width:min(300px,70vw)}#paper-trading .paper-kpi strong{font-size:18px}}
 

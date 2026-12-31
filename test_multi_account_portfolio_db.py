@@ -2,6 +2,7 @@ import os
 import tempfile
 import unittest
 from unittest import mock
+from ib_insync import IB
 
 import web_server
 
@@ -81,9 +82,34 @@ class FakeTicker:
 
 class FakeIB:
     def __init__(self, positions=None, summary_items=None, managed_accounts=None):
+        self._native = IB()
+        self.client, self.wrapper = self._native.client, self._native.wrapper
+        self.accountSummaryEvent = self._native.accountSummaryEvent
+        self.RequestTimeout = 1
         self._positions = positions or []
         self._summary_items = summary_items or []
         self._managed_accounts = managed_accounts or []
+        self.client.isReady = lambda: True
+        self.client.cancelPositions = lambda: None
+        self.client.reqPositions = self._download_positions
+        self.client.reqAccountSummary = self._download_summary
+        self.client.cancelAccountSummary = lambda request_id: None
+
+    def reqPositions(self):
+        return self._native.reqPositions()
+
+    def _run(self, awaitable):
+        return self._native._run(awaitable)
+
+    def _download_positions(self):
+        # A completed response, intentionally separate from positions().
+        self.wrapper._results['positions'].extend(self._positions)
+        self.wrapper.positionEnd()
+
+    def _download_summary(self, request_id, group, tags):
+        for item in self._summary_items:
+            self.wrapper.accountSummary(request_id, item.account, item.tag, item.value, item.currency)
+        self.wrapper.accountSummaryEnd(request_id)
 
     def positions(self):
         return self._positions

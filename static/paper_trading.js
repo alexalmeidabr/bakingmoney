@@ -79,7 +79,8 @@
       if (data?.control?.busy) return 'Checking paper account';
       if (!['manual','running'].includes(data?.control?.state)) return '';
       const plan=data?.current_plan, count=data?.activity?.pending_orders || 0;
-      if (plan?.state === 'active' && plan.funding_waits?.length) return 'Waiting for settled cash';
+      if (plan?.state === 'active' && plan.funding_waits?.length)
+        return plan.funding_waits.every(r=>r.awaiting_sale?.length) ? 'Waiting for sale confirmation' : 'Waiting for settled cash';
       if (plan?.state === 'active' && plan.spread_retries?.length && plan.next_index >= plan.plan.rows.length)
         return 'Waiting for spread checks';
       if (plan?.state === 'active' && count) {
@@ -485,9 +486,11 @@
         if (order) return orderRow(order,item);
         const result = results.find(r=>r.row_index === index);
         const funding = current.state === 'active' && current.funding_waits?.find(r=>r.row_index === index);
-        if (funding) return {...item, check:current.checks?.[String(index)], side:'Buy', state:'Waiting for funds', tone:'blocked',
+        if (funding) return {...item, check:current.checks?.[String(index)], side:'Buy', tone:'blocked',
+          state:funding.awaiting_sale?.length ? 'Waiting for sale' : 'Waiting for funds',
           trading_session:funding.trading_session,
-          reason:`Next balance check at ${new Date(funding.retry_at).toLocaleTimeString()}. ${funding.reason}`};
+          reason:funding.awaiting_sale?.length ? funding.reason :
+            `Next balance check at ${new Date(funding.retry_at).toLocaleTimeString()}. ${funding.reason}`};
         if (current.state === 'preview' && !current.stale && result?.funding_sales?.length)
           return {...item, check:current.checks?.[String(index)], side:'Buy', state:'Needs sale proceeds', tone:'blocked',
             trading_session:current.checks?.[String(index)]?.quote?.trading_session,
@@ -519,7 +522,7 @@
       });
       [...linked,...(data.open_orders || [])].forEach(order=>{if(!seen.has(order.id))entries.push(orderRow(order));});
       const summary=node('p','',parent); summary.id='paper-plan-summary'; summary.className='paper-plan-summary'; summary.setAttribute('role','status');
-      const counts = ['Planned','Needs sale proceeds','Waiting for funds','Waiting for quote','Waiting for spread','Blocked','Needs preview','Checking','Not attempted'].map(state=>[state,entries.filter(r=>r.state === state).length]).filter(([,n])=>n);
+      const counts = ['Planned','Needs sale proceeds','Waiting for sale','Waiting for funds','Waiting for quote','Waiting for spread','Blocked','Needs preview','Checking','Not attempted'].map(state=>[state,entries.filter(r=>r.state === state).length]).filter(([,n])=>n);
       const stateNote = current?.state === 'abandoned' ? 'Execution interrupted. ' : current?.stale ? 'Preview outdated. ' : current?.preview_status === 'incomplete' ? 'Preview incomplete. ' : current?.preview_status === 'checking' ? 'Preview checking. ' : current?.state === 'preview' && !current.preview_status ? 'Saved plan needs a new preview. ' : '';
       summary.textContent = stateNote + (current ? `${counts.map(([s,n])=>`${n} ${s.toLowerCase()}`).join(' · ') || 'Broker order status shown below'} · Updated ${new Date(current.created_at).toLocaleString()}` : 'Sync broker, then preview your action plan.');
       const note=node('p','Estimates only. Execution checks fresh quotes and balances and may skip blocked trades. Cash and turnover limits may reduce actual orders.',parent);

@@ -4,7 +4,7 @@ from datetime import timedelta
 import unittest
 from unittest.mock import Mock
 
-from paper_execution import TradingBlocked
+from paper_execution import MissingQuote, TradingBlocked
 import test_cash_management as cash_fixtures
 
 
@@ -75,7 +75,7 @@ class CashValidatedPreviewTests(unittest.TestCase):
             return result
         b.plan = reserve
         original = b.quote
-        def prices(item, data, fresh=False, **options):
+        def prices(item, data, **options):
             result = original(item, data, **options)
             if item['symbol']=='STK1':
                 result.update(bid=111.85, ask=112.03)
@@ -189,6 +189,153 @@ class CashValidatedPreviewTests(unittest.TestCase):
         self.engine.step()
         self.assertEqual(self.store.cycle(identity)['state'],'completed')
         self.assertEqual(len(self.broker.sent),1)
+
+    def ordinary_pair(self, cash):
+        b = self.broker
+        b.rows[0] = dict(b.rows[1], symbol='STK3', action='Sell')
+        b.data.update(cash=cash, settled_cash=cash, available_funds=90000,
+                      positions={'3':dict(conid=3, symbol='STK3', quantity=8)})
+        self.store.configure(dict(spread_retries=1, spread_retry_minutes=2,
+                                  quote_retries=3, quote_retry_seconds=2))
+        identity = self.preview_then_forbid_replanning()
+        self.execute(identity)
+        original = b.quote
+        self.misses = 0
+        self.wide_sale = False
+        def prices(item, data, **options):
+            q = original(item, data, **options)
+            if item['symbol'] == 'STK3' and self.wide_sale:
+                q.update(bid=99, ask=101)
+            if item['symbol'] == 'STK1' and self.misses:
+                self.misses -= 1
+                raise MissingQuote('missing sides', 1, q)
+            return q
+        b.quote = prices
+        return identity
+
+    def advance(self, seconds):
+        self.broker.now += timedelta(seconds=seconds)
+        self.engine.step()
+        return self.store.status()['current_plan']
+
+    def test_recovered_quote_waits_for_open_sale_and_submits_once(self):
+        self.ordinary_pair(200)
+        self.misses = 1
+        quote_wait, = self.advance(0)['quote_retries']
+        wait, = self.advance(2)['funding_waits']
+        self.assertTrue(wait['awaiting_sale'])
+        self.assertEqual(wait['funding_expires_at'], quote_wait['quote_expires_at'])
+        self.assertEqual(wait['quote_attempts'], 1)
+        self.broker.fill_order(0)
+        self.advance(1)
+        self.advance(5)
+        self.assertEqual([o['side'] for o in self.broker.sent], ['SELL','BUY'])
+        self.assertEqual(self.broker.sent[1]['quantity'], 8)
+
+    def test_open_sale_does_not_extend_original_quote_deadline(self):
+        self.ordinary_pair(200)
+        self.misses = 1
+        self.advance(0)
+        self.advance(2)
+        self.broker.fill_order(0)
+        plan = self.advance(30)
+        self.assertTrue(plan['blocked'])
+        self.assertEqual(len(self.broker.sent), 1)
+
+    def test_first_missing_quote_after_sale_is_bounded_by_funding_window(self):
+        self.ordinary_pair(200)
+        self.advance(0)
+        self.broker.fill_order(0)
+        self.misses = 1
+        prices = self.broker.quote
+        def delayed(*args, **kwargs):
+            self.broker.now += timedelta(seconds=5)
+            return prices(*args, **kwargs)
+        self.broker.quote = delayed
+        deadline = self.broker.now + timedelta(seconds=31)
+        wait, = self.advance(1)['quote_retries']
+        self.assertEqual(wait['quote_expires_at'], deadline.isoformat())
+        self.assertTrue(self.advance(25)['blocked'])
+        self.assertEqual(len(self.broker.sent), 1)
+
+    def test_independent_buy_passes_ordinary_sale_with_wide_spread(self):
+        self.ordinary_pair(15000)
+        self.wide_sale = True
+        plan = self.advance(0)
+        self.assertEqual([o['side'] for o in self.broker.sent], ['BUY'])
+        self.assertEqual(len(plan['spread_retries']), 1)
+        self.assertFalse(plan['funding_waits'])
+
+    def test_slow_claim_cannot_outlast_first_post_sale_recheck(self):
+        self.ordinary_pair(200)
+        self.advance(0)
+        self.broker.fill_order(0)
+        claim = self.store.claim
+        def delayed(*args, **kwargs):
+            self.broker.now += timedelta(seconds=30)
+            return claim(*args, **kwargs)
+        self.store.claim = delayed
+        plan = self.advance(1)
+        self.assertIn('funding window expired', plan['blocked'][0]['reason'])
+        self.assertEqual(len(self.broker.sent), 1)
+
+    def test_cash_short_buy_kept_while_ordinary_sale_awaits_spread(self):
+        self.ordinary_pair(200)
+        self.wide_sale = True
+        plan = self.advance(0)
+        self.assertEqual(len(plan['funding_waits']), 1)
+        self.assertFalse(self.broker.sent)
+        self.wide_sale = False
+        self.advance(120)
+        self.assertEqual([o['side'] for o in self.broker.sent], ['SELL'])
+        self.broker.fill_order(0)
+        self.advance(1)
+        self.assertEqual([o['side'] for o in self.broker.sent], ['SELL','BUY'])
+
+    def miss_during_funding(self, count=1):
+        self.unsettled()
+        b = self.broker
+        prices = b.quote.side_effect
+        def missing(item, data, **options):
+            nonlocal count
+            q = prices(item, data, **options)
+            if item['symbol']=='STK1' and count:
+                count -= 1
+                raise MissingQuote('missing sides', 1, q)
+            return q
+        b.quote.side_effect = missing
+        return self.store.status()['current_plan']['funding_waits'][0]['funding_expires_at']
+
+    def test_missing_quote_during_funding_recovers_with_original_deadline(self):
+        deadline = self.miss_during_funding()
+        self.broker.data['settled_cash'] = self.broker.data['cash']
+        wait, = self.advance(5)['quote_retries']
+        self.assertEqual(wait['quote_expires_at'], deadline)
+        self.assertEqual(wait['quote_attempts'], 1)
+        self.advance(2)
+        self.advance(1)
+        self.assertEqual([o['side'] for o in self.broker.sent], ['SELL','BUY'])
+        self.assertEqual(self.broker.sent[1]['quote_expires_at'], deadline)
+
+    def test_multiple_quote_retries_do_not_extend_funding_or_reset_attempts(self):
+        deadline = self.miss_during_funding(2)
+        self.advance(5)
+        wait, = self.advance(2)['quote_retries']
+        self.assertEqual(wait['quote_expires_at'], deadline)
+        wait, = self.advance(2)['funding_waits']
+        self.assertEqual(wait['funding_expires_at'], deadline)
+        self.assertEqual(wait['quote_attempts'], 2)
+        self.broker.data['settled_cash'] = self.broker.data['cash']
+        self.assertTrue(self.advance(21)['blocked'])
+        self.assertEqual(len(self.broker.sent), 1)
+
+    def test_quote_budget_is_exhausted_during_funding(self):
+        self.miss_during_funding(4)
+        for seconds in (5, 2, 2, 2):
+            plan = self.advance(seconds)
+        self.assertIn('after 3 retries', plan['blocked'][0]['reason'])
+        self.assertFalse(plan['quote_retries'] or plan['funding_waits'])
+        self.assertEqual(len(self.broker.sent), 1)
 
     def test_sgov_hold_is_display_only_and_never_enters_the_trade_cycle(self):
         self.broker.rows[0] = dict(self.park,action='Hold',cash_management_action='hold',

@@ -1419,7 +1419,12 @@ test('sale-dependent preview and settled cash wait explain the buy without showi
   data.control.state='manual';
   data.activity={working:true,pending_orders:0,active_cycles:1};
   Object.assign(plan,{state:'active',next_index:2, funding_waits:[
-    {row_index:1,retry_at:'2026-12-31T15:10:00Z',reason:'SGOV filled. Only $216.56 usable.'}]});
+    {row_index:1,retry_at:'2026-12-31T15:10:00Z',awaiting_sale:[0],reason:'Waiting for sale confirmation (SGOV).'}]});
+  await h.app.refresh();
+  assert.match(texts(h.el('paper-summary')),/Waiting for sale confirmation/);
+  assert.match(texts(h.el('paper-plan-table')),/Waiting for sale.*SGOV/);
+  assert.doesNotMatch(texts(h.el('paper-plan-table')),/Next balance check/);
+  Object.assign(plan.funding_waits[0],{awaiting_sale:[],reason:'SGOV filled. Only $216.56 usable.'});
   await h.app.refresh();
   assert.match(texts(h.el('paper-summary')),/Waiting for settled cash.*no open orders/);
   assert.match(texts(h.el('paper-plan-table')),/Waiting for funds.*Next balance check.*SGOV filled.*216.56/);

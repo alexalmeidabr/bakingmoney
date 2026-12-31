@@ -40,9 +40,12 @@ cash-equivalent sales from the shares covering the reserve. It sets aside sale
 fees and earlier planned purchases without assuming proceeds have settled.
 “Needs sale proceeds” identifies an estimate below the minimum because of cash.
 
-Execution reconciles cash-equivalent releases before equity purchases. A buy
-below its minimum due to cash can also wait for outstanding stock sales. Once
-the journal verifies a sale fill in the same cycle, the monitor can recheck
+Execution reconciles cash-equivalent releases before equity purchases because
+those sales change reserve coverage. Ordinary stock sales awaiting a quote,
+spread recheck or fill allow independently funded buys to proceed. A buy below
+its minimum due to cash shows "Waiting for sale" while the sale is pending,
+even if the buy just recovered from a missing quote. Once the journal
+verifies a sale fill in the same cycle, the monitor can recheck
 that unsubmitted buy at roughly five-second intervals for up to 30 seconds.
 An earlier session close or existing retry deadline takes precedence. Gross
 fill amounts explain the wait. Only refreshed broker balances fund the buy,
@@ -50,8 +53,11 @@ using the lowest of actual cash, settled USD cash and available funds, less
 the reserve, open buy commitments, cash buffer and fees. A smaller whole-share
 order that meets all limits can still proceed.
 
-“Waiting for funds” is a local check. The buy has no broker order yet. Fresh
-quote, commission, account and risk checks must pass before submission.
+"Waiting for funds" means the monitor is checking the broker balance. Neither
+waiting state creates a buy order. A missing quote can use the remaining
+configured quote retries within the original deadline. Switching between
+quote and cash checks resets neither the retry count nor the funding window.
+Fresh quote, commission, account and risk checks must pass before submission.
 Pause, Stop and restart revoke pending checks. Expired checks require a new
 plan. The monitor never carries a manual order into another trading session.
 

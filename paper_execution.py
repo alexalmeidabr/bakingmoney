@@ -696,7 +696,9 @@ class PaperStore:
                 reason, pending = expiry_reason(retry), None
             block = dict(row_index=index, symbol=symbol, reason=str(reason), **(pending or {}))
             self._advance(c, cycle, retry, block)
-        if pending and pending.get('kind') == 'funding':
+        if pending and pending.get('awaiting_sale'):
+            self.event('sale_wait', f"{symbol} awaiting sale reconciliation. {reason}")
+        elif pending and pending.get('kind') == 'funding':
             self.event('funding_wait', f"{symbol} awaiting usable sale proceeds until {pending['funding_expires_at']}. {reason}")
         elif pending and pending.get('kind') == 'quote':
             self.event('quote_wait', f"{symbol}: {reason} Quote retry {pending['quote_attempts']} due {pending['retry_at']}.")
@@ -705,7 +707,7 @@ class PaperStore:
         else:
             self.event('blocked', f"{symbol}: {reason}")
 
-    def claim(self, cycle, intent, now=None, retry=None, *, clock=now_utc):
+    def claim(self, cycle, intent, now=None, retry=None, *, clock=now_utc, expires=None):
         identity = uuid.uuid4().hex
         with self.db() as c:
             c.execute('BEGIN IMMEDIATE')
@@ -713,7 +715,7 @@ class PaperStore:
             if control['state'] not in EXECUTING or control['revision'] != cycle['revision']:
                 raise TradingBlocked('Execution was paused or settings changed before submission.')
             now = clock() if retry or now is None else now
-            if retry and now >= retry_deadline(cycle, retry):
+            if (retry and now >= retry_deadline(cycle, retry)) or (expires and now >= expires):
                 return None  # No claim. The caller closes just this waiting row.
             intent = dict(intent, id=identity, cycle_id=cycle['id'],
                           row_index=retry['row_index'] if retry else cycle['next_index'], ref='bm-paper-' + identity,
@@ -1670,6 +1672,13 @@ class PaperEngine:
         # Never turn a short market data retry into a late submission after
         # sleep or prolonged slot contention. Keep any earlier spread cutoff.
         expires = min(date(binding['session_end']), due + timedelta(seconds=30))
+        if retry and retry.get('funding_expires_at'):
+            # A temporary quote failure must not restart the funding window.
+            deadline = min(date(retry['funding_expires_at']), retry_deadline(cycle, retry))
+            if due >= deadline or now >= deadline:
+                return None, FUNDING_EXPIRED
+            pending['funding_expires_at'] = stamp(deadline)
+            expires = min(expires, deadline)
         if pending['attempt']:
             deadline = date(retry['spread_expires_at']) if retry.get('kind') == 'quote' else retry_deadline(cycle, retry)
             if due >= deadline: return None, SPREAD_EXPIRED
@@ -1679,9 +1688,19 @@ class PaperEngine:
         pending['quote_expires_at'] = stamp(expires)
         return pending, str(exc)
 
+    def _pending_sales(self, cycle):
+        """Track the original sale rows through price checks, dispatch and reconciliation."""
+        rows = cycle['plan']['rows']
+        pending = {b['row_index'] for b in cycle['blocked'] if b.get('retry_at')
+                   and rows[b['row_index']]['action'] in {'Sell','Strong Sell','Trim','Strong Trim'}}
+        pending.update(o['row_index'] for o in self.store.orders(active=True)
+                       if o['cycle_id'] == cycle['id'] and o['side'] == 'SELL')
+        return pending
+
     def _funding_wait(self, cycle, exc, retry, budget, item):
         sales = self.store.sale_fills(cycle)
-        if not sales:
+        unresolved = self._pending_sales(cycle)
+        if not sales and not unresolved:
             return None, str(exc)
         now = self.clock()
         binding = quote_binding(exc.quote)
@@ -1690,19 +1709,28 @@ class PaperEngine:
                 or not date(binding['session_start']) <= now < date(binding['session_end'])
                 or day != broker_trade_date(date(exc.quote['observed_at']))):
             return None, FUNDING_EXPIRED + ' ' + str(exc)
-        deadline = min(now + FUNDING_WINDOW, date(binding['session_end']))
+        deadline = date(binding['session_end'])
         if retry:
             deadline = min(deadline, retry_deadline(cycle, retry))
-        due = now + FUNDING_INTERVAL
-        sold = ', '.join(f'{symbol} ${amount:,.2f}' for symbol, amount in sales.items())
-        reason = f'Sales filled ({sold} gross). {exc}'
+        # A sale awaiting its own market checks or broker receipt has no
+        # spendable proceeds. Wake on a sale resolution, keeping any earlier
+        # retry deadline. Start balance polling only after reconciliation.
+        if unresolved:
+            due = now
+            symbols = ', '.join(cycle['plan']['rows'][i]['symbol'] for i in sorted(unresolved))
+            reason = f'Waiting for sale confirmation ({symbols}). {exc}'
+        else:
+            deadline = min(deadline, now + FUNDING_WINDOW)
+            due = now + FUNDING_INTERVAL
+            sold = ', '.join(f'{symbol} ${amount:,.2f}' for symbol, amount in sales.items())
+            reason = f'Sales filled ({sold} gross). {exc}'
         if due >= deadline:
             return None, 'Insufficient funds after sales. Check settled cash and run a new preview. ' + reason
         return dict(binding, kind='funding', retry_at=stamp(due), trade_date=day,
                     funding_expires_at=stamp(deadline), snapshot_attempts=budget.attempts,
                     quote_attempts=(retry or item).get('quote_attempts', 0),
                     attempt=(retry or {}).get('attempt', 0),
-                    funding=exc.diagnostics['funding'], sales=sales), reason
+                    funding=exc.diagnostics['funding'], sales=sales, awaiting_sale=sorted(unresolved)), reason
 
     def _spread_wait(self, settings, exc, retry, budget, item):
         quote = exc.quote
@@ -1755,8 +1783,16 @@ class PaperEngine:
                 # Keep the existing spread rechecks behind first-pass rows.
                 first_pass = index < len(cycle['plan']['rows'])
                 parking = first_pass and cycle['plan']['rows'][index].get('cash_management_action') == 'park'
-                releases = [b for b in cycle['blocked'] if b.get('retry_at')
-                            and cycle['plan']['rows'][b['row_index']]['action'] in {'Trim','Strong Trim','Sell','Strong Sell'}]
+                waits = [b for b in cycle['blocked'] if b.get('retry_at')]
+                if any(b.get('awaiting_sale') for b in waits):
+                    pending_sales = self._pending_sales(cycle)
+                    waits = [b for b in waits if not b.get('awaiting_sale')
+                             or not pending_sales.issuperset(b['awaiting_sale'])
+                             or self.clock() >= retry_deadline(cycle, b)]
+                # Cash-equivalent releases change reserve coverage even if
+                # cash appears sufficient. Other sales only hold cash-short buys.
+                releases = [b for b in waits
+                            if cycle['plan']['rows'][b['row_index']].get('cash_management_action') == 'release']
                 needs_funding = not first_pass or cycle['plan']['rows'][index].get('action') in {'Add', 'Strong Add', 'Starter Buy'}
                 if releases and needs_funding:
                     retry = min(releases, key=lambda b:date(b['retry_at']))
@@ -1764,8 +1800,8 @@ class PaperEngine:
                         self.next_quote_due = date(retry['retry_at'])
                         return  # Keep the dependent row unconsumed while funding retries.
                 else:
-                    retry = min((b for b in cycle['blocked'] if b.get('retry_at')
-                                 and (not first_pass or parking or b.get('kind') in {'quote','funding'})),
+                    retry = min((b for b in waits
+                                 if not first_pass or parking or b.get('kind') in {'quote','funding'}),
                                 key=lambda b:date(b['retry_at']), default=None)
                 if retry and self.clock() >= date(retry['retry_at']):
                     index = retry['row_index']
@@ -1794,7 +1830,7 @@ class PaperEngine:
                         return  # Reconcile the cash-equivalent sale before checking funded stock buys.
                 if item.get('cash_management_action') == 'park':
                     # Parking cannot race unfinished stock orders or their retries.
-                    waits = [b for b in cycle['blocked'] if b.get('retry_at') and b['row_index'] != index]
+                    waits = [b for b in waits if b['row_index'] != index]
                     if self.store.orders(active=True) or waits:
                         if waits:
                             self.next_quote_due = min(date(b['retry_at']) for b in waits)
@@ -1804,6 +1840,7 @@ class PaperEngine:
                 budget = SnapshotBudget(f"Before submitting {item['symbol']}",
                                         attempts=retry['snapshot_attempts'] if retry else 0)
                 preflight = RowPreflight(data, budget)
+                check_retry = retry
                 try:
                     if item.get('execution_blocked_reason'): raise TradingBlocked(item['execution_blocked_reason'])
                     if retry:
@@ -1812,15 +1849,21 @@ class PaperEngine:
                         expires = retry_deadline(cycle, retry)
                         if self.clock() >= expires:
                             raise TradingBlocked(expiry_reason(retry))
-                        if retry.get('kind') == 'funding':
+                        if retry.get('kind') == 'funding' and not retry.get('awaiting_sale'):
                             if date(data['observed_at']) < date(retry['retry_at']):
                                 return  # The next monitor pass reconciles a fresh account snapshot.
                             self.store.event('funding_check', f"{item['symbol']} checking settled sale funds.")
+                        elif retry.get('awaiting_sale'):
+                            # Count even the first slow or missing quote against
+                            # the window. Keep the original journal row for _advance.
+                            expires = min(expires, self.clock() + FUNDING_WINDOW)
+                            check_retry = dict(retry, funding_expires_at=stamp(expires))
+                            self.store.event('sale_check', f"{item['symbol']} rechecking cash after sale reconciliation.")
                         elif retry.get('kind') == 'quote':
                             self.store.event('quote_retry', f"{item['symbol']}: live quote retry {retry['quote_attempts']} of {int(settings['quote_retries'])}.")
                         else:
                             self.store.event('spread_recheck', f"{item['symbol']}: checking spread again ({retry['attempt']}).")
-                    intent, quote, reserve = self._preflight_row(cycle, item, preflight, index, retry)
+                    intent, quote, reserve = self._preflight_row(cycle, item, preflight, index, check_retry)
                     if retry and self.clock() >= expires:
                         raise TradingBlocked(expiry_reason(retry))
                     updated = evaluate_order(item, quote, preflight.snapshot, cycle['plan']['settings'],
@@ -1836,16 +1879,10 @@ class PaperEngine:
                     pending = None
                     reason = str(exc) or type(exc).__name__
                     if isinstance(exc, CashShortfall):
-                        if not retry and any(o['side'] == 'SELL' and o['cycle_id'] == cycle['id']
-                                             for o in self.store.orders(active=True)):
-                            return  # Keep the dependent row until the outstanding sale resolves.
-                        pending, reason = self._funding_wait(cycle, exc, retry, budget, item)
-                    elif retry and retry.get('kind') == 'funding':
-                        # Do not let a market failure start a new window for a deferred buy.
-                        pending = None
+                        pending, reason = self._funding_wait(cycle, exc, check_retry, budget, item)
                     elif isinstance(exc, MissingQuote):
-                        pending, reason = self._quote_wait(cycle, item, exc, retry, budget.attempts)
-                    elif isinstance(exc, WideSpread):
+                        pending, reason = self._quote_wait(cycle, item, exc, check_retry, budget.attempts)
+                    elif isinstance(exc, WideSpread) and not (retry and retry.get('funding_expires_at')):
                         pending = self._spread_wait(settings, exc, retry, budget, item)
                     if retry and not pending and isinstance(exc, WideSpread):
                         count = retry['attempt']
@@ -1864,7 +1901,8 @@ class PaperEngine:
                         raise PreparationSuperseded('A newer control change stopped order dispatch.')
                     if self.stop_event.is_set():
                         raise RuntimeError('Paper monitor stopped before order submission.')
-                    intent = self.store.claim(cycle, intent, retry=retry, clock=self.clock)
+                    intent = self.store.claim(cycle, intent, retry=retry, clock=self.clock,
+                                              expires=expires if retry else None)
                     if intent is None:
                         self.store.skip_row(cycle, expiry_reason(retry), retry)
                         cycle = self.store.cycle(cycle['id'])

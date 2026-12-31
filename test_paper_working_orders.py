@@ -23,7 +23,7 @@ class WorkingBroker(FakeBroker):
         self.data['observed_at']=self.now.isoformat()
         return super().snapshot()
 
-    def quote(self, item, data, *, trading_session='regular'):
+    def quote(self, item, data, *, trading_session='regular', fresh=False):
         return quote(conid=int(item['symbol'][3:]), symbol=item['symbol'], observed_at=self.now.isoformat())
 
     def preview_order(self, intent):

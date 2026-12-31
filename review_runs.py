@@ -190,7 +190,9 @@ class ReviewRunStore:
         from review_infrastructure import projection
         r.update(projection(r, end if end is not None else now))
         if include_workflow:
+            from review_baseline import execution_baseline
             r['workflow'] = workflow(r, STAGES)
+            r['workflow']['execution_baseline'] = execution_baseline(r, STAGES)
             from review_coordinator import coordinator_summary
             r['workflow']['coordinator'] = coordinator_summary(r, events, end if end is not None else now)
             for node in r['workflow']['nodes']:

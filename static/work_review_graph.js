@@ -401,8 +401,27 @@
     box.append(history);
    }
    box.append(el('p','Started: '+stamp(node.started_at)+' · Finished: '+stamp(node.finished_at)));
+   const baseline=run.workflow?.execution_baseline;
+   if (baseline && node.origin==='stage' && node.stage==='scenario_validation' && !node.historical) {
+    const time=s=>Number.isFinite(s)?duration(s):'Unknown';
+    box.append(el('h4','Review baseline'),
+     el('p','First stage through validation: '+time(baseline.through_validation_seconds)),
+     el('p','Time covered by stages: '+time(baseline.covered_stage_seconds)+
+      ' / Outside recorded stages: '+time(baseline.outside_stage_seconds)),
+     el('p','Scenario start spread: '+time(baseline.groups.scenarios.start_spread_seconds)));
+    for (const [phase,label] of [['payload_preparation','Payload preparation'],
+     ['economic_challenge','Independent economic challenge'],['final_dry_run','Final dry run']]) {
+     const entry=baseline.validation_phases[phase];
+     box.append(el('p',label+': '+time(entry.seconds)+' ('+entry.measured_completions+
+      ' timed completions, '+entry.attempts+' activities)'));
+    }
+    const authors=baseline.primary_authors;
+    box.append(el('p','Receipt-backed host spans for primary authors: '+authors.bound_host_spans+
+     ' of '+authors.expected),el('p','Parallel stage time is counted once. Gaps and start spreads do not establish idle or queue time.'));
+   }
    box.append(el('h4','Execution measurements'));
    const labels={ready_to_dispatch:'Ready to dispatch',dispatch_to_host_start:'Dispatch to host start',
+    host_finish_to_output:'Host finish to output',output_to_local_validation:'Output to local validation',
     observed_host_span:'Observed host span',host_finish_to_archive:'Host finish to archive',
     local_validation_to_archive:'Local validation to archive',archive_to_delivery:'Archive to delivery'};
    if(!Object.keys(node.execution_measurements||{}).length) box.append(el('p','Execution milestones were not recorded.'));

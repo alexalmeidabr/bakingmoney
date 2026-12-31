@@ -198,13 +198,15 @@ class CodexHost:
             raise RuntimeError("Unexpected server request. No permissions granted.")
         return msg
 
-    def send(self, method, params, notify=False):
+    def send(self, method, params, notify=False, *, on_sent=None):
         self.seq += 1
         body = dict(method=method, params=params)
         if not notify:
             body["id"] = self.seq
         self.child.stdin.write(json.dumps(body).encode() + b"\n")
         self.child.stdin.flush()
+        if on_sent is not None:
+            on_sent()
         if notify:
             return
         deadline = time.monotonic() + 40
@@ -300,8 +302,9 @@ class CodexHost:
                 "Require a fresh isolated read-only ChatGPT thread")
         return thread["id"], model
 
-    def start(self, thread, prompt):
-        r = self.send("turn/start", dict(threadId=thread, input=[dict(type="text", text=prompt)]))
+    def start(self, thread, prompt, *, on_sent=None):
+        params = dict(threadId=thread, input=[dict(type="text", text=prompt)])
+        r = self.send("turn/start", params, on_sent=on_sent) if on_sent else self.send("turn/start", params)
         require(r["turn"]["id"], "Missing turn identity. Do not resend.")
         return r["turn"]["id"]
 

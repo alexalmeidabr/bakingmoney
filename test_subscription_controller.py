@@ -19,9 +19,11 @@ class Host:
     def open_thread(self):
         return str(uuid.uuid4()), 'synthetic'
 
-    def start(self, thread, prompt):
+    def start(self, thread, prompt, *, on_sent=None):
         assert thread not in self.threads
         self.sent.append(thread)
+        if on_sent:
+            on_sent()
         package = json.loads(prompt)
         assert package['binding']['agent_id'] == thread
         files = {item['path']: json.dumps({'author': thread}) for item in package['outputs']}
@@ -59,8 +61,8 @@ class Integration(unittest.TestCase):
     transfer_fixture = test_work_supervisor.ControlHTTPTests.transfer_fixture
 
     def setUp(self):
-        files, self.client, self.spec = self.transfer_fixture()
-        self.root = files.root
+        self.files, self.client, self.spec = self.transfer_fixture()
+        self.root = self.files.root
         self.run_id = self.spec['run_id']
         self.stage = self.spec['stage']
         del self.spec['agent_id']
@@ -74,6 +76,101 @@ class Integration(unittest.TestCase):
 
     def recover(self):
         return controller.reconcile(self.client, self.host, self.root, self.run_id, self.stage)
+
+    def test_observed_author_boundaries_do_not_complete_or_expose_work(self):
+        update = self.client.update
+        attempted = []
+
+        def lost(run_id, event):
+            response = update(run_id, event)
+            if event.get('milestone') in ('dispatch_requested', 'local_validated'):
+                attempted.append(event['milestone'])
+                raise TimeoutError('Lost observation reply')
+            return response
+
+        with patch.object(self.client, 'update', lost):
+            controller.launch(self.client, self.host, self.root, self.spec, measure=True)
+        self.assertEqual(attempted, ['dispatch_requested', 'local_validated'])
+        self.assertEqual(len(self.host.sent), 1)
+        run = self.client.get(self.run_id)
+        state = run['stages'][self.stage]
+        self.assertEqual(state['status'], 'running')
+        self.assertEqual(state['execution_attempts'], 1)
+        self.assertTrue(state['output_bundle'])
+        markers, = run['execution_measurements'].values()
+        self.assertEqual(set(markers), {'dependencies_ready', 'dispatch_requested', 'host_started',
+            'host_finished', 'output_written', 'local_validated', 'archive_verified'})
+        for name, marker in markers.items():
+            if name.startswith('host_'):
+                self.assertTrue(marker['host_event_id'])
+            else:
+                self.assertEqual(marker['source'], 'coordinator_observation')
+                self.assertEqual(marker['artifacts'], [])
+                self.assertEqual(marker['occurred_at'], marker['observed_at'])
+        summary = run['workflow']['execution_baseline']['primary_authors']
+        self.assertEqual(summary['bound_host_spans'], 1)
+        self.assertEqual(summary['recorded']['delivered'], 0)
+        self.assertNotIn('execution_measurements', self.host.read(self.host.sent[0])['items'][0]['content'][0]['text'])
+        self.recover()
+        self.assertEqual(self.client.get(self.run_id)['revision'], run['revision'])
+
+    def test_rejected_waiting_checkpoint_leaves_lease_eligible_for_activation(self):
+        from review_reservations import activation_evidence
+        from tools.review_control import transfer
+        files, client, spec = self.files, self.client, dict(self.spec, agent_id='test')
+        stage, run_id = spec['stage'], spec['run_id']
+        prepared = transfer(files.root, spec, client, measure=True)
+        binding = prepared['contract']['binding']
+        prior = client.get(run_id)
+        handoff = dict(version='review_handoff_v1', dispatch=prepared['dispatch'],
+                       outputs=[files.file('a.json', {'result': 1}), files.file('h.json', {'id': 'test'})])
+        checkpoint = dict(action='checkpoint_assignment', run_id=run_id, stage=stage, event_id='premature',
+                          expected_revision=prior['revision'], report='audit.json', binding=binding, handoff=handoff)
+        with self.assertRaisesRegex(ValueError, 'before activation'):
+            transfer(files.root, checkpoint, client, measure=True)
+        self.assertFalse((files.root / checkpoint['report']).exists())
+        run = client.get(run_id)
+        self.assertEqual(run['revision'], prior['revision'])
+        self.assertFalse(activation_evidence(run, stage, run['stages'][stage]))
+        activated = client.update(run_id, dict(action='activate', stage=stage, lease_id=binding['lease_id'],
+                                  activation_id='abc', expected_revision=run['revision'], event_id='activate-test'))
+        self.assertEqual(activated['stages'][stage]['execution_attempts'], 1)
+
+    def test_lost_marker_replies_and_first_reads_still_checkpoint_once(self):
+        update, read = self.client.update, self.client.get
+        failed_reads, requests = [], []
+
+        def lost_reply(run_id, event):
+            response = update(run_id, event)
+            if event.get('milestone') in ('output_written', 'local_validated'):
+                requests.append(event['milestone'])
+                raise TimeoutError('Lost reply after commit')
+            return response
+
+        def unavailable(run_id):
+            if len(failed_reads) < len(requests):
+                failed_reads.append(requests[-1])
+                raise TimeoutError('First reconciliation read unavailable')
+            return read(run_id)
+
+        with patch.object(self.client, 'update', lost_reply), patch.object(self.client, 'get', unavailable):
+            controller.launch(self.client, self.host, self.root, self.spec, measure=True)
+        self.assertEqual(requests, ['output_written', 'local_validated'])
+        self.assertEqual(failed_reads, requests)
+        self.assertEqual(len(self.host.sent), 1)
+        run = read(self.run_id)
+        self.assertTrue(run['stages'][self.stage]['output_bundle'])
+        self.assertEqual(sum(e['action'] == 'checkpoint_assignment' for e in run['events']), 1)
+
+    def test_no_dispatch_measurement_for_activation_without_send(self):
+        with patch.object(self.host, 'start', side_effect=TimeoutError):
+            self.assertRaises(TimeoutError, controller.launch, self.client, self.host,
+                              self.root, self.spec, measure=True)
+        run = self.client.get(self.run_id)
+        markers, = run['execution_measurements'].values()
+        self.assertEqual(set(markers), {'dependencies_ready'})
+        self.assertEqual(run['stages'][self.stage]['reservation']['phase'], 'activation_committed')
+        self.assertFalse(self.host.sent)
 
     def test_controller_response_cannot_be_a_peer_dependency(self):
         from copy import deepcopy
@@ -799,6 +896,31 @@ The synthetic scope requires a HOLD on real conflicts. I cannot certify the four
 
 
 class TransportTests(unittest.TestCase):
+    def test_sent_observation_follows_flush_and_precedes_reply(self):
+        from tools.subscription_host import CodexHost
+        from unittest.mock import Mock
+        host = CodexHost()
+        self.addCleanup(host.close)
+        host.seq = 0
+        events = []
+        pipe = Mock()
+        pipe.write.side_effect = lambda raw: events.append(json.loads(raw)['method'])
+        pipe.flush.side_effect = lambda: events.append('flush')
+
+        def lost(deadline):
+            events.append('read')
+            raise TimeoutError
+
+        with patch.object(host, 'child', create=True) as child, patch.object(host, 'recv', lost):
+            child.stdin = pipe
+            with self.assertRaises(TimeoutError):
+                host.start('worker', 'prompt', on_sent=lambda: events.append('sent'))
+            self.assertEqual(events, ['turn/start', 'flush', 'sent', 'read'])
+            pipe.flush.side_effect = OSError
+            with self.assertRaises(OSError):
+                host.start('other', 'prompt', on_sent=lambda: events.append('sent'))
+            self.assertEqual(events.count('sent'), 1)
+
     def test_standard_service_tier_on_new_and_waiting_threads(self):
         from tools.subscription_host import CodexHost
         host = CodexHost()

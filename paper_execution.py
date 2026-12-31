@@ -23,6 +23,7 @@ from paper_preparation import Preparation, PreparationCancelled
 from paper_sessions import broker_trade_date
 
 TERMINAL = {'FILLED', 'CANCELLED', 'REJECTED', 'REVIEWED_NOT_EXECUTED'}
+TWS_REJECTION_CODES = {201, 383}
 TRACKED_OPERATIONS = {'reconcile','preview','review-order','resolve-order'}
 EXECUTING = {'running', 'manual'}
 DEFAULTS = dict(schedule_mode='daily', minutes_after_open=30, interval_minutes=30,
@@ -456,15 +457,30 @@ class PaperStore:
         if not rows: return rows
         by_ref = {r['ref']: r for r in rows}
         marks = ','.join('?' for _ in by_ref)
-        # Bound each response, keeping the complete append-only originals in SQLite.
+        # Bound each response; retain the latest rejection and other error even
+        # after repeated status callbacks, plus the original dispatch.
         evidence = c.execute(f'''SELECT * FROM (SELECT *,ROW_NUMBER() OVER
-            (PARTITION BY ref ORDER BY id DESC) AS rank FROM paper_order_evidence
-            WHERE ref IN ({marks})) WHERE rank<=50 OR kind='dispatch' ORDER BY id''', tuple(by_ref))
+            (PARTITION BY ref ORDER BY id DESC) AS rank,
+            ROW_NUMBER() OVER (PARTITION BY ref,kind,
+                CASE WHEN json_extract(data,'$.code') IN (201,383) THEN 1 ELSE 0 END
+                ORDER BY id DESC) AS message_rank FROM paper_order_evidence
+            WHERE ref IN ({marks})) WHERE rank<=50 OR kind='dispatch'
+                OR (kind='error' AND message_rank=1) ORDER BY id''', tuple(by_ref))
         for item in evidence:
             by_ref[item['ref']].setdefault('submission', []).append(dict(
                 id=item['id'], time=item['time'], kind=item['kind'], data=json.loads(item['data'])))
         for item in c.execute(f'SELECT ref,receipt FROM paper_order_resolutions WHERE ref IN ({marks})', tuple(by_ref)):
             by_ref[item['ref']]['resolution'] = json.loads(item['receipt'])
+        for row in rows:
+            issue = submission_issue(row.get('submission', []))
+            if issue:
+                if row['state'] in TERMINAL:
+                    issue.pop('guidance', None)
+                elif row['filled'] > 0 and issue['code'] == 383:
+                    issue['guidance'] = ('This order has reported fills. Use Sync broker to reconcile the fills and '
+                        'remaining order in TWS. Manual absence review is unavailable for orders with fill evidence. '
+                        'It will not be resent.')
+                row['broker_issue'] = issue
         return rows
 
     def order_evidence(self, ref, kind, data):
@@ -747,7 +763,42 @@ def native_state(status, filled, quantity):
             'PendingSubmit': 'SUBMITTING', 'ApiPending': 'SUBMITTING', 'PendingCancel': 'CANCEL_REQUESTED'}.get(status, 'UNCERTAIN')
 
 
-def submission_state(remote, filled, quantity, *, verified_filled=0):
+def submission_issue(events):
+    """Diagnostic projection only: a TWS error is never a terminal receipt."""
+    latest = None
+    # A newly recorded status can replay an older SDK log. Prefer the latest
+    # correlated rejection callback; use SDK logs only as a fallback. Event
+    # insertion order does not establish a new occurrence of a copied log entry.
+    data = [(event.get('kind'), event.get('data') or {}) for event in reversed(events)]
+    sources = ([item for kind, item in data if kind == 'error'],
+               [entry for _, item in data for entry in reversed(item.get('log') or [])])
+    for entries in sources:
+        for entry in entries:
+            code, message = entry.get('code'), entry.get('message')
+            if isinstance(code, bool) or not isinstance(code, int) or code <= 0 or not message:
+                continue
+            label = 'TWS error' if code in TWS_REJECTION_CODES else 'TWS message'
+            issue = dict(code=code, message=str(message)[:2000], summary=f'{label} {code}: {str(message)[:2000]}')
+            if code == 383:
+                issue['guidance'] = ('Review TWS Global Configuration > Presets > Stocks (and any symbol preset) > '
+                    'Precautionary Settings > Size Limit. Changing this limit does not resolve the existing order. '
+                    'Check TWS Orders, Trades and Portfolio and remove any remaining untransmitted copy before '
+                    'using Sync broker and Review unresolved order. A new preview is required after manual resolution.')
+            if code in TWS_REJECTION_CODES:
+                return issue
+            if latest is None:
+                latest = issue
+    return latest
+
+
+def pending_rejection_reason(issue=None, filled=0):
+    message = issue['summary'] if issue else 'TWS reported an order rejection.'
+    next_step = ('Use Sync broker to reconcile reported fills and the remaining order; manual absence review is unavailable. It will not be resent.'
+                 if filled > 0 else 'Use Sync broker and Review unresolved order before a new preview; it will not be resent.')
+    return message + ' Broker confirmation is missing; cash and turnover remain reserved. ' + next_step
+
+
+def submission_state(remote, filled, quantity, *, verified_filled=0, reported_issue=None):
     details = remote.get('broker_details') or {}
     if details.get('what_if') is True:
         return 'UNCERTAIN', 'TWS returned a what-if result, not an execution confirmation. Reconcile before retrying; it will not be resent.'
@@ -757,9 +808,10 @@ def submission_state(remote, filled, quantity, *, verified_filled=0):
         return 'FILLED', None
     state = native_state(remote.get('status'), filled, quantity)
     cached = remote.get('identity_source') == 'local_cache'
-    rejected = remote.get('rejection_reported') or any(entry.get('code') == 201 for entry in details.get('log', []))
+    issue = submission_issue([dict(kind='error', data=reported_issue or {}), dict(kind='status', data=details)])
+    rejected = remote.get('rejection_reported') or bool(issue and issue['code'] in TWS_REJECTION_CODES)
     if cached and rejected:
-        return 'REJECTION_PENDING', 'TWS reported an order rejection; broker confirmation is missing. Reconcile before retrying; it will not be resent.'
+        return 'REJECTION_PENDING', pending_rejection_reason(issue, filled)
     if (remote.get('status') not in {'Filled', 'Cancelled', 'ApiCancelled'} and details.get('transmit') is False
             and (not cached or remote.get('callback_observed'))):
         return 'UNTRANSMITTED', 'TWS reports this order as untransmitted. Review its warning in TWS; cash remains reserved and it will not be resent.'
@@ -767,6 +819,8 @@ def submission_state(remote, filled, quantity, *, verified_filled=0):
         # A local SDK cancellation/rejection is not a completed broker receipt.
         # Never release reservations using cache-only terminal evidence.
         return 'UNCERTAIN', 'Only a local terminal status is available; broker outcome is unconfirmed. Reconcile before retrying; it will not be resent.'
+    if state in {'REJECTED', 'CANCELLED'} and issue:
+        return state, issue['summary']
     if state == 'REJECTED':
         return state, 'TWS reports this order as rejected/inactive. Review the broker messages before preparing a new plan.'
     return state, None
@@ -967,7 +1021,8 @@ class PaperEngine:
             # the resolution can pass the conflict preflight above.
             if local and local['state']=='REVIEWED_NOT_EXECUTED': continue
             if not local:
-                if remote.get('status') not in {'Filled', 'Cancelled', 'ApiCancelled', 'Inactive'}:
+                if (remote.get('status') not in {'Filled', 'Cancelled', 'ApiCancelled', 'Inactive'}
+                        or remote.get('identity_source') == 'local_cache'):
                     problem = 'An external or untracked paper order is open; reconcile it before enabling.'
                 continue
             missing_api_ids = remote.get('client_id') is None or remote.get('order_id') is None
@@ -1000,7 +1055,8 @@ class PaperEngine:
             filled = max(local['filled'], number(remote.get('filled')))
             if not 0 <= filled <= local['quantity']: raise TradingBlocked('Invalid broker filled quantity.')
             state, reason = submission_state(remote, filled, local['quantity'],
-                                             verified_filled=witnessed.get(local['ref'], 0))
+                                             verified_filled=witnessed.get(local['ref'], 0),
+                                             reported_issue=local.get('broker_issue'))
             if local['state'] in TERMINAL and state not in TERMINAL:
                 state, reason = local['state'], local.get('reason')
             if local['state'] == 'CANCEL_REQUESTED' and state not in TERMINAL | {'UNCERTAIN'}:
@@ -1016,8 +1072,14 @@ class PaperEngine:
                 if local['filled'] >= local['quantity']:
                     self.store.update_order(local['ref'], state='FILLED')
                 else:
-                    self.store.update_order(local['ref'], state='UNCERTAIN', reason='Not found in broker open/completed orders.')
-                    problem = 'An order is missing from broker history; reconcile before enabling. It will not be resent.'
+                    issue = local.get('broker_issue')
+                    if issue and issue['code'] in TWS_REJECTION_CODES:
+                        reason = pending_rejection_reason(issue, local['filled'])
+                        self.store.update_order(local['ref'], state='REJECTION_PENDING', reason=reason)
+                        problem = f"{local['symbol']}: {reason}"
+                    else:
+                        self.store.update_order(local['ref'], state='UNCERTAIN', reason='Not found in broker open/completed orders.')
+                        problem = 'An order is missing from broker history; reconcile before enabling. It will not be resent.'
         # A terminal receipt can disappear from the next completed-order query.
         # Keep its filled quantity blocked until durable, deduplicated execution
         # shares prove it; a missing callback must never release the reservation.

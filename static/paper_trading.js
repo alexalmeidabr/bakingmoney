@@ -356,6 +356,8 @@
         orderReviewKey=key;el('paper-order-attest').checked=false;el('paper-order-ack').checked=false;
       }
       const parent=el('paper-order-evidence');parent.replaceChildren();
+      const selected=(data.open_orders || []).find(o=>o.ref===ref);
+      renderBrokerIssue(parent,selected?.broker_issue,selected?.state);
       if(c.last_order_resolution?.ref===ref && !(data.open_orders || []).some(o=>o.ref===ref)){
         node('p','Manual resolution recorded. Execution remains paused. Sync broker and run a new preview.',parent);return;
       }
@@ -395,6 +397,11 @@
       for(const reason of e.blockers || [])node('p',reason,parent);
       table('Verified holdings',[['symbol','Symbol'],['expected','Expected shares'],['actual','Broker shares']],e.holdings || [],parent);
     }
+    function renderBrokerIssue(parent,issue,state){
+      if(!issue)return;
+      node('p',issue.summary,parent);
+      if(issue.guidance && reviewable.has(state))node('p',issue.guidance,parent);
+    }
     function table(title, columns, rows, parent) {
       node('h3', title, parent);
       const wrap = node('div', undefined, parent); wrap.className = 'table-wrap';
@@ -407,10 +414,11 @@
         const cell = node('td',undefined,tr);
         if (key === 'state') {
           const badge = node('span',text,cell); badge.className = `paper-state ${row.tone || 'neutral'}`;
-        } else if (key === 'reason' && (row.check || row.submission?.length || row.resolution)) {
+        } else if (key === 'reason' && (row.check || row.submission?.length || row.resolution || row.broker_issue)) {
           const check=row.check || {}, broker=check.broker_preview, q=check.quote;
+          renderBrokerIssue(cell,row.broker_issue,row.native_state);
           const detail=reasonDetails(cell,row);
-          node('summary',row[key] ? text : row.submission?.length ? 'Submission details / broker messages' : broker?.commission_source==='maximum_range' ? 'Fee range used / check details' : broker?.warningText || broker?.messages?.length ? 'Broker warning / check details' : 'Check details',detail);
+          node('summary',row.broker_issue ? 'Reconciliation / broker evidence' : row[key] ? text : row.submission?.length ? 'Submission details / broker messages' : broker?.commission_source==='maximum_range' ? 'Fee range used / check details' : broker?.warningText || broker?.messages?.length ? 'Broker warning / check details' : 'Check details',detail);
           if(row[key])node('p',row[key],detail);
           if(row.resolution){
             node('p',`Manual review: ${new Date(row.resolution.resolved_at).toLocaleString()}. No broker cancellation receipt.`,detail);
@@ -448,7 +456,7 @@
             }
           }
           if(row.submission?.length){
-            const raw=node('details',undefined,detail);node('summary','Recorded submission evidence (dispatch and latest 50 events)',raw);
+            const raw=node('details',undefined,detail);node('summary','Recorded submission evidence (dispatch, latest errors and latest 50 events)',raw);
             node('pre',JSON.stringify(row.submission,null,2),raw);
           }
         } else if (key === 'reason' && row[key] && text !== row[key]) {
@@ -464,6 +472,7 @@
       const orderRow = (order, item={}) => {
         seen.add(order.id);
         return {...order,side:order.side === 'BUY' ? 'Buy' : 'Sell',target_weight_mid:item.target_weight_mid,
+          native_state:order.state,
           check:order.cycle_id===current?.id ? current.checks?.[String(order.row_index)] : null,
           estimated_value:Number.isFinite(order.quantity) && Number.isFinite(order.limit_price) ? order.quantity*order.limit_price : null,
           state:orderLabels[order.state] || order.state,tone:orderTone(order.state)};
@@ -531,7 +540,7 @@
       renderPlan(history);
       const orders=node('details',undefined,history); node('summary','Order history',orders);
       orders.open=expandedCycles.has('orders'); orders.addEventListener('toggle',()=>{if(orders.open)expandedCycles.add('orders');else expandedCycles.delete('orders');});
-      table('Submitted orders',[['symbol','Symbol'],['side','Side'],['trading_session','Allowed hours',sessionName],['quantity','Shares'],['filled','Filled'],['limit_price','Limit · USD',price],['state','Status'],['reason','Details']],(data.orders || []).map(o=>({...o,state:orderLabels[o.state] || o.state,tone:orderTone(o.state)})),orders);
+      table('Submitted orders',[['symbol','Symbol'],['side','Side'],['trading_session','Allowed hours',sessionName],['quantity','Shares'],['filled','Filled'],['limit_price','Limit · USD',price],['state','Status'],['reason','Details']],(data.orders || []).map(o=>({...o,native_state:o.state,state:orderLabels[o.state] || o.state,tone:orderTone(o.state)})),orders);
       const cycles=node('details',undefined,history); cycles.className='paper-history-detail'; node('summary','Plans and execution details',cycles);
       cycles.open=expandedCycles.has('plans'); cycles.addEventListener('toggle',()=>{if(cycles.open)expandedCycles.add('plans');else expandedCycles.delete('plans');});
       (data.cycles || []).forEach(cycle=>{

@@ -19,9 +19,11 @@ import cash_management
 from broker_logging import install_paper_snapshot_logging, quiet_connection_refusals
 from linear_model_v2 import LINEAR_MODEL_V2
 from paper_execution import (MissingQuote, OrderNotSubmitted, QUOTE_EXPIRED, SPREAD_EXPIRED, is_paper_account_id,
-                             diagnostic_value, quote_binding, quote_exhausted)
+                             diagnostic_value, quote_binding, quote_exhausted, TWS_REJECTION_CODES, submission_issue)
 from paper_preparation import Preparation, PreparationCancelled
 from paper_sessions import session_window, automatic_session
+
+OPEN_ORDER_IDENTITY = ('account', 'client_id', 'order_id', 'ref', 'conid')
 
 
 def utcnow():
@@ -304,7 +306,7 @@ class PaperBroker:
         if not intent or (contract is not None and contract.conId != intent['conid']): return
         self._record_submission(intent['ref'], 'error', dict(order_id=order_id,
             code=diagnostic_value(code), message=diagnostic_value(message)))
-        if code == 201: self._submission_rejections.add(intent['ref'])
+        if code in TWS_REJECTION_CODES: self._submission_rejections.add(intent['ref'])
 
     def _submission_trade(self, trade, kind):
         intent = self._submission_ids.get(trade.order.orderId)
@@ -320,6 +322,21 @@ class PaperBroker:
     def _submission_open_order(self, trade): self._submission_trade(trade, 'open_order')
 
     def _raw_submission_open_order(self, order_id, contract, order, state):
+        capture = getattr(self, '_open_snapshot', None)
+        if capture is not None and not order.whatIf:
+            try:
+                # The SDK reuses existing Trades without refreshing their status,
+                # transmit flag or several identity fields. Keep the actual query
+                # callback, before the SDK can merge it into its local cache.
+                raw = self._order(SimpleNamespace(order=order, contract=contract, orderState=state,
+                    orderStatus=SimpleNamespace(status=state.status, filled=0, permId=order.permId, whyHeld=None)))
+                if raw:
+                    raw['order_id'] = order_id
+                    raw['broker_details']['order_id'] = order_id
+                    raw['callback_observed'] = True
+                    capture['orders'][tuple(raw[k] for k in OPEN_ORDER_IDENTITY)] = raw
+            except Exception as exc:
+                capture['error'] = diagnostic_value(exc)
         self._native_open_order(order_id, contract, order, state)
         intent = self._submission_ids.get(order_id)
         if (intent and order.account == intent['account'] and order.clientId == intent['client_id']
@@ -410,11 +427,33 @@ class PaperBroker:
         evidence = [(t, False, 'local_cache') for t in self.ib.trades()
                     if t.orderStatus.status not in terminal or
                     (t.order.orderId in self._submission_ids and t.order.orderRef == self._submission_ids[t.order.orderId]['ref'])]
-        evidence += [(t, False, 'api') for t in _snapshot_read('open orders', self.ib.reqAllOpenOrders)]
+        capture = dict(orders={}, error=None)
+        self._open_snapshot = capture
+        try:
+            open_orders = _snapshot_read('open orders', self.ib.reqAllOpenOrders)
+        finally:
+            self._open_snapshot = None
+        if capture['error']:
+            raise ValueError('Invalid fresh open-order callback: ' + capture['error'])
+        evidence += [(t, False, 'api') for t in open_orders]
         evidence += [(t, True, 'completed') for t in _snapshot_read('completed orders', self.ib.reqCompletedOrders, False)]
         for trade, completed, source in evidence:
             item = self._order(trade, completed=completed)
             if item:
+                if source == 'api':
+                    raw = capture['orders'].get(tuple(item[k] for k in OPEN_ORDER_IDENTITY))
+                    if raw:
+                        cached_details = item['broker_details']
+                        raw = dict(raw, broker_details=dict(raw['broker_details']))
+                        raw['filled'] = max(raw['filled'], item['filled'])
+                        # SDK history remains diagnostic, never terminal proof.
+                        raw['broker_details'].update(log=cached_details['log'],
+                            advanced_error=cached_details['advanced_error'])
+                        item = raw
+                    elif item['status'] in terminal:
+                        # Merely returning an SDK-cancelled Trade from an open
+                        # query is not fresh cancellation/rejection confirmation.
+                        source = 'local_cache'
                 item['identity_source'] = source
                 key = ((item['account'], 'perm', item['perm_id'], item['ref']) if item['perm_id'] else
                        (item['account'], 'api', item['client_id'], item['order_id'], item['ref']))
@@ -1109,6 +1148,9 @@ class PaperBroker:
             ('status','commission','minCommission','maxCommission','commissionCurrency','warningText',
              'initMarginBefore','initMarginChange','initMarginAfter','maintMarginBefore','maintMarginChange','maintMarginAfter')}
         response['messages'] = messages
+        issue = submission_issue([dict(kind='error', data=message) for message in messages])
+        if issue and issue['code'] in TWS_REJECTION_CODES:
+            raise BrokerPreviewError(issue['summary'], response)
         raw = getattr(state, 'commission', None)
         # TWS can provide a fee range instead of a single estimate. Reserve
         # its validated upper end; never invent a fee or use the lower bound.

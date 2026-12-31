@@ -9,9 +9,31 @@ from unittest.mock import patch
 
 from ib_insync import IB as NativeIB, OrderState, TradeLogEntry
 import paper_broker
-from paper_execution import PaperEngine, PaperStore, TradingBlocked, OrderNotSubmitted, submission_state
+from paper_execution import PaperEngine, PaperStore, TradingBlocked, OrderNotSubmitted, submission_state, submission_issue
 import test_paper_broker as fixtures
 from test_paper_execution import FakeBroker, NOW, row, begin_execution_fixture
+
+
+class SubmissionIssueTests(TestCase):
+    def test_replayed_old_status_log_cannot_replace_the_latest_recorded_rejection(self):
+        for old_code, new_code in ((201, 383), (383, 201)):
+            with self.subTest(old_code=old_code, new_code=new_code):
+                events = [dict(kind='error', data=dict(code=old_code, message='Earlier rejection')),
+                          dict(kind='error', data=dict(code=new_code, message='Current rejection')),
+                          dict(kind='status', data=dict(log=[dict(code=old_code, message='Earlier rejection')]))]
+                issue = submission_issue(events)
+                self.assertEqual(issue['code'], new_code)
+                self.assertEqual(issue['message'], 'Current rejection')
+
+    def test_sdk_log_is_a_fallback_when_no_rejection_callback_was_recorded(self):
+        events = [dict(kind='error', data=dict(code=399, message='Advisory message')),
+                  dict(kind='status', data=dict(log=[dict(code=383, message='Size Limit 500')]))]
+        self.assertEqual(submission_issue(events)['code'], 383)
+
+    def test_recorded_rejection_remains_primary_when_a_later_warning_arrives(self):
+        events = [dict(kind='error', data=dict(code=383, message='Size Limit 500')),
+                  dict(kind='error', data=dict(code=399, message='Advisory message'))]
+        self.assertEqual(submission_issue(events)['code'], 383)
 
 
 class SubmissionBoundaryTests(fixtures.BrokerFixture):
@@ -126,6 +148,21 @@ class SubmissionBoundaryTests(fixtures.BrokerFixture):
         self.assertEqual(errors, [{'order_id': order_id, 'code': 399, 'message': '<b>Exact caution</b>'}])
         json.dumps(self.store.status(), allow_nan=False)
 
+    def test_size_limit_callback_is_correlated_and_never_retransmits(self):
+        broker, intent = self.recorded_broker()
+        with self.session(): remote = broker.submit(intent)
+        order_id = remote['order_id']
+        self.ib.errorEvent.emit(order_id + 1, 383, 'Unrelated order', self.ib.contract)
+        self.assertNotIn(intent['ref'], broker._submission_rejections)
+        self.ib.errorEvent.emit(order_id, 383, '719 exceeds Size Limit 500', self.ib.contract)
+        self.assertIn(intent['ref'], broker._submission_rejections)
+        observed = broker._order(self.ib.open[0])
+        observed['identity_source'] = 'local_cache'
+        self.assertEqual(submission_state(observed, 0, intent['quantity'])[0], 'REJECTION_PENDING')
+        self.assertEqual(self.store.orders()[0]['broker_issue']['code'], 383)
+        with self.session(), self.assertRaisesRegex(ValueError, 'already dispatched'):
+            broker.submit(intent)
+
     def test_status_callbacks_and_raw_open_order_warnings_survive_reload(self):
         broker, intent = self.recorded_broker()
         with self.session(): remote = broker.submit(intent)
@@ -184,6 +221,54 @@ class SubmissionBoundaryTests(fixtures.BrokerFixture):
         remote = broker.snapshot()['orders'][0]
         self.assertEqual(remote['identity_source'], 'local_cache')
         self.assertEqual(submission_state(remote, 0, intent['quantity'])[0], 'REJECTION_PENDING')
+
+    def test_fresh_open_order_callback_cannot_promote_a_cached_size_limit_cancellation(self):
+        from copy import copy
+        broker, intent = self.recorded_broker()
+        with self.session(): broker.submit(intent)
+        trade = self.ib.open[0]
+        trade.orderStatus.status = 'Cancelled'
+        trade.log.append(TradeLogEntry(NOW, 'Cancelled', 'Size Limit 500', 383))
+        self.ib.errorEvent.emit(trade.order.orderId, 383, 'Size Limit 500', trade.contract)
+        native = NativeIB()
+        key = native.wrapper.orderKey(trade.order.clientId, trade.order.orderId, trade.order.permId)
+        native.wrapper.trades[key] = trade
+        broker._native_open_order = native.wrapper.openOrder
+        raw_status, transmit, raw_quantity = ['Submitted'], [True], [trade.order.totalQuantity]
+        def query():
+            native.wrapper._results['openOrders'] = []
+            # ib_insync reuses the Trade and leaves its old Cancelled status.
+            order = copy(trade.order)
+            order.transmit = transmit[0]
+            order.totalQuantity = raw_quantity[0]
+            broker._raw_submission_open_order(trade.order.orderId, trade.contract, order,
+                                              OrderState(status=raw_status[0]))
+            return native.wrapper._results.pop('openOrders')
+        self.ib.reqAllOpenOrders = query
+        self.ib.trades = lambda: [trade]
+        self.ib.reqCompletedOrders = lambda *a: []
+        for status, send, expected in [('Submitted', True, 'SUBMITTED'),
+                                       ('PendingSubmit', False, 'UNTRANSMITTED'),
+                                       ('Cancelled', True, 'CANCELLED')]:
+            with self.subTest(status=status):
+                raw_status[0], transmit[0] = status, send
+                observed = broker.snapshot()['orders'][0]
+                self.assertEqual(observed['status'], status)
+                self.assertEqual(observed['broker_details']['transmit'], send)
+                self.assertEqual(submission_state(observed, 0, intent['quantity'])[0], expected)
+                self.assertIsNone(broker._open_snapshot)
+        # A previous query's raw callback cannot authenticate a later SDK result.
+        self.ib.reqAllOpenOrders = lambda: [trade]
+        observed = broker.snapshot()['orders'][0]
+        self.assertEqual(observed['identity_source'], 'local_cache')
+        self.assertEqual(submission_state(observed, 0, intent['quantity'])[0], 'REJECTION_PENDING')
+        self.ib.reqAllOpenOrders = query
+        raw_quantity[0] = float('nan')
+        with self.assertRaisesRegex(ValueError, 'Invalid fresh open-order callback'):
+            broker.snapshot()
+        self.assertIsNone(broker._open_snapshot)
+        with self.session(), self.assertRaisesRegex(ValueError, 'already dispatched'):
+            broker.submit(intent)
 
     def test_native_sdk_rejection_after_dispatch_is_not_a_confirmed_cancellation(self):
         broker, intent = self.recorded_broker()
@@ -267,6 +352,120 @@ class SubmissionRecoveryTests(TestCase):
         remote = self.broker.data['orders'][0]
         remote.update(patches)
         return remote
+
+    def test_untracked_cache_only_terminal_order_keeps_execution_held(self):
+        remote = self.remote(status='Cancelled', identity_source='api')
+        self.broker.data['orders'].append(dict(remote, ref='external-order', conid=987,
+                                              identity_source='local_cache'))
+        self.engine.reconcile(strict=False)
+        self.assertEqual(self.store.control()['state'], 'paused')
+        self.assertIn('external or untracked', self.store.control()['reason'])
+        with self.assertRaises(TradingBlocked):
+            self.engine.reconcile()
+        self.assertEqual(len(self.broker.sent), 1)
+
+    def test_size_limit_error_survives_absent_history_restart_and_many_callbacks(self):
+        message = 'Order size of 719 exceeds the Size Limit of 500. Check Global Configuration/Presets.'
+        self.store.order_evidence(self.intent['ref'], 'error', {'code': 383, 'message': message})
+        # A later warning and repeated status observations must not hide the rejection.
+        self.store.order_evidence(self.intent['ref'], 'error', {'code': 399, 'message': 'Later warning'})
+        for i in range(60):
+            self.store.order_evidence(self.intent['ref'], 'status', {'status': 'Cancelled', 'sequence': i})
+        self.broker.data['orders'] = []
+        reserved = self.store.buy_commitments(self.broker.account)
+        turnover = self.store.daily_used(NOW)
+        restarted = PaperEngine(PaperStore(self.store.path), self.broker, clock=lambda: NOW)
+        restarted.startup()
+        for _ in range(3):
+            restarted.reconcile(strict=False)
+        saved = self.store.orders()[0]
+        self.assertEqual(saved['state'], 'REJECTION_PENDING')
+        self.assertEqual(saved['broker_issue']['code'], 383)
+        self.assertIn(message, saved['reason'])
+        self.assertIn('cash and turnover remain reserved', saved['reason'])
+        self.assertIn('Size Limit', saved['broker_issue']['guidance'])
+        self.assertIn('TWS error 383', self.store.control()['reason'])
+        self.assertEqual(self.store.buy_commitments(self.broker.account), reserved)
+        self.assertEqual(self.store.daily_used(NOW), turnover)
+        for action in ('preview', 'run', 'arm'):
+            with self.assertRaises(TradingBlocked):
+                restarted.command(action, account=self.broker.account)
+        self.assertEqual(len(self.broker.sent), 1)
+        public = self.store.status()
+        for order in [public['orders'][0], public['open_orders'][0], public['current_plan']['orders'][0]]:
+            self.assertEqual(order['broker_issue']['message'], message)
+
+    def test_size_limit_cache_rejection_stays_reserved_until_fresh_terminal_receipt(self):
+        reserved = self.store.buy_commitments(self.broker.account)
+        remote = self.remote(status='Cancelled', identity_source='local_cache',
+            broker_details={'transmit': True, 'what_if': False,
+                            'log': [{'code': 383, 'message': '719 exceeds Size Limit 500'}]})
+        self.engine.reconcile(strict=False)
+        self.assertEqual(self.store.orders()[0]['state'], 'REJECTION_PENDING')
+        self.assertEqual(self.store.buy_commitments(self.broker.account), reserved)
+        remote.update(identity_source='api')
+        self.engine.reconcile(strict=False)
+        self.assertEqual(self.store.orders()[0]['state'], 'CANCELLED')
+        self.assertIn('TWS error 383', self.store.orders()[0]['reason'])
+        self.assertNotIn('guidance', self.store.orders()[0]['broker_issue'])
+        self.assertEqual(self.store.buy_commitments(self.broker.account), 0)
+        self.assertEqual(len(self.broker.sent), 1)
+
+    def test_size_limit_error_cannot_override_verified_full_execution(self):
+        self.witnessed_cached_fill()
+        self.store.order_evidence(self.intent['ref'], 'error', {'code': 383, 'message': 'Earlier size limit'})
+        self.engine.reconcile(strict=False)
+        self.assertEqual(self.store.orders()[0]['state'], 'FILLED')
+        self.assertNotIn('guidance', self.store.orders()[0]['broker_issue'])
+        self.assertEqual(len(self.broker.sent), 1)
+
+    def test_partial_execution_with_size_limit_error_keeps_remaining_intent_held(self):
+        self.witnessed_cached_fill(fraction=.5)
+        remote = self.broker.data['orders'][0]
+        remote.update(status='Cancelled', filled=self.intent['quantity'] * .5)
+        self.store.order_evidence(self.intent['ref'], 'error', {'code': 383, 'message': 'Size Limit 500'})
+        self.engine.reconcile(strict=False)
+        saved = self.store.orders()[0]
+        self.assertEqual(saved['state'], 'REJECTION_PENDING')
+        self.assertEqual(saved['filled'], self.intent['quantity'] * .5)
+        self.assertIn('manual absence review is unavailable', saved['reason'])
+        self.assertNotIn('Review unresolved order', saved['reason'])
+        self.assertIn('reported fills', saved['broker_issue']['guidance'])
+        self.assertNotIn('Review unresolved order', saved['broker_issue']['guidance'])
+        self.assertGreater(self.store.buy_commitments(self.broker.account), 0)
+        self.assertEqual(len(self.store.status()['fills']), 1)
+        self.assertEqual(self.store.control()['state'], 'paused')
+        self.assertEqual(len(self.broker.sent), 1)
+
+    def test_recorded_rejection_wins_over_repeated_older_sdk_log_during_reconciliation(self):
+        reserved = self.store.buy_commitments(self.broker.account)
+        for old_code, new_code in ((201, 383), (383, 201)):
+            with self.subTest(old_code=old_code, new_code=new_code):
+                self.store.order_evidence(self.intent['ref'], 'error', dict(code=old_code, message='Earlier rejection'))
+                self.store.order_evidence(self.intent['ref'], 'error', dict(code=new_code, message='Current rejection'))
+                self.remote(status='Cancelled', identity_source='local_cache',
+                    broker_details={'transmit': True, 'what_if': False,
+                                    'log': [dict(code=old_code, message='Earlier rejection')]})
+                for _ in range(2):
+                    self.engine.reconcile(strict=False)
+                saved = self.store.orders()[0]
+                self.assertEqual(saved['state'], 'REJECTION_PENDING')
+                self.assertEqual(saved['broker_issue']['code'], new_code)
+                self.assertIn(f'TWS error {new_code}: Current rejection', saved['reason'])
+                self.assertEqual(self.store.buy_commitments(self.broker.account), reserved)
+        self.assertEqual(len(self.broker.sent), 1)
+
+    def test_size_limit_diagnostic_does_not_bypass_identity_or_whatif_checks(self):
+        remote = self.remote(status='Cancelled', identity_source='local_cache',
+            broker_details={'log': [{'code': 383, 'message': 'Size Limit 500'}], 'what_if': True})
+        self.engine.reconcile(strict=False)
+        self.assertEqual(self.store.orders()[0]['state'], 'UNCERTAIN')
+        remote['broker_details']['what_if'] = False
+        remote['quantity'] += 1
+        with self.assertRaisesRegex(TradingBlocked, 'identity differs'):
+            self.engine.reconcile()
+        self.assertGreater(self.store.buy_commitments(self.broker.account), 0)
+
 
     def witnessed_cached_fill(self, *, fraction=1, positions_match=True):
         qty = self.intent['quantity'] * fraction

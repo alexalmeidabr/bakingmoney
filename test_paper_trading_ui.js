@@ -360,6 +360,50 @@ test('submission outcomes and delayed broker messages remain visible without pre
   assert.equal(h.calls.filter(([,opts])=>opts.method==='POST').length,0);
 });
 
+test('TWS size limit error is visible outside collapsed evidence and in unresolved review',async()=>{
+  const issue={code:383,message:'719 exceeds Size Limit 500 <script>warning</script>',
+    summary:'TWS error 383: 719 exceeds Size Limit 500 <script>warning</script>',
+    guidance:'Review TWS Presets > Stocks > Precautionary Settings > Size Limit. Changing this limit does not resolve the existing order.'};
+  const order={id:'grab-order',ref:'bm-paper-grab',account:'DU123',cycle_id:'latest',row_index:0,
+    symbol:'GRAB',side:'BUY',quantity:719,filled:0,limit_price:2.64,state:'REJECTION_PENDING',
+    reason:'Broker confirmation is missing; cash and turnover remain reserved.',broker_issue:issue};
+  const data=status({current_plan:currentPlan({state:'abandoned',orders:[order],preview_results:[],checks:{}}),
+    orders:[order],open_orders:[order],activity:{pending_orders:1,working:false}});
+  const h=harness(()=>response(data));await h.app.refresh();
+  const find=(n,p)=>p(n)?n:n.children.map(c=>find(c,p)).find(Boolean);
+  const inline=find(h.el('paper-plan-table'),n=>n.textContent===issue.summary);
+  assert.ok(inline);
+  const cell=find(h.el('paper-plan-table'),n=>n.children.includes(inline));
+  assert.equal(cell.children[0],inline);
+  assert.equal(cell.children[2].open,false);
+  assert.match(texts(h.el('paper-plan-table')),/Changing this limit does not resolve/);
+  assert.match(texts(h.el('paper-plan-table')),/<script>warning<\/script>/);
+  h.el('paper-review-order').events.click();
+  assert.match(texts(h.el('paper-order-evidence')),/TWS error 383: 719 exceeds Size Limit 500/);
+  assert.match(texts(h.el('paper-order-evidence')),/Changing this limit does not resolve/);
+  assert.equal(h.el('paper-order-attest').checked,false);
+  assert.equal(h.el('paper-resolve-order').disabled,true);
+  assert.equal(h.el('paper-run').disabled,true);
+  assert.equal(h.calls.filter(([,opts])=>opts.method==='POST').length,0);
+});
+
+test('resolved orders retain the historical TWS error without obsolete recovery instructions',async()=>{
+  for(const state of ['FILLED','CANCELLED','REJECTED','REVIEWED_NOT_EXECUTED']){
+    const order={id:'grab-resolved',ref:'bm-paper-resolved',account:'DU123',cycle_id:'latest',row_index:0,
+      symbol:'GRAB',side:'BUY',quantity:719,filled:state==='FILLED'?719:0,limit_price:2.64,state,
+      broker_issue:{code:383,summary:'TWS error 383: Recorded size-limit rejection',
+        guidance:'Changing this limit does not resolve the existing order. Use Review unresolved order.'}};
+    const data=status({current_plan:currentPlan({state:'abandoned',orders:[order],preview_results:[],checks:{}}),
+      orders:[order],open_orders:[],activity:{pending_orders:0,working:false}});
+    const h=harness(()=>response(data));await h.app.refresh();
+    for(const parent of [h.el('paper-plan-table'),h.el('paper-history')]){
+      assert.match(texts(parent),/Recorded size-limit rejection/);
+      assert.doesNotMatch(texts(parent),/Changing this limit does not resolve|Use Review unresolved order/);
+    }
+    assert.equal(h.calls.filter(([,opts])=>opts.method==='POST').length,0);
+  }
+});
+
 const workflowData=()=>{
   const data=status({server_time:'2026-12-25T10:02:00Z',current_plan:currentPlan({revision:1,validation:previewProof('2026-12-25T10:01:00Z')})});
   data.control.operation_receipts={

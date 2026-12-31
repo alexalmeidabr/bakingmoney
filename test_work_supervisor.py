@@ -4683,7 +4683,7 @@ class WorkSupervisorTests(unittest.TestCase):
         self.assertEqual(proposal['result_hash'], fingerprint(server_result))
         self.assertEqual(receipt['submission_hash'], proposal['submission_hash'])
 
-    def test_preview_rejects_decimal_change_hidden_by_float_parsing(self):
+    def install_rounded_preview_fixture(self):
         put = self.put
 
         def altered(name, raw):
@@ -4695,8 +4695,27 @@ class WorkSupervisorTests(unittest.TestCase):
             return put(name, raw)
 
         self.put = altered
+
+    def test_preview_rejects_decimal_change_hidden_by_float_parsing(self):
+        self.install_rounded_preview_fixture()
         with self.assertRaisesRegex(RunConflict, 'Archived preview'):
             self.setup_proposal(save=False)
+
+    def test_approval_from_older_float_comparison_cannot_publish_a_changed_number(self):
+        from unittest.mock import patch
+        import review_proposal
+        self.install_rounded_preview_fixture()
+        # Older code compared the fingerprints after decoding every number as a float.
+        def legacy_match(actual, archived):
+            preview = json.loads(json.dumps(archived, default=float))
+            return review_proposal.fingerprint(actual) == review_proposal.fingerprint(preview)
+
+        with patch.object(review_proposal, '_matches_preview', legacy_match):
+            self.approve_and_start(self.setup_proposal())
+        before = self.conn.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0]
+        with self.assertRaisesRegex(self.web.AnalysisConflictError, 'Archived preview'):
+            self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0], before)
 
     def test_preview_comparison_preserves_types_structure_and_exact_values(self):
         from decimal import Decimal
@@ -4737,6 +4756,15 @@ class WorkSupervisorTests(unittest.TestCase):
             if stage == 'readback':
                 run = self.apply('start', agent_id='reader', input_hash='3'*64)
             event = self.event('complete', lease_id=run['stages'][stage]['lease_id'], **receipt)
+            precise = raw.replace('"probability": 0.25', '"probability": 0.250000000000000001', 1)
+            self.assertNotEqual(precise, raw)
+            self.assertEqual(json.loads(precise), json.loads(raw))
+            store_preview(precise)
+            with self.assertRaisesRegex(RunConflict, 'approved preview'):
+                self.store.update('run', event)
+            self.assertEqual(self.get()['revision'], run['revision'])
+            with self.assertRaisesRegex(self.web.AnalysisConflictError, 'approved preview'):
+                self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
             altered = json.loads(raw)
             altered['scenarios'][0]['price_mid'] += 10
             store_preview(json.dumps(altered))

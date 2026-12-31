@@ -707,6 +707,30 @@ def _matches_preview(actual, archived):
     return actual == archived
 
 
+def read_saved_preview(raw):
+    """Keep the saved server types for fingerprinting, without silently rounding a change."""
+    def checked_float(token):
+        value = float(token)
+        if not _matches_preview(value, Decimal(token)):
+            raise ValueError('Saved preview number differs from its server representation')
+        return value
+
+    try:
+        return _json(raw, parse_float=checked_float)
+    except InvalidOperation as exc:
+        raise ValueError('Invalid number in saved preview') from exc
+
+
+def _archived_preview(raw):
+    try:
+        result = _json(raw, parse_float=Decimal)
+    except InvalidOperation as exc:
+        raise RunConflict('Invalid number in archived preview') from exc
+    if isinstance(result, dict) and result.get('ok') is True:
+        result.pop('ok')
+    return result
+
+
 def capture(store, run, event):
     from work_supervisor import require_current
     require_current(store, run)
@@ -719,10 +743,7 @@ def capture(store, run, event):
         raise ValueError('Retain request and preview as separate validation artifacts')
     _check_proposal_records(run, request, preview)
     payload = _json(check_file(store.archive, run, request))
-    try:
-        result = _json(check_file(store.archive, run, preview), parse_float=Decimal)
-    except InvalidOperation as exc:
-        raise RunConflict('Invalid number in archived preview') from exc
+    result = _archived_preview(check_file(store.archive, run, preview))
     if (not isinstance(payload, dict) or payload.get('dry_run') is not True
             or payload.get('work_review_run_id') != run['id']
             or payload.get('mode') != 'new_version'
@@ -734,8 +755,6 @@ def capture(store, run, event):
     if not store.preview_validator:
         raise RunConflict('Server dry-run verification unavailable')
     actual = store.preview_validator(run, payload)
-    if result.get('ok') is True:
-        result.pop('ok')
     if (not actual.get('review_provenance_receipt') or not actual.get('evidence_provenance_receipt')
             or actual.get('economic_review_receipt', {}).get('status') != 'identities_validated_review_recorded'
             or 'economic_review_legacy_run_id' in payload):
@@ -828,7 +847,10 @@ def check_publication(run, payload, preview, archive, store):
     verify_authors(run, archive, payload)
     verify_preflights(run, archive, payload, preview)
     original = _json(check_file(archive, run, p['request']))
-    check_file(archive, run, p['preview'])
+    # An outstanding approval can predate the exact decimal check at capture.
+    archived = _archived_preview(check_file(archive, run, p['preview']))
+    if not _matches_preview(dict(preview, dry_run=True), archived):
+        raise RunConflict('Archived preview differs from current dry run')
     if fingerprint(original) != fingerprint(dict(payload, dry_run=True)):
         raise RunConflict('Only dry_run may change on approved publication')
 

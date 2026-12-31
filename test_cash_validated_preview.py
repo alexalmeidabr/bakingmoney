@@ -120,6 +120,21 @@ class CashValidatedPreviewTests(unittest.TestCase):
         self.assertFalse(self.store.status()['current_plan']['funding_waits'])
         self.assertEqual(b.plan.call_count, 1)
 
+    def test_dashboard_preserves_allocation_on_a_cash_block_without_creating_an_order(self):
+        self.broker.rows[1].update(suggested_share_count=7, executable_action_amount=784,
+                                   desired_share_count=15)
+        identity = self.unsettled()
+        for seconds in (0, 30):
+            plan = self.advance(seconds)
+            row = plan['plan']['rows'][1]
+            self.assertEqual(row['suggested_share_count'], 7)
+            self.assertEqual(row['executable_action_amount'], 784)
+            self.assertNotIn('desired_share_count', row)
+            self.assertNotIn('quantity', plan['preview_results'][1])
+            self.assertEqual(plan['checks']['1']['funding']['affordable_shares'], 1)
+            self.assertEqual(len(plan['orders']), 1)
+        self.assertEqual(self.store.cycle(identity)['state'], 'completed')
+
     def test_ordinary_sale_waits_and_unsettled_cash_has_bounded_deadline(self):
         identity = self.unsettled(ordinary=True)
         for _ in range(6):
@@ -131,6 +146,23 @@ class CashValidatedPreviewTests(unittest.TestCase):
         self.assertEqual(cycle['state'],'completed')
         self.assertIn('run a new preview',cycle['blocked'][0]['reason'])
         self.assertEqual(len(self.broker.sent),1)
+
+    def test_cash_drop_after_fee_check_is_visible_on_the_final_block(self):
+        b = self.broker
+        b.rows = [dict(b.rows[1], suggested_share_count=6, executable_action_amount=600)]
+        identity = self.preview_then_forbid_replanning()
+        self.assertEqual(self.original['preview_results'][0]['state'], 'planned')
+        self.execute(identity)
+        b.before_preview = lambda intent: b.data.update(settled_cash=350)
+        plan = self.advance(0)
+        self.assertEqual(plan['state'], 'completed')
+        block, = plan['blocked']
+        self.assertIn('Only $249.00 usable', block['reason'])
+        self.assertEqual(block['funding']['budget'], 249)
+        self.assertEqual(block['funding']['fee'], 1)
+        self.assertEqual(block['funding']['affordable_shares'], 2)
+        self.assertEqual(plan['preview_results'], self.original['preview_results'])
+        self.assertFalse(b.sent)
 
     def test_no_late_dispatch_after_sleep_even_if_cash_appears(self):
         identity = self.unsettled()
@@ -171,6 +203,8 @@ class CashValidatedPreviewTests(unittest.TestCase):
         self.assertEqual(next_wait['funding_expires_at'],wait['funding_expires_at'])
         self.assertEqual(next_wait['funding']['settled_cash'],250)
         self.assertEqual(self.store.cycle(identity)['next_index'],2)
+        block, = self.advance(30)['blocked']
+        self.assertEqual(block['funding'], next_wait['funding'])
 
     def test_new_spread_failure_stops_a_funded_buy(self):
         identity = self.unsettled()

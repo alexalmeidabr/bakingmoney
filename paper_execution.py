@@ -579,6 +579,7 @@ class PaperStore:
         result['validation'] = plan.get('validation')
         result['plan'] = {k: plan.get(k) for k in ('account', 'fingerprint', 'observed_at', 'settings')}
         result['plan']['rows'] = [{k: item.get(k) for k in ('symbol', 'action', 'current_price', 'target_weight_mid',
+                                'suggested_share_count', 'executable_action_amount',
                                 'analysis_version_id', 'execution_blocked_reason', 'execution_contract')} for item in plan.get('rows', [])]
         return result
     def record_check(self, cycle_id, row_index, check):
@@ -686,7 +687,7 @@ class PaperStore:
         if not updated.rowcount:
             raise PreparationSuperseded('Paper cycle changed during order checks.')
 
-    def skip_row(self, cycle, reason, retry=None, pending=None, *, clock=now_utc):
+    def skip_row(self, cycle, reason, retry=None, pending=None, *, clock=now_utc, funding=None):
         index = retry['row_index'] if retry else cycle['next_index']
         symbol = cycle['plan']['rows'][index].get('symbol')
         with self.db() as c:
@@ -695,6 +696,13 @@ class PaperStore:
             if retry and pending and clock() >= retry_deadline(cycle, retry):
                 reason, pending = expiry_reason(retry), None
             block = dict(row_index=index, symbol=symbol, reason=str(reason), **(pending or {}))
+            # A final reconciliation can supersede a successful fee check.
+            # Keep its evidence on the block without retaining any retry state.
+            if not pending:
+                if funding is not None:
+                    block['funding'] = funding
+                elif retry and retry.get('funding') and reason == expiry_reason(retry):
+                    block['funding'] = retry['funding']
             self._advance(c, cycle, retry, block)
         if pending and pending.get('awaiting_sale'):
             self.event('sale_wait', f"{symbol} awaiting sale reconciliation. {reason}")
@@ -1887,7 +1895,8 @@ class PaperEngine:
                     if retry and not pending and isinstance(exc, WideSpread):
                         count = retry['attempt']
                         if count: reason += f" Stopped after {count} spread recheck{'s' if count != 1 else ''}."
-                    self.store.skip_row(cycle, reason, retry, pending, clock=self.clock)
+                    self.store.skip_row(cycle, reason, retry, pending, clock=self.clock,
+                                        funding=exc.diagnostics['funding'] if isinstance(exc, CashShortfall) else None)
                     cycle = self.store.cycle(cycle['id'])
                     continue
                 finally:

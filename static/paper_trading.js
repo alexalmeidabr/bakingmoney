@@ -416,14 +416,19 @@
       rows.forEach(row => { const tr = node('tr',undefined,body); columns.forEach(([key,,format]) => {
         const text = format ? format(row[key]) : value(row[key]);
         const cell = node('td',undefined,tr);
-        if (key === 'state') {
+        if (row.sizing?.[key]) {
+          const [main,note]=row.sizing[key];
+          cell.textContent=main;
+          if(note)node('small',note,cell).className='paper-size-note';
+        } else if (key === 'state') {
           const badge = node('span',text,cell); badge.className = `paper-state ${row.tone || 'neutral'}`;
-        } else if (key === 'reason' && (row.check || row.submission?.length || row.resolution || row.broker_issue)) {
+        } else if (key === 'reason' && (row.check || row.sizing?.details.length || row.submission?.length || row.resolution || row.broker_issue)) {
           const check=row.check || {}, broker=check.broker_preview, q=check.quote;
           renderBrokerIssue(cell,row.broker_issue,row.native_state);
           const detail=reasonDetails(cell,row);
           node('summary',row.broker_issue ? 'Reconciliation / broker evidence' : row[key] ? text : row.submission?.length ? 'Submission details / broker messages' : broker?.commission_source==='maximum_range' ? 'Fee range used / check details' : broker?.warningText || broker?.messages?.length ? 'Broker warning / check details' : 'Check details',detail);
           if(row[key])node('p',row[key],detail);
+          for(const line of row.sizing?.details || [])node('p',line,detail);
           if(row.resolution){
             node('p',`Manual review: ${new Date(row.resolution.resolved_at).toLocaleString()}. No broker cancellation receipt.`,detail);
             node('p',row.resolution.request.reason,detail);
@@ -470,6 +475,46 @@
       }); });
       return t;
     }
+    // Display the original allocation separately from broker and preview quantities.
+    // Never reconstruct a missing plan from target weights or affordable shares.
+    function planSizing(item,entry) {
+      const count=item.suggested_share_count, amount=item.executable_action_amount;
+      const planned=Number.isSafeInteger(count) && count>0;
+      const funding=!entry.native_state && (entry.funding || entry.check?.funding);
+      const sizing={details:[]};
+      if(funding || (planned && entry.quantity==null)) {
+        sizing.quantity=[planned ? `${count} planned` : '—'];
+        sizing.estimated_value=Number.isFinite(amount) && amount>0 ? [dollars(amount),'planned'] : ['—'];
+        if(funding)sizing.limit_price=['—'];
+      } else if(planned && count!==entry.quantity) {
+        sizing.quantity=[value(entry.quantity),`${count} planned`];
+      }
+      if(!funding)return sizing;
+      const {affordable_shares:affordable,limit_price:limit,budget,minimum}=funding;
+      if(Number.isSafeInteger(affordable) && affordable>=0)
+        sizing.quantity.push(`${affordable} affordable`);
+      if(!Number.isFinite(limit) || limit<=0)return sizing;
+      sizing.limit_price=[price(limit),'last checked'];
+      if(!Number.isFinite(budget))return sizing;
+      // The order budget stops at zero. Include any uncovered reserve and
+      // costs when reporting how much extra cash would actually be needed.
+      const {cash,settled_cash,available_funds,reserve_and_commitments,buffer,fee}=funding;
+      const balances=[cash,settled_cash,available_funds], costs=[reserve_and_commitments,buffer,fee];
+      const net=budget===0 && [...balances,...costs].every(Number.isFinite)
+        ? Math.min(0,Math.min(...balances)-reserve_and_commitments-buffer-fee) : budget;
+      const explain=(label,n)=>{
+        const cost=n*limit, gap=cost-net;
+        sizing.details.push(`${label} · ${n} ${n===1?'share':'shares'} at ${price(limit)} = ${dollars(cost)}${gap>0 ? ` (${dollars(gap)} short)` : ''}.`);
+      };
+      if(planned)explain('Action plan',count);
+      if(Number.isFinite(minimum) && minimum>0) {
+        // Compare whole-share value as execution does. Division alone can
+        // round an exact threshold slightly above an integer.
+        const whole=Math.floor(minimum/limit);
+        explain('Minimum trade',whole*limit<minimum ? whole+1 : whole);
+      }
+      return sizing;
+    }
     function renderPlan(parent) {
       const current = data.current_plan, rows = current?.plan?.rows || [], results = current?.preview_results || [];
       const linked = current?.orders || [], seen = new Set();
@@ -488,7 +533,7 @@
         const funding = current.state === 'active' && current.funding_waits?.find(r=>r.row_index === index);
         if (funding) return {...item, check:current.checks?.[String(index)], side:'Buy', tone:'blocked',
           state:funding.awaiting_sale?.length ? 'Waiting for sale' : 'Waiting for funds',
-          trading_session:funding.trading_session,
+          trading_session:funding.trading_session, funding:funding.funding,
           reason:funding.awaiting_sale?.length ? funding.reason :
             `Next balance check at ${new Date(funding.retry_at).toLocaleTimeString()}. ${funding.reason}`};
         if (current.state === 'preview' && !current.stale && result?.funding_sales?.length)
@@ -514,12 +559,15 @@
         }
         // Even a previous success needs review after settings or control changes.
         if (current.stale) state='Needs preview';
-        return {...item,...(result || {}),check:current.checks?.[String(index)],side:result?.side === 'SELL' || /Trim|Sell/.test(item.action) ? 'Sell' : 'Buy',
+        // A terminal block supersedes the earlier preview's size and price.
+        return {...item,...(block ? {} : result),check:current.checks?.[String(index)],funding:block?.funding,
+          side:result?.side === 'SELL' || /Trim|Sell/.test(item.action) ? 'Sell' : 'Buy',
           trading_session:result?.trading_session || current.plan.settings?.trading_session || 'regular',
           state,tone:state === 'Blocked' ? 'blocked' : state === 'Planned' ? 'planned' : 'neutral',
           reason:reason || (state === 'Not attempted' ? `Execution stopped before this trade was attempted. ${current.interruption_reason || 'Run a new preview before executing.'}`
             : state === 'Needs preview' ? 'Run a new preview to check this trade.' : state === 'Checking' ? 'Preview checks are in progress.' : state === 'Skipped' ? 'No order was submitted for this trade.' : null)};
       });
+      entries.forEach((entry,index)=>{entry.sizing=planSizing(rows[index],entry);});
       [...linked,...(data.open_orders || [])].forEach(order=>{if(!seen.has(order.id))entries.push(orderRow(order));});
       const summary=node('p','',parent); summary.id='paper-plan-summary'; summary.className='paper-plan-summary'; summary.setAttribute('role','status');
       const counts = ['Planned','Needs sale proceeds','Waiting for sale','Waiting for funds','Waiting for quote','Waiting for spread','Blocked','Needs preview','Checking','Not attempted'].map(state=>[state,entries.filter(r=>r.state === state).length]).filter(([,n])=>n);

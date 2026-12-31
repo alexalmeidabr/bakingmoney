@@ -95,8 +95,9 @@ def check_startup(deployed, requirements):
         raise ValueError('Required Work review features are not deployed')
     if 'fresh_review_v1' in required_features:
         from fresh_review import metadata
-        if (deployed.get('fresh_review') != metadata()
-                or deployed.get('work_supervisor', {}).get('version') != 'work_supervisor_v1'):
+        if (deployed.get('fresh_review') != metadata() or not set(FEATURES) <= set(available)
+                or not isinstance(deployed.get('work_supervisor'), dict)
+                or deployed['work_supervisor'].get('version') != 'work_supervisor_v1'):
             raise ValueError('Require matching isolated fresh review contracts, supervisor and policy bytes')
     if 'targeted_review_v1' in required_features:
         from targeted_review import metadata

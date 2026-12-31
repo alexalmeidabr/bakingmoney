@@ -279,10 +279,10 @@ def check_event(store, run, event):
                 'Coordinator must be a fresh isolated thread')
         check_coordinator(run, agent)
         if run.get('fresh'):
-            from fresh_inputs import isolation, screen
+            from fresh_inputs import isolation, screen, unused_context
             from fresh_review import current
             snapshot = current(store, run)
-            require(agent not in run['fresh_contexts'] and agent != run['fresh']['administrator_id']
+            require(unused_context(run, agent)
                     and same_binding(event.get('isolation'), isolation(run, 'research_coordinator', agent,
                                                                        canonical_hash(package))),
                     'Require a fresh isolated research coordinator')

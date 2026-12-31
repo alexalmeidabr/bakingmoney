@@ -213,6 +213,11 @@ class Fresh(unittest.TestCase):
         challenge['input_hash'] = body['input_hash'] = canonical_hash(audit)
         self.assertEqual(r['fresh_aggregate']['audit_hash'], body['input_hash'])
         role = self.role('economic_challenger', body['agent_id'], audit)
+        coordinator = r['stages'][h.stage]['agent_id']
+        duplicate = dict(body, agent_id=coordinator)
+        with self.assertRaisesRegex(RunConflict, 'distinct isolated'):
+            h.apply('activity', activity=duplicate, role_input=role['role_input'],
+                    isolation=inputs.isolation(r, 'economic_challenger', coordinator, body['input_hash']))
         h.apply('activity', activity=body, **role)
         aid = body['id']
         h.apply('output_contract', activity_id=aid, lease_id=aid, outputs=self.outputs('audit'),
@@ -261,6 +266,17 @@ class Fresh(unittest.TestCase):
         r = self.reconcile()
         self.assertEqual(r['review_outcome'], 'dry_run_complete')
         self.assertEqual(self.preview['run_count'], 5)
+        from review_saved_results import check_submission
+        with self.h.store.connect() as database:
+            for intent, mode in [('overlay', 'add_to_existing'), ('saved_variables', 'new_version')]:
+                separate = dict(base_version_id=1, mode=mode, dry_run=True,
+                                scenario_only_intent=dict(intent=intent, authorization_id='user-scenarios'))
+                self.assertIsNone(check_submission(database, 'TEST', separate))
+                for wrong in [dict(key_variables=[]), dict(fresh_review=self.marker),
+                              dict(fresh_lineage={}), dict(work_review_run_id='run'),
+                              dict(scenario_only_intent=dict(intent=intent, authorization_id='user-full'))]:
+                    with self.assertRaises(RunConflict):
+                        check_submission(database, 'TEST', dict(separate, **wrong))
         self.assertEqual([x['dispositions'] for x in r['fresh_lineage']['dispositions']], [['retained']]*6)
         with self.assertRaises(ValueError):
             self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
@@ -306,6 +322,10 @@ class Fresh(unittest.TestCase):
         pins = [h.put(pin['path'],(files.root/pin['path']).read_bytes()) for pin in report['files']]
         kwargs = dict(h.prepare(), role_input=files.plan['input'],
                       isolation=inputs.isolation(r, h.stage, 'worker', canonical_hash(role)))
+        original = self.put('dispatch-original', report)
+        for outputs in ([None], [{}]):
+            with self.subTest(outputs=outputs), self.assertRaises(ValueError):
+                h.store.update('run', dict(kwargs, dispatch=original, dependencies=pins+[original], outputs=outputs))
         for bad in (True,False):
             dispatch = self.put('dispatch-'+str(bad), dict(report, earlier_target=1) if bad else report)
             params = dict(kwargs, dispatch=dispatch, dependencies=pins+[dispatch])
@@ -381,12 +401,134 @@ class Fresh(unittest.TestCase):
             h.apply('invalidate', reason='Retune because old price differs', new_input_hash='1'*64)
         self.assertIsNotNone(h.get()['fresh_seal'])
 
+    def test_late_omission_blocks_previously_approved_publication(self):
+        self.begin(save=True)
+        self.research()
+        self.freeze()
+        self.scenarios()
+        self.audit()
+        h = self.h
+        proposal = self.reconcile()['stages']['scenario_validation']['proposal']
+        h.approve_and_start(proposal['id'])
+        late = self.put('late-after-approval', dict(seal_id=self.mapping['seal_id'],
+            omission='Operating lease understated.', evidence='Revised maturity table in filing.'))
+        h.apply('fresh_omission', document=late)
+        with self.assertRaisesRegex(ValueError, 'governed'):
+            self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
+
+    def test_adopted_metadata_cannot_carry_prior_judgment(self):
+        import economic_contract_compatibility as ec
+        self.begin()
+        h = self.h
+        doc = h.put('economic-policy.md', ec.policy_bytes())
+        manifest = dict(version=ec.FEATURE, run_id='run', base_version_id=1,
+                        input_hashes=h.get()['input_hashes'], from_version=ec.VERSION, to_version=ec.ASSET_VERSION,
+                        document=doc, reason='Saved target of $120 and prior rating of Strong Buy',
+                        revalidation_stages=list(ec.REVALIDATE))
+        with self.assertRaisesRegex(RunConflict, 'Historical'):
+            h.apply('adopt_economic_contract', manifest=self.put('leak-adoption', manifest))
+        self.assertNotIn('economic_contract', h.get())
+        h.adopt_after_proposal()
+
+    def test_aggregate_requires_auditable_models_before_commit(self):
+        self.begin()
+        self.research()
+        self.freeze()
+        self.scenarios()
+        p = deepcopy(self.payload)
+        for key in ('challenge', 'context'):
+            p['economic_review'].pop(key)
+        context = self.web.submit_agent_scenarios(self.conn, 'TEST', p, economic_context_only=True)
+        response = self.put('context-receipt', context)
+        missing = deepcopy(p)
+        missing.pop('business_summary')
+        missing['key_variable_review_packet']['base_case']['business_summary'] = None
+        with self.assertRaisesRegex(ValueError, 'business description'):
+            self.web.submit_agent_scenarios(self.conn, 'TEST', missing, economic_context_only=True)
+        for i, patch in enumerate([dict(base_anchor_run_id='unrecognized-model'),
+                                   dict(forecast_rationales=[]), dict(units='inconsistent')]):
+            wrong = dict(p, economic_review=dict(p['economic_review'], **patch))
+            with self.subTest(patch=patch), self.assertRaisesRegex(ValueError, 'economic_review'):
+                self.h.apply('fresh_aggregate', lease_id=self.lease, request=self.put(f'wrong-{i}', wrong),
+                             response=response)
+        self.assertNotIn('fresh_aggregate', self.h.get())
+        self.audit()
+
+    def test_discovery_rejects_unusable_history_and_inconsistent_base(self):
+        self.begin()
+        self.research()
+        snapshot = fresh.current(self.h.store, self.h.get())
+        manifest = self.payload['evidence_provenance']['source_manifest']
+        for field in ('growth_trajectory', 'cash_reconciliation', 'metrics', 'annual_base',
+                      'shares', 'profit', 'revenue'):
+            bad = deepcopy(self.blind)
+            if field == 'annual_base':
+                bad['base_case'][field][-1]['owner_cash'] += 10
+            elif field in ('shares', 'profit', 'revenue'):
+                bad['base_case']['metrics'][field]['unit'] = {
+                    'shares':'shares', 'profit':'EUR million', 'revenue':'USD billion'}[field]
+            else:
+                bad['base_case'][field] = {'placeholder': True}
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                inputs.candidates(self.h.get(), bad, snapshot, manifest)
+
+    def test_pending_phase_cannot_skip_lineage_on_partial_update(self):
+        self.begin()
+        h = self.h
+        h.stage = 'scenario_validation'
+        pending = dict(id='preview-task', kind='system', status='pending', label='Preview',
+                       stage=h.stage, phase='final_dry_run')
+        h.apply('activity', activity=pending)
+        with self.assertRaisesRegex(RunConflict, 'lineage'):
+            h.apply('activity', activity=dict(id=pending['id'], status='running'))
+
+    def test_amendment_preserves_originals_and_retires_dependent_discovery(self):
+        import review_continuation as continuation
+        self.begin()
+        h = self.h
+        h.apply('adopt_recovery_policy', policy_version=continuation.VERSION, reason='Adopt continuation',
+                document=h.put('continuation.md', continuation.policy_document()))
+        self.research()
+        original = h.get()
+        h.stage = 'evidence_preflight'
+        h.apply('invalidate', reason='Recheck evidence after a new factual finding')
+        event, manifest, _ = h.amendment_request(self.blind)
+        updated = h.store.update('run', event)
+        self.assertNotIn('fresh_candidates', updated)
+        self.assertNotIn('fresh_discovery', updated)
+        self.assertEqual(updated['fresh_contexts'], original['fresh_contexts'])
+        self.assertIn(original['fresh_candidates']['artifacts'][0], list(fresh.originals(updated)))
+        self.assertEqual(updated['fresh_discovery_history'][0]['event_id'], event['event_id'])
+        self.assertEqual(updated['supervision']['author_executions'], original['supervision']['author_executions'])
+
+    def test_audit_cannot_start_after_parent_hold(self):
+        self.begin()
+        self.research()
+        self.freeze()
+        self.scenarios()
+        h, p = self.h, self.payload
+        review = p['economic_review']
+        for field in ('challenge', 'context'):
+            review.pop(field)
+        actual = self.web.submit_agent_scenarios(self.conn, 'TEST', p, economic_context_only=True)
+        h.apply('fresh_aggregate', lease_id=self.lease, request=self.put('request', p),
+                response=self.put('context', actual))
+        h.apply('block', lease_id=self.lease, message='New material issue identified.',
+                failure_kind='analytical_validation')
+        audit = audit_input(p, actual['economic_review_context'])
+        body = dict(id='economic-check', kind='agent', agent_id='auditor', label='Economic challenge',
+                    stage=h.stage, phase='economic_challenge', status='running', input_hash=canonical_hash(audit))
+        with self.assertRaisesRegex(RunConflict, 'aggregate'):
+            h.apply('activity', activity=body, **self.role('economic_challenger', 'auditor', audit))
+        self.assertNotIn('auditor', h.get()['fresh_contexts'])
+
     def test_isolation_and_admission(self):
         from work_review_preflight import check_startup, capabilities
         deployed = capabilities()
         requirements = dict(deployed, required_features=[fresh.VERSION])
         self.assertEqual(check_startup(deployed, requirements)['status'], 'compatible')
-        for change in (dict(fresh_review={}), dict(features=[]), dict(work_supervisor={})):
+        for change in (dict(fresh_review={}), dict(features=[]), dict(work_supervisor={}),
+                       dict(features=[fresh.VERSION]), dict(work_supervisor=None)):
             with self.assertRaises(ValueError):
                 check_startup(dict(deployed, **change), requirements)
         h = self.h
@@ -410,7 +552,12 @@ class Fresh(unittest.TestCase):
             h.store.update('run', dict(params, dependencies=params['dependencies']+[extra]))
         for i, bad in enumerate([{'priorDriver':'old'}, {'source_variable_ids':[1]}, {'tools':[{'toolOutput':'rating'}]},
                                  {'notes':'Material five-year driver 2'}, {'notes':'Saved target of $120'},
-                                 {'data':[{'attachments':[]}]}, {'data':{'rating':'Buy'}}, {'savedTarget':32}]):
+                                 {'data':[{'attachments':[]}]}, {'data':{'rating':'Buy'}}, {'savedTarget':32},
+                                 {'text':json.dumps({'nested':{'savedTarget':89, 'priorDriver':'old'}})},
+                                 {'text':json.dumps([{'history':json.dumps({'sourceVariableId':4})}])},
+                                 {'notes':'Filing summary. Snapshot: {"savedTarget":88}.'},
+                                 {'text':r'Note: {"prior\u0044river":"An earlier assumption"}.'},
+                                 {'previous_scenarios':[]}, {'prior_valuation':82}, {'old_recommendation':'Buy'}]):
             obj = deepcopy(research)
             obj['source_manifest'][0]['extra'] = bad
             pin = self.put(f'leak{i}', obj)
@@ -450,6 +597,10 @@ class Fresh(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'preflight'):
             h.apply('prepare_assignment', agent_id='new', outputs=self.outputs('scenario', True),
                     dependencies=[h.contracts['economic-review.md']], **self.role(h.stage, 'new', changed))
+        leaked = deepcopy(self.payload['key_variable_review_packet'])
+        leaked['key_variables'][0]['review']['saved_target'] = 57.0
+        with self.assertRaisesRegex(RunConflict, 'historical'):
+            inputs.preflight(h.get(), h.archive, leaked)
         bad = deepcopy(self.payload['key_variable_review_packet'])
         bad['key_variables'][0]['source_variable_ids'] = []
         with self.assertRaises(ValueError):
@@ -458,6 +609,35 @@ class Fresh(unittest.TestCase):
 
 
 class Lineage(unittest.TestCase):
+    def test_private_draft_review_preserves_material_omissions(self):
+        from review_drafts import author_check, feedback
+        stage = 'variable_evidence'
+        contract = dict(binding=dict(stage=stage, agent_id='reviewer', input_hash='1'*64),
+                        role_input=dict(path='input.json'),
+                        documents={'input.json':json.dumps(dict(fresh_review={}, variables=[dict(driver_id='D1')]))},
+                        outputs=[dict(path='review.json', kind='output'), dict(path='handoff.json', kind='handoff')])
+        checker = author_check(contract, [dict(path=p['path'], format='json') for p in contract['outputs']])
+        record = dict(role='evidence', run_id='reviewer', input_hash='1'*64, blind_first_pass=True,
+                      omissions_and_overlap='A material omission requires independent review.',
+                      material_omissions=['A funding obligation is missing.'])
+        for handoff in ['{}', 'malformed']:
+            files = {'review.json':json.dumps(record), 'handoff.json':handoff}
+            result = feedback(checker, json.dumps(files), 2)
+            self.assertEqual((result['status'], result['remaining']), ('preserve_objection', 0))
+
+    def test_recovery_requires_unused_context_across_roles_and_attempts(self):
+        digest = '2'*64
+        run = dict(fresh_id='a'*64, fresh={'administrator_id':'admin'}, fresh_contexts={'worker':{}},
+                   research_claims={'pair':{'thread':'research'}}, evidence_correction={'coordinator_id':'corrector'},
+                   stages={'lead':{'input_hash':digest, 'agent_id':'lead'}},
+                   recovery_dispatches={'earlier':{'claimant_id':'validator'}},
+                   activities={'task':{'agent_id':'coord'}}, stage_history=[{'state':{'agent_id':'old'}}])
+        for agent in ('admin', 'worker', 'research', 'corrector', 'validator', 'lead', 'coord', 'old'):
+            event = dict(action='recovery_dispatch', stage='lead', claimant_id=agent,
+                         isolation=inputs.isolation(run, 'recovery_validator', agent, digest))
+            with self.subTest(agent=agent), self.assertRaisesRegex(RunConflict, 'isolated context'):
+                fresh.guard(None, run, event)
+
     def test_isolated_recovery_confirmation(self):
         from tools.review_orchestrator import confirm_isolation
         run = dict(fresh_id='a'*64)

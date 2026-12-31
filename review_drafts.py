@@ -138,7 +138,8 @@ def author_check(body, formats):
     outputs = body['outputs']
 
     def check(text):
-        if stage == 'evidence_verifier':
+        fresh_reviewer = stage in VARIABLE_ROLES and 'fresh_review' in common
+        if stage == 'evidence_verifier' or fresh_reviewer:
             # A negative finding remains material even if a separate file or
             # the assignment binding needs repair. Do not coach it into a pass.
             try:
@@ -147,7 +148,8 @@ def author_check(body, formats):
                     if spec['kind'] != 'output' or not spec['path'].lower().endswith('.json'):
                         continue
                     verdict = checked_json(proposed[spec['path']].encode())
-                    if negative_verdict(verdict):
+                    if (negative_verdict(verdict) or fresh_reviewer and isinstance(verdict, dict)
+                            and verdict.get('material_omissions')):
                         raise AnalyticalHold('Forward the original independent objection.')
             except AnalyticalHold:
                 raise

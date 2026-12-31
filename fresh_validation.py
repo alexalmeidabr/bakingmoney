@@ -27,7 +27,8 @@ def check_submission(store, run, payload, *, context_only=False, sealing=False):
             and run.get('fresh_policy') and payload.get('work_review_run_id') == run['id']
             and payload.get('mode') == 'new_version' and type(payload.get('dry_run')) is bool
             and payload.get('score_methodology') == FIVE_YEAR_OUTCOME_V2
-            and not {'removed_variables', 'economic_review_legacy_run_id', 'scenario_only_intent',
+            and not {'removed_variables', 'economic_review_legacy_run_id', 'economic_review_legacy_reason',
+                     'scenario_only_intent',
                      'full_intent', 'targeted_decision_id', 'current_price'}.intersection(payload),
             'Fresh submissions require the exact tracked full v2 new-version contract')
     check_supervised_versions(run, payload)
@@ -49,7 +50,8 @@ def check_submission(store, run, payload, *, context_only=False, sealing=False):
             and isinstance(payload.get('scenario_runs'), list) and len(payload['scenario_runs']) == 5,
             'Require the full fresh five-author economics and pinned methods')
     base = packet['base_case']
-    require(all(k in base and same_binding(base[k], payload.get(k)) for k in ('business_model', 'business_summary'))
+    require(all(explanation(base.get(k)) and same_binding(base[k], payload.get(k)) and base[k] == base[k].strip()
+                for k in ('business_model', 'business_summary'))
             and all(k in base and same_binding(base[k], review.get(k)) for k in ('growth_trajectory', 'cash_reconciliation')),
             'Reconcile the fresh business description and operating history without substitutions')
     if context_only:

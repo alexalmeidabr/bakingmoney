@@ -54,7 +54,10 @@ historical financial statements, neutral settings, applicable policies, complete
 mandatory reading and the role's original output contract. Keep the administrative
 journal and historical comparison out of their prompts. Stop if the host cannot
 enforce isolation. An input scan or host declaration cannot establish actual
-reading, honesty, economic truth or independence.
+reading, honesty, economic truth or independence. Never reuse administrator,
+coordinator, validator, earlier worker or retired thread IDs for a new
+analytical role. Keep historical details out of shared adoption records,
+source notes, embedded JSON, paths and preflight fields.
 
 Use the returned marker {"version":"fresh_review_v1","fresh_id":"<fresh_id>"}
 as fresh_review throughout. Include role_input as a complete archived JSON pin
@@ -100,7 +103,16 @@ every independent original and read back completed bundles promptly.
    named metrics in base_case. Include annual_base years 1 through 5, each with
    year, revenue, owner_cash, diluted_shares and funding, plus operating assumptions,
    capital flows, funding, claims and dilution supporting the provisional Base.
-   Include asset_inventory under adopted economic v2.
+   Supply revenue, profit, owner_cash and shares. Include common_equity
+   for financial institutions and net_debt for other companies.
+   Use one reporting currency
+   throughout, for example "USD million", and "million shares" for shares.
+   Match year-five revenue, owner cash and diluted shares to these anchors.
+   Under economic v2 include asset_inventory, cash_value and both
+   nonoperating_asset_value_low and nonoperating_asset_value_high.
+   A governed amendment or correction retires the prior discovery and
+   preserves its original records. Reconcile outstanding work first and
+   use a new isolated discovery on verified evidence within existing budgets.
 3. Discover six or more distinct material outcomes with no fixed maximum.
    Each unscored candidate has driver_id (D1, D2, ...), variable_text,
    variable_type, driver_category and accessible source_ids. Give the complete
@@ -145,7 +157,9 @@ economic_challenge and final_dry_run separately.
    challenge and fresh_lineage. POST economic-review/context and archive the
    request and response. Record fresh_aggregate with their two pins. Reproduction
    on the server binds retained and excluded runs, endpoints and probabilities.
-   This receipt cannot approve or close a preview.
+   The server checks model inputs and Base reconciliation before accepting
+   the aggregate. Resolve open findings before the auditor starts on the
+   active validation lease. This receipt cannot approve or close a preview.
 2. Use fresh_validation.audit_input(request, response["economic_review_context"])
    for the isolated economic_challenger. It includes all original models and
    raw cases, the actual aggregate, new evidence, source inventory, common
@@ -178,7 +192,10 @@ agent-scenarios with dry_run true. Compare the reproduced economics and
 receipt. Archive both outputs and reconcile the supervisor proposal before
 claiming closure. Read-only work ends there. Otherwise require exact LOCAL
 approval, unchanged request except dry_run, fresh concurrency, committed-save
-reconciliation, independent readback and archive acceptance.
+reconciliation, independent readback and archive acceptance. A later
+saved-variable or overlay request requires its own scenario_only_intent
+and distinct authorization. Keep all existing correction, replacement and
+economic contract controls in force.
 
 Report all retained, revised, added, retired, split and merged outcomes and
 reasons, prior and new wording, direction, category, Confidence and Importance.

@@ -10799,6 +10799,23 @@ def _legacy_economic_review_receipt(conn, symbol, payload):
             "scope": "Original tracked review contract; no economic identities or review certified by this exception."}
 
 
+def _work_evidence_timestamp(payload, mode, evidence):
+    evidence_generated_at = payload.get("core_evidence_generated_at")
+    if "core_evidence_generated_at" in payload:
+        if mode != "new_version" or evidence is None:
+            raise AnalysisValidationError("core_evidence_generated_at requires a Core Evidence Pack and new_version mode")
+        if not isinstance(evidence_generated_at, str) or not evidence_generated_at.strip():
+            raise AnalysisValidationError("core_evidence_generated_at must be an ISO 8601 timestamp with a timezone")
+        evidence_generated_at = evidence_generated_at.strip()
+        try:
+            parsed_timestamp = datetime.fromisoformat(evidence_generated_at.replace("Z", "+00:00"))
+        except ValueError:
+            raise AnalysisValidationError("core_evidence_generated_at must be an ISO 8601 timestamp with a timezone")
+        if parsed_timestamp.tzinfo is None:
+            raise AnalysisValidationError("core_evidence_generated_at must be an ISO 8601 timestamp with a timezone")
+    return evidence_generated_at
+
+
 def submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=False):
     # Match amendment/replacement lock order. Hold the operations writer until
     # the actual valuation commit, including when its response is lost.
@@ -11125,9 +11142,20 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
             preview['targeted_decision_id'] = tracked_run['scenario_decision']['id']
         retained_indices = [r["pass_index"] for r in retained]
         if economic_context_only:
+            context = review_context(payload, final_scenarios, retained_indices)
+            if fresh:
+                # The fresh aggregate becomes immutable before the one independent audit.
+                # Reject preparation errors while a coordinator can still correct them.
+                from economic_review import validate_model_inputs
+                _work_evidence_timestamp(payload, mode, evidence)
+                _work_business_description(symbol, base, payload)
+                bound = dict(payload, economic_review=dict(payload["economic_review"], context=context))
+                try:
+                    validate_model_inputs(bound, final_scenarios, retained_indices)
+                except EconomicReviewError as exc:
+                    raise AnalysisValidationError(str(exc)) from exc
             return {"dry_run": True, "save_permitted": False,
-                    "status": "economic_context_only",
-                    "economic_review_context": review_context(payload, final_scenarios, retained_indices)}
+                    "status": "economic_context_only", "economic_review_context": context}
         if "economic_review_legacy_run_id" in payload:
             if payload.get("economic_review") is not None:
                 raise AnalysisValidationError("economic_review and legacy continuation are mutually exclusive")
@@ -11157,19 +11185,7 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
         raise AnalysisValidationError("Economic context requires a full v2 Work-agent review")
     elif payload.get("economic_review") is not None:
         raise AnalysisValidationError("economic_review requires a full v2 Work-agent review")
-    evidence_generated_at = payload.get("core_evidence_generated_at")
-    if "core_evidence_generated_at" in payload:
-        if mode != "new_version" or evidence is None:
-            raise AnalysisValidationError("core_evidence_generated_at requires a Core Evidence Pack and new_version mode")
-        if not isinstance(evidence_generated_at, str) or not evidence_generated_at.strip():
-            raise AnalysisValidationError("core_evidence_generated_at must be an ISO 8601 timestamp with a timezone")
-        evidence_generated_at = evidence_generated_at.strip()
-        try:
-            parsed_timestamp = datetime.fromisoformat(evidence_generated_at.replace("Z", "+00:00"))
-        except ValueError:
-            raise AnalysisValidationError("core_evidence_generated_at must be an ISO 8601 timestamp with a timezone")
-        if parsed_timestamp.tzinfo is None:
-            raise AnalysisValidationError("core_evidence_generated_at must be an ISO 8601 timestamp with a timezone")
+    evidence_generated_at = _work_evidence_timestamp(payload, mode, evidence)
     if mode == "new_version":
         validated_business = _work_business_description(symbol, base, payload)
         business_model = validated_business["business_model"]
@@ -19196,8 +19212,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
                     raise ValueError('Require the matching fresh review journal') from exc
                 require(run.get('fresh') and run['symbol'] == symbol and not hold(run)
                         and run['status'] not in ('completed', 'cancelled'), 'Open matching fresh journal required')
-                current(store, run)
-                result = preflight(run, store.archive, payload)
+                result = preflight(run, store.archive, payload, snapshot=current(store, run))
             else:
                 result = review_key_variable_packet(payload, saved_variable_ids=saved_ids)
             return self._send_json({"ok": True, "symbol": symbol,

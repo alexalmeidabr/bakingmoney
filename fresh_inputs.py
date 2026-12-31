@@ -5,19 +5,19 @@ import unicodedata
 
 from agentic_review_provenance import canonical_hash
 from fresh_review import VERSION, explanation, marker, record, require
-from review_preparation import DISPATCH_ROLES
-from review_recovery import receipt, same_binding
+from review_preparation import DISPATCH_ROLES, _json
+from review_recovery import check_file, receipt, same_binding
 from review_runs import RunConflict
 
 CLAIM = {'driver_id', 'variable_text', 'variable_type', 'driver_category'}
 FINAL = CLAIM | {'confidence', 'importance', 'score_methodology'}
 FORBIDDEN = re.compile(
-    r'(?:sourcevariable|variableid|predecessor|prior(?:analysis|driver|variable|rating|target|review|forecast|price|scenario|'
-    r'conclusion|chat|answer)|saved(?:case|analysis|variable|driver|rating|target|price|scenario|version)|'
-    r'previous(?:variable|analysis|driver|target|price|rating)|historychat|chat(?:history|context)|attachment|'
-    r'tool(?:output|result|call)|inherited|old(?:driver|chat|target|variable|answer)|reviewhistory|'
+    r'(?:sourcevariable|variableid|predecessor|(?:prior|saved|previous|old|earlier|archived)(?:company)?'
+    r'(?:analysis|driver|variable|rating|target|review|forecast|price|scenario|valuation|recommendation|'
+    r'conclusion|chat|answer|case|version|score|confidence|importance|allocation|research|text)|'
+    r'historychat|chat(?:history|context)|attachment|tool(?:output|result|call)|inherited|reviewhistory|'
     r'price(?:target|objective)|targetprice|recommendation|^rating|^allocation|portfolio|archivedresearch|'
-    r'parentthread|externalset|removedvariable|freshlineage|priorid|scenariohistory|^memory$|chatmemory|base64|expectedprice|savedscore|priorconfidence|oldrating|oldprice|priorimportance|savedtext|inheritedcontext)')
+    r'parentthread|externalset|removedvariable|freshlineage|priorid|scenariohistory|^memory$|chatmemory|base64|expectedprice)')
 BANNED_TEXT = re.compile(
     r'\b(?:saved|prior|previous|old|archived|inherited)\s+(?:company\s+)?(?:rating|variable|driver|forecast|'
     r'target|analysis|chat|answer|price|scenario|research|valuation|recommendation)s?\b|'
@@ -26,6 +26,11 @@ BANNED_TEXT = re.compile(
 
 def normalized(text):
     return ' '.join(unicodedata.normalize('NFKC', text).casefold().split())
+
+
+def check_field(name):
+    key = re.sub('[^a-z0-9]', '', normalized(name))
+    require(not FORBIDDEN.search(key), 'Forbidden historical or external context channel')
 
 
 def screen(value, snapshot, *, candidate_text=False):
@@ -41,18 +46,38 @@ def screen(value, snapshot, *, candidate_text=False):
     for prefix in ((), ('fresh_material',), ('economic_review', 'fresh_material')):
         claim_paths.update((prefix + ('key_variables',), prefix + ('key_variable_review_packet', 'key_variables')))
 
-    def visit(item, path=(), allow_claim=False):
+    def visit(item, path=(), allow_claim=False, encoded=0):
         if isinstance(item, dict):
             for name, child in item.items():
-                key = re.sub('[^a-z0-9]', '', normalized(name))
-                require(not FORBIDDEN.search(key), 'Forbidden historical or external context channel')
+                check_field(name)
                 claim = candidate_text and path in claim_paths and name == 'variable_text' and (
                     set(item) == CLAIM | {'source_ids'} or set(item) == FINAL or set(item) == FINAL | {'review'})
-                visit(child, path + (name,), claim)
+                visit(child, path + (name,), claim, encoded)
         elif isinstance(item, list):
             for child in item:
-                visit(child, path)
+                visit(child, path, encoded=encoded)
         elif isinstance(item, str):
+            # A serialized object embedded in a text field is still a transfer.
+            # Do not extend the sourced candidate exception to encoded lookalikes.
+            value = item.strip()
+            if value.startswith(('{', '[', '"')) and value.endswith(('}', ']', '"')):
+                require(encoded < 8, 'Excessive nested encoding in an analytical assignment')
+                try:
+                    nested = _json(value.encode('utf-8'))
+                except RecursionError as exc:
+                    raise RunConflict('Excessive JSON nesting in an analytical assignment') from exc
+                except ValueError:
+                    pass  # Public-source prose can start with a bracket or quote.
+                else:
+                    visit(nested, ('encoded',), encoded=encoded + 1)
+            # Notes may also quote an object inside ordinary filing prose.
+            if '"' in item and ':' in item:
+                for key in re.findall(r'(?:^|[,{])\s*("(?:[^"\\]|\\.)*")\s*:', item):
+                    try:
+                        name = _json(key.encode('utf-8'))
+                    except ValueError:
+                        continue
+                    check_field(name)
             text = normalized(item)
             require(not BANNED_TEXT.search(re.sub(r'[_-]', ' ', text))
                     and not re.search(r'(?:file://|data:.*;base64,|[a-z]:\\|\\\\[^\\])', text)
@@ -61,7 +86,22 @@ def screen(value, snapshot, *, candidate_text=False):
             if not allow_claim:
                 require(not any(t and (t == text or len(t) >= 12 and t in text) for t in prior),
                         'Saved wording outside the independently discovered claims')
-    visit(value)
+    try:
+        visit(value)
+    except RecursionError as exc:
+        raise RunConflict('Excessive nesting in an isolated input') from exc
+
+
+def check_shared_inputs(archive, run, snapshot):
+    """Policy documents have verified bytes. Their companion records still need isolation checks."""
+    from work_supervisor import adopted_dependencies
+    policies = [run.get('fresh_policy')] + [run.get(key, {}).get('document') for key in
+            ('continuation', 'evidence_correction', 'verifier_dispatch', 'economic_contract')]
+    for pin in adopted_dependencies(run):
+        screen(pin['path'], snapshot)
+        if pin not in policies:
+            raw = check_file(archive, run, pin)
+            screen(_json(raw) if pin['path'].lower().endswith('.json') else raw.decode('utf-8-sig'), snapshot)
 
 
 def isolation(run, role, agent_id, digest):
@@ -71,16 +111,27 @@ def isolation(run, role, agent_id, digest):
                 attachments=False, private_tools=False, primary_sources_only=True)
 
 
+def unused_context(run, agent):
+    """Check all recorded owners, including retired leases and non-author tasks."""
+    if not isinstance(agent, str) or not agent or agent != agent.strip():
+        return False
+    owners = {run['fresh']['administrator_id'], *run['fresh_contexts'],
+              run.get('evidence_correction', {}).get('coordinator_id')}
+    owners.update(claim['thread'] for claim in run.get('research_claims', {}).values())
+    for dispatch in run.get('recovery_dispatches', {}).values():
+        owners.update((dispatch.get('claimant_id'), dispatch.get('validator_host_id')))
+    for records in (run['stages'].values(), run.get('activities', {}).values(),
+                    (item['state'] for item in run.get('stage_history', []))):
+        owners.update(record.get('agent_id') for record in records)
+    return all(not isinstance(owner, str) or owner.strip() != agent for owner in owners)
+
+
 def register(store, run, event, role, agent, pin, snapshot, *, digest=None):
-    require(isinstance(agent, str) and agent and agent.strip() == agent
-            and agent not in run['fresh_contexts'] and agent != run['fresh']['administrator_id']
-            and not any(claim['thread'] == agent for claim in run.get('research_claims', {}).values())
-            and not any(value.get('claimant_id') == agent for value in run.get('recovery_dispatches', {}).values())
-            and agent != run.get('evidence_correction', {}).get('coordinator_id'),
-            'Require a distinct isolated author with no inherited review context')
+    require(unused_context(run, agent), 'Require a distinct isolated author with no inherited review context')
     pin = receipt(pin)
     obj = record(store.archive, run, pin)
     screen([pin['path'], agent, run['id'], *run['input_hashes']], snapshot)
+    check_shared_inputs(store.archive, run, snapshot)
     actual = canonical_hash(obj)
     require((digest is None or digest == actual)
             and same_binding(event.get('isolation'), isolation(run, role, agent, actual)),
@@ -119,7 +170,8 @@ def candidates(run, obj, snapshot, manifest):
     pack = obj['core_evidence_pack']
     require(isinstance(base, dict) and isinstance(pack, dict)
             and pack.get('as_of') == base.get('as_of') == run['fresh']['cutoff'][:10]
-            and all(explanation(base.get(k)) for k in ('business_model', 'business_summary', 'capital_requirements'))
+            and all(explanation(base.get(k)) and base[k] == base[k].strip()
+                    for k in ('business_model', 'business_summary', 'capital_requirements'))
             and all(isinstance(base.get(k), dict) and base[k] for k in ('growth_trajectory', 'cash_reconciliation')),
             'Rebuild the business description, operating and cash history and capital requirements')
     annual = base.get('annual_base')
@@ -129,15 +181,29 @@ def candidates(run, obj, snapshot, manifest):
                 for k in ('revenue', 'owner_cash', 'diluted_shares'))
         and row['diluted_shares'] > 0 and explanation(row.get('funding'))
         for i, row in enumerate(annual, 1)), 'Require a provisional funded annual Base for years one through five')
+    from economic_review import same, validate_base_units, validate_economic_history
+    from key_variable_review_preflight import validate_base_metrics
+    sources = {s['source_id'] for s in manifest if s['status'] == 'accessible'}
+    validate_economic_history(base, sources, pack['as_of'])
+    validate_base_metrics(base)
+    validate_base_units(base['metrics'], base['cash_reconciliation']['model_type'], bool(run.get('economic_contract')))
+    if run.get('economic_contract'):
+        from economic_assets import inventory
+        inventory(base.get('asset_inventory'), sources)
+    else:
+        require('asset_inventory' not in base, 'Adopt economic v2 before discovery with an asset inventory')
+    for key in ('revenue', 'owner_cash', 'shares'):
+        field = 'diluted_shares' if key == 'shares' else key
+        same(base['metrics'][key]['value'], annual[-1][field], 'annual_base.' + field, 1e-6 if key == 'shares' else .01)
     rows = obj['variables']
     require(isinstance(rows, list) and len(rows) >= 6, 'Discover at least six material candidates')
     ids, claims = set(), set()
-    sources = {s['source_id'] for s in manifest if s['status'] == 'accessible'}
     for row in rows:
         require(isinstance(row, dict) and set(row) == CLAIM | {'source_ids'}
                 and isinstance(row['driver_id'], str) and re.fullmatch(r'D[1-9][0-9]*', row['driver_id'])
                 and row['driver_id'] not in ids and isinstance(row['variable_text'], str)
-                and row['variable_text'].strip() and normalized(row['variable_text']) not in claims
+                and row['variable_text'].strip() == row['variable_text'] and row['variable_text']
+                and normalized(row['variable_text']) not in claims
                 and row['variable_type'] in ('Bullish', 'Bearish')
                 and row['driver_category'] in ('Core Driver', 'Potential Driver')
                 and isinstance(row['source_ids'], list) and row['source_ids']
@@ -221,11 +287,12 @@ def reviewed_set(packet, blind):
                        final_set_hash=canonical_hash(frozen(blind, final)), packet_hash=canonical_hash(packet))
 
 
-def preflight(run, archive, packet):
+def preflight(run, archive, packet, *, snapshot=None):
     from review_proposal import _blind_packet, _verify_variable_originals, original_document
     from agentic_review_provenance import validate_lead_adjudication
+    screen(packet, snapshot if snapshot is not None else {'variables': []}, candidate_text=True)
     require(run.get('fresh_policy') and run['stages']['lead']['status'] == 'completed'
-            and packet.get('work_review_run_id') == run['id'], 'Complete the isolated lead review before preflight')
+            and isinstance(packet, dict) and packet.get('work_review_run_id') == run['id'], 'Complete the isolated lead review before preflight')
     blind = _blind_packet(run, archive)
     require(blind.get('fresh_review') == marker(run)
             and run['fresh_candidates']['input_hash'] == canonical_hash(blind), 'Candidate binding changed')
@@ -246,8 +313,23 @@ def preflight(run, archive, packet):
     return result
 
 
+def preflight_record(run, archive, artifacts, *, snapshot=None):
+    from review_recovery import stage_json_records
+    require(isinstance(artifacts, list), 'Archive the exact successful fresh preflight')
+    pins = list(stage_json_records(run['stages']['variables_preflight'], artifacts))
+    require(len(pins) == 1, 'Archive one complete fresh variable preflight')
+    doc = record(archive, run, pins[0])
+    require(set(doc) == {'request', 'response'}, 'Require the archived fresh request and response')
+    result = preflight(run, archive, doc['request'], snapshot=snapshot)
+    require(result['status'] == 'ready_for_analyst_review'
+            and same_binding(doc['response'], dict(result, ok=True, symbol=run['symbol'],
+                                                   base_version_id=run['base_version_id'])),
+            'Require the exact successful fresh preflight')
+    return doc['request'], result['final_set_hash']
+
+
 def verify_freeze(run, archive, common):
-    from review_proposal import _stage_documents, _blind_packet, verify_variable_evidence
+    from review_proposal import _blind_packet, verify_variable_evidence
     from economic_contract_compatibility import marker as adoption
     blind = _blind_packet(run, archive)
     verify_variable_evidence(run, archive, blind)
@@ -256,15 +338,8 @@ def verify_freeze(run, archive, common):
         required.update(economic_contract_adoption=adoption(run), asset_inventory=blind['base_case'].get('asset_inventory'))
     require(isinstance(common, dict) and set(common) == set(required) | {'key_variables'}
             and all(same_binding(common[k], v) for k, v in required.items()), 'Scenario evidence or Base changed')
-    records = list(_stage_documents(run, archive, 'variables_preflight'))
-    require(len(records) == 1 and set(records[0]) == {'request', 'response'}
-            and isinstance(records[0]['request'], dict), 'Archive one complete fresh variable preflight')
-    packet = records[0]['request']
-    result = preflight(run, archive, packet)
-    require(result['status'] == 'ready_for_analyst_review'
-            and same_binding(records[0]['response'], dict(result, ok=True, symbol=run['symbol'],
-                                                         base_version_id=run['base_version_id']))
-            and canonical_hash(frozen(blind, common['key_variables'])) == result['final_set_hash'],
+    packet, digest = preflight_record(run, archive, run['stages']['variables_preflight']['artifacts'])
+    require(canonical_hash(frozen(blind, common['key_variables'])) == digest,
             'Require the exact successful fresh preflight and frozen scenario set')
     return packet
 
@@ -280,15 +355,16 @@ def local_support(calculated, variables):
 
 def supporting_inputs(store, run, event, refs, capture_map, dispatch):
     """Admit only pinned verifier text and the mechanical, reproducible dispatch receipt."""
-    from work_review_preflight import check_startup, capabilities
+    from economic_review import METHOD_FILES
+    from work_review_preflight import FEATURES, check_startup, capabilities
     from fresh_review import current
     from review_preparation import _InputFiles, dispatch_receipt
     from pathlib import Path
     entry = run['fresh_contexts'][event['agent_id']]
     snapshot = current(store, run)
-    require(isinstance(event.get('outputs'), list), 'Declare complete isolated output destinations')
-    screen([pin['path'] for pin in refs] + [o.get('path') for o in event['outputs'] if isinstance(o, dict)],
-           snapshot)
+    from review_recovery import validate_destinations
+    validate_destinations(refs, event.get('outputs'))
+    screen([pin['path'] for pin in refs] + [o['path'] for o in event['outputs']], snapshot)
     captures = list((capture_map or {}).values())
     if 'primary_sources' in event:
         from review_recovery import pins
@@ -325,9 +401,16 @@ def supporting_inputs(store, run, event, refs, capture_map, dispatch):
     requirements, deployed = [record(store.archive, run, p) for p in startup_pins]
     require(set(requirements) == {'capabilities_version', 'economic_review_version', 'policy_version',
             'candidate_preflight_version', 'methodology_hashes', 'required_features'}
-            and VERSION in requirements.get('required_features', []) and same_binding(deployed, capabilities()),
+            and isinstance(requirements.get('required_features'), list)
+            and VERSION in requirements['required_features'] and same_binding(deployed, capabilities()),
             'Supply only neutral current capabilities and explicit startup requirements')
     startup = check_startup(deployed, requirements)
+    require(set(FEATURES) <= set(requirements['required_features'])
+            and len(plan['methodology']) == len(METHOD_FILES)
+            and {receipt(p)['path'] for p in plan['methodology']} == METHOD_FILES
+            and any(receipt(p)['path'] == DISPATCH_ROLES[plan['role']] for p in plan['contracts'])
+            and all(not row['path'].lower().endswith('.json') or row['format'] == 'json' for row in plan['outputs']),
+            'Dispatch receipt must retain all methods, required features and original output contracts')
     files = _InputFiles(Path('.'))
     for pin in startup_pins + plan['methodology'] + plan['contracts'] + [plan['input']]:
         require(pin in refs, 'Dispatch metadata cannot introduce unpinned files')

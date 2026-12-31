@@ -278,7 +278,66 @@ def _model(model, raw_run, path, diagnostic=False, assets=None):
     return terminals
 
 
-def validate_economic_review(payload, aggregate, retained_indices):
+def validate_economic_history(review, allowed, as_of):
+    """Apply the submission history and cash identities before freezing fresh inputs."""
+    history = obj(review.get("growth_trajectory"), "growth_trajectory")
+    rows = history.get("periods")
+    require(isinstance(rows, list) and bool(rows), "growth_trajectory", "comparable history required")
+    seen = set()
+    for row in rows:
+        obj(row, "growth_trajectory.periods")
+        try:
+            period_end = date.fromisoformat(row.get("period_end", ""))
+        except (ValueError, TypeError):
+            raise EconomicReviewError("economic_review.growth_trajectory: ISO period_end required")
+        require(row.get("kind") in ("reported", "guidance"), "growth_trajectory", "reported/guidance kind required")
+        require(row["kind"] != "reported" or period_end <= date.fromisoformat(as_of),
+                "growth_trajectory", "a future period cannot be a reported result")
+        require(row.get("frequency") in ("quarterly", "annual", "ytd"), "growth_trajectory", "explicit period frequency required")
+        key = (row["period_end"], row["kind"], row["frequency"])
+        require(key not in seen, "growth_trajectory", "duplicate period")
+        seen.add(key)
+        metrics = obj(row.get("metrics"), "growth_trajectory.metrics")
+        for metric in ("activity", "net_revenue", "operating_profit", "owner_cash"):
+            item = obj(metrics.get(metric), "growth_trajectory." + metric)
+            if item.get("value") is None:
+                text(item.get("limitation"), "growth_trajectory." + metric + ".limitation")
+            else:
+                number(item["value"], "growth_trajectory." + metric)
+            text(item.get("units"), "growth_trajectory." + metric + ".units")
+        sources(row.get("source_ids"), allowed, "growth_trajectory.source_ids")
+    if len([r for r in rows if r["kind"] == "reported" and r["frequency"] == "quarterly"]) < 8:
+        text(history.get("limitations"), "growth_trajectory.limitations")
+    text(history.get("comparability_notes"), "growth_trajectory.comparability_notes")
+    text(history.get("trajectory_assessment"), "growth_trajectory.trajectory_assessment")
+    classifications = obj(history.get("classifications"), "growth_trajectory.classifications")
+    for metric in ("activity", "net_revenue", "operating_profit", "owner_cash"):
+        require(classifications.get(metric) in ("accelerating", "stable", "decelerating", "declining", "indeterminate"),
+                "growth_trajectory.classifications." + metric, "explicit trajectory classification required")
+    _cash_reconciliation(review.get("cash_reconciliation"), allowed)
+    return classifications
+
+
+def validate_base_units(metrics, model_type, assets, *, currency=None):
+    """The provisional Base and the final models must use the same named units."""
+    capital = "common_equity" if model_type == "financial" else "net_debt"
+    fields = ["revenue", "profit", "owner_cash", capital, "shares"]
+    if assets:
+        fields.extend(("nonoperating_asset_value_low", "nonoperating_asset_value_high", "cash_value"))
+    if currency is None:
+        unit = obj(metrics.get("revenue"), "Base.revenue").get("unit")
+        require(isinstance(unit, str) and re.fullmatch(r"[A-Z]{3} million", unit),
+                "Base.revenue", "use one currency code and millions throughout the Base")
+        currency = unit[:3]
+    for metric in fields:
+        item = obj(metrics.get(metric), "Base." + metric)
+        require(item.get("unit") == ("million shares" if metric == "shares" else currency + " million"),
+                "Base." + metric, "Base units differ from financial model")
+    return fields
+
+
+def validate_model_inputs(payload, aggregate, retained_indices):
+    """Verify the complete economics an auditor receives. This grants no audit receipt."""
     review = obj(payload.get("economic_review"), "contract")
     finite_tree(review)
     version = review.get('version')
@@ -303,41 +362,7 @@ def validate_economic_review(payload, aggregate, retained_indices):
     else:
         require('asset_inventory' not in review and 'economic_contract_adoption' not in payload,
                 'version', 'v2 asset coverage/adoption cannot be downgraded or ignored')
-    history = obj(review.get("growth_trajectory"), "growth_trajectory")
-    rows = history.get("periods")
-    require(isinstance(rows, list) and bool(rows), "growth_trajectory", "comparable history required")
-    seen = set()
-    for row in rows:
-        obj(row, "growth_trajectory.periods")
-        try:
-            period_end = date.fromisoformat(row.get("period_end", ""))
-        except (ValueError, TypeError):
-            raise EconomicReviewError("economic_review.growth_trajectory: ISO period_end required")
-        require(row.get("kind") in ("reported", "guidance"), "growth_trajectory", "reported/guidance kind required")
-        require(row["kind"] != "reported" or period_end <= date.fromisoformat(payload["core_evidence_pack"]["as_of"]),
-                "growth_trajectory", "a future period cannot be a reported result")
-        require(row.get("frequency") in ("quarterly", "annual", "ytd"), "growth_trajectory", "explicit period frequency required")
-        key = (row["period_end"], row["kind"], row["frequency"])
-        require(key not in seen, "growth_trajectory", "duplicate period")
-        seen.add(key)
-        metrics = obj(row.get("metrics"), "growth_trajectory.metrics")
-        for metric in ("activity", "net_revenue", "operating_profit", "owner_cash"):
-            item = obj(metrics.get(metric), "growth_trajectory." + metric)
-            if item.get("value") is None:
-                text(item.get("limitation"), "growth_trajectory." + metric + ".limitation")
-            else:
-                number(item["value"], "growth_trajectory." + metric)
-            text(item.get("units"), "growth_trajectory." + metric + ".units")
-        sources(row.get("source_ids"), allowed, "growth_trajectory.source_ids")
-    if len([r for r in rows if r["kind"] == "reported" and r["frequency"] == "quarterly"]) < 8:
-        text(history.get("limitations"), "growth_trajectory.limitations")
-    text(history.get("comparability_notes"), "growth_trajectory.comparability_notes")
-    text(history.get("trajectory_assessment"), "growth_trajectory.trajectory_assessment")
-    classifications = obj(history.get("classifications"), "growth_trajectory.classifications")
-    for metric in ("activity", "net_revenue", "operating_profit", "owner_cash"):
-        require(classifications.get(metric) in ("accelerating", "stable", "decelerating", "declining", "indeterminate"),
-                "growth_trajectory.classifications." + metric, "explicit trajectory classification required")
-    _cash_reconciliation(review.get("cash_reconciliation"), allowed)
+    classifications = validate_economic_history(review, allowed, payload["core_evidence_pack"]["as_of"])
     models = review.get("scenario_models")
     require(isinstance(models, list) and len(models) == len(expected["runs"]), "scenario_models", "one model per original run required")
     terminals = {}
@@ -354,17 +379,9 @@ def validate_economic_review(payload, aggregate, retained_indices):
     require(isinstance(anchor_id, str) and anchor_id in terminals, "base_anchor_run_id", "a coherent modeled Base anchor is required")
     anchor = terminals[anchor_id]["Base"]
     metrics = payload["key_variable_review_packet"]["base_case"]["metrics"]
-    capital_metric = "common_equity" if models[0]["model_type"] == "financial" else "net_debt"
-    for metric in ("revenue", "profit", "owner_cash", capital_metric, "shares"):
-        item = obj(metrics.get(metric), "Base." + metric)
-        require(item.get("unit") == ("million shares" if metric == "shares" else review["currency"] + " million"),
-                "Base." + metric, "Base units differ from financial model")
-        same(item.get("value"), anchor[metric], "Base." + metric, 1e-6 if metric == "shares" else .01)
-    if assets is not None:
-        for metric in ('nonoperating_asset_value_low', 'nonoperating_asset_value_high', 'cash_value'):
-            item = obj(metrics.get(metric), 'Base.' + metric)
-            require(item.get('unit') == review['currency'] + ' million', 'Base.' + metric, 'asset Base units differ')
-            same(item.get('value'), anchor[metric], 'Base.' + metric)
+    fields = validate_base_units(metrics, models[0]["model_type"], assets is not None, currency=review["currency"])
+    for metric in fields:
+        same(metrics[metric].get("value"), anchor[metric], "Base." + metric, 1e-6 if metric == "shares" else .01)
     text(review.get("base_reconciliation_notes"), "base_reconciliation_notes")
     tests = review.get("downside_tests")
     require(isinstance(tests, list), "downside_tests", "explicit downside tests list required (may be empty for supported stable/improving trajectory)")
@@ -405,7 +422,16 @@ def validate_economic_review(payload, aggregate, retained_indices):
             text(row.get(field), "forecast_rationales." + field)
         sources(row.get("source_ids"), allowed, "forecast_rationales.source_ids")
     require(covered == required, "forecast_rationales", "every Base revenue/profit/owner-cash forecast must be justified")
-    challenge = validate_challenge(review, expected, allowed, assets is not None)
+    return expected, allowed, terminals, stress_results
+
+
+def validate_economic_review(payload, aggregate, retained_indices):
+    expected, allowed, terminals, stress_results = validate_model_inputs(payload, aggregate, retained_indices)
+    review = payload["economic_review"]
+    version = review["version"]
+    models = review["scenario_models"]
+    anchor_id = review["base_anchor_run_id"]
+    challenge = validate_challenge(review, expected, allowed, version == ASSET_VERSION)
     delay_growth = {}
     for model in models:
         start = model["opening"]["profit"]

@@ -418,6 +418,11 @@ class ReviewRunStore:
                     # Reject unusable shared inputs before committing immutable pins or retiring work.
                     from work_supervisor import check_mandatory_dependencies
                     check_mandatory_dependencies(self.archive, r, event['action'])
+                    if r.get('fresh'):
+                        from fresh_inputs import check_shared_inputs
+                        check_shared_inputs(self.archive, r, fresh_review.current(self, r))
+                        if event['action'] in {'evidence_amendment', 'correction_candidate'}:
+                            fresh_review.retire_discovery(r, event, now)
             if (r.get('supervisor_version') and event['action'] in {
                     'recover_output', 'retry', 'invalidate', 'cancel', 'evidence_amendment',
                     'adopt_economic_contract', 'reconcile_save', 'reconcile_readback'}

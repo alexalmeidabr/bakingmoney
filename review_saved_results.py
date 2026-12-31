@@ -126,7 +126,16 @@ def check_submission(c, symbol, payload):
               and r['base_version_id'] == requested_base)) for r in runs.values())
     economic_tracked = any(r.get('economic_contract') and not r.get('abandonment')
         and r['base_version_id'] == requested_base and r['status'] != 'cancelled' for r in runs.values())
+    def separate_after_fresh_preview(run):
+        # A completed read-only preview cannot authorize or permanently disable
+        # a separately authorized unchanged-variable request. Keep every other fence.
+        return ('scenario_only_intent' in payload and run.get('fresh') and run['status'] == 'completed'
+                and run.get('save_required') is False and run.get('review_outcome') == 'dry_run_complete'
+                and run.get('fresh_lineage') and not run.get('fresh_omission')
+                and not run.get('restore_reconciliation_required'))
+
     supervised = any(r.get('supervisor_version') and not r.get('abandonment')
+                     and not separate_after_fresh_preview(r)
                      and (r['status'] not in {'cancelled','completed'}
                           or r['base_version_id'] == requested_base)
                      for r in runs.values())

@@ -71,8 +71,20 @@ def originals(run):
         yield run['fresh_policy']
     for entry in run['fresh_contexts'].values():
         yield entry['input']
+    for prior in run.get('fresh_discovery_history', []):
+        yield from prior['candidates']['artifacts']
     for key in ('fresh_candidates', 'fresh_aggregate', 'fresh_seal', 'fresh_lineage', 'fresh_omission'):
         yield from run.get(key, {}).get('artifacts', [])
+
+
+def retire_discovery(run, event, now):
+    """Only an admitted factual amendment/correction can replace the discovery input."""
+    if not run.get('fresh_discovery'):
+        return
+    require(run.get('fresh_candidates'), 'Reconcile the outstanding discovery before replacing evidence')
+    run.setdefault('fresh_discovery_history', []).append(dict(
+        agent_id=run.pop('fresh_discovery'), candidates=run.pop('fresh_candidates'),
+        retired_at=now, event_id=event['event_id'], action=event['action']))
 
 
 def hold(run):
@@ -111,9 +123,18 @@ def record(archive, run, pin):
     return value
 
 
+def require_clear(run):
+    from work_supervisor import global_hold, check_activities
+    reason = global_hold(run)
+    require(not reason, reason)
+    check_activities(run)
+    require(not any(b['status'] in {'open', 'amendment_started', 'recovery_started'}
+                    for b in run.get('blockers', {}).values()), 'Resolve open findings first')
+
+
 def guard(store, run, event):
     """Cover external events, including direct activities, local approval and recovery."""
-    from fresh_inputs import register, check_input, check_lead
+    from fresh_inputs import register, check_input, check_lead, unused_context
     from work_supervisor import AUTHOR_STAGES
     action, stage = event.get('action'), event.get('stage')
     if action == 'recover_legacy_output':
@@ -133,8 +154,7 @@ def guard(store, run, event):
         require(not run.get('fresh_seal'), 'Never reopen sealed analytical contexts after comparison')
         require(not run.get('fresh_aggregate'), 'Preserve the audited inputs. Govern affected revalidation separately')
     if action == 'adopt_evidence_correction':
-        require(isinstance(event.get('coordinator_id'), str) and event.get('coordinator_id') != run['fresh']['administrator_id']
-                and event.get('coordinator_id') not in run['fresh_contexts'],
+        require(run.get('evidence_correction') or unused_context(run, event.get('coordinator_id')),
                 'Keep the evidence correction coordinator separate from administration and analysts')
     if action == 'correction_dispatch':
         from fresh_inputs import isolation
@@ -147,8 +167,7 @@ def guard(store, run, event):
         from fresh_inputs import isolation
         state = run['stages'].get(stage, {})
         claimant = event.get('claimant_id')
-        require(isinstance(claimant, str) and claimant not in run['fresh_contexts']
-                and claimant != run['fresh']['administrator_id'] and same_binding(event.get('isolation'),
+        require(unused_context(run, claimant) and same_binding(event.get('isolation'),
                 isolation(run, 'recovery_validator', claimant, state.get('input_hash'))),
                 'Recovery validation requires a separately isolated context')
     if action in ('prepare_assignment', 'start', 'activate', 'output_contract', 'recover_output',
@@ -165,6 +184,13 @@ def guard(store, run, event):
             check_lead(store, run, event)
             register(store, run, event, stage, event.get('agent_id'), event.get('role_input'), snapshot,
                      digest=event.get('input_hash'))
+        elif action == 'start':
+            require(isinstance(event.get('agent_id'), str)
+                    and event['agent_id'].strip() not in run['fresh_contexts'],
+                    'Keep administrative stages separate from isolated analytical contexts')
+        elif action == 'complete' and stage == 'variables_preflight':
+            from fresh_inputs import preflight_record
+            preflight_record(run, store.archive, event.get('artifacts'), snapshot=snapshot)
         elif action == 'complete' and stage == 'lead':
             require(run['stages']['lead'].get('output_bundle'), 'Archive the original isolated lead bundle first')
         elif action in ('activate', 'recovery_dispatch', 'recover_output') and stage in AUTHOR_STAGES:
@@ -191,13 +217,18 @@ def guard(store, run, event):
                     and all(pin in allowed for pin in link['artifacts']) for link in body.get('inputs', [])),
                     'Unapproved handoff to an isolated analytical activity')
             if body.get('phase') == 'economic_challenge':
+                require_clear(run)
                 aggregate = run.get('fresh_aggregate', {})
+                validation = run['stages']['scenario_validation']
                 require(body.get('stage') == 'scenario_validation' and body.get('status') == 'running'
-                        and aggregate and not run.get('fresh_seal')
+                        and validation['status'] == 'running' and aggregate and not run.get('fresh_seal')
+                        and validation['lease_id'] == aggregate['lease_id']
                         and body.get('input_hash') == aggregate['audit_hash']
                         and not any(a.get('phase') == 'economic_challenge' and a.get('kind') == 'agent'
                                     and not a.get('historical') for a in run.get('activities', {}).values()),
                         'One independent audit requires the verified aggregate first')
+                for pin in aggregate['artifacts']:
+                    check_file(store.archive, run, pin)
                 register(store, run, event, 'economic_challenger', body.get('agent_id'),
                          event.get('role_input'), snapshot, digest=aggregate['audit_hash'])
             else:
@@ -206,7 +237,8 @@ def guard(store, run, event):
                         and body.get('input_hash') == run['stages'][role].get('input_hash')
                         and body.get('agent_id') in run['fresh_contexts'],
                         'Unregistered analytical activity outside the isolated assignment')
-        if body.get('phase') == 'final_dry_run' and body.get('status') == 'running':
+        phase = (old or {}).get('phase', body.get('phase'))
+        if phase == 'final_dry_run' and body.get('status') in ('running', 'completed'):
             require(run.get('fresh_lineage') and not hold(run), 'Complete lineage before final dry run')
 
 
@@ -214,7 +246,6 @@ def transition(store, run, event, now):
     from fresh_inputs import register, candidates
     from fresh_validation import aggregate, seal, lineage
     from review_continuation import check_host_certainty
-    from work_supervisor import global_hold, check_activities
     require(run.get('fresh'), 'Require fresh_review_v1 admission at creation')
     action = event['action']
     snapshot = current(store, run)
@@ -243,11 +274,7 @@ def transition(store, run, event, now):
                 and explanation(doc.get('evidence')), 'Describe the late omission and evidence')
         run['fresh_omission'] = dict(at=now, artifacts=[pin])
         return
-    reason = global_hold(run)
-    require(not reason, reason)
-    check_activities(run)
-    require(not any(b['status'] in {'open', 'amendment_started','recovery_started'}
-                    for b in run.get('blockers', {}).values()), 'Resolve open findings first')
+    require_clear(run)
     if action in ('fresh_discovery', 'fresh_candidates'):
         from review_proposal import verify_variable_evidence, verify_archive_originals
         verify_archive_originals(run, store.archive, store=store)

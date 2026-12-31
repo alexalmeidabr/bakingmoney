@@ -29,19 +29,20 @@ const texts = e => [e.textContent || '', ...e.children.flatMap(texts)].join(' ')
 
 test('cash cards use the shared account portfolio and keep margin capacity out of cash figures',async()=>{
   const data=status();
-  data.control.last_snapshot={nav:115619.48,available_funds:86742.88,cash:442.07};
+  data.control.last_snapshot={account:'DU123',nav:115619.48,available_funds:86742.88,cash:442.07,settled_cash:321.45};
   data.portfolio_summary={account_id:'DU123',portfolio_value_used:115619.48,actual_cash:442.07,
     cash_equivalent_value:2710.8,cash_like_available:3152.87,updated_at:'2026-12-30T18:35:00Z'};
   const h=harness(()=>response(data));await h.app.refresh();
   const text=texts(h.el('paper-summary'));
   assert.match(text,/Actual Cash.*442\.07/);
+  assert.match(text,/Settled .*321\.45/);
   assert.match(text,/Cash-like Holdings.*2,710\.80/);
   assert.match(text,/Cash-like Available.*3,152\.87/);
   assert.doesNotMatch(text,/86,743|Available funds/);
   data.portfolio_summary.cash_equivalent_valuation_complete=false;await h.app.refresh();
   assert.match(texts(h.el('paper-summary')),/Cash-like Available Price unavailable/);
   data.portfolio_summary.account_id='DU_OTHER';await h.app.refresh();
-  assert.doesNotMatch(texts(h.el('paper-summary')),/3,152|442|2,710/);
+  assert.doesNotMatch(texts(h.el('paper-summary')),/3,152|442|2,710|321\.45/);
   assert.match(h.el('paper-observed').textContent,/balances unavailable/);
 });
 
@@ -1400,6 +1401,36 @@ test('quote settings can be disabled independently of broker and spread retries'
   await h.app.mutate('settings');
   const post=h.calls.find(([,o])=>o.method==='POST');
   assert.deepEqual(JSON.parse(post[1].body).settings,{quote_retries:0,quote_retry_seconds:4,quote_timeout_seconds:7});
+});
+
+test('sale-dependent preview and settled cash wait explain the buy without showing an open order',async()=>{
+  const data=workflowData();
+  data.monitor_running=true;
+  const plan=data.current_plan;
+  plan.plan.rows=[{symbol:'SGOV',action:'Trim'},{symbol:'ORCL',action:'Add'}];
+  plan.preview_results=[{row_index:0,state:'planned',side:'SELL',quantity:4},
+    {row_index:1,state:'blocked',funding_sales:['SGOV'],reason:'Only $217.00 usable.'}];
+  const h=harness(()=>response(data)); await h.app.refresh();
+  assert.match(texts(h.el('paper-plan-table')),/Needs sale proceeds.*settled cash from SGOV.*217/);
+  assert.match(h.el('paper-preview-detail').textContent,/1 dependent on sale proceeds/);
+  await h.app.mutate('run');
+  assert.match(h.el('paper-confirm-description').textContent,/30-second balance/);
+  h.el('paper-confirm-cancel').events.click();
+  data.control.state='manual';
+  data.activity={working:true,pending_orders:0,active_cycles:1};
+  Object.assign(plan,{state:'active',next_index:2, funding_waits:[
+    {row_index:1,retry_at:'2026-12-31T15:10:00Z',awaiting_sale:[0],reason:'Waiting for sale confirmation (SGOV).'}]});
+  await h.app.refresh();
+  assert.match(texts(h.el('paper-summary')),/Waiting for sale confirmation/);
+  assert.match(texts(h.el('paper-plan-table')),/Waiting for sale.*SGOV/);
+  assert.doesNotMatch(texts(h.el('paper-plan-table')),/Next balance check/);
+  Object.assign(plan.funding_waits[0],{awaiting_sale:[],reason:'SGOV filled. Only $216.56 usable.'});
+  await h.app.refresh();
+  assert.match(texts(h.el('paper-summary')),/Waiting for settled cash.*no open orders/);
+  assert.match(texts(h.el('paper-plan-table')),/Waiting for funds.*Next balance check.*SGOV filled.*216.56/);
+  assert.match(h.el('paper-plan-note').textContent,/Pause to stop waiting/);
+  assert.equal(h.el('paper-pause').disabled,false);
+  assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
 });
 
 test('spread wait shows the check number and due time without creating working orders',async()=>{

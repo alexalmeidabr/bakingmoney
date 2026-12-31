@@ -67,6 +67,23 @@ SPREAD_EXPIRED = 'Spread recheck window expired. Run a new preview.'
 QUOTE_EXPIRED = 'Live quote retry window expired. Run a new preview.'
 PREVIEW_LIFETIME_SECONDS = 300
 PREVIEW_VERSION = 'validated_preview_v1'
+FUNDING_WINDOW = timedelta(seconds=30)
+FUNDING_INTERVAL = timedelta(seconds=5)
+FUNDING_EXPIRED = 'Sale funding window expired. Check settled cash and run a new preview.'
+
+
+class CashShortfall(TradingBlocked):
+    """All non-cash limits permit the minimum, but spendable USD does not."""
+    def __init__(self, quote, balances, reserve, buffer, fee, budget, quantity, limit, minimum):
+        self.quote = quote
+        self.diagnostics = dict(funding=dict(**balances, reserve_and_commitments=reserve,
+            buffer=buffer, fee=fee, budget=budget, affordable_shares=quantity,
+            limit_price=limit, minimum=minimum))
+        super().__init__(
+            f"Only ${budget:,.2f} usable for {quantity} whole {'share' if quantity == 1 else 'shares'} at ${limit:,.2f}, "
+            f"below the ${minimum:,.2f} minimum. Cash ${balances['cash']:,.2f}, "
+            f"settled ${balances['settled_cash']:,.2f}, available funds ${balances['available_funds']:,.2f}. "
+            f"Reserve and open buys ${reserve:,.2f}, buffer ${buffer:,.2f}, fee allowance ${fee:,.2f}.")
 
 
 def portfolio_binding(snapshot):
@@ -100,6 +117,8 @@ def validate_preview(cycle, control, identity, now):
 
 
 def retry_deadline(cycle, retry):
+    if retry.get('kind') == 'funding':
+        return date(retry['funding_expires_at'])
     if retry.get('kind') == 'quote':
         return date(retry['quote_expires_at'])
     interval = timedelta(minutes=cycle['plan']['settings']['spread_retry_minutes'])
@@ -107,6 +126,8 @@ def retry_deadline(cycle, retry):
 
 
 def expiry_reason(retry):
+    if retry.get('kind') == 'funding':
+        return FUNDING_EXPIRED + ' ' + retry['reason']
     return QUOTE_EXPIRED if retry.get('kind') == 'quote' else SPREAD_EXPIRED
 
 
@@ -304,12 +325,19 @@ def evaluate_order(row, quote, snapshot, settings, *, reserve, daily_used, fee, 
     quantity = min(quantity, math.floor(nav * settings['max_order_pct'] / 100 / limit), math.floor(remaining / limit))
     fee = number(fee)
     if fee < 0: raise TradingBlocked('Invalid commission estimate.')
-    if buy:
-        cash = min(number(snapshot.get(k)) for k in ('cash', 'settled_cash', 'available_funds'))
-        quantity = min(quantity, math.floor(max(0, cash - reserve - settings['cash_buffer_usd'] - fee) / limit))
-    else: quantity = min(quantity, math.floor(owned))
     minimum = max(settings['min_trade_usd'], number(row.get('minimum_execution_amount', 0)))
-    if quantity <= 0 or quantity * limit < minimum: raise TradingBlocked('Trade below minimum after cash, reserve, share or turnover limits.')
+    if buy:
+        balances = {k:number(snapshot.get(k)) for k in ('cash', 'settled_cash', 'available_funds')}
+        budget = max(0, min(balances.values()) - reserve - settings['cash_buffer_usd'] - fee)
+        affordable = math.floor(budget / limit)
+        if affordable * limit < minimum <= quantity * limit:
+            raise CashShortfall(quote, balances, reserve, settings['cash_buffer_usd'], fee,
+                                budget, affordable, limit, minimum)
+        quantity = min(quantity, affordable)
+    else: quantity = min(quantity, math.floor(owned))
+    if quantity <= 0 or quantity * limit < minimum:
+        raise TradingBlocked(f'Trade below ${minimum:,.2f} minimum after target, share, order or turnover limits '
+                             f'({quantity} × ${limit:,.2f}).')
     return dict(account=snapshot['account'], conid=conid, symbol=row['symbol'], side='BUY' if buy else 'SELL',
                 quantity=quantity, limit_price=limit, estimated_fee=fee,
                 trading_session=mode, trade_date=broker_trade_date(now))
@@ -536,10 +564,12 @@ class PaperStore:
         result = dict(row); plan = json.loads(result['plan']); result['blocked'] = json.loads(result['blocked'])
         result['spread_retries'] = []
         result['quote_retries'] = []
+        result['funding_waits'] = []
         if result['state'] == 'active':
             for block in result['blocked']:
                 if block.get('retry_at'):
-                    result['quote_retries' if block.get('kind') == 'quote' else 'spread_retries'].append(block)
+                    key = {'quote':'quote_retries', 'funding':'funding_waits'}.get(block.get('kind'), 'spread_retries')
+                    result[key].append(block)
             result['blocked'] = [b for b in result['blocked'] if not b.get('retry_at')]
         result['preview_status'] = plan.get('preview_status')
         result['preview_results'] = plan.get('preview_results', [])
@@ -666,14 +696,18 @@ class PaperStore:
                 reason, pending = expiry_reason(retry), None
             block = dict(row_index=index, symbol=symbol, reason=str(reason), **(pending or {}))
             self._advance(c, cycle, retry, block)
-        if pending and pending.get('kind') == 'quote':
+        if pending and pending.get('awaiting_sale'):
+            self.event('sale_wait', f"{symbol} awaiting sale reconciliation. {reason}")
+        elif pending and pending.get('kind') == 'funding':
+            self.event('funding_wait', f"{symbol} awaiting usable sale proceeds until {pending['funding_expires_at']}. {reason}")
+        elif pending and pending.get('kind') == 'quote':
             self.event('quote_wait', f"{symbol}: {reason} Quote retry {pending['quote_attempts']} due {pending['retry_at']}.")
         elif pending:
             self.event('spread_wait', f"{symbol}: {reason} Recheck {pending['attempt']} due {pending['retry_at']}.")
         else:
             self.event('blocked', f"{symbol}: {reason}")
 
-    def claim(self, cycle, intent, now=None, retry=None, *, clock=now_utc):
+    def claim(self, cycle, intent, now=None, retry=None, *, clock=now_utc, expires=None):
         identity = uuid.uuid4().hex
         with self.db() as c:
             c.execute('BEGIN IMMEDIATE')
@@ -681,7 +715,7 @@ class PaperStore:
             if control['state'] not in EXECUTING or control['revision'] != cycle['revision']:
                 raise TradingBlocked('Execution was paused or settings changed before submission.')
             now = clock() if retry or now is None else now
-            if retry and now >= retry_deadline(cycle, retry):
+            if (retry and now >= retry_deadline(cycle, retry)) or (expires and now >= expires):
                 return None  # No claim. The caller closes just this waiting row.
             intent = dict(intent, id=identity, cycle_id=cycle['id'],
                           row_index=retry['row_index'] if retry else cycle['next_index'], ref='bm-paper-' + identity,
@@ -726,6 +760,15 @@ class PaperStore:
             total += max(0, order['filled'] - shares.get(order['ref'], 0)) * order['limit_price']
             if order['state'] not in TERMINAL: total += max(0, order['quantity'] - order['filled']) * order['limit_price']
         return total
+
+    def sale_fills(self, cycle):
+        """Only witnessed executions from this cycle. Gross value is diagnostic only."""
+        with self.db() as c:
+            rows = c.execute("""SELECT o.symbol, SUM(f.quantity * f.price) AS gross
+                FROM paper_orders o JOIN paper_fills f ON f.ref=o.ref AND f.account=o.account
+                WHERE o.cycle_id=? AND o.account=? AND o.side='SELL'
+                GROUP BY o.symbol ORDER BY o.symbol""", (cycle['id'], cycle['plan']['account']))
+            return {r['symbol']:r['gross'] for r in rows if r['gross'] > 0}
 
     def buy_commitments(self, account):
         """Keep unresolved buy cash reserved until verified fills/cancellation.
@@ -1340,6 +1383,9 @@ class PaperEngine:
             self.store.event('preview' if preview else 'cycle', f'Prepared paper action plan cycle {identity}.')
             if preview:
                 cycle = self.store.cycle(identity)
+                cycle['preview_releases'] = {}
+                cycle['preview_sales'] = []
+                cycle['preview_commitments'] = 0
                 self._preparation.begin('order_checks', len(rows))
                 try:
                     ready = deque(enumerate(rows))
@@ -1348,7 +1394,11 @@ class PaperEngine:
                         self._preparation.check()
                         retry = None
                         index = min(waiting, key=lambda i:date(waiting[i]['retry_at']), default=None)
-                        if ready and (index is None or self.clock() < date(waiting[index]['retry_at'])):
+                        # Resolve deferred sales before estimating the reserve
+                        # available to stock purchases, including release fees.
+                        pending_sale = ready and ready[0][1]['action'] in {'Add','Strong Add','Starter Buy'} and any(
+                            rows[i]['action'] in {'Sell','Strong Sell','Trim','Strong Trim'} for i in waiting)
+                        if ready and not pending_sale and (index is None or self.clock() < date(waiting[index]['retry_at'])):
                             index, item = ready.popleft()
                             if index % 6 == 0: self._warm_quotes(cycle, data, index)
                         else:
@@ -1369,6 +1419,13 @@ class PaperEngine:
                             result = dict(row_index=index, state='planned', reason=None,
                                           **{k: intent[k] for k in ('side', 'quantity', 'limit_price', 'estimated_fee', 'trading_session', 'trade_date')})
                             result['estimated_value'] = intent['quantity'] * intent['limit_price']
+                            if item.get('cash_management_action') == 'release':
+                                cycle['preview_releases'][str(intent['conid'])] = intent['quantity']
+                            if intent['side'] == 'SELL':
+                                cycle['preview_sales'].append(item['symbol'])
+                                cycle['preview_commitments'] += intent['estimated_fee']
+                            elif cycle['preview_sales']:
+                                cycle['preview_commitments'] += result['estimated_value'] + intent['estimated_fee']
                         except (TradingBlocked, ValueError) as exc:
                             reason = str(exc)
                             if isinstance(exc, MissingQuote):
@@ -1381,7 +1438,11 @@ class PaperEngine:
                                     self._preparation.waiting(item['symbol'], pending['quote_attempts'], reason)
                                     continue
                             result = dict(row_index=index, state='blocked', reason=reason)
-                            self.store.event('blocked', f"{item.get('symbol')}: {reason}")
+                            if isinstance(exc, CashShortfall) and cycle['preview_sales']:
+                                result['funding_sales'] = list(cycle['preview_sales'])
+                                self.store.event('funding_preview', f"{item.get('symbol')} needs sale proceeds. {reason}")
+                            else:
+                                self.store.event('blocked', f"{item.get('symbol')}: {reason}")
                         self._preparation.quote_waits.pop(item['symbol'], None)
                         self.store.record_preview(identity, result=result, quote_attempts=(retry or item).get('quote_attempts', 0))
                         self._preparation.advance(item.get('symbol'))
@@ -1439,6 +1500,11 @@ class PaperEngine:
             quantity = number(position.get('quantity'))
             if quantity <= 0:
                 continue
+            # Preview reserves only the remaining shares at the bid. Execution
+            # always starts from reconciled holdings and never credits a sale twice.
+            quantity -= cycle.get('preview_releases', {}).get(str(key), 0)
+            if quantity <= 0:
+                continue
             # A position committed to another sell cannot protect future cash.
             if any(str(order.get('conid')) == str(key) and order.get('side') == 'SELL'
                    and order.get('status') not in {'Filled', 'Cancelled', 'ApiCancelled'}
@@ -1464,7 +1530,7 @@ class PaperEngine:
         settings = cycle['plan']['settings']
         session = quote_session(settings)
         options = {} if session == 'regular' else dict(trading_session=session)
-        if retry and retry.get('kind') == 'quote':
+        if retry and retry.get('kind') in {'quote', 'funding'}:
             options['fresh'] = True
         quote = self.broker.quote(item, data, **options)
         check['quote'] = {k:diagnostic_value(quote.get(k)) for k in
@@ -1502,7 +1568,7 @@ class PaperEngine:
         cash_symbols = cash.get('symbols', [])
         if item.get('minimum_execution_amount') is None:
             item = {**item, 'minimum_execution_amount': cycle['plan'].get('settings_min_trade_usd', 0)}
-        args = dict(reserve=reserve + self.store.buy_commitments(data['account']),
+        args = dict(reserve=reserve + self.store.buy_commitments(data['account']) + cycle.get('preview_commitments', 0),
                     cash_equivalent_symbols=cash_symbols,
                     daily_used=self.store.daily_used(self.clock()), now=self.clock(),
                     turnover_pct=settings['initial_turnover_pct'] if cycle['bootstrap'] else settings['daily_turnover_pct'])
@@ -1552,7 +1618,7 @@ class PaperEngine:
                 raise TradingBlocked(expiry_reason(retry))
             try:
                 intent, quote, reserve = self._intent(cycle, item, preflight.snapshot, row_index=index, retry=retry)
-            except (MissingQuote, WideSpread) as exc:
+            except (MissingQuote, WideSpread, CashShortfall) as exc:
                 # A deferred row must pass the same reconnect check as a usable quote.
                 binding = exc.binding if isinstance(exc, MissingQuote) else quote_binding(exc.quote)
                 if original is not None and (binding, broker_trade_date(self.clock())) != original:
@@ -1606,6 +1672,13 @@ class PaperEngine:
         # Never turn a short market data retry into a late submission after
         # sleep or prolonged slot contention. Keep any earlier spread cutoff.
         expires = min(date(binding['session_end']), due + timedelta(seconds=30))
+        if retry and retry.get('funding_expires_at'):
+            # A temporary quote failure must not restart the funding window.
+            deadline = min(date(retry['funding_expires_at']), retry_deadline(cycle, retry))
+            if due >= deadline or now >= deadline:
+                return None, FUNDING_EXPIRED
+            pending['funding_expires_at'] = stamp(deadline)
+            expires = min(expires, deadline)
         if pending['attempt']:
             deadline = date(retry['spread_expires_at']) if retry.get('kind') == 'quote' else retry_deadline(cycle, retry)
             if due >= deadline: return None, SPREAD_EXPIRED
@@ -1614,6 +1687,50 @@ class PaperEngine:
         if now >= expires: return None, QUOTE_EXPIRED
         pending['quote_expires_at'] = stamp(expires)
         return pending, str(exc)
+
+    def _pending_sales(self, cycle):
+        """Track the original sale rows through price checks, dispatch and reconciliation."""
+        rows = cycle['plan']['rows']
+        pending = {b['row_index'] for b in cycle['blocked'] if b.get('retry_at')
+                   and rows[b['row_index']]['action'] in {'Sell','Strong Sell','Trim','Strong Trim'}}
+        pending.update(o['row_index'] for o in self.store.orders(active=True)
+                       if o['cycle_id'] == cycle['id'] and o['side'] == 'SELL')
+        return pending
+
+    def _funding_wait(self, cycle, exc, retry, budget, item):
+        sales = self.store.sale_fills(cycle)
+        unresolved = self._pending_sales(cycle)
+        if not sales and not unresolved:
+            return None, str(exc)
+        now = self.clock()
+        binding = quote_binding(exc.quote)
+        day = broker_trade_date(now)
+        if (not binding['session_start'] or not binding['session_end']
+                or not date(binding['session_start']) <= now < date(binding['session_end'])
+                or day != broker_trade_date(date(exc.quote['observed_at']))):
+            return None, FUNDING_EXPIRED + ' ' + str(exc)
+        deadline = date(binding['session_end'])
+        if retry:
+            deadline = min(deadline, retry_deadline(cycle, retry))
+        # A sale awaiting its own market checks or broker receipt has no
+        # spendable proceeds. Wake on a sale resolution, keeping any earlier
+        # retry deadline. Start balance polling only after reconciliation.
+        if unresolved:
+            due = now
+            symbols = ', '.join(cycle['plan']['rows'][i]['symbol'] for i in sorted(unresolved))
+            reason = f'Waiting for sale confirmation ({symbols}). {exc}'
+        else:
+            deadline = min(deadline, now + FUNDING_WINDOW)
+            due = now + FUNDING_INTERVAL
+            sold = ', '.join(f'{symbol} ${amount:,.2f}' for symbol, amount in sales.items())
+            reason = f'Sales filled ({sold} gross). {exc}'
+        if due >= deadline:
+            return None, 'Insufficient funds after sales. Check settled cash and run a new preview. ' + reason
+        return dict(binding, kind='funding', retry_at=stamp(due), trade_date=day,
+                    funding_expires_at=stamp(deadline), snapshot_attempts=budget.attempts,
+                    quote_attempts=(retry or item).get('quote_attempts', 0),
+                    attempt=(retry or {}).get('attempt', 0),
+                    funding=exc.diagnostics['funding'], sales=sales, awaiting_sale=sorted(unresolved)), reason
 
     def _spread_wait(self, settings, exc, retry, budget, item):
         quote = exc.quote
@@ -1666,8 +1783,16 @@ class PaperEngine:
                 # Keep the existing spread rechecks behind first-pass rows.
                 first_pass = index < len(cycle['plan']['rows'])
                 parking = first_pass and cycle['plan']['rows'][index].get('cash_management_action') == 'park'
-                releases = [b for b in cycle['blocked'] if b.get('retry_at')
-                            and cycle['plan']['rows'][b['row_index']].get('cash_management_action') == 'release']
+                waits = [b for b in cycle['blocked'] if b.get('retry_at')]
+                if any(b.get('awaiting_sale') for b in waits):
+                    pending_sales = self._pending_sales(cycle)
+                    waits = [b for b in waits if not b.get('awaiting_sale')
+                             or not pending_sales.issuperset(b['awaiting_sale'])
+                             or self.clock() >= retry_deadline(cycle, b)]
+                # Cash-equivalent releases change reserve coverage even if
+                # cash appears sufficient. Other sales only hold cash-short buys.
+                releases = [b for b in waits
+                            if cycle['plan']['rows'][b['row_index']].get('cash_management_action') == 'release']
                 needs_funding = not first_pass or cycle['plan']['rows'][index].get('action') in {'Add', 'Strong Add', 'Starter Buy'}
                 if releases and needs_funding:
                     retry = min(releases, key=lambda b:date(b['retry_at']))
@@ -1675,8 +1800,8 @@ class PaperEngine:
                         self.next_quote_due = date(retry['retry_at'])
                         return  # Keep the dependent row unconsumed while funding retries.
                 else:
-                    retry = min((b for b in cycle['blocked'] if b.get('retry_at')
-                                 and (not first_pass or parking or b.get('kind') == 'quote')),
+                    retry = min((b for b in waits
+                                 if not first_pass or parking or b.get('kind') in {'quote','funding'}),
                                 key=lambda b:date(b['retry_at']), default=None)
                 if retry and self.clock() >= date(retry['retry_at']):
                     index = retry['row_index']
@@ -1684,7 +1809,7 @@ class PaperEngine:
                     retry = None
                 else:
                     if not retry: break
-                    if retry.get('kind') == 'quote':
+                    if retry.get('kind') in {'quote','funding'}:
                         self.next_quote_due = date(retry['retry_at'])
                     return
                 current = self.store.control()
@@ -1705,7 +1830,7 @@ class PaperEngine:
                         return  # Reconcile the cash-equivalent sale before checking funded stock buys.
                 if item.get('cash_management_action') == 'park':
                     # Parking cannot race unfinished stock orders or their retries.
-                    waits = [b for b in cycle['blocked'] if b.get('retry_at') and b['row_index'] != index]
+                    waits = [b for b in waits if b['row_index'] != index]
                     if self.store.orders(active=True) or waits:
                         if waits:
                             self.next_quote_due = min(date(b['retry_at']) for b in waits)
@@ -1715,6 +1840,7 @@ class PaperEngine:
                 budget = SnapshotBudget(f"Before submitting {item['symbol']}",
                                         attempts=retry['snapshot_attempts'] if retry else 0)
                 preflight = RowPreflight(data, budget)
+                check_retry = retry
                 try:
                     if item.get('execution_blocked_reason'): raise TradingBlocked(item['execution_blocked_reason'])
                     if retry:
@@ -1723,11 +1849,21 @@ class PaperEngine:
                         expires = retry_deadline(cycle, retry)
                         if self.clock() >= expires:
                             raise TradingBlocked(expiry_reason(retry))
-                        if retry.get('kind') == 'quote':
+                        if retry.get('kind') == 'funding' and not retry.get('awaiting_sale'):
+                            if date(data['observed_at']) < date(retry['retry_at']):
+                                return  # The next monitor pass reconciles a fresh account snapshot.
+                            self.store.event('funding_check', f"{item['symbol']} checking settled sale funds.")
+                        elif retry.get('awaiting_sale'):
+                            # Count even the first slow or missing quote against
+                            # the window. Keep the original journal row for _advance.
+                            expires = min(expires, self.clock() + FUNDING_WINDOW)
+                            check_retry = dict(retry, funding_expires_at=stamp(expires))
+                            self.store.event('sale_check', f"{item['symbol']} rechecking cash after sale reconciliation.")
+                        elif retry.get('kind') == 'quote':
                             self.store.event('quote_retry', f"{item['symbol']}: live quote retry {retry['quote_attempts']} of {int(settings['quote_retries'])}.")
                         else:
                             self.store.event('spread_recheck', f"{item['symbol']}: checking spread again ({retry['attempt']}).")
-                    intent, quote, reserve = self._preflight_row(cycle, item, preflight, index, retry)
+                    intent, quote, reserve = self._preflight_row(cycle, item, preflight, index, check_retry)
                     if retry and self.clock() >= expires:
                         raise TradingBlocked(expiry_reason(retry))
                     updated = evaluate_order(item, quote, preflight.snapshot, cycle['plan']['settings'],
@@ -1742,9 +1878,11 @@ class PaperEngine:
                         raise PreparationSuperseded('A newer pause or control change stopped order dispatch.') from exc
                     pending = None
                     reason = str(exc) or type(exc).__name__
-                    if isinstance(exc, MissingQuote):
-                        pending, reason = self._quote_wait(cycle, item, exc, retry, budget.attempts)
-                    elif isinstance(exc, WideSpread):
+                    if isinstance(exc, CashShortfall):
+                        pending, reason = self._funding_wait(cycle, exc, check_retry, budget, item)
+                    elif isinstance(exc, MissingQuote):
+                        pending, reason = self._quote_wait(cycle, item, exc, check_retry, budget.attempts)
+                    elif isinstance(exc, WideSpread) and not (retry and retry.get('funding_expires_at')):
                         pending = self._spread_wait(settings, exc, retry, budget, item)
                     if retry and not pending and isinstance(exc, WideSpread):
                         count = retry['attempt']
@@ -1763,14 +1901,15 @@ class PaperEngine:
                         raise PreparationSuperseded('A newer control change stopped order dispatch.')
                     if self.stop_event.is_set():
                         raise RuntimeError('Paper monitor stopped before order submission.')
-                    intent = self.store.claim(cycle, intent, retry=retry, clock=self.clock)
+                    intent = self.store.claim(cycle, intent, retry=retry, clock=self.clock,
+                                              expires=expires if retry else None)
                     if intent is None:
                         self.store.skip_row(cycle, expiry_reason(retry), retry)
                         cycle = self.store.cycle(cycle['id'])
                         continue
                     if retry:
                         # The broker checks this again after its own blocking IO.
-                        key = 'quote_expires_at' if retry.get('kind') == 'quote' else 'spread_expires_at'
+                        key = {'quote':'quote_expires_at', 'funding':'funding_expires_at'}.get(retry.get('kind'), 'spread_expires_at')
                         intent[key] = stamp(expires)
                     try:
                         remote = self.broker.submit(intent)

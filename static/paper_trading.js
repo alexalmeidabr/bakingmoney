@@ -15,7 +15,7 @@
       ['max_order_pct', 'Maximum order · % NAV', 'number', 'sizing', .1, 10, 'Maximum value of one order as a percentage of fresh net liquidation value (NAV). Larger allocation gaps may remain for another evaluation.'],
       ['max_position_pct', 'Maximum position · % NAV', 'number', 'sizing', .1, 10, 'Limits buys toward this maximum portfolio weight. A tighter company cap from the action plan still applies.'],
       ['daily_turnover_pct', 'Daily turnover · % NAV', 'number', 'sizing', .1, 100, 'Maximum gross trading value for the New York trading day. Buys and sells both count, including fills and outstanding order commitments.'],
-      ['cash_buffer_usd', 'Extra cash buffer · USD', 'number', 'sizing', 100, 1000000, 'Extra USD cash kept in addition to the model’s protected reserve and estimated fees. Purchases require settled cash and available funds.'],
+      ['cash_buffer_usd', 'Minimum cash buffer · USD', 'number', 'sizing', 100, 1000000, 'No Borrowing keeps at least this much USD cash within the Action Plan reserve. Confirmed sale proceeds can fund buys before settlement. Open buys and fees are deducted separately.'],
       ['max_working_orders', 'Maximum working orders', 'number', 'sizing', 1, 10, 'Maximum number of owned orders awaiting a final broker outcome at once. Later eligible trades can be submitted while earlier orders wait for fills. Pending buys reserve cash and fees; all orders reserve turnover. Cancellations keep their slot until acknowledged. Set 1 to wait for each order.'],
       ['initial_deployment_enabled', 'Allow first cash deployment', 'checkbox', 'initial', null, null, 'Allow a separate turnover limit for the first cycle of an empty paper portfolio with no prior executor orders. Other order, position, cash and price limits still apply.'],
       ['initial_turnover_pct', 'First deployment · % NAV', 'number', 'initial', .1, 100, 'Gross turnover limit for that first empty-portfolio cycle, when the option above is enabled. It replaces the regular daily turnover limit for that cycle only.'],
@@ -80,7 +80,7 @@
       if (!['manual','running'].includes(data?.control?.state)) return '';
       const plan=data?.current_plan, count=data?.activity?.pending_orders || 0;
       if (plan?.state === 'active' && plan.funding_waits?.length)
-        return plan.funding_waits.every(r=>r.awaiting_sale?.length) ? 'Waiting for sale confirmation' : 'Waiting for settled cash';
+        return plan.funding_waits.every(r=>r.awaiting_sale?.length) ? 'Waiting for sale confirmation' : 'Waiting for usable cash';
       if (plan?.state === 'active' && plan.spread_retries?.length && plan.next_index >= plan.plan.rows.length)
         return 'Waiting for spread checks';
       if (plan?.state === 'active' && count) {
@@ -439,6 +439,10 @@
             if(q.observed_at)node('p',`Quote received ${new Date(q.observed_at).toLocaleString()}`,detail);
           }
           if(Number.isFinite(check.spread_pct))node('p',`Spread ${value(check.spread_pct)}% · Limit ${value(check.max_spread_pct)}%`,detail);
+          // A final balance block supersedes the earlier WhatIf budget.
+          const policy=row.funding ? null : check.cash_policy;
+          if(Number.isFinite(policy?.budget))
+            node('p',`No Borrowing · Verified sales ${price(policy.verified_proceeds)}. Eligible cash ${price(policy.cash_ceiling)}. Protected cash ${price(policy.protected_cash)}, commitments ${price(policy.commitments)}, fee ${price(policy.fee)}. Buy budget ${price(policy.budget)}.`,detail);
           if(check.quote_attempts)node('p',`Live quote retries used · ${check.quote_attempts}`,detail);
           for(const prior of check.previous_spreads || [])
             node('p',`Previous check ${new Date(prior.checked_at).toLocaleString()} · ${prior.reason}`,detail);
@@ -499,7 +503,8 @@
       // The order budget stops at zero. Include any uncovered reserve and
       // costs when reporting how much extra cash would actually be needed.
       const {cash,settled_cash,available_funds,reserve_and_commitments,buffer,fee}=funding;
-      const balances=[cash,settled_cash,available_funds], costs=[reserve_and_commitments,buffer,fee];
+      const balances=Number.isFinite(funding.cash_ceiling) ? [funding.cash_ceiling] : [cash,settled_cash,available_funds];
+      const costs=[reserve_and_commitments,buffer,fee];
       const net=budget===0 && [...balances,...costs].every(Number.isFinite)
         ? Math.min(0,Math.min(...balances)-reserve_and_commitments-buffer-fee) : budget;
       const explain=(label,n)=>{
@@ -539,7 +544,7 @@
         if (current.state === 'preview' && !current.stale && result?.funding_sales?.length)
           return {...item, check:current.checks?.[String(index)], side:'Buy', state:'Needs sale proceeds', tone:'blocked',
             trading_session:current.checks?.[String(index)]?.quote?.trading_session,
-            reason:`Depends on settled cash from ${result.funding_sales.join(', ')}. ${result.reason}`};
+            reason:`Depends on confirmed proceeds from ${result.funding_sales.join(', ')}. ${result.reason}`};
         const missing = current.state === 'active' && current.quote_retries?.find(r=>r.row_index === index);
         if (missing) return {...item, check:current.checks?.[String(index)], side:/Trim|Sell/.test(item.action) ? 'Sell' : 'Buy',
           state:'Waiting for quote', tone:'blocked', trading_session:missing.trading_session,
@@ -579,7 +584,7 @@
       if(current?.state==='active' && (current.spread_retries?.length || current.quote_retries?.length))
         note.textContent='Other trades can continue. Waiting trades may execute automatically after fresh checks. Pause to stop further submissions.';
       if((current?.state==='active' && current.funding_waits?.length) || (current?.state==='preview' && results.some(r=>r.funding_sales?.length)))
-        note.textContent='After sales fill, buys can submit automatically if settled cash and all other checks pass within 30 seconds. Pause to stop waiting. If funds remain unavailable, preview again after settlement.';
+        note.textContent='After sales fill, buys can submit automatically if settled cash or verified sale proceeds cover the purchase and all checks pass within 30 seconds. Pause to stop waiting. If funds remain unavailable, run a new preview after settlement.';
       note.id='paper-plan-note'; note.className='paper-hint';
       const t=table('Plan & orders',[['symbol','Symbol'],['side','Side'],['trading_session','Allowed hours',sessionName],['target_weight_mid','Target',percent],['quantity','Shares'],['estimated_value','Est. value · USD',dollars],['limit_price','Limit · USD',price],['filled','Filled'],['state','Status'],['reason','Details',shortReason]],entries,parent);
       t.id='paper-plan-table';
@@ -605,12 +610,12 @@
       const cash = data.portfolio_summary?.account_id === c.account ? data.portfolio_summary : {};
       kpi('Portfolio value',money(cash.portfolio_value_used));
       const settled = cash.account_id && snap.account===cash.account_id && Number.isFinite(snap.settled_cash)
-        ? `Settled ${dollars(snap.settled_cash)}` : '';
+        ? `Settled ${dollars(snap.settled_cash)}` + (snap.verified_proceeds>0 ? ` · Verified sales ${dollars(snap.verified_proceeds)}` : '') : '';
       kpi('Actual Cash',dollars(cash.actual_cash),'',settled);
       const valued = cash.cash_equivalent_valuation_complete !== false;
       kpi('Cash-like Holdings',valued ? dollars(cash.cash_equivalent_value) : 'Price unavailable');
       const available = kpi('Cash-like Available',valued ? dollars(cash.cash_like_available) : 'Price unavailable');
-      available.title='Actual cash plus configured cash-equivalent holdings, such as SGOV. Purchases remain subject to settled cash, reserves, commitments, buffers and fees.';
+      available.title='Actual cash plus cash-equivalent holdings such as SGOV. No Borrowing uses only settled USD and verified sale proceeds within actual cash and broker limits, less the reserve, commitments and fees.';
       const modes = {manual:'Manual only',daily:'Daily schedule',interval:'Interval schedule'};
       el('paper-mode-status').textContent = `${modes[c.settings?.schedule_mode] || 'Manual only'} / Automatic hours · ${c.state === 'running' ? 'Enabled' : 'Schedule off'}`;
       el('paper-observed').textContent = (snap.observed_at ? `Broker data: ${new Date(snap.observed_at).toLocaleString()}` : 'Broker data will appear after Preview or Sync broker.')

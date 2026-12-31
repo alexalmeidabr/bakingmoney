@@ -108,7 +108,8 @@ class WorkingOrderTests(unittest.TestCase):
         self.run_cycle()
         committed = sum(o['quantity']*o['limit_price']+o['estimated_fee'] for o in self.broker.sent)
         self.assertGreater(len(self.broker.sent), 1)
-        self.assertLessEqual(committed, 3500-1000-100)
+        self.assertLessEqual(committed, 3500-1000)
+        self.assertGreater(committed, 3500-1000-100)
         self.assertAlmostEqual(self.store.buy_commitments(self.broker.account), committed)
         self.assertTrue(self.store.status()['current_plan']['blocked'])
 

@@ -186,8 +186,8 @@ class SnapshotRecoveryTests(unittest.TestCase):
             return q
         self.b.quote = reprice
         self.execute()
-        self.assertEqual(self.previews, [("STK1",11),("STK2",4)])
-        self.assertEqual([(o["symbol"],o["quantity"]) for o in self.b.sent], [("STK2",4)])
+        self.assertEqual(self.previews, [("STK1",11),("STK2",5)])
+        self.assertEqual([(o["symbol"],o["quantity"]) for o in self.b.sent], [("STK2",5)])
 
     def test_spread_delay_does_not_reset_snapshot_budget_for_the_same_row(self):
         self.b.rows = self.b.rows[:1]

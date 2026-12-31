@@ -99,7 +99,7 @@ class CashValidatedPreviewTests(unittest.TestCase):
         self.assertFalse(plan['blocked'] or plan['spread_retries'] or plan['quote_retries'])
         wait, = plan['funding_waits']
         self.assertEqual(wait['sales'], {'STK2':400})
-        self.assertEqual(wait['funding']['affordable_shares'], 1)
+        self.assertEqual(wait['funding']['affordable_shares'], 2)
         self.assertIn('settled $441.00', wait['reason'])
         return identity
 
@@ -114,7 +114,7 @@ class CashValidatedPreviewTests(unittest.TestCase):
         self.engine.step()
         self.engine.step()
         self.assertEqual([o['side'] for o in b.sent], ['SELL','BUY'])
-        self.assertEqual(b.sent[1]['quantity'], 5)
+        self.assertEqual(b.sent[1]['quantity'], 6)
         self.assertTrue(any(call.kwargs.get('fresh') for call in b.quote.mock_calls))
         self.assertEqual(self.store.cycle(identity)['plan']['preview_results'],self.original['preview_results'])
         self.assertFalse(self.store.status()['current_plan']['funding_waits'])
@@ -131,7 +131,7 @@ class CashValidatedPreviewTests(unittest.TestCase):
             self.assertEqual(row['executable_action_amount'], 784)
             self.assertNotIn('desired_share_count', row)
             self.assertNotIn('quantity', plan['preview_results'][1])
-            self.assertEqual(plan['checks']['1']['funding']['affordable_shares'], 1)
+            self.assertEqual(plan['checks']['1']['funding']['affordable_shares'], 2)
             self.assertEqual(len(plan['orders']), 1)
         self.assertEqual(self.store.cycle(identity)['state'], 'completed')
 

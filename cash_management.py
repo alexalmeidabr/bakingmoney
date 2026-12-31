@@ -44,7 +44,9 @@ def overlay(rows, summary, portfolio, settings, instruments, *, cash_buffer=100)
         return [], result
     total = number(portfolio.get('portfolio_value_used'))
     cash = number(portfolio.get('actual_cash'))
-    floor = max(0, total * number(settings.get('action_min_cash_unallocated_target')) / 100) + cash_buffer
+    minimum_cash = max(0, total * number(settings.get('action_min_cash_unallocated_target')) / 100)
+    paper = 'paper_cash_buffer_usd' in settings
+    floor = max(minimum_cash, cash_buffer) if paper else minimum_cash + cash_buffer
     buy_demand = sum(max(0, number(r.get('executable_action_amount'))) for r in rows if r.get('action') in BUY)
     sale_proceeds = sum(max(0, number(r.get('executable_action_amount'))) for r in rows if r.get('action') in SELL)
     reservations = max(0, number(summary.get('fulfilled_reservations')))
@@ -59,7 +61,7 @@ def overlay(rows, summary, portfolio, settings, instruments, *, cash_buffer=100)
         return [], result
     minimum = max(0, number(settings.get('action_min_executable_trade_amount')))
     # Planned sells reduce the release proposal, not the cash certified for an
-    # order. Execution still requires actual settled funds after reconciliation.
+    # order. Execution requires broker-confirmed funds after reconciliation.
     shortage = max(0, buy_demand + reservations + floor - cash - sale_proceeds)
     surplus = max(0, cash - buy_demand - reservations - floor)
     actions = []
@@ -79,7 +81,9 @@ def overlay(rows, summary, portfolio, settings, instruments, *, cash_buffer=100)
         market_value = owned * price if price > 0 else None if owned else 0
         target_value = max(0, market_value + (-amount if releasing else amount)) if market_value is not None else None
         target = min(100, target_value / total * 100) if target_value is not None else None
-        reason = ('Release cash-equivalent holdings to fund planned stock purchases. Sale proceeds must be settled before buying.'
+        funding = ('Paper purchases require confirmed sale proceeds or settled cash.' if paper else
+                   'Sale proceeds must be settled before buying.')
+        reason = ('Release cash-equivalent holdings to fund planned stock purchases. ' + funding
                   if releasing else 'Park actual cash left after planned stock purchases, manual reservations and the cash buffer.')
         if holding:
             reason = ('Price refresh required. A usable cash-equivalent price is required to verify this allocation.'

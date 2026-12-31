@@ -75,7 +75,7 @@ import company_news
 import evaluation_backup
 import database_monitoring as db_monitoring
 import system_monitor as sm
-from paper_execution import PaperStore, PaperService
+from paper_execution import PaperStore, PaperService, is_paper_account_id
 import paper_trading_api
 import portfolio_refresh
 
@@ -13723,7 +13723,9 @@ def _apply_linear_cash_constrained_execution_layer(rows, total_portfolio_value, 
     if effective_reserve_pct is None:
         effective_reserve_pct = safe_number(settings.get("action_min_cash_unallocated_target")) or 0.0
     effective_reserve_pct = _clamp(effective_reserve_pct, 0.0, 100.0)
-    target_reserve_amount = total * effective_reserve_pct / 100.0
+    paper_floor = settings.get("paper_cash_buffer_usd", 0.0)
+    minimum_cash_reserve_amount = max(minimum_cash_reserve_amount, paper_floor)
+    target_reserve_amount = max(total * effective_reserve_pct / 100.0, paper_floor)
     buy_actions = {"Strong Add", "Add", "Starter Buy"}
     sell_trim_actions = {"Sell", "Strong Sell", "Trim", "Strong Trim"}
     min_trade = safe_number(settings.get("action_min_executable_trade_amount")) or 0.0
@@ -14861,6 +14863,8 @@ def _build_equity_action_plan(conn, account_id=None, include_manual_execution=Fa
                     'rating_settings_v2': get_rating_settings_v2(conn)}
     pending_rating_symbols = []
     resolved_account_id = resolve_portfolio_account(conn, account_id)
+    if is_paper_account_id(resolved_account_id):
+        settings = {**settings, 'paper_cash_buffer_usd': _action_plan_cash_buffer(conn, resolved_account_id)}
     if resolved_account_id and not is_portfolio_data_available(conn, resolved_account_id):
         raise PortfolioDataUnavailableError(PORTFOLIO_DATA_UNAVAILABLE_ERROR)
     positions = load_positions_cache(conn, account_id=resolved_account_id)
@@ -15432,6 +15436,17 @@ def _build_equity_action_plan(conn, account_id=None, include_manual_execution=Fa
         }
     return payload
 
+def _action_plan_cash_buffer(conn, account):
+    cash_buffer = 100.0
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='paper_control'").fetchone():
+        record = conn.execute('SELECT data FROM paper_control WHERE id=1').fetchone()
+        if record:
+            control = json.loads(record[0])
+            if control.get('account') in (None, account):
+                cash_buffer = max(cash_buffer, safe_number(control.get('settings', {}).get('cash_buffer_usd')) or 0)
+    return cash_buffer
+
+
 def build_action_plan(conn, account_id=None, include_manual_execution=False,
                       additional_cash_usd=0, manual_trigger_preferences=None,
                       detail_symbol=None):
@@ -15458,13 +15473,7 @@ def build_action_plan(conn, account_id=None, include_manual_execution=False,
             position_price_status=proof['price_status'],
             owned_share_quantity=(position or {}).get('position', 0))
     variants = [(payload['linear_action_plan'], payload['summary']['linear_summary'])]
-    cash_buffer = 100.0
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='paper_control'").fetchone():
-        record = conn.execute('SELECT data FROM paper_control WHERE id=1').fetchone()
-        if record:
-            control = json.loads(record[0])
-            if control.get('account') in (None, account):
-                cash_buffer = max(cash_buffer, safe_number(control.get('settings', {}).get('cash_buffer_usd')) or 0)
+    cash_buffer = settings.get('paper_cash_buffer_usd') or _action_plan_cash_buffer(conn, account)
     if include_manual_execution:
         manual = payload['manual_execution']
         variants.append((manual['linear_action_plan'], manual['summary']))

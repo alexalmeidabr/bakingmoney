@@ -62,7 +62,8 @@ cash, open/completed orders and executions. These reads establish safety and
 are not replaced by the preview snapshot. Checks before and after broker what-if,
 and reconciliation following dispatch, are retained. Current commission, live
 spread and price drift, exact contracts, whole-share sizing, allocation and
-position caps, minimum trades, protected reserve, cash buffer, settled funds,
+position caps, minimum trades, protected reserve including the cash buffer,
+[No Borrowing funding limits](paper-portfolio-balances.md#no-borrowing),
 reservations and gross turnover must all pass again. Quantities and eligibility
 can change; allocation targets and the plan's price basis stay fixed.
 

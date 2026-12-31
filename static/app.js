@@ -3072,7 +3072,7 @@ function renderActionPlanDetail(item) {
       ['Shares', outdated ? '-' : formatSuggestedShareCount(item)],
       ['Funding', outdated ? 'Outdated' : escapeHtml(item.funding_status)],
       ['Current holding', formatCurrencyValue(item.current_position_market_value, 'USD')],
-    ])}<p>Cash management follows the configured cash-equivalent symbols. Manual price triggers do not apply to cash management. Stock targets and ratings are unchanged. Paper execution verifies quotes, commissions, settled cash and execution limits before placing an order.</p></section>`;
+    ])}<p>Cash management follows the configured cash-equivalent symbols. Manual price triggers do not apply to cash management. Stock targets and ratings are unchanged. Paper execution verifies quotes, commissions, settled cash or confirmed sale proceeds, and execution limits before placing an order.</p></section>`;
     showActionPlanDetailView();
     return;
   }

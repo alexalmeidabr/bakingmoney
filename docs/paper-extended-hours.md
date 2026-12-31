@@ -30,7 +30,7 @@ eligible calendar does not guarantee quotes, paper venue support or a fill.
 ## Execution and recovery
 
 Live, fresh two-sided quotes, an unhalted market, spread and drift checks, tick
-increments, settled cash, protected reserves, position/order/turnover limits and
+increments, No Borrowing cash checks, protected reserves, position/order/turnover limits and
 commission checks remain required. The selected session is checked during quote
 collection, preview and immediately before submission, including after what-if
 requests. A session that closes during preparation cannot authorize dispatch.

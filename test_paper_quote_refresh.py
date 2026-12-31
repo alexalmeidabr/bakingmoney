@@ -309,6 +309,8 @@ class EngineWaveTests(unittest.TestCase):
             engine=PaperEngine(store,broker,clock=lambda:NOW);engine.startup()
             original=broker.plan
             broker.plan=lambda data:{**original(data),'rows':original(data)['rows']*17}
+            # Keep all 17 synthetic proposals within the aggregate preview budget.
+            broker.data.update(cash=200000,settled_cash=200000,available_funds=200000)
             calls=[]
             broker.refresh_quotes=lambda rows,data,**kwargs:calls.append((len(rows),kwargs))
             engine.command('preview')

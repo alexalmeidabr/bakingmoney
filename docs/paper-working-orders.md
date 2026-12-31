@@ -12,8 +12,8 @@ Each order retains its own original timeout; requesting cancellation does not
 release its slot or reservation before the broker acknowledges the outcome.
 
 Outstanding buys reserve remaining whole shares at their limit price plus the
-full estimated fee, in addition to the model's protected reserve and cash buffer.
-Sizing checks fresh cash, settled cash and available funds. If broker balances
+full estimated fee, in addition to the protected reserve including its cash floor.
+Sizing checks fresh cash, settlement, verified sale proceeds and available funds. If broker balances
 already reflect reservations, this extra subtraction is deliberately conservative
 and may reduce trade size. Pending sell proceeds never finance buys. Existing
 daily gross turnover accounting also reserves unresolved buy and sell notional.
@@ -49,8 +49,8 @@ verifies a sale fill in the same cycle, the monitor can recheck
 that unsubmitted buy at roughly five-second intervals for up to 30 seconds.
 An earlier session close or existing retry deadline takes precedence. Gross
 fill amounts explain the wait. Only refreshed broker balances fund the buy,
-using the lowest of actual cash, settled USD cash and available funds, less
-the reserve, open buy commitments, cash buffer and fees. A smaller whole-share
+using the [No Borrowing calculation](paper-portfolio-balances.md#no-borrowing).
+A smaller whole-share
 order that meets all limits can still proceed.
 
 "Waiting for funds" means the monitor is checking the broker balance. Neither

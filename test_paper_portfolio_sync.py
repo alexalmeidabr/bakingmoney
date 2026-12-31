@@ -24,7 +24,13 @@ class PortfolioSyncTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.db = Path(temp.name) / 'portfolio.db'
+        # Consecutive Windows clock reads can be identical. These races need
+        # a strictly ordered start, concurrent publication and completion.
+        from itertools import count
+        start, ticks = datetime.now(timezone.utc), count()
         for p in (patch.object(web, 'DB_PATH', self.db),
+                  patch.object(web, 'utc_now_iso', side_effect=lambda:
+                               (start + timedelta(microseconds=next(ticks))).isoformat()),
                   patch.dict('os.environ', {'IB_PAPER_ENABLED': 'true', 'IB_PAPER_ACCOUNT_ID': self.account})):
             p.start()
             self.addCleanup(p.stop)
@@ -207,10 +213,10 @@ class PortfolioSyncTests(unittest.TestCase):
 
     def test_large_margin_capacity_never_relaxes_actual_or_settled_cash_limits(self):
         data = snapshot()
-        data.update(cash=442.07, settled_cash=24383.77, available_funds=86742.88)
+        data.update(cash=392.07, settled_cash=24383.77, available_funds=86742.88)
         with self.assertRaises(TradingBlocked):
             evaluate_order(row(), quote(), data, DEFAULTS, reserve=100, daily_used=0, fee=1, now=NOW)
-        data.update(cash=10000, settled_cash=442.07)
+        data.update(cash=10000, settled_cash=392.07)
         with self.assertRaises(TradingBlocked):
             evaluate_order(row(), quote(), data, DEFAULTS, reserve=100, daily_used=0, fee=1, now=NOW)
 

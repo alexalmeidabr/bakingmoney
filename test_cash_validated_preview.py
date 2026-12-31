@@ -120,6 +120,21 @@ class CashValidatedPreviewTests(unittest.TestCase):
         self.assertFalse(self.store.status()['current_plan']['funding_waits'])
         self.assertEqual(b.plan.call_count, 1)
 
+    def test_dashboard_preserves_allocation_on_a_cash_block_without_creating_an_order(self):
+        self.broker.rows[1].update(suggested_share_count=7, executable_action_amount=784,
+                                   desired_share_count=15)
+        identity = self.unsettled()
+        for seconds in (0, 30):
+            plan = self.advance(seconds)
+            row = plan['plan']['rows'][1]
+            self.assertEqual(row['suggested_share_count'], 7)
+            self.assertEqual(row['executable_action_amount'], 784)
+            self.assertNotIn('desired_share_count', row)
+            self.assertNotIn('quantity', plan['preview_results'][1])
+            self.assertEqual(plan['checks']['1']['funding']['affordable_shares'], 1)
+            self.assertEqual(len(plan['orders']), 1)
+        self.assertEqual(self.store.cycle(identity)['state'], 'completed')
+
     def test_ordinary_sale_waits_and_unsettled_cash_has_bounded_deadline(self):
         identity = self.unsettled(ordinary=True)
         for _ in range(6):

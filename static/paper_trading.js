@@ -416,7 +416,11 @@
       rows.forEach(row => { const tr = node('tr',undefined,body); columns.forEach(([key,,format]) => {
         const text = format ? format(row[key]) : value(row[key]);
         const cell = node('td',undefined,tr);
-        if (key === 'state') {
+        if (row.sizing?.[key]) {
+          const [main,note]=row.sizing[key];
+          cell.textContent=main;
+          if(note)node('small',note,cell).className='paper-size-note';
+        } else if (key === 'state') {
           const badge = node('span',text,cell); badge.className = `paper-state ${row.tone || 'neutral'}`;
         } else if (key === 'reason' && (row.check || row.submission?.length || row.resolution || row.broker_issue)) {
           const check=row.check || {}, broker=check.broker_preview, q=check.quote;
@@ -424,6 +428,7 @@
           const detail=reasonDetails(cell,row);
           node('summary',row.broker_issue ? 'Reconciliation / broker evidence' : row[key] ? text : row.submission?.length ? 'Submission details / broker messages' : broker?.commission_source==='maximum_range' ? 'Fee range used / check details' : broker?.warningText || broker?.messages?.length ? 'Broker warning / check details' : 'Check details',detail);
           if(row[key])node('p',row[key],detail);
+          for(const line of row.sizing?.details || [])node('p',line,detail);
           if(row.resolution){
             node('p',`Manual review: ${new Date(row.resolution.resolved_at).toLocaleString()}. No broker cancellation receipt.`,detail);
             node('p',row.resolution.request.reason,detail);
@@ -469,6 +474,34 @@
         } else cell.textContent = text;
       }); });
       return t;
+    }
+    // Display the original allocation separately from broker and preview quantities.
+    // Never reconstruct a missing plan from target weights or affordable shares.
+    function planSizing(item,entry) {
+      const count=item.suggested_share_count, amount=item.executable_action_amount;
+      const planned=Number.isSafeInteger(count) && count>0;
+      const funding=!entry.native_state && entry.check?.funding;
+      const sizing={details:[]};
+      if(planned && (funding || entry.quantity==null)) {
+        sizing.quantity=[`${count} planned`];
+        if(Number.isFinite(amount) && amount>0)sizing.estimated_value=[dollars(amount),'planned'];
+      } else if(planned && count!==entry.quantity) {
+        sizing.quantity=[value(entry.quantity),`${count} planned`];
+      }
+      if(!funding)return sizing;
+      const {affordable_shares:affordable,limit_price:limit,budget,minimum}=funding;
+      if(Number.isSafeInteger(affordable) && affordable>=0)
+        sizing.quantity=[planned ? `${count} planned` : '—',`${affordable} affordable`];
+      if(!Number.isFinite(limit) || limit<=0)return sizing;
+      sizing.limit_price=[price(limit),'last checked'];
+      if(!Number.isFinite(budget))return sizing;
+      const explain=(label,n)=>{
+        const cost=n*limit, gap=cost-budget;
+        sizing.details.push(`${label} · ${n} ${n===1?'share':'shares'} at ${price(limit)} = ${dollars(cost)}${gap>0 ? ` (${dollars(gap)} short)` : ''}.`);
+      };
+      if(planned)explain('Action plan',count);
+      if(Number.isFinite(minimum) && minimum>0)explain('Minimum trade',Math.ceil(minimum/limit));
+      return sizing;
     }
     function renderPlan(parent) {
       const current = data.current_plan, rows = current?.plan?.rows || [], results = current?.preview_results || [];
@@ -520,6 +553,7 @@
           reason:reason || (state === 'Not attempted' ? `Execution stopped before this trade was attempted. ${current.interruption_reason || 'Run a new preview before executing.'}`
             : state === 'Needs preview' ? 'Run a new preview to check this trade.' : state === 'Checking' ? 'Preview checks are in progress.' : state === 'Skipped' ? 'No order was submitted for this trade.' : null)};
       });
+      entries.forEach((entry,index)=>{entry.sizing=planSizing(rows[index],entry);});
       [...linked,...(data.open_orders || [])].forEach(order=>{if(!seen.has(order.id))entries.push(orderRow(order));});
       const summary=node('p','',parent); summary.id='paper-plan-summary'; summary.className='paper-plan-summary'; summary.setAttribute('role','status');
       const counts = ['Planned','Needs sale proceeds','Waiting for sale','Waiting for funds','Waiting for quote','Waiting for spread','Blocked','Needs preview','Checking','Not attempted'].map(state=>[state,entries.filter(r=>r.state === state).length]).filter(([,n])=>n);

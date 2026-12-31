@@ -579,6 +579,7 @@ class PaperStore:
         result['validation'] = plan.get('validation')
         result['plan'] = {k: plan.get(k) for k in ('account', 'fingerprint', 'observed_at', 'settings')}
         result['plan']['rows'] = [{k: item.get(k) for k in ('symbol', 'action', 'current_price', 'target_weight_mid',
+                                'suggested_share_count', 'executable_action_amount',
                                 'analysis_version_id', 'execution_blocked_reason', 'execution_contract')} for item in plan.get('rows', [])]
         return result
     def record_check(self, cycle_id, row_index, check):

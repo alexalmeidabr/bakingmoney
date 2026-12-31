@@ -1433,6 +1433,32 @@ test('sale-dependent preview and settled cash wait explain the buy without showi
   assert.equal(h.calls.filter(([,o])=>o.method==='POST').length,0);
 });
 
+test('allocation stays visible through a funding block and never replaces an actual order',async()=>{
+  const data=workflowData(), plan=data.current_plan;
+  const row={symbol:'STK',action:'Add',suggested_share_count:7,executable_action_amount:700};
+  plan.plan.rows=[row];
+  plan.preview_results=[{row_index:0,state:'blocked',funding_sales:['BILL'],reason:'Insufficient cash.'}];
+  plan.checks={'0':{quote:{trading_session:'regular'},funding:{affordable_shares:2,limit_price:101,budget:250,minimum:300}}};
+  const h=harness(()=>response(data));
+  const table=()=>texts(h.el('paper-plan-table'));
+  for (const state of ['preview','active','completed']) {
+    plan.state=state;
+    plan.funding_waits=state==='active'?[{row_index:0,reason:'Checking balance.',retry_at:data.server_time}]:[];
+    plan.blocked=state==='completed'?[{row_index:0,reason:'Insufficient cash.'}]:[];
+    await h.app.refresh();
+    assert.match(table(),/STK.*7 planned.*2 affordable.*\$700\.00.*\$101\.00.*checked/i);
+    assert.match(table(),/7 shares.*\$707\.00.*\$457\.00 short/);
+    assert.match(table(),/3 shares.*\$303\.00.*\$53\.00 short/);
+  }
+  plan.orders=[{id:'one',cycle_id:plan.id,row_index:0,symbol:'STK',side:'BUY',state:'FILLED',quantity:4,limit_price:102,filled:4}];
+  await h.app.refresh();
+  assert.match(table(),/STK.*4.*7 planned.*\$408\.00.*\$102\.00.*4.*Filled/);
+  assert.doesNotMatch(table(),/affordable|short|checked/i);
+  plan.orders=[]; delete row.suggested_share_count;delete row.executable_action_amount;
+  await h.app.refresh();
+  assert.doesNotMatch(table(),/7 planned|\$700\.00/);
+});
+
 test('spread wait shows the check number and due time without creating working orders',async()=>{
   const data=status({activity:{working:true,pending_orders:0,active_cycles:1},monitor_running:true});
   data.control.state='manual';

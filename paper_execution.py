@@ -1138,6 +1138,7 @@ class PaperEngine:
                         value.update(last_snapshot=public, account=self.broker.account, baseline_recovery=None,
                                      reason='Broker holdings baseline reviewed; execution remains paused.')
                     self.store.change(accept, bump=True)
+                self._publish_portfolio(data)
                 self.store.event('baseline_recovered', 'Reviewed broker holdings and execution checkpoint; no orders replayed.')
                 return data
             if not problem:
@@ -1166,6 +1167,7 @@ class PaperEngine:
         # A failed reconciliation must not acknowledge fills against stale holdings.
         if positions_verified and not problem:
             self.store.change(lambda v: v.update(last_snapshot=public, account=self.broker.account))
+            self._publish_portfolio(data)
         if problem:
             if not strict:
                 from paper_order_recovery import retain_pending_review
@@ -1176,6 +1178,11 @@ class PaperEngine:
             self.store.pause(problem, failure=True)
             if strict: raise TradingBlocked(problem)
         return data
+    def _publish_portfolio(self, data):
+        publish = getattr(self.broker, 'publish_portfolio', None)
+        if publish is not None:
+            publish(data)
+
     def command(self, name, account=None, expected_revision=None, recovery_id=None, order_ref=None, confirmation=None, preview_id=None):
         if name in {'review-order','resolve-order'}:
             from paper_order_recovery import prepare, resolve

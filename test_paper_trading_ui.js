@@ -27,6 +27,24 @@ function harness(fetcher, options = {}) {
 }
 const texts = e => [e.textContent || '', ...e.children.flatMap(texts)].join(' ');
 
+test('cash cards use the shared account portfolio and keep margin capacity out of cash figures',async()=>{
+  const data=status();
+  data.control.last_snapshot={nav:115619.48,available_funds:86742.88,cash:442.07};
+  data.portfolio_summary={account_id:'DU123',portfolio_value_used:115619.48,actual_cash:442.07,
+    cash_equivalent_value:2710.8,cash_like_available:3152.87,updated_at:'2026-12-30T18:35:00Z'};
+  const h=harness(()=>response(data));await h.app.refresh();
+  const text=texts(h.el('paper-summary'));
+  assert.match(text,/Actual Cash.*442\.07/);
+  assert.match(text,/Cash-like Holdings.*2,710\.80/);
+  assert.match(text,/Cash-like Available.*3,152\.87/);
+  assert.doesNotMatch(text,/86,743|Available funds/);
+  data.portfolio_summary.cash_equivalent_valuation_complete=false;await h.app.refresh();
+  assert.match(texts(h.el('paper-summary')),/Cash-like Available Price unavailable/);
+  data.portfolio_summary.account_id='DU_OTHER';await h.app.refresh();
+  assert.doesNotMatch(texts(h.el('paper-summary')),/3,152|442|2,710/);
+  assert.match(h.el('paper-observed').textContent,/balances unavailable/);
+});
+
 test('unresolved order review is explicit and unavailable to run until a new preview',async()=>{
   const ref='bm-paper-old',now=Date.parse('2026-12-28T19:00:00Z');
   const order={id:'old',cycle_id:'old-cycle',ref,symbol:'NU',side:'BUY',quantity:600,limit_price:13.24,filled:0,state:'UNCERTAIN',order_id:5021};

@@ -531,10 +531,17 @@
       kpi('Execution',operation() || (completedExecution()?'Completed':stateLabels[c.state] || value(c.state)),completedExecution() || c.state !== 'paused' || operation() ? 'accent' : '').id='paper-execution-status';
       kpi('Order monitor',data.monitor_running === true ? pending ? `Monitoring ${pending} ${pending === 1 ? 'order' : 'orders'}` : 'Idle · no open orders' : data.monitor_running === false ? 'Stopped' : 'Unavailable',data.monitor_running === true ? '' : 'warning');
       kpi('Pending orders',String(pending));
-      kpi('Portfolio value',money(snap.nav)); kpi('Available funds',money(snap.available_funds));
+      const cash = data.portfolio_summary?.account_id === c.account ? data.portfolio_summary : {};
+      kpi('Portfolio value',money(cash.portfolio_value_used));
+      kpi('Actual Cash',dollars(cash.actual_cash));
+      const valued = cash.cash_equivalent_valuation_complete !== false;
+      kpi('Cash-like Holdings',valued ? dollars(cash.cash_equivalent_value) : 'Price unavailable');
+      const available = kpi('Cash-like Available',valued ? dollars(cash.cash_like_available) : 'Price unavailable');
+      available.title='Actual cash plus configured cash-equivalent holdings, such as SGOV. Purchases remain subject to settled cash, reserves, commitments, buffers and fees.';
       const modes = {manual:'Manual only',daily:'Daily schedule',interval:'Interval schedule'};
       el('paper-mode-status').textContent = `${modes[c.settings?.schedule_mode] || 'Manual only'} / Automatic hours · ${c.state === 'running' ? 'Enabled' : 'Schedule off'}`;
-      el('paper-observed').textContent = snap.observed_at ? `Broker data: ${new Date(snap.observed_at).toLocaleString()}` : 'Broker data will appear after Preview or Sync broker.';
+      el('paper-observed').textContent = (snap.observed_at ? `Broker data: ${new Date(snap.observed_at).toLocaleString()}` : 'Broker data will appear after Preview or Sync broker.')
+        + (cash.updated_at ? ` · Portfolio saved: ${new Date(cash.updated_at).toLocaleString()}` : ' · Portfolio balances unavailable. Sync broker.');
       fields.forEach(([key,,type]) => { if (dirty.has(key)) return; const input=el(`paper-setting-${key}`),v=c.settings?.[key]; if(type==='checkbox')input.checked=v===true;else input.value=v==null?'':String(v); });
       const history=el('paper-history'); history.replaceChildren();
       renderPlan(history);

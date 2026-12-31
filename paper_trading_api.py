@@ -7,6 +7,7 @@ from contextlib import closing, nullcontext
 from urllib.parse import urlparse, parse_qs
 
 from paper_execution import PaperStore, TradingBlocked, is_paper_account_id
+from portfolio_refresh import paper_cash_summary
 
 CONTROL_TOKEN = secrets.token_urlsafe(32)
 
@@ -55,6 +56,7 @@ def dispatch(web, handler, method):
             if not 0 <= offset <= 1000000 or not 1 <= limit <= 100: raise ValueError('Invalid order history page.')
             data = store.status(offset, limit); data['permission'] = permission(web)
             if data['control'].get('account') is None: data['control']['account'] = data['permission']['account']
+            data['portfolio_summary'] = paper_cash_summary(web, data['control']['account'])
             service = web.get_paper_service()
             data['monitor_running'] = bool(service.thread and service.thread.is_alive() and service.owns_process)
             data['broker_connection'] = service.connection_status()

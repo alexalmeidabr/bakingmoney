@@ -77,6 +77,7 @@ import database_monitoring as db_monitoring
 import system_monitor as sm
 from paper_execution import PaperStore, PaperService
 import paper_trading_api
+import portfolio_refresh
 
 from analysis_service import (
     AnalysisValidationError,
@@ -12072,8 +12073,8 @@ def _build_ib_portfolio_summary_from_items(
     }
 
 
-def fetch_ib_portfolio_summary(ib, account_id=None, position_account_ids=None, require_account_match=False):
-    items = ib.accountSummary() or []
+def fetch_ib_portfolio_summary(ib, account_id=None, position_account_ids=None, require_account_match=False, *, fresh=False):
+    items = portfolio_refresh.fresh_summary(ib) if fresh else (ib.accountSummary() or [])
     managed_account_ids = [] if account_id else get_managed_ib_account_ids(ib)
     return _build_ib_portfolio_summary_from_items(
         items,
@@ -18027,7 +18028,8 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
                     identity_conn.close()
                 if requested_account_id and requested_account_id not in managed_account_ids:
                     raise ProfileError('Selected account is unavailable in its assigned TWS session; saved data was preserved.')
-            positions = ib.positions()
+            refresh_started_at = utc_now_iso()
+            positions = portfolio_refresh.fresh_positions(ib)
             position_account_ids = _ib_account_ids_from_positions(positions)
             account_summaries_by_account = {}
             account_summary_warning = None
@@ -18043,7 +18045,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
                     managed_account_ids=managed_account_ids,
                 )
                 if len(managed_account_ids) > 1:
-                    summary_items = ib.accountSummary() or []
+                    summary_items = portfolio_refresh.fresh_summary(ib)
                     for refresh_account_id in managed_account_ids:
                         try:
                             account_summaries_by_account[refresh_account_id] = _build_ib_portfolio_summary_from_items(
@@ -18059,7 +18061,12 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
                             ib,
                             account_id=selected_account_id,
                             position_account_ids=position_account_ids,
+                            fresh=True,
                         )
+                        if active_profile.get() == 'paper' and (
+                                safe_number(account_summary.get('net_liquidation')) is None
+                                or safe_number(account_summary.get('actual_cash')) is None):
+                            raise ValueError('Fresh paper portfolio value and cash are required.')
                         account_summary_account_id = _normalize_ib_account_id((account_summary or {}).get("account_id"))
                         selected_account_id = account_summary_account_id or selected_account_id
                         discovered_account_ids = [selected_account_id]
@@ -18072,7 +18079,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
                         if selected_account_id:
                             account_ids_skipped.append(selected_account_id)
             else:
-                summary_items = ib.accountSummary() or []
+                summary_items = portfolio_refresh.fresh_summary(ib)
                 summary_account_ids = _ib_account_ids_from_items(summary_items)
                 selected_account_id = _select_live_ib_account_id(
                     [],
@@ -18157,7 +18164,15 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
             try:
                 if len(account_ids_to_refresh) == 1 and active_profile.get() == 'live':
                     reconcile_legacy_account_to_real_account(conn, account_ids_to_refresh[0])
-                conn.execute("BEGIN")
+                conn.execute("BEGIN IMMEDIATE")
+                superseded_accounts = [a for a in account_ids_to_refresh if portfolio_refresh.cache_is_newer(
+                    load_portfolio_summary_cache(conn, a), refresh_started_at)]
+                for superseded_account in superseded_accounts:
+                    data_by_account.pop(superseded_account, None)
+                    account_ids_to_refresh.remove(superseded_account)
+                if superseded_accounts:
+                    account_ids_skipped = sorted(set(account_ids_skipped) | set(superseded_accounts))
+                    account_summary_warning = 'The portfolio changed during this refresh. The newer saved holdings and balances were retained.'
                 for discovered_account_id in discovered_account_ids:
                     upsert_ib_account(conn, discovered_account_id, last_seen_at=utc_now_iso())
                 if discovered_account_ids:
@@ -18197,7 +18212,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
                             observation.update({key: proof.get(key) for key in ("bid", "ask", "bid_tick_at", "ask_tick_at")})
                         action_plan_prices.persist_observation(conn, refresh_account_id, row["symbol"], observation)
                 conn.commit()
-                set_ib_profile_status(active_profile.get(), ('partial' if account_ids_skipped else 'connected') if account_ids_to_refresh else 'unavailable',
+                set_ib_profile_status(active_profile.get(), ('partial' if account_ids_skipped else 'connected') if account_ids_to_refresh else 'connected' if superseded_accounts else 'unavailable',
                                       account_summary_warning, successful=bool(account_ids_to_refresh))
                 for refresh_account_id in account_ids_to_refresh:
                     _session_received_quotes[(str(DB_PATH), refresh_account_id)] = {

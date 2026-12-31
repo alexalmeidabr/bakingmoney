@@ -97,6 +97,12 @@ class BrokerFixture(unittest.TestCase):
         c.execute('create table app_settings(key text, value text)'); c.commit(); c.close()
         self.ib = FakeIB()
         self.web = N(get_db_connection=self.conn, get_ib_profiles=lambda: {'paper': N(error=None, host='127.0.0.1', port=7497, client_id=20, expected_accounts=('DU123',)), 'live': N(host='127.0.0.1',port=7496,client_id=7)})
+        self.web.get_ib_account = lambda conn, account: dict(account_id=account, connection_profile='paper')
+        self.web.load_portfolio_summary_cache = lambda conn, account: None
+        self.web.load_positions_cache = lambda conn, account: []
+        self.web.overlay_cached_market_fields = lambda positions, cached: positions
+        self.web.save_positions_cache = lambda *a, **k: None
+        self.web.save_portfolio_summary_cache = lambda *a, **k: None
         self.web.list_analysis_symbols=lambda conn:[dict(row) for row in conn.execute('select id as analysis_version_id,symbol,expected_price from analysis_versions v where id=(select max(id) from analysis_versions latest where latest.symbol=v.symbol) order by symbol')]
         self.web.get_general_configuration=lambda conn:dict(conn.execute('select key,value from app_settings'))
         self.env=patch.dict(os.environ, {'IB_PAPER_ACCOUNT_ID':'DU123','IB_PAPER_TRADING_ALLOWED':'false'}, clear=True); self.env.start()
@@ -598,6 +604,21 @@ class DispatchTests(BrokerFixture):
         self.assertEqual(captured['build'],dict(account_id='DU123',include_manual_execution=False))
         self.assertEqual(captured['selection']['ABC']['contract_key'],'conid:123')
         self.assertIn('ABC',captured['observations']); self.assertEqual(captured['summary']['actual_cash'],50000)
+    def test_plan_cannot_overwrite_a_newer_different_portfolio(self):
+        from datetime import timedelta
+        b=self.broker()
+        c=self.conn()
+        try:
+            paper_broker.action_plan_prices.init_schema(c)
+            c.commit()
+        finally:
+            c.close()
+        data=b.snapshot()
+        self.web.load_portfolio_summary_cache=lambda c,a:dict(actual_cash=1,
+            updated_at=(datetime.fromisoformat(data['observed_at'])+timedelta(seconds=1)).isoformat())
+        with self.assertRaisesRegex(ValueError,'portfolio changed'):
+            b.plan(data)
+
     def test_plan_missing_quote_explicitly_blocks_row(self):
         b=self.broker(); c=self.conn(); paper_broker.action_plan_prices.init_schema(c); c.commit(); c.close()
         self.web.list_analysis_symbols=lambda c:[dict(symbol='ABC',analysis_version_id=1)]

@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 import action_plan_prices
 import cash_management
+import portfolio_refresh
 from broker_logging import install_paper_snapshot_logging, quiet_connection_refusals
 from linear_model_v2 import LINEAR_MODEL_V2
 from paper_execution import (MissingQuote, OrderNotSubmitted, QUOTE_EXPIRED, SPREAD_EXPIRED, is_paper_account_id,
@@ -993,6 +994,13 @@ class PaperBroker:
                 if not task.done(): task.cancel()
             if rule_tasks: await asyncio.gather(*rule_tasks, return_exceptions=True)
 
+    def publish_portfolio(self, snapshot):
+        self._thread()
+        self._identity()
+        if snapshot.get('account') != self.account:
+            raise ValueError('Portfolio account mismatch')
+        portfolio_refresh.publish_paper_portfolio(self.web, snapshot)
+
     @sm.timed('plan.calculate', 'paper-execution')
     def plan(self, snapshot, *, trading_session='regular'):
         if self._preparation is None:
@@ -1041,6 +1049,10 @@ class PaperBroker:
             if self._fingerprint(conn) != before:
                 raise ValueError('Analysis/settings changed while refreshing paper plan')
             self._binding()
+            saved_summary = self.web.load_portfolio_summary_cache(conn, self.account)
+            if (portfolio_refresh.cache_is_newer(saved_summary, snapshot['observed_at'])
+                    and not portfolio_refresh.paper_portfolio_matches(saved_summary, self.web.load_positions_cache(conn, self.account), snapshot)):
+                raise ValueError('The portfolio changed while preparing this plan. Preview again.')
             self.web.save_positions_cache(conn, positions, account_id=self.account, commit=False, reconcile_legacy=False)
             self.web.save_portfolio_summary_cache(conn, dict(account_id=self.account, base_currency='USD',
                 net_liquidation=snapshot['nav'], total_cash_value=snapshot['cash'], actual_cash=snapshot['cash'],

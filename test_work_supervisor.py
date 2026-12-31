@@ -4654,6 +4654,72 @@ class WorkSupervisorTests(unittest.TestCase):
         observe_bundle(self.store, run, stage, self.clock, run['stages'], {})
         self.assertEqual(run['evidence_correction']['cycles'], [])
 
+    def test_integral_preview_numbers_preserve_archive_and_approved_result(self):
+        from review_proposal import fingerprint
+        put = self.put
+        server_result = {}
+
+        def compact_number(token):
+            number = float(token)
+            return int(number) if number.is_integer() else number
+
+        def round_trip(name, raw):
+            if name == 'preview.json':
+                server_result.update(json.loads(raw))
+                server_result.pop('ok')
+                raw = json.dumps(json.loads(raw, parse_float=compact_number)).encode()
+            return put(name, raw)
+
+        self.put = round_trip
+        receipt = self.save_for_archive()
+        self.finish_readback(receipt)
+        run = self.get()
+        self.assertEqual(run['status'], 'completed')
+        proposal = run['stages']['scenario_validation']['proposal']
+        raw, _ = self.archive.read('TEST', 'run', 'preview.json')
+        self.assertIs(type(json.loads(raw)['scenarios'][0]['price_mid']), int)
+        self.assertIs(type(server_result['scenarios'][0]['price_mid']), float)
+        self.assertEqual(proposal['preview']['sha256'], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(proposal['result_hash'], fingerprint(server_result))
+        self.assertEqual(receipt['submission_hash'], proposal['submission_hash'])
+
+    def test_preview_rejects_decimal_change_hidden_by_float_parsing(self):
+        put = self.put
+
+        def altered(name, raw):
+            if name == 'preview.json':
+                changed = raw.replace(b'"probability": 0.25', b'"probability": 0.250000000000000001', 1)
+                self.assertNotEqual(changed, raw)
+                self.assertEqual(json.loads(raw), json.loads(changed))
+                raw = changed
+            return put(name, raw)
+
+        self.put = altered
+        with self.assertRaisesRegex(RunConflict, 'Archived preview'):
+            self.setup_proposal(save=False)
+
+    def test_preview_comparison_preserves_types_structure_and_exact_values(self):
+        from decimal import Decimal
+        from review_proposal import _matches_preview
+
+        actual = dict(base_version_id=1, dry_run=True, assumptions='Stable', prices=[0.0, 1.0])
+        archived = dict(actual, prices=[0, Decimal('1e0')])
+        self.assertTrue(_matches_preview(actual, archived))
+        for change in (dict(base_version_id=Decimal('1.0')), dict(dry_run=1), dict(extra=None),
+                       dict(assumptions='Changed'), dict(prices=[0, True]), dict(prices=[False, 1]),
+                       dict(prices=[0, '1']), dict(prices=[1, 0]), dict(prices=[0]),
+                       dict(prices=[Decimal('1e-500'), 1]), dict(prices=[0, Decimal('1e500')])):
+            with self.subTest(change=change):
+                self.assertFalse(_matches_preview(actual, dict(archived, **change)))
+        del archived['assumptions']
+        self.assertFalse(_matches_preview(actual, archived))
+        self.assertFalse(_matches_preview(float('inf'), Decimal('Infinity')))
+        self.assertFalse(_matches_preview(float(2**53), 2**53 + 1))
+        self.assertTrue(_matches_preview(-0.0, 0))  # JSON serializers may emit an integer zero.
+        self.assertTrue(_matches_preview(-0.0, Decimal('-0.0')))
+        self.assertFalse(_matches_preview(0.0, Decimal('-0.0')))
+        self.assertFalse(_matches_preview(-0.0, Decimal('0.0')))
+
     def test_approved_preview_must_match_persisted_result(self):
         run = self.approve_and_start(self.setup_proposal())
         result = self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))

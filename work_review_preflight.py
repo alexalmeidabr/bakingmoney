@@ -27,6 +27,7 @@ def capabilities(root=None):
                              automatic_dispatch=False, automatic_publication=False, read_only_replacement=True),
         legacy_output_recovery_version='review_legacy_output_v1',
         review_replacement_version='review_replacement_v1',
+        validation_reconciliation_version='review_validation_reconciliation_v1',
         infrastructure_recovery=dict(version='review_infrastructure_recovery_v1',
             scheduler='external_local_supervisor', initial_delay_seconds=300,
             retry_intervals_seconds=[300,600,1200,2400,3600], max_checks=5,

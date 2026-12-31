@@ -209,6 +209,8 @@ class ReviewRunStore:
                 else:
                     if node_end is None:
                         node_end = end if end is not None else (None if r['status'] in TERMINAL else now)
+                if node.get('origin') == 'stage' and node.get('stage') == 'scenario_validation':
+                    node_end = node.get('proposal', {}).get('reconciliation', {}).get('blocked_at', node_end)
                 node['elapsed_seconds'] = (None if node_end is None or
                     (node.get('started_at') is not None and node['started_at'] > node_end) or
                     ((node.get('phase') or node.get('historical')) and 'started_at' not in node) else
@@ -369,7 +371,7 @@ class ReviewRunStore:
                 from review_proposal import local_decision
                 local_decision(self, r, event, now)
             else:
-                self._transition(r, event, now)
+                self._transition(r, event, now, journal=c)
                 if r.get('supervisor_version') and event['action'] in {
                         'adopt_recovery_policy', 'adopt_evidence_correction', 'adopt_economic_contract',
                         'adopt_verifier_dispatch', 'evidence_amendment', 'correction_candidate'}:
@@ -406,7 +408,7 @@ class ReviewRunStore:
         except (KeyError, OSError, ValueError) as exc:
             raise RunConflict('Restore missing or damaged supervised artifacts first') from exc
 
-    def _transition(self, r, e, now):
+    def _transition(self, r, e, now, *, journal=None):
         action = e.get('action')
         if r.get('abandonment'):
             raise RunConflict('Abandoned reviews are immutable; late events cannot publish')
@@ -426,6 +428,13 @@ class ReviewRunStore:
             infrastructure_transition(self, r, e, now)
             return
         guard(r, e)
+        reconciliation = None
+        if action == 'reconcile_validation':
+            from review_validation_reconciliation import prepare
+            from work_supervisor import before
+            e, reconciliation = prepare(self, r, e, now, journal)
+            before(self, r, e)
+            action, message = e['action'], e['message']
         if action in {'reconcile_save', 'reconcile_readback'}:
             from review_proposal import reconcile_commit
             reconcile_commit(self, r, e, now)
@@ -687,7 +696,7 @@ class ReviewRunStore:
                         raise ValueError('Legacy completion must retain every original, companion and manifest')
                 if stage == 'scenario_validation' and r.get('supervisor_version'):
                     from review_proposal import capture
-                    s['proposal'] = capture(self, r, e)
+                    s['proposal'] = capture(self, r, e, reconciliation=reconciliation)
                 if stage in {'save', 'readback'} and r.get('supervisor_version'):
                     # Direct journal calls and reconciliations need the same live readback
                     # under the archive lock as ordinary HTTP completions.

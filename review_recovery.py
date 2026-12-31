@@ -375,6 +375,10 @@ def validation_guidance(run, stage, default):
         return validation_hold(run, stage) or 'resolve_blocker'
     if interrupted and not run['stages'][stage].get('failure', {}).get('kind'):
         default = 'classify_failure'
+        if stage == 'scenario_validation':
+            from review_validation_reconciliation import candidate
+            if candidate(run):
+                default = 'inspect_validation_reconciliation'
     else:
         default = validation_hold(run, stage) or default
     if not dispatches or (status != 'running' and not interrupted):

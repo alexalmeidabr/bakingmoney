@@ -587,13 +587,12 @@ def _work_submission_record(payload, preview):
 
 def _verified_supervised_result(conn, run, row):
     """Compare the immutable approved preview and the actual stored scenario inputs."""
-    from review_preparation import _json
-    from review_proposal import fingerprint
+    from review_proposal import fingerprint, read_saved_preview
     from review_runs import RunConflict
     proposal = run['stages']['scenario_validation'].get('proposal', {})
     raw = row['agent_submission_preview_json'] if row else None
     try:
-        preview = _json(raw.encode('utf-8')) if isinstance(raw, str) else None
+        preview = read_saved_preview(raw.encode('utf-8')) if isinstance(raw, str) else None
         matches = (isinstance(preview, dict) and 'dry_run' not in preview
                    and proposal.get('decision', {}).get('outcome') == 'approve'
                    and row['agent_submission_hash'] == proposal.get('submission_hash')

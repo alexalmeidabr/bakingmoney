@@ -1,6 +1,8 @@
 """An approval is local, scoped to one validated request and never a save."""
 import hashlib
 import json
+import math
+from decimal import Decimal, InvalidOperation
 
 from agentic_review_provenance import canonical_hash, matches_reviewed_variable
 from review_continuation import check_host_certainty
@@ -681,6 +683,54 @@ def _check_proposal_records(run, request, preview):
         raise RunConflict('Use the declared validation request and preview originals')
 
 
+def _matches_preview(actual, archived):
+    """Allow a JSON round trip to drop .0 only on server float fields."""
+    if type(actual) is float:
+        # Compare the exact JSON number we emit, without rounding the archive
+        # to a binary float. Integer IDs and counts stay strictly typed below.
+        if not math.isfinite(actual) or type(archived) not in (int, Decimal):
+            return False
+        emitted = Decimal(str(actual))
+        # Preserve the sign when both sides supplied a decimal zero. A JSON
+        # integer zero carries no sign after a coordinator round trip.
+        if isinstance(archived, Decimal) and emitted.is_signed() != archived.is_signed():
+            return False
+        return emitted == archived
+    if type(actual) is not type(archived):
+        return False
+    if isinstance(actual, dict):
+        return (actual.keys() == archived.keys()
+                and all(_matches_preview(value, archived[key]) for key, value in actual.items()))
+    if isinstance(actual, list):
+        return (len(actual) == len(archived)
+                and all(_matches_preview(a, b) for a, b in zip(actual, archived)))
+    return actual == archived
+
+
+def read_saved_preview(raw):
+    """Keep the saved server types for fingerprinting, without silently rounding a change."""
+    def checked_float(token):
+        value = float(token)
+        if not _matches_preview(value, Decimal(token)):
+            raise ValueError('Saved preview number differs from its server representation')
+        return value
+
+    try:
+        return _json(raw, parse_float=checked_float)
+    except InvalidOperation as exc:
+        raise ValueError('Invalid number in saved preview') from exc
+
+
+def _archived_preview(raw):
+    try:
+        result = _json(raw, parse_float=Decimal)
+    except InvalidOperation as exc:
+        raise RunConflict('Invalid number in archived preview') from exc
+    if isinstance(result, dict) and result.get('ok') is True:
+        result.pop('ok')
+    return result
+
+
 def capture(store, run, event):
     from work_supervisor import require_current
     require_current(store, run)
@@ -692,7 +742,8 @@ def capture(store, run, event):
     if any(p not in event['artifacts'] for p in (request, preview)):
         raise ValueError('Retain request and preview as separate validation artifacts')
     _check_proposal_records(run, request, preview)
-    payload, result = [_json(check_file(store.archive, run, p)) for p in (request, preview)]
+    payload = _json(check_file(store.archive, run, request))
+    result = _archived_preview(check_file(store.archive, run, preview))
     if (not isinstance(payload, dict) or payload.get('dry_run') is not True
             or payload.get('work_review_run_id') != run['id']
             or payload.get('mode') != 'new_version'
@@ -704,8 +755,6 @@ def capture(store, run, event):
     if not store.preview_validator:
         raise RunConflict('Server dry-run verification unavailable')
     actual = store.preview_validator(run, payload)
-    if result.get('ok') is True:
-        result.pop('ok')
     if (not actual.get('review_provenance_receipt') or not actual.get('evidence_provenance_receipt')
             or actual.get('economic_review_receipt', {}).get('status') != 'identities_validated_review_recorded'
             or 'economic_review_legacy_run_id' in payload):
@@ -713,13 +762,15 @@ def capture(store, run, event):
     prices = {s['scenario_name']: s['price_mid'] for s in actual['scenarios']}
     if not prices['Bear'] < prices['Base'] < prices['Bull']:
         raise RunConflict('Aggregated scenario midpoints must increase from Bear to Base to Bull')
-    if fingerprint(actual) != fingerprint(result):
+    if not _matches_preview(actual, result):
         raise RunConflict('Archived preview differs from current dry run')
     verify_authors(run, store.archive, payload)
     verify_preflights(run, store.archive, payload, actual)
+    # The receipt binds the original bytes. Publication and readback compare
+    # the exact server result, independent of how the client serialized it.
     proposal = dict(run_id=run['id'], base_version_id=run['base_version_id'],
                     lease_id=event['lease_id'], request=request, preview=preview,
-                    submission_hash=actual['submission_hash'], result_hash=fingerprint(result))
+                    submission_hash=actual['submission_hash'], result_hash=fingerprint(actual))
     proposal['id'] = fingerprint(proposal)
     return proposal
 
@@ -796,7 +847,10 @@ def check_publication(run, payload, preview, archive, store):
     verify_authors(run, archive, payload)
     verify_preflights(run, archive, payload, preview)
     original = _json(check_file(archive, run, p['request']))
-    check_file(archive, run, p['preview'])
+    # An outstanding approval can predate the exact decimal check at capture.
+    archived = _archived_preview(check_file(archive, run, p['preview']))
+    if not _matches_preview(dict(preview, dry_run=True), archived):
+        raise RunConflict('Archived preview differs from current dry run')
     if fingerprint(original) != fingerprint(dict(payload, dry_run=True)):
         raise RunConflict('Only dry_run may change on approved publication')
 

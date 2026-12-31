@@ -71,10 +71,11 @@ def _pairs(items):
     return result
 
 
-def _json(raw):
+def _json(raw, *, parse_float=float):
     def reject(value):
         raise ValueError('Nonfinite JSON value: ' + value)
-    return json.loads(raw.decode('utf-8-sig'), object_pairs_hook=_pairs, parse_constant=reject)
+    return json.loads(raw.decode('utf-8-sig'), object_pairs_hook=_pairs,
+                      parse_constant=reject, parse_float=parse_float)
 
 
 def _read(root, pin):

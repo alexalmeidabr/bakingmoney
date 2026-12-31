@@ -58,10 +58,13 @@ class FilteredActionPlanDetailTests(unittest.TestCase):
         self.assertEqual(before['rating'], 'Strong Buy')
         self.revise(expected=130, base=130)
         normal = app.build_action_plan(self.conn, account_id='A')
-        self.assertEqual([r['symbol'] for r in normal['linear_action_plan']], ['OTHERF'])
+        equities = [r for r in normal['linear_action_plan'] if r.get('row_kind') != 'cash_management']
+        self.assertEqual([r['symbol'] for r in equities], ['OTHERF'])
         with_detail = app.build_action_plan(self.conn, account_id='A', detail_symbol='rddtf')
         other = next(r for r in with_detail['linear_action_plan'] if r['symbol'] == 'OTHERF')
-        self.assertEqual(other, normal['linear_action_plan'][0])
+        self.assertEqual(other, equities[0])
+        self.assertEqual([r for r in with_detail['linear_action_plan'] if r.get('row_kind') == 'cash_management'],
+                         [r for r in normal['linear_action_plan'] if r.get('row_kind') == 'cash_management'])
         self.assertEqual(with_detail['summary'], normal['summary'])
         detail = app.get_action_plan_detail(self.conn, 'rddtf', account_id='A')
         self.assert_non_executable(detail, 'Hold')

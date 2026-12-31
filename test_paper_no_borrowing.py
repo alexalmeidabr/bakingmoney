@@ -154,3 +154,106 @@ class NoBorrowingTests(unittest.TestCase):
         self.assertEqual(size(30,100),12)
         data['available_funds']=100
         with self.assertRaises(TradingBlocked):size(30,100)
+
+    def test_buy_only_day_does_not_reuse_cash_while_balances_lag(self):
+        b = self.broker
+        b.rows = b.rows[1:]
+        b.data.update(cash=1100, settled_cash=1100, available_funds=90000)
+        execute_preview(self.engine,b.account)
+        self.engine.step()
+        self.assertEqual(b.sent[0]['quantity'], 9)
+        b.fill_order(0)
+        b.data.update(cash=1100, settled_cash=1100)
+        self.engine.step()
+        b.rows = [dict(row(), symbol='STK3')]
+        self.engine.command('preview')
+        result, = self.store.status()['current_plan']['preview_results']
+        self.assertEqual(result['state'], 'blocked')
+        self.assertEqual(self.engine.reconcile()['ledger_cap'], 199)
+
+    def test_sale_execution_id_alone_cannot_confirm_a_different_reference(self):
+        b = self.sale()
+        self.assertEqual(self.engine.reconcile()['verified_proceeds'], 800)
+        b.data['fills'][0]['ref'] = 'another-order'
+        self.assertEqual(self.engine.reconcile()['verified_proceeds'], 0)
+
+    def test_broker_message_on_whatif_prevents_use_of_proceeds(self):
+        b = self.sale()
+        original = b.preview_order
+        def warning(intent):
+            estimate = original(intent)
+            estimate['broker_preview']['messages'] = [dict(code=399, message='Order warning')]
+            return estimate
+        b.preview_order = warning
+        self.engine.step()
+        self.assertEqual(len(b.sent), 1)
+        self.assertIn('WhatIf', self.store.status()['current_plan']['blocked'][0]['reason'])
+
+    def test_sale_cash_is_shared_between_funded_action_plan_rows(self):
+        b = self.sale(buy=False)
+        self.engine.step()
+        b.rows = [dict(row(), symbol='STK1', suggested_share_count=4),
+                  dict(row(), symbol='STK3', suggested_share_count=6)]
+        execute_preview(self.engine,b.account)
+        plan = self.store.status()['current_plan']
+        self.assertEqual([r.get('quantity') for r in plan['preview_results']], [4,6])
+        self.engine.step()
+        self.assertEqual([o['quantity'] for o in b.sent[1:]], [4,6])
+        self.assertLessEqual(self.store.buy_commitments(b.account)+100, b.data['cash'])
+
+    def test_purchase_debited_against_unsettled_proceeds_leaves_only_the_remainder(self):
+        b = self.sale(buy=False)
+        self.engine.step()
+        b.rows = [dict(row(), symbol='STK1', suggested_share_count=4)]
+        execute_preview(self.engine,b.account)
+        self.engine.step()
+        b.fill_order(1)
+        # A broker can debit the purchase and its fee against the $800 sale.
+        b.data['settled_cash'] = 349
+        self.engine.step()
+        self.assertEqual(self.engine.reconcile()['verified_proceeds'],399)
+        b.data['settled_cash'] = 350.50
+        self.assertEqual(self.engine.reconcile()['verified_proceeds'],0)
+        b.data['settled_cash'] = 349
+        b.rows = [dict(row(), symbol='STK3', suggested_share_count=8)]
+        execute_preview(self.engine,b.account)
+        self.engine.step()
+        self.assertEqual(b.sent[2]['quantity'],6)
+        self.assertLessEqual(self.store.buy_commitments(b.account)+100,748)
+
+    def test_unsettled_sales_stay_visible_for_a_settled_only_order(self):
+        b = self.sale(buy=False, opening=650)
+        self.engine.step()
+        b.rows = [dict(row(), symbol='STK1', suggested_share_count=4)]
+        execute_preview(self.engine,b.account)
+        self.engine.step()
+        policy = self.store.status()['current_plan']['checks']['0']['cash_policy']
+        self.assertEqual(policy['verified_proceeds'],800)
+        self.assertFalse(policy['uses_proceeds'])
+        self.assertEqual(policy['budget'],548)
+
+    def test_final_reduced_purchase_displays_reconciled_budget(self):
+        b = self.sale(opening=650)
+        original = b.preview_order
+        def reduced(intent):
+            b.data['available_funds'] = 550
+            return original(intent)
+        b.preview_order = reduced
+        self.engine.step()
+        self.assertEqual(b.sent[1]['quantity'], 4)
+        check = self.store.status()['current_plan']['checks']['1']
+        self.assertEqual(check['cash_policy']['budget'],449)
+        self.assertFalse(check['cash_policy']['uses_proceeds'])
+        self.assertEqual(check['preflight_cash_policy']['budget'],1348)
+
+    def test_exact_decimal_budget_funds_the_last_whole_share(self):
+        data = snapshot()
+        data.update(cash=430.03, settled_cash=430.03)
+        result = evaluate_order(dict(row(), current_price=109.89),quote(bid=109.88, ask=109.90),
+                                data, DEFAULTS,reserve=100,daily_used=0,fee=0,now=NOW)
+        self.assertEqual(result['limit_price'],110.01)
+        self.assertEqual(result['quantity'],3)
+        data.update(cash=430.02, settled_cash=430.02)
+        with self.assertRaises(TradingBlocked):
+            evaluate_order(dict(row(), current_price=109.89),quote(bid=109.88, ask=109.90),
+                           data, DEFAULTS,reserve=100,daily_used=0,fee=0,now=NOW)

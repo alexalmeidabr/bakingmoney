@@ -47,11 +47,15 @@ the account. Buying power and unsold SGOV never increase the cash balance.
 The engine matches fresh USD stock and ETF sale executions to the same paper
 account, client, contract, order and permanent ID across the current trading
 day's cycles. Only completed sales and the filled portion of confirmed
-cancellations qualify. The gap between cash and settled cash must match sales
-before or after commissions, and opening cash plus sales less buys and all
-fees must match actual cash to a cent. Missing evidence leaves only settled
-funds eligible. Spending proceeds also requires a successful broker WhatIf
-check without warnings and a fresh reconciliation before dispatch.
+cancellations qualify. The gap between cash and settled cash must match the
+sales or the remainder after purchases, accounting for commissions. Opening
+cash plus sales less buys and all fees must match actual cash to a cent.
+Missing proof leaves only settled funds eligible. Even on a day without sales,
+the journal caps purchases while broker cash catches up with filled buys.
+Spending proceeds also requires a successful broker WhatIf check without
+warnings or request-specific error messages and fresh reconciliation before
+dispatch. A purchase can shrink after that check. The order details show the
+final budget, and the journal retains the earlier calculation.
 
 The Action Plan includes the minimum USD buffer inside its reserve. Unsold
 cash equivalents with verified bids may cover the portion above the raw cash

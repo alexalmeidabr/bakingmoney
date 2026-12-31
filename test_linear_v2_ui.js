@@ -169,13 +169,13 @@ test('score walkthrough substitutes saved ranges and shows weighted contribution
   assert.match(s,/\(1.80 − \(-3.00\)\) ÷ \(3.00 − \(-3.00\)\)/);
   assert.match(s,/1 − limit\(20.00 ÷ 80.00, 0, 1\)/);
   assert.match(s,/\(-0.80\) ÷ 2.00/);
-  assert.match(s,/limit\(0.3200 \+ 0.2000 \+ 0.2000 \+ 0.0750 − 0.0200, 0, 1\) = 0.7550/);
+  assert.match(s,/limit\(limit\(0.3200 \+ 0.2000 \+ 0.2000 \+ 0.0750 − 0.0200, 0, 1\) × 1\.0000, 0, 1\) = 0\.7550/);
   assert.match(s,/Score Above Minimum 0.4550/);
   assert.equal(root.children[0].children[0].textContent,'Linear Score Calculation');
 });
 
 test('updated entry page requests new score renderer and styles instead of cached unversioned assets',()=>{
   const html=fs.readFileSync('static/index.html','utf8');
-  assert.match(html,/src="\/static\/linear_v2\.js\?v=linear-score-calculation-20261216"/);
+  assert.match(html,/src="\/static\/linear_v2\.js\?v=frontier-allocation-independent-20261217"/);
   assert.match(html,/href="\/static\/styles\.css\?v=[^"\s]+"/);
 });

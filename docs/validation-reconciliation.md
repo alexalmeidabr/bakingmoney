@@ -17,7 +17,11 @@ The diagnostic must identify the same run and stage, the uncommitted event ID
 and revision of the rejected completion, the HTTP 409 error
 `Archived preview differs from current dry run`, the delivered submission hash
 and both original receipts. The registered checkpoint must precede that
-rejection. The next committed event must classify the blocker.
+rejection. The next committed event must classify the blocker. From the
+checkpoint through the current revision, the journal must be contiguous and
+the recorded events must match their stored digests. The checkpoint files
+and blocker evidence must match the corresponding run records. If these
+checks fail, keep the review blocked and investigate the original records.
 `inspect_validation_reconciliation` prompts inspection only. Never reconstruct
 a diagnostic, replace a file or resolve the blocker separately to qualify.
 

@@ -1,7 +1,7 @@
 """One explicit closure of a sealed, read-only validation after a JSON transport mismatch."""
 import review_continuation as continuation
 from review_preparation import _json
-from review_recovery import check_file
+from review_recovery import check_file, same_binding
 from review_runs import RunConflict, STAGES
 from review_workflow import receipt
 
@@ -42,6 +42,8 @@ def candidate(run):
 
 def _check_history(journal, run, blocker, doc):
     """Bound the rejected request by the committed events around it."""
+    from review_proposal import fingerprint
+
     rejected = doc['expected_revision']
     if journal.execute('SELECT 1 FROM work_review_events WHERE run_id=? AND event_id=?',
                        (run['id'], doc['rejected_event_id'])).fetchone():
@@ -49,7 +51,9 @@ def _check_history(journal, run, blocker, doc):
     rows = journal.execute("""
         SELECT revision, json_extract(data, '$.action'), json_extract(data, '$.blocker.id')
         FROM work_review_events WHERE run_id=? AND json_extract(data, '$.stage')=?
-            AND json_extract(data, '$.lease_id')=? AND json_extract(data, '$.activity_id') IS NULL
+            AND json_extract(data, '$.lease_id')=?
+            AND (json_extract(data, '$.action')!='checkpoint_assignment'
+                 OR coalesce(json_extract(data, '$.activity_id'), '')='')
             AND json_extract(data, '$.action') IN ('checkpoint_assignment','classify_blocker','block','fail')
         ORDER BY revision
     """, (run['id'], STAGE, blocker['lease_id'])).fetchall()
@@ -57,6 +61,32 @@ def _check_history(journal, run, blocker, doc):
             or rows[1][1] != 'classify_blocker' or rows[1][2] != blocker['id']
             or rows[1][0] != rejected + 1):
         raise RunConflict('Rejected completion must follow this checkpoint and precede its sole blocker')
+
+    # A restored snapshot and archive can agree even when the journal was
+    # partially restored. Check the original events under the same writer lock.
+    state = run['stages'][STAGE]
+    original = {k: blocker[k] for k in ('id', 'category', 'owner', 'reason', 'remediation',
+                                         'completion_criteria', 'evidence')}
+    expected = rows[0][0]
+    for rev, event_id, digest, raw in journal.execute("""
+            SELECT revision, event_id, digest, data FROM work_review_events
+            WHERE run_id=? AND revision>=? ORDER BY revision
+            """, (run['id'], expected)):
+        record = _json(raw.encode())
+        at = record.pop('at', None)
+        if (rev != expected or record.pop('revision', None) != rev
+                or record.get('expected_revision') != rev - 1 or record.get('event_id') != event_id
+                or fingerprint(record) != digest):
+            raise RunConflict('Incomplete or inconsistent validation event history')
+        if rev == rows[0][0] and (at != state['checkpoint']['verified_at']
+                                 or not same_binding(record.get('files'), state['output_bundle']['files'])):
+            raise RunConflict('Journal checkpoint differs from the sealed validation bundle')
+        if rev == rejected + 1 and (at != blocker['created_at']
+                                    or not same_binding(record.get('blocker'), original)):
+            raise RunConflict('Journal classification differs from the original validation blocker')
+        expected += 1
+    if expected != run['revision'] + 1:
+        raise RunConflict('Validation history does not reach the current revision')
 
 
 def prepare(store, run, event, now, journal):
@@ -83,6 +113,7 @@ def prepare(store, run, event, now, journal):
             or type(doc.get('expected_revision')) is not int
             or not 0 < doc['expected_revision'] < run['revision']
             or not isinstance(doc.get('rejected_event_id'), str) or not doc['rejected_event_id'].strip()
+            or len(doc['rejected_event_id']) > 100
             or doc['rejected_event_id'] == event['event_id']):
         raise RunConflict('Expected the original rejected preview comparison diagnostic')
     _check_history(journal, run, blocker, doc)

@@ -4516,7 +4516,7 @@ class WorkSupervisorTests(unittest.TestCase):
         before = self.get()
         from review_preparation import _json
         for mismatch in (dict(expected_revision=1), dict(rejected_event_id='request-1'),
-                         dict(run_id='other'), dict(status_code=409.0)):
+                         dict(rejected_event_id='x' * 101), dict(run_id='other'), dict(status_code=409.0)):
             with self.subTest(mismatch=mismatch), patch('review_validation_reconciliation._json',
                     side_effect=lambda raw: dict(_json(raw), **mismatch)), self.assertRaises(RunConflict):
                 self.store.update('run', event)
@@ -4556,6 +4556,44 @@ class WorkSupervisorTests(unittest.TestCase):
         with self.assertRaises(RunConflict):
             self.store.update('run', dict(event, expected_revision=self.get()['revision'], event_id='again'))
         self.assertEqual(self.get()['blockers']['transport']['status'], 'open')
+
+    def test_reconcile_validation_requires_matching_journal_history(self):
+        from review_proposal import fingerprint
+        event = self.setup_proposal(save=False, transport_block=True)
+        before = self.get()
+        revision = event['expected_revision']
+        checkpoint = next(x for x in reversed(before['events']) if x['action'] == 'checkpoint_assignment')
+        # Simulate an inconsistent restoration. The current snapshot and all
+        # archive files still agree, but a committed journal record does not.
+        for rev, path, value in (
+                (checkpoint['revision'], '$.files[0].sha256', '0' * 64),
+                (revision, '$.blocker.evidence[0].sha256', '0' * 64),
+                (revision, '$.blocker.category', 'analytical_validation'),
+                (revision, '$.expected_revision', revision - 2),
+                (revision, '$.at', self.clock + 1)):
+            with self.subTest(path=path):
+                with self.store.connect() as c:
+                    old, digest = c.execute('SELECT data, digest FROM work_review_events WHERE revision=?',
+                                            (rev,)).fetchone()
+                    c.execute('UPDATE work_review_events SET data=json_set(data,?,?) WHERE revision=?',
+                              (path, value, rev))
+                    # A different valid journal can also disagree with the restored snapshot.
+                    if path != '$.expected_revision':
+                        changed, = c.execute('SELECT data FROM work_review_events WHERE revision=?', (rev,)).fetchone()
+                        body = {k: v for k, v in json.loads(changed).items() if k not in ('at', 'revision')}
+                        c.execute('UPDATE work_review_events SET digest=? WHERE revision=?', (fingerprint(body), rev))
+                try:
+                    with self.assertRaises(RunConflict):
+                        self.store.update('run', event)
+                finally:
+                    with self.store.connect() as c:
+                        c.execute('UPDATE work_review_events SET data=?, digest=? WHERE revision=?', (old, digest, rev))
+                self.assertEqual(self.get(), before)
+        with self.store.connect() as c:
+            c.execute('DELETE FROM work_review_events WHERE revision=?', (revision - 1,))
+        with self.assertRaises(RunConflict):
+            self.store.update('run', event)
+        self.assertEqual(self.get()['revision'], revision)
 
     def test_reconcile_validation_cannot_enter_approval(self):
         event = self.setup_proposal(save=True, transport_block=True)

@@ -487,6 +487,18 @@ class BrokerTests(BrokerFixture):
     def test_snapshot_requires_all_fresh_cash_fields(self):
         b=self.broker(); del self.ib.tags['SettledCash']
         with self.assertRaises(ValueError): b.snapshot()
+    def test_only_fresh_usd_stock_sale_confirmations_are_eligible(self):
+        e=Execution(execId='s1',acctNumber='DU123',clientId=21,orderRef='bm-paper-x',side='SLD',
+                    shares=2,cumQty=2,price=100,time=datetime.now(timezone.utc),permId=333)
+        f=Fill(self.ib.contract,e,CommissionReport(execId='s1',commission=1,currency='USD'),e.time)
+        self.ib.executions=[f]
+        broker=self.broker()
+        self.assertTrue(broker.snapshot()['fills'][0]['confirmed_sale'])
+        with patch.object(self.ib,'reqExecutions',return_value=[]):
+            self.assertFalse(broker.snapshot()['fills'][0]['confirmed_sale'])
+        e.side='BOT'
+        self.assertFalse(broker.snapshot()['fills'][0]['confirmed_sale'])
+
     def test_snapshot_external_orders_dedup_fills(self):
         o=Order(account='DU123', clientId=9, orderRef='manual', orderId=8, totalQuantity=7, action='BUY')
         self.ib.open=[Trade(self.ib.contract,o,OrderStatus(status='Submitted',filled=3))]

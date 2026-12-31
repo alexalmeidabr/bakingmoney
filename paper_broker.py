@@ -472,7 +472,9 @@ class PaperBroker:
         from ib_insync import ExecutionFilter
         # Cached fills retain the first callback. Prefer the completed query's
         # newer observation, but never downgrade a known clock to an unknown one.
-        for f in [*self.ib.fills(), *_snapshot_read('executions', self.ib.reqExecutions, ExecutionFilter(acctCode=self.account))]:
+        cached = list(self.ib.fills())
+        executions = _snapshot_read('executions', self.ib.reqExecutions, ExecutionFilter(acctCode=self.account))
+        for index, f in enumerate([*cached, *executions]):
             e = f.execution
             if e.acctNumber != self.account:
                 continue
@@ -492,6 +494,9 @@ class PaperBroker:
                 # cannot prove the trading date when Execution.time is absent.
                 execution_time = None
             item = dict(exec_id=e.execId, ref=e.orderRef, account=e.acctNumber,
+                confirmed_sale=(index >= len(cached) and e.side == 'SLD' and f.contract.currency == 'USD'
+                                and f.contract.secType == 'STK' and execution_time is not None
+                                and bool(e.permId)),
                 client_id=e.clientId, perm_id=e.permId, conid=int(f.contract.conId), quantity=number(e.shares, field="execution shares"),
                 cum_qty=number(e.cumQty, field="cumulative execution shares"), price=number(e.price, positive=True, field="execution price"), commission=commission,
                 time=(execution_time.astimezone(timezone.utc).isoformat() if execution_time and execution_time.utcoffset() is not None else None),

@@ -129,7 +129,7 @@ class ValidatedPreviewTests(unittest.TestCase):
                 self.preview(); self.broker.data[field] = 2000
                 self.execute(); self.engine.step()
                 self.assertEqual(len(self.broker.sent), 1)
-                self.assertLessEqual(self.broker.sent[0]['quantity'], 8)
+                self.assertEqual(self.broker.sent[0]['quantity'], 9)
                 # Resolve this synthetic working order before the next case.
                 self.broker.data['orders'][0].update(status='Cancelled')
                 self.engine.command('pause'); self.engine.reconcile()

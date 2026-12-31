@@ -161,7 +161,8 @@ class DurableOrderDiagnosticsTests(unittest.TestCase):
         native=CommissionDiagnosticsTests().broker(OrderState(status='PreSubmitted',
             minCommission=1,maxCommission=3,commissionCurrency='USD'))
         self.broker.preview_order=native.preview_order
-        self.broker.data.update(cash=1502,settled_cash=1502,available_funds=1502)
+        # $1,000 reserve already covers the $100 floor. Only the maximum fee rules out share four.
+        self.broker.data.update(cash=1402,settled_cash=1402,available_funds=1402)
         self.engine.command('preview')
         preview=self.store.status()['current_plan']['preview_results'][0]
         self.assertEqual(preview['quantity'],3)

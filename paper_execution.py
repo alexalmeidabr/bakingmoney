@@ -61,6 +61,7 @@ class RowPreflight:
     """Keep the last reconciled snapshot even if a later quote blocks this row."""
     snapshot: dict
     budget: SnapshotBudget
+    proceeds_checked: bool = False
 
 
 SPREAD_EXPIRED = 'Spread recheck window expired. Run a new preview.'
@@ -83,7 +84,8 @@ class CashShortfall(TradingBlocked):
             f"Only ${budget:,.2f} usable for {quantity} whole {'share' if quantity == 1 else 'shares'} at ${limit:,.2f}, "
             f"below the ${minimum:,.2f} minimum. Cash ${balances['cash']:,.2f}, "
             f"settled ${balances['settled_cash']:,.2f}, available funds ${balances['available_funds']:,.2f}. "
-            f"Reserve and open buys ${reserve:,.2f}, buffer ${buffer:,.2f}, fee allowance ${fee:,.2f}.")
+            f"Verified sale proceeds ${balances['verified_proceeds']:,.2f} included in cash. "
+            f"Reserve and open buys ${reserve:,.2f}, additional buffer needed ${buffer:,.2f}, fee allowance ${fee:,.2f}.")
 
 
 def portfolio_binding(snapshot):
@@ -248,7 +250,7 @@ def spread_limit(settings, mode):
 
 
 def evaluate_order(row, quote, snapshot, settings, *, reserve, daily_used, fee, now, turnover_pct=None,
-                   cash_equivalent_symbols=()):
+                   cash_equivalent_symbols=(), commitments=0, cash_policy=None, allow_proceeds=True):
     if not is_paper_account_id(snapshot.get('account')):
         raise TradingBlocked('Execution is restricted to the verified DU paper account.')
     action = row.get('action')
@@ -321,6 +323,13 @@ def evaluate_order(row, quote, snapshot, settings, *, reserve, daily_used, fee, 
     if cash_management:
         quantity = (math.floor(max(0, number(row.get('cash_management_max_buy_amount'))) / limit) if buy else
                     min(math.floor(owned), int(number(row.get('cash_management_max_sell_shares')))))
+    elif buy and row.get('suggested_share_count') is not None:
+        # A target can be much larger than the allocation funded for this row.
+        # Newly verified cash must not absorb another row's share of the plan.
+        planned = number(row['suggested_share_count'])
+        if planned < 0 or not planned.is_integer():
+            raise TradingBlocked('Invalid Action Plan share count.')
+        quantity = min(quantity, int(planned))
     remaining = max(0, nav * (turnover_pct or settings['daily_turnover_pct']) / 100 - daily_used)
     quantity = min(quantity, math.floor(nav * settings['max_order_pct'] / 100 / limit), math.floor(remaining / limit))
     fee = number(fee)
@@ -328,12 +337,35 @@ def evaluate_order(row, quote, snapshot, settings, *, reserve, daily_used, fee, 
     minimum = max(settings['min_trade_usd'], number(row.get('minimum_execution_amount', 0)))
     if buy:
         balances = {k:number(snapshot.get(k)) for k in ('cash', 'settled_cash', 'available_funds')}
-        budget = max(0, min(balances.values()) - reserve - settings['cash_buffer_usd'] - fee)
-        affordable = math.floor(budget / limit)
+        # A raw cash floor inside the reserve. Open orders and costs never
+        # count as reserve coverage. The broker's buying power cannot add cash.
+        protected = max(reserve, settings['cash_buffer_usd'])
+        proceeds = number(snapshot.get('verified_proceeds', 0))
+        if snapshot.get('proceeds_date') != broker_trade_date(now):
+            proceeds = 0
+        eligible = Decimal(str(balances['settled_cash']))
+        if allow_proceeds:
+            eligible += Decimal(str(proceeds))
+        ceiling = min(balances['cash'], balances['available_funds'], number(snapshot.get('ledger_cap', balances['cash'])),
+                      float(eligible))
+        # Decimal arithmetic keeps an exact whole-share boundary affordable
+        # without granting a tolerance that could spend part of the reserve.
+        costs = Decimal(str(protected)) + Decimal(str(commitments)) + Decimal(str(fee))
+        spendable = max(Decimal(0), Decimal(str(ceiling)) - costs)
+        budget = float(spendable)
+        settled = max(Decimal(0), Decimal(str(balances['settled_cash'])) - costs)
+        if cash_policy is not None:
+            cash_policy.update(verified_proceeds=proceeds, cash_ceiling=ceiling, protected_cash=protected,
+                               commitments=commitments, fee=fee, budget=budget,
+                               settled_budget=float(settled))
+        affordable = int(spendable // Decimal(str(limit)))
         if affordable * limit < minimum <= quantity * limit:
-            raise CashShortfall(quote, balances, reserve, settings['cash_buffer_usd'], fee,
+            raise CashShortfall(quote, dict(balances, verified_proceeds=proceeds, cash_ceiling=ceiling),
+                                reserve + commitments, protected-reserve, fee,
                                 budget, affordable, limit, minimum)
         quantity = min(quantity, affordable)
+        if cash_policy is not None:
+            cash_policy['uses_proceeds'] = quantity * Decimal(str(limit)) > settled
     else: quantity = min(quantity, math.floor(owned))
     if quantity <= 0 or quantity * limit < minimum:
         raise TradingBlocked(f'Trade below ${minimum:,.2f} minimum after target, share, order or turnover limits '
@@ -715,7 +747,7 @@ class PaperStore:
         else:
             self.event('blocked', f"{symbol}: {reason}")
 
-    def claim(self, cycle, intent, now=None, retry=None, *, clock=now_utc, expires=None):
+    def claim(self, cycle, intent, now=None, retry=None, *, clock=now_utc, expires=None, final_policy=None):
         identity = uuid.uuid4().hex
         with self.db() as c:
             c.execute('BEGIN IMMEDIATE')
@@ -731,6 +763,15 @@ class PaperStore:
             fields = ','.join(intent); marks = ','.join('?' for _ in intent)
             try: c.execute(f'INSERT INTO paper_orders({fields}) VALUES ({marks})', tuple(intent.values()))
             except sqlite3.IntegrityError: raise TradingBlocked('An order already owns this contract or cycle step.') from None
+            if final_policy:
+                # Persist the funding decision with the claim. A broker refresh
+                # can resize a buy after its commission check.
+                plan = json.loads(c.execute('SELECT plan FROM paper_cycles WHERE id=?', (cycle['id'],)).fetchone()[0])
+                check = plan['checks'][str(intent['row_index'])]
+                if check.get('cash_policy') != final_policy:
+                    check['preflight_cash_policy'] = check.get('cash_policy')
+                    check['cash_policy'] = final_policy
+                    c.execute('UPDATE paper_cycles SET plan=? WHERE id=?', (encode(plan), cycle['id']))
             self._advance(c, cycle, retry)
         return intent
     def update_order(self, ref, **changes):
@@ -768,6 +809,86 @@ class PaperStore:
             total += max(0, order['filled'] - shares.get(order['ref'], 0)) * order['limit_price']
             if order['state'] not in TERMINAL: total += max(0, order['quantity'] - order['filled']) * order['limit_price']
         return total
+
+    def funding_evidence(self, data, now, client_id):
+        """Explain the USD cash gap from today's own reconciled trades, across cycles.
+
+        Gross sale amounts can explain the difference between cash and settled
+        cash. They are never added to cash. Independently reconstruct net cash
+        from the first order's frozen snapshot to catch lagging purchase debits.
+        """
+        cash = number(data['cash'])
+        gap = cash - number(data['settled_cash'])
+        fallback = dict(verified_proceeds=0., ledger_cap=cash)
+        if not is_paper_account_id(data['account']):
+            return fallback
+        day = broker_trade_date(now)
+        with self.db() as c:
+            trades = c.execute("""SELECT f.*, o.side, o.state, o.filled, o.perm_id, o.cycle_id,
+                                  o.client_id AS owner, o.conid AS contract, o.limit_price, o.estimated_fee
+                FROM paper_orders o JOIN paper_fills f ON f.ref=o.ref
+                WHERE o.account=? AND o.trade_date=? ORDER BY o.rowid, f.cum_qty""",
+                (data['account'],day)).fetchall()
+            if not trades: return fallback
+            first = c.execute("""SELECT json_extract(plan,'$.account_snapshot.account') AS account,
+                                 json_extract(plan,'$.account_snapshot.observed_at') AS observed_at,
+                                 json_extract(plan,'$.account_snapshot.cash') AS cash
+                                 FROM paper_cycles WHERE id=?""",(trades[0]['cycle_id'],)).fetchone()
+        if not first: return fallback
+        opening = dict(first)
+        if opening.get('account') != data['account']: return fallback
+        # A buy fill releases its working-order reservation. Until the broker
+        # balance catches up, even the settled fallback must respect that debit.
+        net = Decimal(str(number(opening['cash'])))
+        for f in trades:
+            amount = Decimal(str(f['quantity'])) * Decimal(str(f['price']))
+            net += amount if f['side'] == 'SELL' else -amount
+            net -= Decimal(str(number(f['commission'] if f['commission'] is not None else f['estimated_fee'])))
+        net_cash = float(net)
+        fallback['ledger_cap'] = min(cash, net_cash)
+        if gap <= 0 or abs(net_cash - cash) > .01: return fallback
+        fresh = {f['exec_id']:f for f in data['fills'] if f.get('confirmed_sale') is True}
+        gross = sale_fees = purchases = buy_fees = 0.
+        shares = {}
+        try:
+            cutoff = min(now, date(data.get('read_started_at') or data['observed_at']))
+            start = date(opening.get('observed_at'))
+            if broker_trade_date(start) != day: return fallback
+            for f in trades:
+                qty, price, fee = number(f['quantity']), number(f['price']), number(f['commission'])
+                when = date(f['time'])
+                if (f['account'] != data['account'] or f['client_id'] != f['owner']
+                        or f['conid'] != f['contract'] or fee < 0 or price <= 0 or qty <= 0
+                        or not start <= when <= cutoff or broker_trade_date(when) != day):
+                    return fallback
+                shares[f['ref']] = shares.get(f['ref'], 0) + qty
+                if shares[f['ref']] != f['cum_qty']: return fallback
+                if f['side'] == 'BUY':
+                    purchases += qty * price
+                    buy_fees += fee
+                    continue
+                proof = fresh.get(f['exec_id'])
+                if (f['side'] != 'SELL' or f['state'] not in {'FILLED','CANCELLED'}
+                        or f['owner'] != client_id or not proof or not f['perm_id']
+                        or any(f[k] != proof.get(k) for k in ('ref','account','client_id','perm_id','conid',
+                                                             'quantity','cum_qty','price'))
+                        or price < f['limit_price']
+                        or date(proof.get('time')) != when):
+                    return fallback
+                gross += qty * price
+                sale_fees += fee
+        except TradingBlocked:
+            return fallback
+        if any(shares[f['ref']] != f['filled'] for f in trades): return fallback
+        # Purchases may debit settled cash or consume the day's sale proceeds.
+        # Require a full match, including fees booked against either balance.
+        # A smaller unexplained gap never qualifies just because it fits.
+        explained = [sale - debit for sale in (gross, gross - sale_fees)
+                     for debit in (0., purchases, purchases + buy_fees)
+                     if sale > debit]
+        matched = min(explained, key=lambda value: abs(value-gap), default=0.)
+        if gross <= sale_fees or matched <= 0 or abs(gap-matched) > .01: return fallback
+        return dict(verified_proceeds=min(gap, matched), ledger_cap=min(cash, net_cash))
 
     def sale_fills(self, cycle):
         """Only witnessed executions from this cycle. Gross value is diagnostic only."""
@@ -1217,6 +1338,11 @@ class PaperEngine:
         # Snapshot positions and their execution checkpoint advance together.
         # A failed reconciliation must not acknowledge fills against stale holdings.
         if positions_verified and not problem:
+            as_of = self.clock()
+            evidence = self.store.funding_evidence(data, as_of, self.broker.client_id)
+            evidence['proceeds_date'] = broker_trade_date(as_of)
+            data.update(evidence)
+            public.update(evidence)
             self.store.change(lambda v: v.update(last_snapshot=public, account=self.broker.account))
             self._publish_portfolio(data)
         if problem:
@@ -1432,7 +1558,7 @@ class PaperEngine:
                             if intent['side'] == 'SELL':
                                 cycle['preview_sales'].append(item['symbol'])
                                 cycle['preview_commitments'] += intent['estimated_fee']
-                            elif cycle['preview_sales']:
+                            else:
                                 cycle['preview_commitments'] += result['estimated_value'] + intent['estimated_fee']
                         except (TradingBlocked, ValueError) as exc:
                             reason = str(exc)
@@ -1476,11 +1602,14 @@ class PaperEngine:
         except PreparationCancelled as exc:
             raise PreparationSuperseded(str(exc)) from exc
 
-    def _intent(self, cycle, item, data, row_index=None, retry=None):
+    def _intent(self, cycle, item, data, row_index=None, retry=None, preflight=None):
         check = dict(started_at=stamp(self.clock()), stage='quote', max_spread_pct=cycle['plan']['settings']['max_spread_pct'])
         check['quote_attempts'] = (retry or item).get('quote_attempts', 0)
         try:
-            return self._checked_intent(cycle, item, data, check, retry)
+            result = self._checked_intent(cycle, item, data, check, retry)
+            if preflight is not None:
+                preflight.proceeds_checked = check.get('cash_policy', {}).get('uses_proceeds', False)
+            return result
         except Exception as exc:
             check.update(getattr(exc, 'diagnostics', {}))
             if isinstance(exc, MissingQuote): check['quote'] = dict(exc.binding)
@@ -1532,7 +1661,7 @@ class PaperEngine:
             except (TradingBlocked, ValueError):
                 # Unknown holdings value never reduces the required cash.
                 continue
-        return max(0, reserve-equivalent_value)
+        return max(minimum, 0, reserve-equivalent_value)
 
     def _checked_intent(self, cycle, item, data, check, retry):
         settings = cycle['plan']['settings']
@@ -1576,7 +1705,11 @@ class PaperEngine:
         cash_symbols = cash.get('symbols', [])
         if item.get('minimum_execution_amount') is None:
             item = {**item, 'minimum_execution_amount': cycle['plan'].get('settings_min_trade_usd', 0)}
-        args = dict(reserve=reserve + self.store.buy_commitments(data['account']) + cycle.get('preview_commitments', 0),
+        policy = {}
+        if item['action'] in {'Add','Strong Add','Starter Buy'}:
+            check['cash_policy'] = policy
+        args = dict(reserve=reserve, commitments=self.store.buy_commitments(data['account']) + cycle.get('preview_commitments', 0),
+                    cash_policy=policy,
                     cash_equivalent_symbols=cash_symbols,
                     daily_used=self.store.daily_used(self.clock()), now=self.clock(),
                     turnover_pct=settings['initial_turnover_pct'] if cycle['bootstrap'] else settings['daily_turnover_pct'])
@@ -1590,6 +1723,17 @@ class PaperEngine:
         args['now'] = self.clock()
         check['stage'] = 'final_validation'
         intent = evaluate_order(item, quote, data, settings, fee=number(estimate.get('commission')), **args)
+        if policy.get('uses_proceeds'):
+            proof = estimate.get('broker_preview') or {}
+            try:
+                approved = (proof.get('status') in {'PreSubmitted','Submitted'} and not proof.get('warningText')
+                            and not proof.get('messages') and not proof.get('error')
+                            and proof.get('commissionCurrency') == 'USD'
+                            and all(0 <= number(proof.get(key)) < 1e100 for key in ('initMarginAfter','maintMarginAfter')))
+            except TradingBlocked:
+                approved = False
+            if not approved:
+                raise TradingBlocked('No Borrowing requires a successful broker WhatIf credit check for sale proceeds.')
         intent['client_id'] = self.broker.client_id
         check['stage'] = 'complete'
         return intent, quote, reserve
@@ -1625,7 +1769,8 @@ class PaperEngine:
             if retry and self.clock() >= retry_deadline(cycle, retry):
                 raise TradingBlocked(expiry_reason(retry))
             try:
-                intent, quote, reserve = self._intent(cycle, item, preflight.snapshot, row_index=index, retry=retry)
+                intent, quote, reserve = self._intent(cycle, item, preflight.snapshot, row_index=index,
+                                                      retry=retry, preflight=preflight)
             except (MissingQuote, WideSpread, CashShortfall) as exc:
                 # A deferred row must pass the same reconnect check as a usable quote.
                 binding = exc.binding if isinstance(exc, MissingQuote) else quote_binding(exc.quote)
@@ -1860,7 +2005,7 @@ class PaperEngine:
                         if retry.get('kind') == 'funding' and not retry.get('awaiting_sale'):
                             if date(data['observed_at']) < date(retry['retry_at']):
                                 return  # The next monitor pass reconciles a fresh account snapshot.
-                            self.store.event('funding_check', f"{item['symbol']} checking settled sale funds.")
+                            self.store.event('funding_check', f"{item['symbol']} checking available sale proceeds.")
                         elif retry.get('awaiting_sale'):
                             # Count even the first slow or missing quote against
                             # the window. Keep the original journal row for _advance.
@@ -1874,12 +2019,17 @@ class PaperEngine:
                     intent, quote, reserve = self._preflight_row(cycle, item, preflight, index, check_retry)
                     if retry and self.clock() >= expires:
                         raise TradingBlocked(expiry_reason(retry))
+                    final_policy = {}
                     updated = evaluate_order(item, quote, preflight.snapshot, cycle['plan']['settings'],
+                        allow_proceeds=preflight.proceeds_checked, cash_policy=final_policy,
                         cash_equivalent_symbols=cycle['plan'].get('summary', {}).get('linear_summary', {}).get('cash_management', {}).get('symbols', []),
-                        reserve=reserve + self.store.buy_commitments(preflight.snapshot['account']),
+                        reserve=reserve, commitments=self.store.buy_commitments(preflight.snapshot['account']),
                         daily_used=self.store.daily_used(self.clock()), fee=intent['estimated_fee'], now=self.clock(),
                         turnover_pct=cycle['plan']['settings']['initial_turnover_pct'] if cycle['bootstrap'] else None)
                     intent['quantity'] = min(intent['quantity'], updated['quantity'])
+                    if final_policy:
+                        final_policy['uses_proceeds'] = (intent['quantity'] * Decimal(str(intent['limit_price']))
+                                                         > Decimal(str(final_policy['settled_budget'])))
                 except (TradingBlocked, ValueError) as exc:
                     current = self.store.control()
                     if current['revision'] != cycle['revision'] or current['state'] not in EXECUTING:
@@ -1910,7 +2060,7 @@ class PaperEngine:
                         raise PreparationSuperseded('A newer control change stopped order dispatch.')
                     if self.stop_event.is_set():
                         raise RuntimeError('Paper monitor stopped before order submission.')
-                    intent = self.store.claim(cycle, intent, retry=retry, clock=self.clock,
+                    intent = self.store.claim(cycle, intent, retry=retry, clock=self.clock, final_policy=final_policy,
                                               expires=expires if retry else None)
                     if intent is None:
                         self.store.skip_row(cycle, expiry_reason(retry), retry)

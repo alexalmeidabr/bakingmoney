@@ -29,13 +29,14 @@ const texts = e => [e.textContent || '', ...e.children.flatMap(texts)].join(' ')
 
 test('cash cards use the shared account portfolio and keep margin capacity out of cash figures',async()=>{
   const data=status();
-  data.control.last_snapshot={account:'DU123',nav:115619.48,available_funds:86742.88,cash:442.07,settled_cash:321.45};
+  data.control.last_snapshot={account:'DU123',nav:115619.48,available_funds:86742.88,cash:442.07,settled_cash:321.45,verified_proceeds:120.62};
   data.portfolio_summary={account_id:'DU123',portfolio_value_used:115619.48,actual_cash:442.07,
     cash_equivalent_value:2710.8,cash_like_available:3152.87,updated_at:'2026-12-30T18:35:00Z'};
   const h=harness(()=>response(data));await h.app.refresh();
   const text=texts(h.el('paper-summary'));
   assert.match(text,/Actual Cash.*442\.07/);
   assert.match(text,/Settled .*321\.45/);
+  assert.match(text,/Verified sales .*120\.62/);
   assert.match(text,/Cash-like Holdings.*2,710\.80/);
   assert.match(text,/Cash-like Available.*3,152\.87/);
   assert.doesNotMatch(text,/86,743|Available funds/);
@@ -1411,7 +1412,7 @@ test('sale-dependent preview and settled cash wait explain the buy without showi
   plan.preview_results=[{row_index:0,state:'planned',side:'SELL',quantity:4},
     {row_index:1,state:'blocked',funding_sales:['SGOV'],reason:'Only $217.00 usable.'}];
   const h=harness(()=>response(data)); await h.app.refresh();
-  assert.match(texts(h.el('paper-plan-table')),/Needs sale proceeds.*settled cash from SGOV.*217/);
+  assert.match(texts(h.el('paper-plan-table')),/Needs sale proceeds.*confirmed proceeds from SGOV.*217/);
   assert.match(h.el('paper-preview-detail').textContent,/1 dependent on sale proceeds/);
   await h.app.mutate('run');
   assert.match(h.el('paper-confirm-description').textContent,/30-second balance/);
@@ -1426,7 +1427,7 @@ test('sale-dependent preview and settled cash wait explain the buy without showi
   assert.doesNotMatch(texts(h.el('paper-plan-table')),/Next balance check/);
   Object.assign(plan.funding_waits[0],{awaiting_sale:[],reason:'SGOV filled. Only $216.56 usable.'});
   await h.app.refresh();
-  assert.match(texts(h.el('paper-summary')),/Waiting for settled cash.*no open orders/);
+  assert.match(texts(h.el('paper-summary')),/Waiting for usable cash.*no open orders/);
   assert.match(texts(h.el('paper-plan-table')),/Waiting for funds.*Next balance check.*SGOV filled.*216.56/);
   assert.match(h.el('paper-plan-note').textContent,/Pause to stop waiting/);
   assert.equal(h.el('paper-pause').disabled,false);
@@ -1496,6 +1497,13 @@ test('cash shortfall includes any unfunded reserve, buffer and fee',async()=>{
   assert.match(text,/6 planned.*0 affordable/);
   assert.match(text,/Action plan.*\$681\.00 short/);
   assert.match(text,/Minimum trade.*\$381\.00 short/);
+  plan.checks['0'].funding.cash_ceiling=120;
+  plan.checks['0'].cash_policy={cash_ceiling:120,verified_proceeds:70,protected_cash:100,
+                                commitments:30,fee:1,budget:0};
+  await h.app.refresh();
+  const updated=texts(h.el('paper-plan-table'));
+  assert.match(updated,/Minimum trade.*\$311\.00 short/);
+  assert.match(updated,/No Borrowing.*Verified sales \$70\.00.*Eligible cash \$120\.00.*Buy budget \$0\.00/);
 });
 
 test('exact minimum at a decimal limit does not require an extra share',async()=>{

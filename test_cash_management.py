@@ -255,6 +255,20 @@ class CashPlanIntegrationTests(unittest.TestCase):
         self.assertEqual(simulated['summary']['actual_cash'], 60000)
         self.assertEqual(web.build_action_plan(self.conn, 'A', True), real)
 
+    def test_paper_buffer_is_inside_reserve_before_allocation_and_parking(self):
+        from paper_execution import PaperStore
+        from test_multi_account_action_plan import MultiAccountActionPlanIsolationTests
+        MultiAccountActionPlanIsolationTests().save_state(self.conn, 'DU123', positions=[],
+                                                        portfolio_value=100000, actual_cash=50000)
+        self.conn.commit()
+        store = PaperStore(self.web.DB_PATH)
+        store.configure({'cash_buffer_usd':49000})
+        plan = self.web.build_action_plan(self.conn, 'DU123', True)
+        for summary in [plan['summary']['linear_summary'], plan['manual_execution']['summary']]:
+            self.assertEqual(summary['cash_management']['raw_cash_floor'], 49000)
+            self.assertGreaterEqual(summary['target_reserve_amount'], 49000)
+            self.assertLessEqual(summary['available_buy_budget'], 1000)
+
     def test_reads_configured_paper_cash_buffer_without_changing_control(self):
         from paper_execution import PaperStore
         store = PaperStore(self.web.DB_PATH)

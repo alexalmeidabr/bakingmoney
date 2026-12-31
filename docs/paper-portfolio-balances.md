@@ -38,10 +38,31 @@ different saved portfolio if its read began earlier or its start time is unknown
 Paper Trading displays the saved portfolio time separately from the broker
 snapshot time. Cached valuations can still differ from the latest broker NAV.
 
-Execution continues to use the minimum of actual cash, settled cash and broker
-AvailableFunds. Protected reserves, existing buy commitments, the extra cash
-buffer and commissions still reduce each purchase. Unsold SGOV and large margin
-capacity never replace these execution checks.
+## No Borrowing
+
+Paper buys use the lowest of actual USD cash, broker AvailableFunds and settled
+USD cash plus verified unsettled sales. Sale proceeds explain cash already on
+the account. Buying power and unsold SGOV never increase the cash balance.
+
+The engine matches fresh USD stock and ETF sale executions to the same paper
+account, client, contract, order and permanent ID across the current trading
+day's cycles. Only completed sales and the filled portion of confirmed
+cancellations qualify. The gap between cash and settled cash must match the
+sales or the remainder after purchases, accounting for commissions. Opening
+cash plus sales less buys and all fees must match actual cash to a cent.
+Missing proof leaves only settled funds eligible. Even on a day without sales,
+the journal caps purchases while broker cash catches up with filled buys.
+Spending proceeds also requires a successful broker WhatIf check without
+warnings or request-specific error messages and fresh reconciliation before
+dispatch. A purchase can shrink after that check. The order details show the
+final budget, and the journal retains the earlier calculation.
+
+The Action Plan includes the minimum USD buffer inside its reserve. Unsold
+cash equivalents with verified bids may cover the portion above the raw cash
+floor. Execution protects the larger of the remaining reserve and the buffer,
+then deducts outstanding buys and fees separately. For example, a $204.28
+uncovered reserve already includes a $100 buffer. With $1,444.45 eligible cash
+and no commitments, $1,240.17 remains before the new order's fee.
 
 Tests use temporary databases, native SDK callbacks with mocked socket methods,
 and synthetic UI responses. They cover cached-versus-downloaded quantities,

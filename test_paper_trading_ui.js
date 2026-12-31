@@ -387,6 +387,23 @@ test('TWS size limit error is visible outside collapsed evidence and in unresolv
   assert.equal(h.calls.filter(([,opts])=>opts.method==='POST').length,0);
 });
 
+test('resolved orders retain the historical TWS error without obsolete recovery instructions',async()=>{
+  for(const state of ['FILLED','CANCELLED','REJECTED','REVIEWED_NOT_EXECUTED']){
+    const order={id:'grab-resolved',ref:'bm-paper-resolved',account:'DU123',cycle_id:'latest',row_index:0,
+      symbol:'GRAB',side:'BUY',quantity:719,filled:state==='FILLED'?719:0,limit_price:2.64,state,
+      broker_issue:{code:383,summary:'TWS error 383: Recorded size-limit rejection',
+        guidance:'Changing this limit does not resolve the existing order. Use Review unresolved order.'}};
+    const data=status({current_plan:currentPlan({state:'abandoned',orders:[order],preview_results:[],checks:{}}),
+      orders:[order],open_orders:[],activity:{pending_orders:0,working:false}});
+    const h=harness(()=>response(data));await h.app.refresh();
+    for(const parent of [h.el('paper-plan-table'),h.el('paper-history')]){
+      assert.match(texts(parent),/Recorded size-limit rejection/);
+      assert.doesNotMatch(texts(parent),/Changing this limit does not resolve|Use Review unresolved order/);
+    }
+    assert.equal(h.calls.filter(([,opts])=>opts.method==='POST').length,0);
+  }
+});
+
 const workflowData=()=>{
   const data=status({server_time:'2026-12-25T10:02:00Z',current_plan:currentPlan({revision:1,validation:previewProof('2026-12-25T10:01:00Z')})});
   data.control.operation_receipts={

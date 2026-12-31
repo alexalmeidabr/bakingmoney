@@ -474,6 +474,12 @@ class PaperStore:
         for row in rows:
             issue = submission_issue(row.get('submission', []))
             if issue:
+                if row['state'] in TERMINAL:
+                    issue.pop('guidance', None)
+                elif row['filled'] > 0 and issue['code'] == 383:
+                    issue['guidance'] = ('This order has reported fills. Use Sync broker to reconcile the fills and '
+                        'remaining order in TWS. Manual absence review is unavailable for orders with fill evidence. '
+                        'It will not be resent.')
                 row['broker_issue'] = issue
         return rows
 
@@ -760,9 +766,13 @@ def native_state(status, filled, quantity):
 def submission_issue(events):
     """Diagnostic projection only: a TWS error is never a terminal receipt."""
     latest = None
-    for event in reversed(events):
-        data = event.get('data') or {}
-        entries = ([data] if event.get('kind') == 'error' else []) + list(reversed(data.get('log') or []))
+    # A newly recorded status can replay an older SDK log. Prefer the latest
+    # correlated rejection callback; use SDK logs only as a fallback. Event
+    # insertion order does not establish a new occurrence of a copied log entry.
+    data = [(event.get('kind'), event.get('data') or {}) for event in reversed(events)]
+    sources = ([item for kind, item in data if kind == 'error'],
+               [entry for _, item in data for entry in reversed(item.get('log') or [])])
+    for entries in sources:
         for entry in entries:
             code, message = entry.get('code'), entry.get('message')
             if isinstance(code, bool) or not isinstance(code, int) or code <= 0 or not message:
@@ -781,10 +791,11 @@ def submission_issue(events):
     return latest
 
 
-def pending_rejection_reason(issue=None):
+def pending_rejection_reason(issue=None, filled=0):
     message = issue['summary'] if issue else 'TWS reported an order rejection.'
-    return (message + ' Broker confirmation is missing; cash and turnover remain reserved. '
-            'Use Sync broker and Review unresolved order before a new preview; it will not be resent.')
+    next_step = ('Use Sync broker to reconcile reported fills and the remaining order; manual absence review is unavailable. It will not be resent.'
+                 if filled > 0 else 'Use Sync broker and Review unresolved order before a new preview; it will not be resent.')
+    return message + ' Broker confirmation is missing; cash and turnover remain reserved. ' + next_step
 
 
 def submission_state(remote, filled, quantity, *, verified_filled=0, reported_issue=None):
@@ -800,7 +811,7 @@ def submission_state(remote, filled, quantity, *, verified_filled=0, reported_is
     issue = submission_issue([dict(kind='error', data=reported_issue or {}), dict(kind='status', data=details)])
     rejected = remote.get('rejection_reported') or bool(issue and issue['code'] in TWS_REJECTION_CODES)
     if cached and rejected:
-        return 'REJECTION_PENDING', pending_rejection_reason(issue)
+        return 'REJECTION_PENDING', pending_rejection_reason(issue, filled)
     if (remote.get('status') not in {'Filled', 'Cancelled', 'ApiCancelled'} and details.get('transmit') is False
             and (not cached or remote.get('callback_observed'))):
         return 'UNTRANSMITTED', 'TWS reports this order as untransmitted. Review its warning in TWS; cash remains reserved and it will not be resent.'
@@ -1010,7 +1021,8 @@ class PaperEngine:
             # the resolution can pass the conflict preflight above.
             if local and local['state']=='REVIEWED_NOT_EXECUTED': continue
             if not local:
-                if remote.get('status') not in {'Filled', 'Cancelled', 'ApiCancelled', 'Inactive'}:
+                if (remote.get('status') not in {'Filled', 'Cancelled', 'ApiCancelled', 'Inactive'}
+                        or remote.get('identity_source') == 'local_cache'):
                     problem = 'An external or untracked paper order is open; reconcile it before enabling.'
                 continue
             missing_api_ids = remote.get('client_id') is None or remote.get('order_id') is None
@@ -1062,7 +1074,7 @@ class PaperEngine:
                 else:
                     issue = local.get('broker_issue')
                     if issue and issue['code'] in TWS_REJECTION_CODES:
-                        reason = pending_rejection_reason(issue)
+                        reason = pending_rejection_reason(issue, local['filled'])
                         self.store.update_order(local['ref'], state='REJECTION_PENDING', reason=reason)
                         problem = f"{local['symbol']}: {reason}"
                     else:

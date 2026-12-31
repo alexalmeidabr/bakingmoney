@@ -25,6 +25,7 @@ class OrderRecoveryTests(unittest.TestCase):
         self.assertFalse(receipt['broker_terminal_receipt'])
         self.assertEqual(self.store.orders()[0]['state'], RESOLVED)
         self.assertEqual(self.store.orders()[0]['broker_issue']['code'], 383)
+        self.assertNotIn('guidance', self.store.orders()[0]['broker_issue'])
         self.assertEqual(self.store.control()['state'], 'paused')
         self.assertEqual(len(self.broker.sent), 1)
         with self.assertRaisesRegex(TradingBlocked, 'new preview'):

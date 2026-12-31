@@ -67,6 +67,9 @@ message directly, outside the technical evidence disclosure. The diagnostic is
 derived from the existing append-only journal, so an already-recorded error
 remains visible across missing-history snapshots, restart and later status noise.
 No error or historical outcome is invented when evidence is unavailable.
+Recorded rejection callbacks take precedence over SDK log copies in later status
+observations; SDK logs remain a fallback when no rejection callback was recorded.
+Replaying an old status log does not make its rejection the latest broker error.
 
 For example, TWS may block a 719-share GRAB order because its preset Size Limit
 is 500. The row points to Global Configuration > Presets > Stocks (including any
@@ -85,6 +88,15 @@ the original unique intent reserved. Broker identity, price, quantity, session,
 execution and holdings checks remain mandatory. Fresh validated terminal evidence
 can reconcile the original intent, and verified full executions still take
 precedence over an old rejection diagnostic.
+The open-order query uses its actual raw TWS callback's status and transmission
+flags. The SDK can return a cached Trade still marked Cancelled after a local
+383 even when the new callback reports Submitted or an untransmitted order.
+Without matching fresh callback evidence, a returned terminal Trade remains
+cache-only and cannot release an owned intent. Untracked cache-only orders also
+hold execution. Completed-order and execution reconciliation remain unchanged.
+Resolved orders retain the recorded error as history without unresolved-order
+recovery instructions. Orders with reported fills point to ordinary broker
+reconciliation; manual absence review remains unavailable for them.
 
 If no authoritative receipt appears, check TWS Orders, Trades and Portfolio and
 remove any untransmitted copy, then use Sync broker and Review unresolved order.

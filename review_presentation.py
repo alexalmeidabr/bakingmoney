@@ -221,6 +221,11 @@ def presentation(run, now, stage_names, events=None):
             category=failure.get('kind', 'unclassified'),
             reason=failure.get('reason') or node.get('message') or 'Recorded work cannot proceed.',
             affected_stages=sorted(descendants(node['stage'], stage_names)) if node.get('stage') else []))
+    if run.get('fresh_error') or run.get('fresh_omission'):
+        unresolved.append(dict(id='fresh_review', stage=None, status='open',
+            category='late_omission' if run.get('fresh_omission') else 'saved_case',
+            reason=run.get('routing', {}).get('hold') or 'Reconcile the isolated review hold',
+            affected_stages=sorted(stage_names)))
     # A linked analytical finding is already represented by its originating
     # activity. Only an independent routing hold adds a separate blocker.
     if run.get('routing', {}).get('hold') and (run.get('targeted_error') or run.get('targeted_hold')):

@@ -1,5 +1,13 @@
 # BAKINGMONEY — SHARED ANALYSIS METHODOLOGY
 
+Under [fresh_review_v1](../fresh-review.md), only the administrative coordinator
+checks the selected saved analysis, settings and concurrency. Keep all earlier
+company work out of analytical contexts. Rebuild a dated, neutral common Base
+from financial history and primary evidence. Reconcile drivers to this new Base
+throughout. Defer comparison with earlier assumptions, targets and conclusions
+until the new economics, audit and adjudication are sealed. This overrides
+earlier saved-Base reading requirements for isolated re-evaluations.
+
 **Economic safeguards update: 17 December 2026 — `economic_safeguards_2026_12_17`.** These are mandatory analytical requirements for reviews using this revision. They do not change score rubrics, scenario aggregation, rating/Linear formulas or save authorization. The deployed server requires the typed `economic_review_v1` contract in addition to the coordinator's substantive review; follow the current economic-review contract and Work review startup protocol. Historical calibration/implementation statements below remain dated context; verify the live model and settings rather than treating an old snapshot as current.
 
 **Active server contract (alignment reviewed 22 December 2026):** new full v2 Work submissions must include the versioned `economic_review` contract in [../economic-review.md](../economic-review.md). The server enforces typed financial identities and bound review records in both dry run and save. Analysts remain responsible for source truth, real independence and economic realism. See the [Project Source adoption guide](../project-sources.md) for the current source set, compatibility check and historical-version rules.

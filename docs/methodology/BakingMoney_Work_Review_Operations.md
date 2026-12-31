@@ -1,5 +1,18 @@
 # BakingMoney Work review operations
 
+## Isolated full re-evaluation
+
+Follow [fresh_review_v1](../fresh-review.md) for new full re-evaluations.
+Confirm compatibility and adopt the policy before dispatch. The administrator
+checks the selected and latest versions and retains history separately. Require
+empty isolated contexts through discovery, three reviews, lead, A-E and the
+economic audit. Use run-local IDs, full originals and the fresh preflight.
+Under the same validation lease record fresh_aggregate, fresh_seal and only
+then fresh_lineage. Submit the exact final preview after complete comparison.
+A late omission holds publication. Follow the existing approval, committed-save,
+readback and recovery rules. The saved-list procedure below applies to older
+pinned and other authorized routes.
+
 **Workflow visibility update: 18 December 2026.** Follow [../work-review-graph.md](../work-review-graph.md) to record additional real agent invocations, coordinator/system operations and hash-bound file handoffs through the existing journal event endpoint. Existing stage/lease events and analytical gates remain mandatory. Publish generated Markdown and reusable outputs as they become available. Activity records supplement the journal; they never replace stage validation or save authorization. Older reviews retain their original recorded history and disclose missing activity/handoffs.
 
 **Economic safeguards update: 17 December 2026 — `economic_safeguards_2026_12_17`.** These are mandatory analytical requirements for reviews using this revision. They do not change score rubrics, scenario aggregation, rating/Linear formulas or save authorization. The deployed server requires the typed `economic_review_v1` contract in addition to the coordinator's substantive review; follow the current economic-review contract and Work review startup protocol. Historical calibration/implementation statements below remain dated context; verify the live model and settings rather than treating an old snapshot as current.

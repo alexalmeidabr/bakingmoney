@@ -1,5 +1,11 @@
 # Abandon an unfinished review and prepare a fresh one
 
+An isolated full review can only be replaced by a separately authorized,
+supervised read-only full run with new full_intent and a matching fresh
+specification. Use the explicit replacement endpoint and [fresh-review.md](fresh-review.md).
+The old run remains historical. Start with new isolation declarations and
+read back the replacement policy separately.
+
 Use this explicit user decision when recovery cannot establish the old host's
 terminal state or the user wants a fresh review. Keep normal recovery when exact
 valid originals can resume. Abandonment is an administrative disposition, not

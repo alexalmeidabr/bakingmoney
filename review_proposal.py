@@ -107,6 +107,9 @@ def journal_originals(run):
             pins.append(bundle['manifest'])
         yield from pins
     yield from recovery_originals(run)
+    if run.get('fresh'):
+        from fresh_review import originals
+        yield from originals(run)
     if run.get('targeted'):
         from targeted_review import originals
         yield from originals(run)
@@ -321,6 +324,11 @@ def lead_records(documents, frozen):
 def verify_lead(run, archive, payload):
     """Check the recorded adjudication, including unresolved objections, before approval."""
     expected = payload['review_provenance']['lead']
+    if run.get('fresh'):
+        original = original_document(run, archive, run['stages']['lead'], 'output')
+        if not same_binding(original, dict(lead=expected, key_variables=payload['key_variables'])):
+            raise RunConflict('Require the original fresh lead record')
+        return
     if type(expected.get('unresolved_issue_count')) is not int:
         raise RunConflict('Submitted lead issue count must be an integer')
     lineage = dict(final_set_hash=expected['final_set_hash'], key_variables=payload['key_variables'],
@@ -523,6 +531,10 @@ def check_scenario_identity(run, common):
 
 def verify_scenario_inputs(run, archive, common):
     """Check the shared freeze before reservation and again before spending an execution."""
+    if run.get('fresh'):
+        from fresh_inputs import verify_freeze
+        verify_freeze(run, archive, common)
+        return
     from agentic_review_provenance import _matching_hash, validate_lead_adjudication
     if (not isinstance(common, dict) or not isinstance(common.get('core_evidence_pack'), dict)
             or not common['core_evidence_pack'] or not isinstance(common.get('base_case'), dict)
@@ -601,6 +613,12 @@ def verify_preflights(run, archive, payload, preview):
     else:
         raise RunConflict('Archive the matching successful evidence_preflight response')
 
+    if run.get('fresh'):
+        from fresh_inputs import verify_freeze
+        common = _json(check_file(archive, run, run['stages']['scenario_a']['package']['input']))
+        if not same_binding(verify_freeze(run, archive, common), payload['key_variable_review_packet']):
+            raise RunConflict('Submit only the verified fresh preflight')
+        return
     blind = _blind_packet(run, archive)
     expected = {item['source_variable_id'] for item in blind['variables']}
     if not any(fingerprint(packet) == fingerprint(payload['key_variable_review_packet'])
@@ -637,6 +655,9 @@ def verify_authors(run, archive, payload, *, context_only=False):
                     key_variables=payload['key_variables'],
                     removed_variables=payload.get('removed_variables', []),
                     base_case=payload['key_variable_review_packet']['base_case'])
+    if run.get('fresh'):
+        expected.pop('removed_variables')
+        expected['fresh_review'] = payload['fresh_review']
     for i, stage in enumerate(SCENARIOS):
         state = run['stages'][stage]
         common = _json(check_file(archive, run, state['package']['input']))
@@ -683,7 +704,7 @@ def _check_proposal_records(run, request, preview):
                 if item['kind'] in {'output', 'companion'} and item['path'].lower().endswith('.json')}
     files = state['output_bundle']['files']
     if (preview['path'] not in declared or preview not in files
-            or ((run.get('economic_contract') or request not in contract['dependencies'])
+            or ((run.get('economic_contract') or run.get('fresh') or request not in contract['dependencies'])
                 and (request['path'] not in declared or request not in files))):
         raise RunConflict('Use the declared validation request and preview originals')
 

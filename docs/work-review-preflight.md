@@ -1,5 +1,12 @@
 # Work review startup and candidate readiness
 
+For a new full re-evaluation declare fresh_review_v1 and follow
+[fresh-review.md](fresh-review.md). Check the complete advertised contracts,
+policy bytes, work_supervisor_v1, ten canonical method hashes and every other
+adopted feature before dispatch. Stop on any mismatch. Use a single agreed
+cutoff and independently verify the managed archive. A saved-list packet
+cannot substitute for the run-local candidate input.
+
 These checks prevent contract and reference rework before analytical dispatch.
 They do not change evidence standards, required roles, probabilities, ratings,
 allocation, trading or save authorization. They never start agents or an evaluation.

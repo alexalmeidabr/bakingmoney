@@ -1,5 +1,13 @@
 # Mechanical preparation, execution measurements and quality risk controls
 
+For [isolated full work](fresh-review.md), require fresh_review_v1, the exact
+policy in contracts and the fresh role inputs. Keep the administrative record
+outside every assignment. Use the checked host declaration and only verified
+source captures and pinned methods. The variable and lead coverage rule below
+uses run-local candidates in this route. Apply all ordinary reading, discovery,
+handoff, measurement, objection and recovery gates. A preparation report cannot
+prove isolation or authorize a dispatch.
+
 For durable original-file publication and recovery after Work host loss, also
 follow [work-review-recovery.md](work-review-recovery.md). Register complete
 dependencies/output contracts before dispatch; preserve each finished original

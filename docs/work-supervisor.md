@@ -1,5 +1,12 @@
 # Phase 1 supervised Work reviews
 
+New isolated full work requires [fresh_review_v1](fresh-review.md) at creation,
+separate full_intent, a fresh specification and independent policy readback.
+Use the isolated context declaration for each assignment. Keep all five
+authors, the actual context receipt, a single audit, the adjudicated seal and
+exhaustive lineage. The exact local proposal binds the seal and mapping.
+Preserve existing journals and separate targeted and scenario-only workflows.
+
 BakingMoney prepares and tracks work. ChatGPT Work still performs the research,
 independent reviews, lead adjudication, five forecasts and economic challenge.
 This path makes no direct OpenAI API requests. It has no scheduler that can

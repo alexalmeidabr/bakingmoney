@@ -1,5 +1,12 @@
 # Economic review contract v1
 
+For [fresh_review_v1](fresh-review.md), the common Base and driver coverage
+come from new evidence. Include the fresh marker in the context. The isolated
+challenger receives fresh_validation.audit_input with all actual cases and
+the reproduced server context. Preserve the lead adjudication before opening
+the saved comparison. The final mapped preview must reproduce that exact
+economic review. Both supported versions retain their existing adoption rules.
+
 New **full v2 Work-agent** submissions to `/api/analysis/{symbol}/agent-scenarios`
 require `economic_review` in both dry run and save. This implements the numeric
 and review-record portions of `economic_safeguards_2026_12_17`. Existing

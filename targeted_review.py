@@ -56,10 +56,14 @@ def check_separate_intent(runs, payload):
             and type(payload.get('base_version_id')) is int
             and key(spec['authorization_id']) and spec['intent'] in ('saved_variables', 'overlay')
             and payload.get('mode') == ('add_to_existing' if spec['intent'] == 'overlay' else 'new_version')
-            and not any(k in payload for k in ('targeted', 'full_intent', 'targeted_decision_id', 'work_review_run_id', 'key_variables',
+            and not any(k in payload for k in ('targeted', 'full_intent', 'targeted_decision_id', 'fresh_review',
+                'fresh_lineage', 'fresh', 'work_review_run_id', 'key_variables',
                 'removed_variables', 'key_variable_review_packet', 'review_provenance', 'economic_review')),
             'Require independent authorization for unchanged saved variables')
     for run in runs.values():
+        if run.get('fresh'):
+            require(spec['authorization_id'] != run['full_intent']['authorization_id'],
+                    'A full-review authorization cannot authorize a separate scenario request')
         if run.get('targeted'):
             require(run['status'] in ('completed', 'cancelled')
                     and not run.get('restore_reconciliation_required')

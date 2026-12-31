@@ -1,5 +1,17 @@
 # Full v2 Work-agent review provenance
 
+## Fresh full reviews
+
+For [fresh_review_v1](fresh-review.md), the saved-list shape and hash below
+are replaced by the source-backed run-local packet, driver_id coverage and
+the hash of {fresh_review, key_variables}. Bind the marker in the proof,
+retain all three complete reviewer originals and the isolated lead's exact
+freeze, and require five scenario agents. Record predecessor linkage only
+after sealing the actual aggregate, audit and adjudication. Preserve all
+other structural, evidence and analytical requirements.
+
+## Saved-list provenance
+
 A full `five_year_outcome_v2_2026_12_07` submission with revised key variables
 now requires `review_provenance` in both the dry run and save. Scenario-only
 successors and legacy submissions retain their existing API behavior. This

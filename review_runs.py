@@ -127,8 +127,10 @@ class ReviewRunStore:
             check_existing_documents(self.archive, run, manifest)
 
     def create(self, symbol, base_version_id, input_hashes, run_id=None, save_required=True, warning_seconds=180, blocked_seconds=300,
-               review_kind='full', parent_run_id=None, supervised=False, targeted=None, full_intent=None):
+               review_kind='full', parent_run_id=None, supervised=False, targeted=None, full_intent=None, fresh=None):
         from targeted_review import admit
+        if fresh is not None and (not run_id or targeted is not None):
+            raise RunConflict('Require a stable fresh run ID and separate full intent')
         if targeted is not None and not run_id:
             raise ValueError('Require a stable targeted run ID')
         r = self._prepare_run(symbol, base_version_id, input_hashes, run_id, save_required, warning_seconds,
@@ -145,10 +147,14 @@ class ReviewRunStore:
                 from review_recovery import same_binding
                 if (data.get('supervisor_version') != r.get('supervisor_version') or data.get('review_kind', 'full') != review_kind
                         or data.get('parent_run_id') != parent_run_id or not same_binding(data.get('targeted'), targeted)
+                        or not same_binding(data.get('fresh'), fresh)
                         or not same_binding(data.get('full_intent'), full_intent)):
                     raise RunConflict('Run ID already belongs to a different request')
                 return self.get(run_id)
             admit(self, c, r, targeted, full_intent)
+            if fresh is not None:
+                import fresh_review
+                fresh_review.admit(self, r, fresh)
             self.check_archive_slot(c, r)
             try:
                 c.execute('INSERT INTO work_review_runs VALUES(?,?,?,?,?)', (run_id, r['symbol'], 0, now, json.dumps(r)))
@@ -202,6 +208,14 @@ class ReviewRunStore:
                 except (KeyError, OSError, ValueError, sqlite3.Error) as exc:
                     r['targeted_error'] = str(exc)
             r['routing'] = targeted_review.status(r)
+        if r.get('fresh'):
+            import fresh_review
+            if r['status'] not in TERMINAL and r['stages']['save']['status'] == 'pending' and r.get('fresh_policy'):
+                try:
+                    fresh_review.current(self, r)
+                except (KeyError, OSError, ValueError, sqlite3.Error) as exc:
+                    r['fresh_error'] = str(exc)
+            r['routing'] = fresh_review.status(r)
         r.update(presentation(r, end if end is not None else now, STAGES, events))
         r.update(runtime_accounting(r, now, end, r, events))
         # Plan from the durable hold before projecting display-only boundary status.
@@ -387,6 +401,9 @@ class ReviewRunStore:
                 if r.get('targeted'):
                     import targeted_review
                     targeted_review.guard(self, r, event)
+                if r.get('fresh'):
+                    import fresh_review
+                    fresh_review.guard(self, r, event)
                 before(self, r, event)
             if local:
                 if not r.get('supervisor_version') or r.get('restore_reconciliation_required'):
@@ -401,6 +418,11 @@ class ReviewRunStore:
                     # Reject unusable shared inputs before committing immutable pins or retiring work.
                     from work_supervisor import check_mandatory_dependencies
                     check_mandatory_dependencies(self.archive, r, event['action'])
+                    if r.get('fresh'):
+                        from fresh_inputs import check_shared_inputs
+                        check_shared_inputs(self.archive, r, fresh_review.current(self, r))
+                        if event['action'] in {'evidence_amendment', 'correction_candidate'}:
+                            fresh_review.retire_discovery(r, event, now)
             if (r.get('supervisor_version') and event['action'] in {
                     'recover_output', 'retry', 'invalidate', 'cancel', 'evidence_amendment',
                     'adopt_economic_contract', 'reconcile_save', 'reconcile_readback'}
@@ -452,6 +474,10 @@ class ReviewRunStore:
             return
         guard(r, e)
         import targeted_review
+        import fresh_review
+        if action in fresh_review.ACTIONS:
+            fresh_review.transition(self, r, e, now)
+            return
         if action in targeted_review.ACTIONS:
             targeted_review.transition(self, r, e, now)
             return

@@ -83,7 +83,7 @@ def replace(store, run_id, body, validate_new=None, validate_old=None):
         check_dispatch_certainty(old)
         spec = body['replacement']
         required = {'run_id','symbol','base_version_id','input_hashes','review_kind','save_required'}
-        if (not isinstance(spec,dict) or set(spec) - {'supervised', 'full_intent'} != required
+        if (not isinstance(spec,dict) or set(spec) - {'supervised', 'full_intent', 'fresh'} != required
                 or spec.get('symbol') != old['symbol'] or spec.get('save_required') is not False
                 or not isinstance(spec.get('run_id'),str)
                 or re.fullmatch(r'[A-Za-z0-9_-]{1,100}',spec['run_id']) is None
@@ -91,6 +91,9 @@ def replace(store, run_id, body, validate_new=None, validate_old=None):
             raise ValueError('A distinct same-company read-only replacement specification is required')
         spec = dict(spec)
         full_intent = spec.pop('full_intent', None)
+        fresh = spec.pop('fresh', None)
+        if bool(old.get('fresh')) != bool(fresh):
+            raise RunConflict('Preserve the review route at replacement. Never downgrade isolated work')
         new = store._prepare_run(**spec, parent_run_id=run_id)
         from targeted_review import admit
         if old.get('targeted'):
@@ -100,6 +103,9 @@ def replace(store, run_id, body, validate_new=None, validate_old=None):
                 full_intent.get('authorization_id') == old['full_intent']['authorization_id']):
             raise RunConflict('Obtain fresh authorization for the replacement full review')
         admit(store, c, new, None, full_intent, replacing_full=old.get('review_kind', 'full') == 'full')
+        if fresh:
+            from fresh_review import admit as fresh_admit
+            fresh_admit(store, new, fresh, replacement=True)
         if c.execute('SELECT 1 FROM work_review_runs WHERE id=?', (new['id'],)).fetchone():
             raise RunConflict('Replacement ID already exists; choose a fresh ID')
         store.check_archive_slot(c, new, replacing_supervised=bool(old.get('supervisor_version')))

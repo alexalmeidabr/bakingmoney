@@ -1,5 +1,14 @@
 # BakingMoney stock analysis methodology
 
+For a new authorized full re-evaluation use [fresh_review_v1](../fresh-review.md).
+The administrative coordinator verifies the saved case and keeps it separate.
+The lead and all analytical roles work in isolated new contexts with current
+primary sources and complete methods. Rebuild the business, evidence, annual
+Base and candidate outcomes from scratch. Use the three formal reviews and
+one frozen set. Always require all five authors and a sealed independent
+economic audit before historical reconciliation. This rule takes precedence
+over saved-list instructions below for this route only.
+
 For new user challenges, news and company updates follow the
 [targeted review policy](../targeted-review.md) and
 [Challenge Review methodology](BakingMoney_Challenge_Review_Methodology.md).

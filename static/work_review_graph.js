@@ -827,6 +827,14 @@
     const heading={user_challenge:'User challenge',news:'News',company_update:'Company update'}[r.intent];
     const decision={five:'Five scenarios required',no_change:'No variable change',supplement_only:'Supplement only'}[r.outcome];
     const panel=el('section',undefined,'wr-routing');
+    if(r.version==='fresh_review_v1') {
+     panel.setAttribute('aria-label','Fresh full review');
+     panel.append(el('strong','Fresh full review'));
+     panel.append(el('p',r.reconciled?'Sealed analysis and predecessor mapping reconciled':
+       r.sealed?'Independent audit sealed. Historical comparison available':'Historical comparison held until the independent audit is sealed'));
+     if(r.hold || r.next_step) panel.append(el('p',r.hold || r.next_step));
+     return panel;
+    }
     panel.setAttribute('aria-label','Targeted review decision');
     panel.append(el('strong',heading+' · '+r.issue_id+' · revision '+r.revision),el('p',r.reason));
     if(r.intake) panel.append(el('p','Intake · '+r.intake.replaceAll('_',' ')));

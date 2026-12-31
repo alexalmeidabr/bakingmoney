@@ -463,6 +463,8 @@ def _dispatch(store, run, event, now, stages):
             or record.get('status') not in {'accepted','rejected'}
             or not isinstance(record.get('validator_host_id'),str) or not record['validator_host_id'].strip()):
         raise ValueError('Exact dispatched validation host acknowledgement required')
+    if run.get('fresh') and record['status'] == 'accepted' and record['validator_host_id'] != existing['claimant_id']:
+        raise RunConflict('Reconcile the exact isolated recovery validator before accepting delivery')
     existing.update(state=record['status'], acknowledgement=pin, acknowledged_at=now,
                     validator_host_id=record['validator_host_id'])
 

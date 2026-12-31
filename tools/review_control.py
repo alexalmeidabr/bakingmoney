@@ -52,6 +52,13 @@ def transfer(root, spec, client, *, require_utf8=False, measure=False):
         report = dispatch_report(root, plan)
         if not plan['input']['path'].lower().endswith('.json'):
             raise ValueError('Complete JSON role input required')
+        if run.get('fresh'):
+            from fresh_inputs import isolation
+            if not same_binding(spec.get('isolation'), isolation(run, stage, agent, report['input_hash'])):
+                raise ValueError('Require new isolated subscription context for this dispatch')
+            event['isolation'] = spec['isolation']
+            if 'primary_sources' in spec:
+                event['primary_sources'] = pins(spec['primary_sources'])
         check_assignment(run, stage, agent, report['input_hash'])
         if stage in SCENARIOS:
             from review_proposal import check_scenario_identity
@@ -209,7 +216,7 @@ def local_operator(run_id, event):
     store = ReviewRunStore(web.operational_db_path(), archive=web.evaluation_archive(),
                            unsaved_validator=web.validate_review_unsaved,
                            base_validator=web.validate_review_base,
-                           preview_validator=web.validate_supervised_preview)
+                           preview_validator=web.validate_supervised_preview, targeted_baseline=web.targeted_baseline)
     run = store.get(run_id)
     state = run['stages'][event['stage']]
     if event['action'] == 'decide_proposal':

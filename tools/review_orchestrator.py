@@ -20,6 +20,19 @@ from tools.review_recovery import get_file, matches_invocation, put_file
 from tools.review_run import HTTPStore
 
 
+def confirm_isolation(host, run, role, digest):
+    from fresh_inputs import isolation
+    from review_recovery import same_binding
+    confirm = getattr(host, 'confirm_isolation', None)
+    if not callable(confirm):
+        raise ValueError('Trusted host must confirm a new isolated subscription context before dispatch')
+    declaration = confirm(run['fresh_id'], role, digest)
+    agent = declaration.get('agent_id') if isinstance(declaration, dict) else None
+    if not agent or not same_binding(declaration, isolation(run, role, agent, digest)):
+        raise ValueError('Host did not confirm the exact isolated assignment')
+    return declaration
+
+
 def _preserve(prefix, record, label, request):
     raw = json.dumps(record, sort_keys=True, allow_nan=False).encode()
     sha = hashlib.sha256(raw).hexdigest()
@@ -94,6 +107,9 @@ def orchestrate(run_id, request, host=None, max_dispatches=3):
                          dispatch_id=dispatch_id, host_receipt=stop_pin, claimant_id=str(uuid.uuid4()),
                          reason='Exact complete originals read back; trusted host confirms termination',
                          event_id=dispatch_id, expected_revision=run['revision'])
+            if run.get('fresh'):
+                declaration = confirm_isolation(host, run, 'recovery_validator', identity['input_hash'])
+                event.update(isolation=declaration, claimant_id=declaration['agent_id'])
             # A timeout here may have committed; hold, never replay host dispatch.
             request(route + '/events', event)
             assignment = dict(binding=identity, contract=copy.deepcopy(contract), bundle=copy.deepcopy(bundle),

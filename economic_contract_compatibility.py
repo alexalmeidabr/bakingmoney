@@ -222,6 +222,10 @@ def check_submission(run, payload, archive, *, context_only=False):
                 raise RunConflict('Fresh compatible final-validation invocation required')
             continue
         docs = _documents(archive, run, stage)
+        if stage == 'lead' and run.get('fresh'):
+            from review_proposal import verify_lead
+            verify_lead(run, archive, payload)
+            continue
         if stage == 'lead' and run.get('supervisor_version'):
             from review_proposal import lead_records
             docs = list(lead_records(docs, dict(key_variables=payload.get('key_variables'),
@@ -266,6 +270,9 @@ def check_submission(run, payload, archive, *, context_only=False):
                 key_variables=payload.get('key_variables'), removed_variables=payload.get('removed_variables', []),
                 base_case=payload.get('key_variable_review_packet', {}).get('base_case'),
                 economic_contract_adoption=marker(run), asset_inventory=review.get('asset_inventory'))
+            if run.get('fresh'):
+                expected.pop('removed_variables')
+                expected['fresh_review'] = payload.get('fresh_review')
             if not isinstance(common, dict) or any(common.get(k) != v for k, v in expected.items()):
                 raise RunConflict('All scenario authors require the same full frozen v2 input')
             models = review.get('scenario_models')

@@ -1,5 +1,19 @@
 # BAKINGMONEY — KEY VARIABLE METHODOLOGY
 
+## Fresh full reviews
+
+For [fresh_review_v1](../fresh-review.md) the following rule replaces every
+saved-list and predecessor instruction in the analytical stages. Build
+source-backed unscored candidates with run-local driver_id values against the
+fresh annual Base. All three independent roles cover each candidate, identify
+omissions and overlap and preserve dissent. Require material additions and
+rewrites to receive full independent coverage before freezing. An isolated
+lead resolves every candidate with reasons. Freeze at least six distinct
+material claims with no maximum. Use the fresh preflight and final-set hash.
+Only after the independent economic audit and lead adjudication are sealed may
+a separate administrator compare old IDs, wording and scores and account for
+every successor and retirement. Preserve all scoring and calibration checks.
+
 **Economic safeguards update: 17 December 2026 — `economic_safeguards_2026_12_17`.** These are mandatory analytical requirements for reviews using this revision. They do not change score rubrics, scenario aggregation, rating/Linear formulas or save authorization. The deployed server requires the typed `economic_review_v1` contract in addition to the coordinator's substantive review; follow the current economic-review contract and Work review startup protocol. Historical calibration/implementation statements below remain dated context; verify the live model and settings rather than treating an old snapshot as current.
 
 **Active server contract (alignment reviewed 22 December 2026):** new full v2 Work submissions must include the versioned `economic_review` contract in [../economic-review.md](../economic-review.md). The server enforces typed financial identities and bound review records in both dry run and save. Analysts remain responsible for source truth, real independence and economic realism. See the [Project Source adoption guide](../project-sources.md) for the current source set, compatibility check and historical-version rules.

@@ -1,6 +1,30 @@
 # BakingMoney Project Source adoption
 
-## Targeted routing change pending separate approval
+## Isolated full review rollout pending approval
+
+After merge, pull and restart, refresh MCP tools and verify fresh_review_v1,
+work_supervisor_v1, targeted_review_v1, supported economics and all ten method
+hashes. Add [fresh-review.md](fresh-review.md). Replace the six canonical
+Stock, Common, Evidence Pack, Key Variables, Five-Year Scenarios and Work Review
+Operations files together with agent-scenario-api.md and
+BakingMoney_MCP_Documentation.md. Keep the unchanged Reinforcement and Technical
+Architecture files. Refresh any attached copies of work-review-preflight.md,
+work-review-preparation.md, work-supervisor.md, agentic-review-provenance.md,
+economic-review.md, review-replacement.md and this guide. Keep targeted-review.md
+and other pinned policies. Compare source bytes before first use.
+
+Replace the full-review paragraph in Project instructions, preserving other
+rules and the 8,000-character limit. Use this compact text after deployment.
+
+> For full re-evaluations follow fresh-review.md (fresh_review_v1) and Work
+> Review Operations with supervision and explicit adoption. Keep prior analysis
+> with administration only. Isolate every analyst including lead and auditor.
+> Rebuild evidence, annual Base and fresh drivers. Require three reviews, one
+> preflighted set of at least six material variables with no maximum and all
+> five authors. Seal the audit of all originals and actual aggregate before
+> separate exhaustive lineage. Hold late omissions. Never retune sealed work.
+
+## Earlier targeted routing rollout
 
 After merge and restart, refresh MCP discovery. Verify `targeted_review_v1`,
 the advertised policy bytes and all ten method hashes. Replace the Stock Analysis

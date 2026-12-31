@@ -275,7 +275,7 @@ class JointHTTPMCPTests(unittest.TestCase):
             'challenge_reviews_v1', 'company_review_history_v1', 'review_preparation_v1',
             'review_measurements_v1', 'review_recovery_v1', 'review_reservations_v1',
             'review_continuation_v1', 'review_evidence_correction_v1', 'economic_contract_coverage_v1',
-            'review_verifier_dispatch_v1', 'targeted_review_v1'])
+            'review_verifier_dispatch_v1', 'targeted_review_v1', 'fresh_review_v1'])
         from targeted_review import metadata
         self.assertEqual(caps['targeted_review'], metadata())
         self.assertTrue(caps['verifier_dispatch']['opt_in'])

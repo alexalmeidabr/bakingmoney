@@ -81,6 +81,11 @@ def launch(client, host, root, spec, *, measure=False):
         from tools.subscription_drafts import require_version
         require_version(run)
     thread, model = host.open_thread()
+    if run.get('fresh'):
+        from fresh_inputs import isolation
+        from agentic_review_provenance import canonical_hash
+        digest = canonical_hash(_json(_read(root, spec['dispatch']['input'])))
+        spec = dict(spec, isolation=isolation(run, stage, thread, digest))
     # Persist ownership before reservation, including when its reply is lost.
     write_once(root, waiting_name(thread), dict(run_id=run_id, stage=stage, thread=thread,
                                                model=model, report=spec['report'],

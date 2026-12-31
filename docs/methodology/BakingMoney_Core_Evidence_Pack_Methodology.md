@@ -1,5 +1,12 @@
 # BakingMoney Core Evidence Pack methodology
 
+Under [fresh_review_v1](../fresh-review.md), start with issuer identity, cutoff,
+current public sources and neutral scope. Rebuild the business description,
+operating and cash histories, source manifest and factual claims without earlier
+packs, chats or judgments. Retain independent assembly, omission discovery,
+source capture, verification, limitations, adverse evidence and successful
+preflight. Keep the new provisional annual Base separate from observed facts.
+
 **Economic safeguards update: 17 December 2026 — `economic_safeguards_2026_12_17`.** These are mandatory analytical requirements for reviews using this revision. They do not change score rubrics, scenario aggregation, rating/Linear formulas or save authorization. The deployed server requires the typed `economic_review_v1` contract in addition to the coordinator's substantive review; follow the current economic-review contract and Work review startup protocol. Historical calibration/implementation statements below remain dated context; verify the live model and settings rather than treating an old snapshot as current.
 
 **Active server contract (alignment reviewed 22 December 2026):** new full v2 Work submissions must include the versioned `economic_review` contract in [../economic-review.md](../economic-review.md). The server enforces typed financial identities and bound review records in both dry run and save. Analysts remain responsible for source truth, real independence and economic realism. See the [Project Source adoption guide](../project-sources.md) for the current source set, compatibility check and historical-version rules.

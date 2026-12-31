@@ -13,6 +13,7 @@ FEATURES = ('challenge_reviews_v1', 'company_review_history_v1', 'review_prepara
 
 def capabilities(root=None):
     import targeted_review
+    import fresh_review
     from economic_contract_compatibility import metadata
     root = Path(root) if root is not None else Path(__file__).resolve().parent
     hashes = {}
@@ -29,7 +30,7 @@ def capabilities(root=None):
         legacy_output_recovery_version='review_legacy_output_v1',
         review_replacement_version='review_replacement_v1',
         validation_reconciliation_version='review_validation_reconciliation_v1',
-        targeted_review=targeted_review.metadata(),
+        targeted_review=targeted_review.metadata(), fresh_review=fresh_review.metadata(),
         infrastructure_recovery=dict(version='review_infrastructure_recovery_v1',
             scheduler='external_local_supervisor', initial_delay_seconds=300,
             retry_intervals_seconds=[300,600,1200,2400,3600], max_checks=5,
@@ -38,7 +39,7 @@ def capabilities(root=None):
         policy_version=POLICY, candidate_preflight_version=CANDIDATE_VERSION,
         economic_review_required_for='new_full_v2_work_submissions',
         methodology_hashes=hashes, features=[*FEATURES, 'economic_contract_coverage_v1', 'review_verifier_dispatch_v1',
-                                              targeted_review.VERSION],
+                                              targeted_review.VERSION, fresh_review.VERSION],
         endpoints=dict(candidate_preflight='/api/analysis/{symbol}/core-evidence/candidate-preflight',
                        evidence_preflight='/api/analysis/{symbol}/core-evidence/preflight',
                        economic_context='/api/analysis/{symbol}/economic-review/context',
@@ -89,9 +90,15 @@ def check_startup(deployed, requirements):
     if (not isinstance(required_features,list) or not all(isinstance(x,str) for x in required_features)
             or not isinstance(available,list) or not all(isinstance(x,str) for x in available)
             or not set(required_features) <= set(FEATURES) | {'economic_contract_coverage_v1', 'review_verifier_dispatch_v1',
-                                                             'targeted_review_v1'}
+                                                             'targeted_review_v1', 'fresh_review_v1'}
             or not set(required_features) <= set(available)):
         raise ValueError('Required Work review features are not deployed')
+    if 'fresh_review_v1' in required_features:
+        from fresh_review import metadata
+        if (deployed.get('fresh_review') != metadata() or not set(FEATURES) <= set(available)
+                or not isinstance(deployed.get('work_supervisor'), dict)
+                or deployed['work_supervisor'].get('version') != 'work_supervisor_v1'):
+            raise ValueError('Require matching isolated fresh review contracts, supervisor and policy bytes')
     if 'targeted_review_v1' in required_features:
         from targeted_review import metadata
         if deployed.get('targeted_review') != metadata():

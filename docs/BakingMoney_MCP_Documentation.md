@@ -1,5 +1,14 @@
 # BakingMoney MCP: Functionality and Usage
 
+## Isolated full re-evaluation
+
+Verify fresh_review_v1 with get_work_review_capabilities. Use the existing
+create_work_review_run and record_work_review_event tools with the
+[fresh review policy](fresh-review.md). Require explicit adoption, fresh
+candidate inputs, the isolated lead and all five originals. The independent
+audit follows the real aggregate and precedes separate predecessor reconciliation.
+An unavailable contract holds dispatch. No automatic migration or publication.
+
 ## Mechanical preparation and execution measurements
 
 Follow `work-review-preparation.md`. The local `tools/review_prepare.py` helper

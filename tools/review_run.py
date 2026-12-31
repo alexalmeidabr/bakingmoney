@@ -87,7 +87,7 @@ def verify_artifacts(root, records, *, require_json=True):
 def reconcile_create(store, body):
     """An exact existing create is a status read, not new analytical dispatch."""
     fields = {'symbol', 'base_version_id', 'input_hashes', 'run_id', 'save_required', 'warning_seconds', 'blocked_seconds', 'review_kind', 'parent_run_id'}
-    fields.update({'supervised', 'targeted', 'full_intent'})
+    fields.update({'supervised', 'targeted', 'full_intent', 'fresh'})
     if not isinstance(body, dict) or set(body) - fields:
         raise ValueError('Run create requires an object with supported fields')
     run_id = body.get('run_id')
@@ -104,7 +104,7 @@ def reconcile_create(store, body):
                     warning_seconds=body.get('warning_seconds', 180), blocked_seconds=body.get('blocked_seconds', 300))
     expected.update(review_kind=body.get('review_kind','full'),parent_run_id=body.get('parent_run_id'))
     existing = dict(existing,review_kind=existing.get('review_kind','full'),parent_run_id=existing.get('parent_run_id'))
-    expected.update(supervised=body.get('supervised', False), targeted=body.get('targeted'), full_intent=body.get('full_intent'))
+    expected.update(supervised=body.get('supervised', False), targeted=body.get('targeted'), fresh=body.get('fresh'), full_intent=body.get('full_intent'))
     existing['supervised'] = bool(existing.get('supervisor_version'))
     if isinstance(expected['symbol'], str):
         expected['symbol'] = expected['symbol'].upper()
@@ -150,6 +150,8 @@ def main(argv=None):
             from work_review_preflight import check_startup
             requirements = json.loads(Path(args.requirements).read_text(encoding='utf-8-sig'))
             receipt = check_startup(store.request('/api/work-review/capabilities'), requirements)
+            if body.get('fresh') is not None and 'fresh_review_v1' not in requirements.get('required_features', []):
+                raise ValueError('Fresh review requires explicit fresh_review_v1 startup checks')
             if body.get('targeted') is not None and 'targeted_review_v1' not in requirements.get('required_features', []):
                 raise ValueError('Targeted review requires explicit targeted_review_v1 startup checks')
             pins = body.get('input_hashes')

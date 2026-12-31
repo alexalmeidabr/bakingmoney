@@ -108,6 +108,8 @@ def review_context(payload, aggregate, retained_indices):
                  for i, (a, r) in enumerate(zip(agents, payload["scenario_runs"]), 1)],
         "aggregate": scenario_vector(aggregate),
     }
+    if 'fresh_review' in payload:
+        result['fresh_review'] = payload['fresh_review']
     if isinstance(payload.get('economic_review'), dict) and payload['economic_review'].get('version') == ASSET_VERSION:
         result['economic_review_version'] = ASSET_VERSION
         result['economic_contract_adoption'] = payload.get('economic_contract_adoption')

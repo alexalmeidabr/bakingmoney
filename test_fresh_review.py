@@ -1,0 +1,486 @@
+"""Synthetic isolated full-route integration, with temporary valuation, operations and archive roots."""
+from copy import deepcopy
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+from agentic_review_provenance import canonical_hash
+import fresh_inputs as inputs
+import fresh_review as fresh
+from fresh_validation import audit_input, translate
+from review_preparation import DISPATCH_ROLES
+from review_runs import ReviewRunStore, RunConflict
+import test_work_supervisor as fixtures
+import test_agent_scenario_submission as financial
+
+
+class Fresh(unittest.TestCase):
+    def setUp(self):
+        h = self.h = fixtures.WorkSupervisorTests()
+        h.cutoff = '2026-11-30T12:00:00Z'
+        h.setUp()
+        self.addCleanup(h.doCleanups)
+        h.root = h.root / 'fresh'
+        h.root.mkdir()
+        f = financial.AgentScenarioSubmissionTests()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        web = self.web = financial.web_server
+        self.conn = f.conn
+        for key, value in [('operational_db_path', h.root/'ops.db'), ('evaluation_archive', h.archive)]:
+            p = patch.object(web, key, return_value=value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.payload = dict(f.v2_payload(), dry_run=True, work_review_run_id='run')
+        self.spec = dict(version=fresh.VERSION, administrator_id='admin', policy_sha256=fresh.metadata()['sha256'], cutoff=h.cutoff)
+        self.args = dict(h.args, fresh=self.spec, full_intent=dict(
+            intent='full', authorization_id='user-full', reason='Rebuild from current public information'))
+        h.store = ReviewRunStore(h.root/'ops.db', lambda: h.clock, h.archive, web.validate_review_unsaved,
+            web.validate_review_base, web.validate_supervised_preview, web.validate_review_readback,
+            web.targeted_baseline)
+        h.stage = None
+        self.policy = h.put(fresh.POLICY, (Path(__file__).parent/'docs'/fresh.POLICY).read_bytes())
+        self.methods = [dict(path=n, sha256=v, bytes=h.archive.get('TEST','run')['files'][n]['bytes'])
+                        for n,v in h.pins.items()] + [self.policy]
+
+    def put(self, name, obj):
+        return self.h.put(name + '.json', json.dumps(obj).encode())
+
+    def begin(self, save=False, identical=False):
+        h = self.h
+        if identical:
+            for row in self.payload['key_variables']:
+                self.conn.execute('UPDATE analysis_version_key_variables SET confidence=?,importance=? WHERE id=?',
+                                  (row['confidence'], row['importance'], row['source_variable_ids'][0]))
+            self.conn.commit()
+        self.run = h.store.create(**dict(self.args, save_required=save))
+        self.marker = fresh.marker(self.run)
+        self.payload['fresh_review'] = self.marker
+        self.assertEqual(self.run['supervision']['ready'], [])
+        return h.apply('adopt_fresh_review', document=self.policy, version=fresh.VERSION,
+                       readback_sha256=self.policy['sha256'])
+
+    def role(self, stage, agent, obj):
+        return dict(role_input=self.put(stage+'-input', obj),
+                    isolation=inputs.isolation(self.run, stage, agent, canonical_hash(obj)))
+
+    def outputs(self, stage, companion=False):
+        kinds = ['output', 'companion', 'handoff'] if companion else ['output', 'handoff']
+        return [dict(path=stage+'-'+k+'.json', kind=k) for k in kinds]
+
+    def author(self, stage, agent, obj, original, companion=None):
+        h = self.h
+        h.stage = stage
+        outputs = self.outputs(stage, companion is not None)
+        r = h.apply('prepare_assignment', agent_id=agent, outputs=outputs,
+                    dependencies=[h.contracts[DISPATCH_ROLES[stage]]], **self.role(stage, agent, obj))
+        lease = r['stages'][stage]['lease_id']
+        h.apply('activate', lease_id=lease, activation_id=stage)
+        files = [self.put(stage+'-output', original), self.put(stage+'-handoff', {})]
+        if companion is not None:
+            files.append(self.put(stage+'-companion', companion))
+        h.apply('checkpoint_assignment', files=files, lease_id=lease)
+        h.apply('complete', lease_id=lease, artifacts=files)
+
+    def finish(self, stage, doc):
+        h = self.h
+        h.stage = stage
+        r = h.apply('start', agent_id='admin', input_hash=canonical_hash(doc))
+        if stage == 'variables_preflight' and self.payload.get('economic_contract_adoption'):
+            lease = r['stages'][stage]['lease_id']
+            h.apply('output_contract', lease_id=lease, outputs=self.outputs(stage),
+                    dependencies=self.methods+[self.put(stage+'-input', doc)])
+            files = [self.put(stage+'-output', doc), self.put(stage+'-handoff', {})]
+            h.apply('checkpoint_assignment', lease_id=lease, files=files)
+        else:
+            files = [self.put(stage, doc)]
+        h.apply('complete', lease_id=r['stages'][stage]['lease_id'], artifacts=files)
+
+    def research(self):
+        from evidence_provenance import (evidence_research_input, evidence_verifier_input,
+                                         validate_evidence_provenance)
+        p = self.payload
+        proof, pack = p['evidence_provenance'], p['core_evidence_pack']
+        research = evidence_research_input(pack, proof['source_manifest'])
+        first, second, verifier = proof['agents']
+        candidate = evidence_verifier_input(research, pack, proof['claims'], first['output'],
+                                             second['output'], proof['source_manifest'])
+        for stage, author, role in [('evidence_assembler',first,research), ('omission_auditor',second,research),
+                                    ('evidence_verifier',verifier,candidate)]:
+            self.author(stage, author['run_id'], role, author['output'])
+        self.finish('evidence_preflight', dict(
+            request=dict(core_evidence_pack=pack, evidence_provenance=proof),
+            response=dict(ok=True, symbol='TEST', core_evidence_pack=pack,
+                          evidence_provenance_receipt=validate_evidence_provenance(pack, proof))))
+        common = dict(fresh_review=self.marker, core_evidence_pack=pack)
+        self.h.stage = None
+        self.h.apply('fresh_discovery', agent_id='discover', **self.role('discovery', 'discover', dict(common, source_manifest=proof['source_manifest'])))
+        review = p['economic_review']
+        review['methodology_hashes'] = self.h.pins
+        packet = p['key_variable_review_packet']
+        packet.update(fresh_review=self.marker, work_review_run_id='run')
+        p.update(business_model='Operating model rebuilt from public records.',
+                 business_summary='Fresh operating history and opportunities.')
+        base = packet['base_case']
+        base.update(as_of=pack['as_of'], growth_trajectory=review['growth_trajectory'],
+                    cash_reconciliation=review['cash_reconciliation'], business_model=p['business_model'],
+                    business_summary=p['business_summary'], capital_requirements='Check reinvestment and operating cash.',
+                    annual_base=[dict(year=i, revenue=i*200, owner_cash=i*6, diluted_shares=10,
+                                      funding='Funded from owner cash.') for i in range(1,6)])
+        rows = packet['key_variables']
+        for i, row in enumerate(rows,1):
+            row.pop('source_variable_ids')
+            row['driver_id'] = 'D' + str(i)
+        p['key_variables'] = [{k: row[k] for k in inputs.FINAL} for row in rows]
+        self.blind = dict(common, symbol='TEST', base_version_id=1, base_case=base, variables=[
+            dict({k: row[k] for k in inputs.CLAIM}, source_ids=['q3-release']) for row in rows])
+        self.h.apply('fresh_candidates', agent_id='discover', document=self.put('discovery', self.blind))
+
+    def freeze(self):
+        h, p = self.h, self.payload
+        proof = p['review_provenance']
+        proof.update(input_hash=canonical_hash(self.blind), fresh_review=self.marker,
+                     final_set_hash=canonical_hash(inputs.frozen(self.blind, p['key_variables'])))
+        for author in proof['scenario_agents']:
+            author['final_set_hash'] = proof['final_set_hash']
+        for role, author in zip(('variable_evidence', 'variable_challenger', 'variable_impact'), proof['reviewers']):
+            author.update(input_hash=proof['input_hash'], material_omissions=[],
+                          omissions_and_overlap='All effects separately reviewed.')
+            for row in author['records']:
+                row['driver_id'] = 'D' + str(row.pop('source_variable_id'))
+            self.author(role, author['run_id'], self.blind, author)
+        lead = proof['lead']
+        obj = dict(self.blind, reviewers=proof['reviewers'])
+        lead.update(lead_id='lead', input_hash=canonical_hash(obj), final_set_hash=proof['final_set_hash'],
+                    base_reconciliation='Reconciled the common funded Base.',
+                    omissions_and_overlap='Separate demand and margin impacts.')
+        for decision in lead['decisions']:
+            decision.update(driver_id='D' + str(decision.pop('source_variable_id')), disposition='freeze')
+        h.stage = 'lead'
+        params = self.role('lead', 'lead', obj)
+        r = h.apply('start', agent_id='lead', input_hash=lead['input_hash'], **params)
+        lease = r['stages']['lead']['lease_id']
+        h.apply('output_contract', lease_id=lease, outputs=self.outputs('lead'),
+                dependencies=self.methods+[h.contracts[DISPATCH_ROLES['lead']], params['role_input']])
+        files = [self.put('lead-output', dict(lead=lead, key_variables=p['key_variables'])),
+                 self.put('lead-handoff', {})]
+        h.apply('checkpoint_assignment', lease_id=lease, files=files)
+        h.apply('complete', lease_id=lease, artifacts=files)
+        packet = p['key_variable_review_packet']
+        response = inputs.preflight(h.get(), h.archive, packet)
+        self.finish('variables_preflight', dict(request=packet, response=dict(response, ok=True, symbol='TEST',
+                                                                             base_version_id=1)))
+        self.common = dict(core_evidence_pack=p['core_evidence_pack'], base_case=packet['base_case'],
+                           fresh_review=self.marker, key_variables=p['key_variables'])
+
+        if p.get('economic_contract_adoption'):
+            self.common.update(economic_contract_adoption=p['economic_contract_adoption'],
+                               asset_inventory=p['economic_review']['asset_inventory'])
+
+    def scenarios(self):
+        h, p = self.h, self.payload
+        self.assertEqual(h.get()['supervision']['ready'], ['scenario_'+s for s in 'abcde'])
+        for i, author in enumerate(p['review_provenance']['scenario_agents']):
+            if i == 4:
+                h.stage = 'scenario_validation'
+                with self.assertRaises(ValueError):
+                    h.apply('start', agent_id='validator', input_hash='1'*64)
+            self.author('scenario_'+'abcde'[i], author['run_id'], self.common,
+                        p['scenario_runs'][i], p['economic_review']['scenario_models'][i])
+        h.stage = 'scenario_validation'
+        r = h.apply('start', agent_id='validator', input_hash=canonical_hash(self.common))
+        self.lease = r['stages'][h.stage]['lease_id']
+        h.apply('output_contract', lease_id=self.lease, outputs=self.outputs('validation', True),
+                dependencies=self.methods+[self.put('validation-input', self.common)])
+
+    def audit(self):
+        h, p = self.h, self.payload
+        review = p['economic_review']
+        challenge = review.pop('challenge')
+        review.pop('context')
+        body = dict(id='economic-check', kind='agent', agent_id=challenge['reviewer_id'],
+                    label='Economic challenge', stage=h.stage, phase='economic_challenge',
+                    input_hash=challenge['input_hash'], status='running')
+        with self.assertRaisesRegex(ValueError, 'aggregate'):
+            h.apply('activity', activity=body)
+        context = self.web.submit_agent_scenarios(self.conn, 'TEST', p, economic_context_only=True)
+        req = self.put('aggregate-request', p)
+        with self.assertRaisesRegex(ValueError, 'receipt'):
+            h.apply('fresh_aggregate', lease_id=self.lease, request=req, response=self.put('false-aggregate', {}))
+        r = h.apply('fresh_aggregate', lease_id=self.lease, request=req, response=self.put('aggregate', context))
+        audit = audit_input(p, context['economic_review_context'])
+        challenge['input_hash'] = body['input_hash'] = canonical_hash(audit)
+        self.assertEqual(r['fresh_aggregate']['audit_hash'], body['input_hash'])
+        role = self.role('economic_challenger', body['agent_id'], audit)
+        h.apply('activity', activity=body, **role)
+        aid = body['id']
+        h.apply('output_contract', activity_id=aid, lease_id=aid, outputs=self.outputs('audit'),
+                dependencies=self.methods+[role['role_input'], h.contracts['economic-review.md']])
+        files = [self.put('audit-output', challenge), self.put('audit-handoff', {})]
+        h.apply('checkpoint_assignment', activity_id=aid, lease_id=aid, files=files)
+        h.apply('activity', activity=dict(body, status='completed', artifacts=files))
+        p['economic_review'] = dict(audit, challenge=challenge)
+        with self.assertRaisesRegex(ValueError, 'sealed'):
+            self.web.submit_agent_scenarios(self.conn, 'TEST', p)
+        adjudication = dict(fresh_review=self.marker, lead_id='lead', audit_hash=body['input_hash'],
+                            challenge_hash=canonical_hash(challenge), finding_ids=[f['id'] for f in challenge['findings']],
+                            unresolved=False, resolution='Evidence supports the quantified risks.')
+        request = self.put('seal-request', p)
+        with self.assertRaisesRegex(ValueError, 'adjudication'):
+            h.apply('fresh_seal', lease_id=self.lease, request=request,
+                    adjudication=self.put('bad-findings', dict(adjudication, unresolved=True)))
+        r = h.apply('fresh_seal', lease_id=self.lease, request=request, adjudication=self.put('adjudication', adjudication))
+        self.mapping = dict(fresh_review=self.marker, seal_id=r['fresh_seal']['id'], late_omission=False, retired=[],
+                            links=[dict(driver_id='D'+str(i), predecessor_ids=[i],
+                                        reason='Same independently assessed outcome.') for i in range(1,7)])
+
+    def reconcile(self):
+        h, p = self.h, self.payload
+        with self.assertRaisesRegex(ValueError, 'Map all'):
+            h.apply('fresh_lineage', lease_id=self.lease,
+                    document=self.put('bad-mapping', dict(self.mapping, links=self.mapping['links'][1:])))
+        h.apply('fresh_lineage', lease_id=self.lease, document=self.put('mapping', self.mapping))
+        p['fresh_lineage'] = self.mapping
+        with self.assertRaisesRegex(ValueError, 'sealed'):
+            self.web.submit_agent_scenarios(self.conn, 'TEST', dict(p, final_base_reconciliation={'consistent':False}))
+        with self.assertRaisesRegex(ValueError, 'sealed'):
+            self.web.submit_agent_scenarios(self.conn, 'TEST', dict(p, fresh_lineage=dict(self.mapping, links=[])))
+        self.preview = self.web.submit_agent_scenarios(self.conn, 'TEST', p)
+        req, resp = self.put('validation-output', p), self.put('validation-companion', dict(self.preview, ok=True))
+        files = [req, resp, self.put('validation-handoff', {})]
+        h.apply('checkpoint_assignment', lease_id=self.lease, files=files)
+        return h.apply('complete', lease_id=self.lease, artifacts=files, proposal=dict(request=req, preview=resp))
+
+    def test_identical(self):
+        self.begin(identical=True)
+        self.research()
+        self.freeze()
+        self.scenarios()
+        self.audit()
+        r = self.reconcile()
+        self.assertEqual(r['review_outcome'], 'dry_run_complete')
+        self.assertEqual(self.preview['run_count'], 5)
+        self.assertEqual([x['dispositions'] for x in r['fresh_lineage']['dispositions']], [['retained']]*6)
+        with self.assertRaises(ValueError):
+            self.web.submit_agent_scenarios(self.conn, 'TEST', dict(self.payload, dry_run=False))
+
+
+    def test_adopted_economic_assets(self):
+        from economic_assets_test_support import upgrade
+        from economic_contract_compatibility import marker, required_dependencies
+        self.begin()
+        run = self.h.adopt_after_proposal()
+        self.methods.extend(required_dependencies(run))
+        self.payload = dict(upgrade(self.payload, self.conn), economic_contract_adoption=marker(run),
+                            work_review_run_id='run', fresh_review=self.marker, dry_run=True)
+        self.research()
+        self.freeze()
+        self.scenarios()
+        self.audit()
+        self.reconcile()
+        self.assertEqual(self.preview['economic_review_receipt']['version'], 'economic_review_v2')
+
+    def test_real_preparation_report_and_isolation(self):
+        from test_review_handoffs import DispatchTests
+        from work_review_preflight import FEATURES, capabilities
+        from work_supervisor import review_document_hashes
+        r = self.begin()
+        self.assertIn(self.policy['sha256'], review_document_hashes(r))
+        h = self.h
+        h.stage = 'evidence_assembler'
+        files = DispatchTests()
+        files.setUp()
+        self.addCleanup(files.doCleanups)
+        required = {k:v for k,v in capabilities().items() if k in ('capabilities_version', 'economic_review_version',
+                     'policy_version', 'candidate_preflight_version', 'methodology_hashes')}
+        required['required_features'] = [*FEATURES, fresh.VERSION]
+        role = financial.evidence_research_input(self.payload['core_evidence_pack'],
+                                                self.payload['evidence_provenance']['source_manifest'])
+        contracts = [files.raw_file(n, (files.repo/'docs'/n).read_bytes())
+                     for n in ('work-review-preflight.md', fresh.POLICY)]
+        files.plan.update(run_id='run', role=h.stage, requirements=files.file('fresh-required.json', required),
+            input=files.file('inventory.json', role), contracts=contracts,
+            outputs=[dict(path=k+'.json',format='json') for k in ('answer','handoff')])
+        report = files.dispatch()
+        pins = [h.put(pin['path'],(files.root/pin['path']).read_bytes()) for pin in report['files']]
+        kwargs = dict(h.prepare(), role_input=files.plan['input'],
+                      isolation=inputs.isolation(r, h.stage, 'worker', canonical_hash(role)))
+        for bad in (True,False):
+            dispatch = self.put('dispatch-'+str(bad), dict(report, earlier_target=1) if bad else report)
+            params = dict(kwargs, dispatch=dispatch, dependencies=pins+[dispatch])
+            if bad:
+                with self.assertRaisesRegex(RunConflict, 'Dispatch report'):
+                    h.store.update('run', params)
+            else:
+                result = h.store.update('run', params)
+                self.assertEqual(result['stages'][h.stage]['status'],'reserved')
+
+    def test_publication_requires_exact_approval_and_replay(self):
+        self.begin(save=True)
+        self.research()
+        self.freeze()
+        self.scenarios()
+        self.audit()
+        r = self.reconcile()
+        publish = dict(self.payload, dry_run=False)
+        with self.assertRaises(ValueError):
+            self.web.submit_agent_scenarios(self.conn, 'TEST', publish)
+        h = self.h
+        proposal = r['stages']['scenario_validation']['proposal']
+        run = h.approve_and_start(proposal['id'])
+        with self.assertRaises(ValueError):
+            self.web.submit_agent_scenarios(self.conn, 'TEST', dict(publish, business_model='Changed'))
+        saved = self.web.submit_agent_scenarios(self.conn, 'TEST', publish)
+        replay = self.web.submit_agent_scenarios(self.conn, 'TEST', publish)
+        self.assertEqual(saved['version_id'], replay['version_id'])
+        receipt = dict(saved_version_id=saved['version_id'], submission_hash=saved['submission_hash'],
+                       artifacts=[self.put('commit', saved)])
+        h.apply('complete', lease_id=run['stages']['save']['lease_id'], **receipt)
+        h.finish_readback(receipt)
+        self.assertEqual(h.get()['status'], 'completed')
+
+    def test_late_omission_is_durable(self):
+        self.begin()
+        self.research()
+        self.freeze()
+        self.scenarios()
+        self.audit()
+        h = self.h
+        late = self.put('omission', dict(seal_id=self.mapping['seal_id'], omission='Operating lease understated.',
+                                         evidence='Revised maturity table in filing.'))
+        r = h.apply('fresh_omission', document=late)
+        self.assertIn('governed', r['routing']['next_step'])
+        with self.assertRaisesRegex(ValueError, 'governed'):
+            h.apply('fresh_lineage', lease_id=self.lease, document=self.put('mapping', self.mapping))
+        with self.assertRaises(ValueError):
+            h.apply('invalidate', reason='Retune because old price differs', new_input_hash='1'*64)
+        self.assertIsNotNone(h.get()['fresh_seal'])
+
+    def test_isolation_and_admission(self):
+        from work_review_preflight import check_startup, capabilities
+        deployed = capabilities()
+        requirements = dict(deployed, required_features=[fresh.VERSION])
+        self.assertEqual(check_startup(deployed, requirements)['status'], 'compatible')
+        for change in (dict(fresh_review={}), dict(features=[]), dict(work_supervisor={})):
+            with self.assertRaises(ValueError):
+                check_startup(dict(deployed, **change), requirements)
+        h = self.h
+        for change in (dict(full_intent=None), dict(supervised=False), dict(fresh=dict(self.spec, version='old'))):
+            with self.assertRaises(ValueError):
+                h.store.create(**dict(self.args, **change))
+        self.begin()
+        self.assertNotIn('Material five-year driver', json.dumps(h.get()))
+        self.assertEqual(h.store.create(**self.args)['id'], 'run')
+        with self.assertRaises(ValueError):
+            h.store.create(**dict(self.args, fresh=None))
+        h.stage = 'evidence_assembler'
+        research = financial.evidence_research_input(self.payload['core_evidence_pack'],
+                                                     self.payload['evidence_provenance']['source_manifest'])
+        extra = self.put('notes', dict(attachments=[dict(old_target=100)]))
+        params = dict(h.prepare(), **self.role(h.stage, 'worker', research))
+        for key in ('inherited_context', 'memory', 'prior_files', 'attachments', 'private_tools'):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'isolation'):
+                h.store.update('run', dict(params, isolation=dict(params['isolation'], **{key:True})))
+        with self.assertRaisesRegex(ValueError, 'attachment'):
+            h.store.update('run', dict(params, dependencies=params['dependencies']+[extra]))
+        for i, bad in enumerate([{'priorDriver':'old'}, {'source_variable_ids':[1]}, {'tools':[{'toolOutput':'rating'}]},
+                                 {'notes':'Material five-year driver 2'}, {'notes':'Saved target of $120'},
+                                 {'data':[{'attachments':[]}]}, {'data':{'rating':'Buy'}}, {'savedTarget':32}]):
+            obj = deepcopy(research)
+            obj['source_manifest'][0]['extra'] = bad
+            pin = self.put(f'leak{i}', obj)
+            declaration = inputs.isolation(self.run, h.stage, 'worker', canonical_hash(obj))
+            with self.subTest(i=i), self.assertRaises(RunConflict):
+                h.store.update('run', dict(params, role_input=pin, isolation=declaration))
+        self.assertEqual(h.get()['stages'][h.stage]['attempt'], 0)
+        with self.assertRaisesRegex(ValueError, 'distinct isolated'):
+            h.store.update('run', dict(params, agent_id='admin'))
+        reserved = h.store.update('run', params)
+        with self.assertRaisesRegex(ValueError, 'handoff'):
+            h.apply('activity', activity=dict(id='extra', kind='agent', status='running', stage=h.stage,
+                    agent_id='worker', label='Independent discovery', input_hash=canonical_hash(research),
+                    inputs=[dict(node_id='other', artifacts=[extra])]))
+        self.conn.execute('UPDATE analysis_version_key_variables SET confidence=7 WHERE id=1')
+        self.conn.commit()
+        self.assertIn('changed', h.get()['routing']['next_step'])
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            h.apply('activate', lease_id=reserved['stages'][h.stage]['lease_id'], activation_id='one')
+
+    def test_review_coverage_and_no_predispatch_leak(self):
+        self.begin()
+        self.research()
+        h = self.h
+        with self.assertRaises(ValueError):
+            h.apply('fresh_lineage', document=self.put('early', {}))
+        h.stage = 'variable_evidence'
+        other = deepcopy(self.blind)
+        other['variables'] = other['variables'][1:]
+        with self.assertRaisesRegex(ValueError, 'candidate'):
+            h.apply('prepare_assignment', agent_id='test', role_input=self.put('partial', other),
+                    isolation=inputs.isolation(self.run, h.stage, 'test', canonical_hash(other)))
+        self.freeze()
+        h.stage = 'scenario_a'
+        changed = deepcopy(self.common)
+        changed['key_variables'][0]['confidence'] += .1
+        with self.assertRaisesRegex(ValueError, 'preflight'):
+            h.apply('prepare_assignment', agent_id='new', outputs=self.outputs('scenario', True),
+                    dependencies=[h.contracts['economic-review.md']], **self.role(h.stage, 'new', changed))
+        bad = deepcopy(self.payload['key_variable_review_packet'])
+        bad['key_variables'][0]['source_variable_ids'] = []
+        with self.assertRaises(ValueError):
+            inputs.preflight(h.get(), h.archive, bad)
+        self.assertEqual(h.get()['stages']['scenario_a']['attempt'], 0)
+
+
+class Lineage(unittest.TestCase):
+    def test_isolated_recovery_confirmation(self):
+        from tools.review_orchestrator import confirm_isolation
+        run = dict(fresh_id='a'*64)
+        digest = '2'*64
+        declaration = inputs.isolation(run, 'recovery_validator', 'independent', digest)
+        with self.assertRaises(ValueError):
+            confirm_isolation(object(), run, 'recovery_validator', digest)
+        from unittest.mock import Mock
+        host = Mock()
+        host.confirm_isolation.return_value = dict(declaration, inherited_context=True)
+        with self.assertRaises(ValueError):
+            confirm_isolation(host, run, 'recovery_validator', digest)
+        host.confirm_isolation.return_value = declaration
+        self.assertEqual(confirm_isolation(host, run, 'recovery_validator', digest), declaration)
+
+    def test_linked_objection_blocks_recovery_and_publication(self):
+        from review_recovery import operational_hold
+        from work_supervisor import global_hold
+        run = dict(fresh=True, supervisor_version='work_supervisor_v1', fresh_policy=True,
+                   fresh_candidates=True, status='running', activities={'linked':dict(
+                        status='completed', failure={'kind':'analytical_validation'})})
+        self.assertIn('objection', global_hold(run))
+        self.assertEqual(operational_hold(run), 'reconcile_fresh_review')
+
+    def test_nested_saved_claim_is_not_a_candidate(self):
+        claim = dict(driver_id='D1', variable_text='Previously stored original text',
+                     variable_type='Bullish', driver_category='Core Driver', source_ids=['release'])
+        with self.assertRaises(ValueError):
+            inputs.screen(dict(base_case=dict(notes=[claim])), dict(variables=[claim]), candidate_text=True)
+
+
+    def test_split_merge_add_retire_and_unknown(self):
+        prior = {i:dict(variable_text='Driver '+str(i), variable_type='Bullish',
+                        driver_category='Core Driver', confidence=6, importance=8) for i in range(1,7)}
+        rows = [dict(prior[i], driver_id='D'+str(i)) for i in prior]
+        link = lambda i, ids: dict(driver_id='D'+str(i), predecessor_ids=ids, reason='Detailed economic explanation')
+        mapping = dict(links=[link(i, ids) for i,ids in enumerate(([1], [1], [2,3], [], [4], [6]),1)],
+                       retired=[dict(predecessor_id=5, reason='No longer material to revenue.')])
+        originals = deepcopy(rows)
+        stored, removed, types = translate(rows, mapping, prior)
+        self.assertEqual(rows, originals)
+        self.assertEqual(removed[0]['source_variable_id'],5)
+        self.assertEqual([x['dispositions'] for x in types],
+                         [['split'], ['split'], ['merged'], ['added'], ['revised'], ['retained']])
+        for bad in (dict(retired=[]), dict(retired=mapping['retired']*2),
+                    dict(retired=[dict(predecessor_id=1, reason='Conflicts with earlier link.')]),
+                    *(dict(links=[broken]+mapping['links'][1:]) for broken in
+                      [link(1,[True]), link(1,[1.0]),link(1,[1,1]),link(1,[99]),link(2,[1]),dict(link(1,[1]), reason='')])):
+            with self.assertRaises(ValueError):
+                translate(rows,dict(mapping,**bad),prior)

@@ -39,6 +39,9 @@ def global_hold(run, *, deciding_challenge=False, allow_research=False):
         check_host_certainty(run, allow_research=allow_research)
     except RunConflict as exc:
         return str(exc)
+    if run.get('fresh'):
+        from fresh_review import hold
+        return hold(run)
     if not deciding_challenge and run.get('targeted'):
         from targeted_review import hold
         return hold(run)
@@ -81,6 +84,8 @@ def has_record_content(raw):
 
 def review_document_hashes(run):
     documents = {run['input_hashes'][name] for name in METHOD_FILES}
+    if run.get('fresh_policy'):
+        documents.add(run['fresh_policy']['sha256'])
     if run.get('targeted_policy'):
         documents.add(run['targeted_policy']['sha256'])
     support = run.get('supporting_hashes')
@@ -317,6 +322,8 @@ def eligible(run, stage, *, deciding_targeted=False):
     states = run['stages']
     if any(states[s]['status'] != 'completed' for s in STAGES[stage]):
         raise RunConflict('Predecessors incomplete')
+    if run.get('fresh') and stage in VARIABLES and not run.get('fresh_candidates'):
+        raise RunConflict('Freeze the common fresh candidates first')
     if run.get('targeted') and stage in (*SCENARIOS, 'scenario_validation') and not deciding_targeted:
         from targeted_review import check_group
         check_group(run)
@@ -420,6 +427,8 @@ def plan(run, now):
         summary = 'Record the verified targeted scenario decision'
     elif hold:
         summary = hold
+    elif run.get('fresh') and run.get('routing', {}).get('next_step'):
+        summary = run['routing']['next_step']
     elif cycle and cycle['status'] not in {'accepted','superseded'}:
         summary = {'queued': 'Awaiting upstream evidence correction',
                    'verifying': 'Revalidating corrected evidence independently'}.get(
@@ -470,8 +479,14 @@ def plan(run, now):
 def require_current(store, run, *, blind_input=None):
     if not store.archive or not store.unsaved_validator or not store.base_validator:
         raise RunConflict('Managed archive and actual saved-result check required')
-    store.unsaved_validator(run)
-    if blind_input is None:
+    if not run.get('fresh'):
+        store.unsaved_validator(run)
+    if run.get('fresh'):
+        from fresh_review import current
+        current(store, run)
+        if blind_input is not None and run.get('fresh_candidates', {}).get('input_hash') != canonical_hash(blind_input):
+            raise RunConflict('Require the exact run-local fresh candidate set')
+    elif blind_input is None:
         store.base_validator(run['symbol'], run['base_version_id'])
     else:
         store.base_validator(run['symbol'], run['base_version_id'], blind_input=blind_input)
@@ -726,6 +741,10 @@ def check_supporting_document(run, role, raw):
 
 def reserved_document_check(run, path, digest):
     """Protect documents needed later, before a new archive name becomes immutable."""
+    if run.get('fresh'):
+        from fresh_review import POLICY
+        if path.casefold() == POLICY.casefold() and (path != POLICY or digest != run['fresh']['policy_sha256']):
+            raise RunConflict('Filename reserved for the exact fresh review policy')
     if run.get('targeted'):
         from targeted_review import POLICY
         if path.casefold() == POLICY.casefold() and (path != POLICY or digest != run['targeted']['policy_sha256']):
@@ -748,6 +767,9 @@ def reserved_document_check(run, path, digest):
 def check_existing_documents(archive, run, manifest):
     """Apply supervised upload checks to mandatory files archived before opt-in."""
     reserved = {name.casefold() for name in (*METHOD_FILES, *DISPATCH_ROLES.values())}
+    if run.get('fresh'):
+        from fresh_review import POLICY
+        reserved.add(POLICY.casefold())
     if run.get('targeted'):
         from targeted_review import POLICY
         reserved.add(POLICY.casefold())
@@ -980,6 +1002,8 @@ def check_assignment(run, stage, agent, digest):
 
 def adopted_dependencies(run):
     policies = [run['continuation']['document']] if run.get('continuation') else []
+    if run.get('fresh_policy'):
+        policies.append(run['fresh_policy'])
     if run.get('targeted_policy'):
         policies.append(run['targeted_policy'])
     return policies + required_dependencies(run) + economic_dependencies(run)
@@ -1081,6 +1105,9 @@ def prepare(store, run, event, now):
     dispatch = receipt(event['dispatch']) if 'dispatch' in event else None
     if dispatch and dispatch not in refs:
         raise ValueError('Include the dispatch receipt in the assignment dependencies')
+    if run.get('fresh'):
+        from fresh_inputs import supporting_inputs
+        supporting_inputs(store, run, event, refs, capture_map, dispatch)
     reserve = dict(action='reserve', stage=stage, event_id=event['event_id'],
                    input_hash=digest, agent_id=event.get('agent_id'))
     store._transition(run, reserve, now)

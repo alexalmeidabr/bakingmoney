@@ -101,6 +101,9 @@ def orchestrate(run_id, request, host=None):
         event = dict(action='correction_dispatch', event_id=dispatch_id, expected_revision=run['revision'],
             correction_id=c['id'], task=task, dispatch_id=dispatch_id, assignment=assignment_pin,
             claimant_id=str(uuid.uuid4()), host_receipt=stop_pin)
+        if run.get('fresh'):
+            from tools.review_orchestrator import confirm_isolation
+            event['isolation'] = confirm_isolation(host, run, 'correction_coordinator', canonical_hash(assignment))
         # A lost response may have committed; never deliver/replay on uncertainty.
         request(route + '/events', event)
         ack = host.dispatch_evidence_correction(dispatch_id, dict(assignment, originals=originals))

@@ -278,6 +278,18 @@ def check_event(store, run, event):
                 and all(a.get('agent_id') != agent for a in run.get('activities', {}).values()),
                 'Coordinator must be a fresh isolated thread')
         check_coordinator(run, agent)
+        if run.get('fresh'):
+            from fresh_inputs import isolation, screen
+            from fresh_review import current
+            snapshot = current(store, run)
+            require(agent not in run['fresh_contexts'] and agent != run['fresh']['administrator_id']
+                    and same_binding(event.get('isolation'), isolation(run, 'research_coordinator', agent,
+                                                                       canonical_hash(package))),
+                    'Require a fresh isolated research coordinator')
+            for stage in STAGES:
+                for file in run['stages'][stage]['output_bundle']['files']:
+                    content = package['documents'][file['path']]
+                    screen(_json(content.encode()) if file['path'].lower().endswith('.json') else content, snapshot)
         require(not claim and body.get('kind') == 'coordinator' and body.get('stage') == 'evidence_verifier'
                 and body.get('depends_on') == [stage_node_id(s, run['stages'][s]) for s in STAGES]
                 and body.get('agent_id') not in [run['stages'][s]['agent_id'] for s in STAGES]

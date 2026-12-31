@@ -204,6 +204,13 @@ def _dispatch(root, plan, files, historical=False):
     role_input = _json(files.read(plan['input']))
     if not isinstance(role_input, dict) or not role_input:
         raise ValueError('Complete role input must be a nonempty JSON object')
+    if ('fresh_review' in role_input or 'fresh-review.md' in contract_names) and not historical:
+        if ('fresh_review_v1' not in requirements.get('required_features', [])
+                or 'fresh-review.md' not in contract_names):
+            raise ValueError('Require matching fresh review startup and policy for isolated dispatch')
+        policy = next(pin for pin in contracts if Path(pin['path']).name == 'fresh-review.md')
+        if policy['sha256'] != deployed['fresh_review']['sha256']:
+            raise ValueError('Require exact deployed fresh review policy')
     if not isinstance(plan['outputs'], list) or not plan['outputs']:
         raise ValueError('Expected original output files required')
     destinations = set()
@@ -217,9 +224,12 @@ def _dispatch(root, plan, files, historical=False):
         if _conflicts(path, destinations) or _conflicts(path, files.items):
             raise ValueError('Output duplicates another output or conflicts with an input')
         destinations.add(path)
-    report = files.report()
+    return dispatch_receipt(files.report(), plan, startup, actual, canonical_hash(role_input))
+
+
+def dispatch_receipt(report, plan, startup, actual, input_hash):
     report.update(version='review_dispatch_v1', plan=plan,
-        startup_receipt=startup, methodology_hashes=actual, input_hash=canonical_hash(role_input),
+        startup_receipt=startup, methodology_hashes=actual, input_hash=input_hash,
         status='files_ready_for_coordinator_checks',
         scope='Local file readiness only; live observation freshness, stage dependencies, full role input coverage and independence require coordinator checks.')
     return report

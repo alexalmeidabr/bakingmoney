@@ -1066,3 +1066,17 @@ for(const desktop of [true,false])test('cross-phase transfers have their own rou
  if(!desktop)assert.match(transfers[0].getAttribute('d'),/V/,'avoid crossing the validation header on mobile');
  b.renderer.clear();
 });
+
+test('isolated full review shows the comparison boundary independently of targeted intake',()=>{
+ const b=browser(async()=>new Response('{}'));
+ const record=run();
+ record.routing={version:'fresh_review_v1',sealed:false};
+ b.renderer.render(record,{mode:'company'});
+ assert.match(b.host.querySelector('.wr-routing').textContent,/Fresh full review.*comparison held/);
+ record.routing={...record.routing,sealed:true,hold:'Late omission requires revalidation'};
+ b.renderer.render(record,{mode:'company'});
+ assert.match(b.host.querySelector('.wr-routing').textContent,/audit sealed.*Late omission/);
+ record.routing={...record.routing,reconciled:true,hold:null};
+ b.renderer.render(record,{mode:'company'});
+ assert.match(b.host.querySelector('.wr-routing').textContent,/predecessor mapping reconciled/);
+});

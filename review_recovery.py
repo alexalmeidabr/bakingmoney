@@ -23,6 +23,13 @@ def binding(run, stage, activity_id=None):
         stage=stage, attempt=s.get('attempt',1), lease_id=s.get('lease_id',s.get('id')), agent_id=s['agent_id'],
         input_hash=s['input_hash'], methodology_hashes=copy.deepcopy(run['input_hashes']))
     if activity_id: result['activity_id']=activity_id
+    if run.get('fresh'):
+        from fresh_review import marker
+        result['fresh_review'] = marker(run)
+        entry = run['fresh_contexts'].get(s['agent_id'])
+        if entry:
+            from agentic_review_provenance import canonical_hash
+            result['isolation_hash'] = canonical_hash(entry)
     if run.get('targeted'):
         result['target_id'] = run['target_id']
         if stage in ('scenario_a', 'scenario_b', 'scenario_c', 'scenario_d', 'scenario_e', 'scenario_validation'):
@@ -200,6 +207,8 @@ def check_archive_identity(run, manifest):
     # Contextual pins remain in the wire binding, outside the canonical ten.
     if any(pinned.get(name) != value for name, value in archived.items() if name not in METHOD_FILES):
         raise ValueError('Managed archive additional dependency pins differ')
+    if run.get('fresh') and manifest.get('research_cutoff') != run['fresh']['cutoff']:
+        raise ValueError('Fresh review cutoff differs from the original archive')
     if run.get('targeted') and manifest.get('research_cutoff') != run['targeted']['cutoff']:
         raise ValueError('Targeted archive cutoff differs from the original issue')
 
@@ -208,6 +217,9 @@ def validate_archive_event(archive, run, event):
     stage=event.get('stage'); aid=event.get('activity_id'); s=target(run,stage,aid)
     if event['action']=='output_contract':
         c=contract(run,stage,event.get('dependencies'),event.get('outputs'),aid)
+        if run.get('fresh'):
+            from fresh_inputs import check_contract
+            check_contract(archive, run, stage, s, c)
         if run.get('targeted') and run.get('targeted_policy') not in c['dependencies']:
             raise ValueError('Include the exact adopted targeted policy in every assignment')
         m=archive.get(run['symbol'],run['id'])
@@ -219,7 +231,7 @@ def validate_archive_event(archive, run, event):
                 check_peer_dependencies(archive, run, stage, c['dependencies'], m['files'])
             elif aid and stage in AUTHOR_STAGES and s.get('kind') == 'agent':
                 check_peer_dependencies(archive, run, stage, c['dependencies'], m['files'], agent=s['agent_id'])
-            elif not aid and stage == 'scenario_validation' and (run.get('economic_contract') or run.get('targeted')):
+            elif not aid and stage == 'scenario_validation' and (run.get('economic_contract') or run.get('targeted') or run.get('fresh')):
                 records = [p for p in c['outputs'] if p['kind'] in {'output', 'companion'}
                            and p['path'].lower().endswith('.json')]
                 if len(records) < 2:
@@ -353,6 +365,10 @@ def operational_hold(run):
             check_host_certainty(run)
         except RunConflict:
             return 'reconcile_delivery'
+        if run.get('fresh'):
+            from fresh_review import hold
+            if hold(run):
+                return 'reconcile_fresh_review'
         if run.get('targeted'):
             from targeted_review import active_finding
             if active_finding(run):
@@ -562,6 +578,9 @@ def linked_execution(connection, symbol, run_id):
     result = execution_summary(run)
     if run.get('targeted'):
         from targeted_review import status
+        run['routing'] = status(run)
+    if run.get('fresh'):
+        from fresh_review import status
         run['routing'] = status(run)
     from review_execution import execution_state, lifecycle_events, runtime_accounting
     from review_presentation import presentation

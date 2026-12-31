@@ -40,7 +40,7 @@ def _explanation(value):
     return isinstance(value, str) and len(value.strip()) >= 12
 
 
-def review_key_variable_packet(packet, *, saved_variable_ids=None):
+def review_key_variable_packet(packet, *, saved_variable_ids=None, fresh_marker=None):
     """Return blocking issues and, only when ready, additive support preview.
 
     Schema is intentionally separate from the live variable save format. The
@@ -49,6 +49,10 @@ def review_key_variable_packet(packet, *, saved_variable_ids=None):
     """
     if not isinstance(packet, dict) or packet.get("methodology_version") != FIVE_YEAR_OUTCOME_V2:
         raise ValueError(f"methodology_version must be {FIVE_YEAR_OUTCOME_V2}")
+    if (packet.get('fresh_review') != fresh_marker or (fresh_marker is not None and saved_variable_ids is not None)
+            or (fresh_marker is None and isinstance(packet.get('key_variables'), list)
+                and any(isinstance(v, dict) and 'driver_id' in v for v in packet['key_variables']))):
+        raise ValueError('Fresh variables require the matching isolated journal preflight')
     base = packet.get("base_case")
     if not isinstance(base, dict) or not isinstance(base.get("as_of"), str):
         raise ValueError("base_case.as_of must be an ISO date")

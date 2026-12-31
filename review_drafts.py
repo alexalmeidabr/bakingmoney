@@ -198,7 +198,7 @@ def author_check(body, formats):
             need(record.get('role') == VARIABLE_ROLES[stage] and record.get('run_id') == identity['agent_id'],
                  'Match reviewer role and run_id to your assigned thread.')
             validate_variable_reviewer(record, identity['input_hash'],
-                                       {row['source_variable_id'] for row in common['variables']})
+                                       {row['driver_id' if 'fresh_review' in common else 'source_variable_id'] for row in common['variables']})
         elif stage.startswith('scenario_'):
             return check_scenario(record, document('companion'), identity, common)
         else:
@@ -248,20 +248,27 @@ def private_draft_report(root, plan):
         draft = checked_json(raw.encode())
         need(isinstance(draft, dict), 'Expected a JSON draft object.')
         if plan['role'] == 'lead':
-            frozen = {k: draft[k] for k in ('key_variables', 'removed_variables')}
-            expected = {r['source_variable_id'] for r in inputs['variables']}
+            if 'fresh_review' in inputs:
+                from fresh_inputs import candidate_ids, final_set
+                final_set(inputs, draft['key_variables'])
+                expected = candidate_ids(inputs)
+                frozen = dict(fresh_review=inputs['fresh_review'], key_variables=draft['key_variables'])
+            else:
+                frozen = {k: draft[k] for k in ('key_variables', 'removed_variables')}
+                expected = {r['source_variable_id'] for r in inputs['variables']}
             lead = draft['lead']
             if lead.get('unresolved_issue_count'):
                 raise AnalyticalHold('Unresolved lead issues.')
             need(type(lead.get('unresolved_issue_count')) is int, 'Require an integer issue count.')
             validate_lead_adjudication(lead, canonical_hash(frozen), expected)
         else:
-            review = inputs['economic_review']
+            review = inputs if 'fresh_material' in inputs else inputs['economic_review']
             need(review['version'] in SUPPORTED_VERSIONS and 'challenge' not in review,
                  'Use the frozen pre-challenge economic review.')
             if draft.get('unresolved_material_count'):
                 raise AnalyticalHold('Unresolved economic challenge.')
-            allowed = {s['source_id'] for s in inputs['source_manifest'] if s['status'] == 'accessible'}
+            source = inputs.get('fresh_material', inputs)
+            allowed = {s['source_id'] for s in source['source_manifest'] if s['status'] == 'accessible'}
             validate_challenge(dict(review, challenge=draft), review['context'], allowed,
                                review['version'] == ASSET_VERSION)
 

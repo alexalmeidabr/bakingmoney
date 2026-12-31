@@ -92,6 +92,12 @@ def _score(value):
 
 def _ids(records, label, expected):
     _require(isinstance(records, list), f"{label} records are required")
+    if expected and all(type(value) is str for value in expected):
+        ids = [row.get('driver_id') if isinstance(row, dict) and not any(
+               k in row for k in ('source_variable_id', 'source_variable_ids')) else None for row in records]
+        _require(all(type(key) is str for key in ids) and len(ids) == len(expected) and set(ids) == expected,
+                 f"{label} must cover every run-local candidate once")
+        return
     ids = [item.get("source_variable_id") if isinstance(item, dict) else None
            for item in records]
     _require(all(type(source_id) is int for source_id in ids)
@@ -131,6 +137,9 @@ def validate_variable_reviewer(reviewer, input_hash, expected):
     _require(reviewer.get("input_hash") == input_hash
              and reviewer.get("blind_first_pass") is True,
              f"{role} reviewer must attest to the shared score-blind first pass")
+    if expected and all(type(value) is str for value in expected):
+        _require(_text(reviewer.get('omissions_and_overlap')) and reviewer.get('material_omissions') == [],
+                 "Resolve material omissions with full independent coverage before freezing")
     records = reviewer.get("records")
     _ids(records, f"{role} reviewer", expected)
     for record in records:
@@ -146,32 +155,34 @@ def validate_variable_reviewer(reviewer, input_hash, expected):
                      f"{role} reviewer needs confidence and evidence for/against")
 
 
-def validate_full_review_provenance(payload, symbol, base_version_id, saved_rows):
+def validate_full_review_provenance(payload, symbol, base_version_id, saved_rows, *, fresh_input=None):
     """Validate a complete v2 full-review trail and return its compact receipt."""
     proof = payload.get("review_provenance")
     _require(isinstance(proof, dict), "A full v2 review requires review_provenance")
     packet = payload["key_variable_review_packet"]
     pack = payload["core_evidence_pack"]
-    blind_input = blind_reviewer_input(symbol, base_version_id, pack,
-                                      packet["base_case"], saved_rows)
-    input_hash = canonical_hash(blind_input)
-    pack_hash = canonical_hash(pack)
-    final_set_hash = canonical_hash({
-        "key_variables": payload["key_variables"],
-        "removed_variables": payload.get("removed_variables", []),
-    })
+    if fresh_input is not None:
+        from fresh_inputs import candidate_ids, frozen
+        blind_input = fresh_input
+        expected = candidate_ids(fresh_input)
+        final_set = frozen(fresh_input, payload['key_variables'])
+        _require(proof.get('fresh_review') == fresh_input['fresh_review']
+                 and len(payload['scenario_runs']) == 5, "Fresh provenance requires all five authors")
+    else:
+        _require('fresh_review' not in proof, 'Fresh provenance requires an isolated journal')
+        blind_input = blind_reviewer_input(symbol, base_version_id, pack, packet["base_case"], saved_rows)
+        expected = {row["id"] for row in saved_rows}
+        final_set = {"key_variables": payload["key_variables"],
+                     "removed_variables": payload.get("removed_variables", [])}
     _require(_matching_hash(proof.get("input_hash"), blind_input),
              "Reviewer input hash differs from the score-blind saved Base and evidence")
     _require(_matching_hash(proof.get("pack_hash"), pack),
              "Reviewer evidence-pack hash differs from the submitted pack")
-    final_set = {"key_variables": payload["key_variables"],
-                 "removed_variables": payload.get("removed_variables", [])}
     _require(_matching_hash(proof.get("final_set_hash"), final_set),
              "Lead final-set hash differs from the submitted variables")
     input_hash = proof["input_hash"]
     pack_hash = proof["pack_hash"]
     final_set_hash = proof["final_set_hash"]
-    expected = {row["id"] for row in saved_rows}
     run_ids = validate_variable_reviewers(proof.get("reviewers"), input_hash, expected)
     lead = proof.get("lead")
     validate_lead_adjudication(lead, final_set_hash, expected)

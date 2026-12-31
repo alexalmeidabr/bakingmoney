@@ -1,5 +1,13 @@
 # Work-agent scenario submission
 
+For [fresh_review_v1](fresh-review.md), bind the supervised work_review_run_id
+and fresh_review in the packet, proof and request. Use run-local driver_id fields
+and the matching preflight. Omit historical IDs and removals from the analytical
+request. Obtain the actual read-only context and seal the independent audit
+before adding the separate fresh_lineage mapping. Only new_version is eligible.
+Reproduce all five originals, model findings and aggregate before dry run and
+again before an explicitly approved publication.
+
 Before substantial dispatch, compare adopted contracts and methodology hashes with
 `GET /api/work-review/capabilities`; see [work-review-preflight.md](work-review-preflight.md).
 Candidate readiness is available before independent claim verification. Neither

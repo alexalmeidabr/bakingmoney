@@ -237,7 +237,11 @@ def coordinate(client, host, root, run_id, *, reconcile=False, expected=None, co
                 message='Coordinator dispatch committed. Reconcile this exact thread after any interruption.',
                 depends_on=[stage_node_id(s,stages[s]) for s in STAGES])
             write_once(root, key+'-intent.json', dict(thread=thread, model=model, input_hash=identity))
-            run = post(client, run, key, action='activity', activity=activity, research_model=model)
+            context = {}
+            if run.get('fresh'):
+                from fresh_inputs import isolation
+                context['isolation'] = isolation(run, 'research_coordinator', thread, identity)
+            run = post(client, run, key, action='activity', activity=activity, research_model=model, **context)
             active = run['activities'][key]
             require(active['agent_id']==thread and active['status']=='running'
                     and not active.get('historical') and not run.get('unresolved_blockers')

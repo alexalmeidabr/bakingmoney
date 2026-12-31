@@ -1,5 +1,14 @@
 # BakingMoney development and Work reviews
 
+For newly authorized full re-evaluations use [fresh-review.md](docs/fresh-review.md)
+after verifying fresh_review_v1 and explicitly adopting its archived policy.
+Keep the administrative comparison separate. Isolate all analytical roles from
+company history in Work, including the lead and auditor. Rebuild evidence, the
+annual Base and run-local candidates. Require three complete reviews, one
+preflighted freeze and all five authors. Seal the independent audit of every
+model and actual aggregate before opening historical lineage. Never retune
+sealed work or relabel score-blind historical runs.
+
 Follow `docs/work-review-recovery.md` for durable original outputs. Register full
 dependency/output contracts before dispatch, preserve and independently read back
 each finished original promptly, and checkpoint complete bundles without waiting

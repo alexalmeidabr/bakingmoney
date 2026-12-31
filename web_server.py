@@ -455,7 +455,7 @@ def validate_review_base(symbol, base_version_id, *, blind_input=None):
         conn.close()
 
 
-def targeted_baseline(symbol, base_version_id):
+def targeted_baseline(symbol, base_version_id, *, fresh=False):
     """Pin the complete saved case and applicable settings, excluding live quote/portfolio data."""
     from review_runs import RunConflict
     from agentic_review_provenance import canonical_hash
@@ -473,6 +473,11 @@ def targeted_baseline(symbol, base_version_id):
                       'analysis_external_scenarios'):
             snapshot[table] = [dict(record) for record in conn.execute(
                 f'SELECT * FROM {table} WHERE analysis_version_id=? ORDER BY rowid', (base_version_id,))]
+        if fresh:
+            snapshot['outlier_filter'] = get_scenario_generation_config(conn)['scenario_outlier_filter_enabled']
+            private = [row['business_model_text'], row['business_summary_text']]
+            return dict(sha256=canonical_hash(snapshot), variables=_base_variable_rows(conn, base_version_id),
+                        private_text=private)
         return dict(sha256=canonical_hash(snapshot), variables=_base_variable_rows(conn, base_version_id))
 
 
@@ -489,7 +494,7 @@ def validate_review_unsaved(run):
         require_unsaved(conn, run)
 
 
-def validate_supervised_preview(run, payload, *, economic_context_only=False):
+def validate_supervised_preview(run, payload, *, economic_context_only=False, seal_only=False):
     """Called under the journal writer lock. Re-run only the dry validator."""
     if payload.get('dry_run') is not True:
         raise ValueError('Dry run required')
@@ -498,7 +503,7 @@ def validate_supervised_preview(run, payload, *, economic_context_only=False):
         check_submission(run, payload, evaluation_archive())
     with closing(get_db_connection()) as conn:
         return _submit_agent_scenarios(conn, run['symbol'], payload, tracked_run=run,
-                                       economic_context_only=economic_context_only)
+                                       economic_context_only=economic_context_only, seal_only=seal_only)
 
 
 def _work_business_description(symbol, base, payload):
@@ -551,7 +556,11 @@ def _verify_saved_work_inputs(conn, run, version_id, preview, proposal):
             or not matches(version['raw_ai_response'], _work_submission_record(request, preview))):
         raise RunConflict('Saved evidence or author records differ from the approved submission')
 
-    variables = _normalize_manual_key_variables(request['key_variables'])
+    supplied = request['key_variables']
+    if run.get('fresh'):
+        from fresh_validation import translate
+        supplied, _, _ = translate(supplied, request['fresh_lineage'])
+    variables = _normalize_manual_key_variables(supplied)
     # A later edit to the old Base must not rewrite the history of a saved
     # removal or reclassify a justified change as an unchanged variable.
     changes = preview.get('variable_change_review')
@@ -604,6 +613,8 @@ def _verify_saved_work_inputs(conn, run, version_id, preview, proposal):
 
 def _work_submission_record(payload, preview):
     return dict(source='work_agents', base_version_id=preview['base_version_id'],
+                **({'fresh_lineage': payload['fresh_lineage'], 'fresh_review': payload['fresh_review'],
+                    'fresh_receipt': preview['fresh_receipt']} if 'fresh_receipt' in preview else {}),
                 probability_meta=preview['probability_meta'], runs=payload['scenario_runs'],
                 evidence_provenance=payload.get('evidence_provenance') if preview.get('evidence_provenance_receipt') else None,
                 evidence_provenance_receipt=preview.get('evidence_provenance_receipt'),
@@ -10821,10 +10832,14 @@ def submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=False
                                       tracked_run=tracked_run, review_store=store)
 
 
-def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=False, tracked_run=None, review_store=None):
+def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=False, tracked_run=None, review_store=None,
+                            seal_only=False):
     """Import Work-agent passes using the existing scenario and probability calculations."""
     if not isinstance(payload, dict):
         raise ValueError("JSON object is required")
+    fresh = bool(tracked_run and tracked_run.get('fresh'))
+    if not fresh and (seal_only or 'fresh_review' in payload or 'fresh_lineage' in payload):
+        raise AnalysisConflictError('Fresh analysis requires its current isolated review journal')
     if 'targeted_decision_id' in payload and not (tracked_run and tracked_run.get('targeted')):
         raise AnalysisConflictError('Targeted decision requires its exact review journal')
     if economic_context_only:
@@ -10903,6 +10918,12 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
         raise AnalysisConflictError('Supervised full reviews require new_version')
     from economic_contract_compatibility import check_submission as check_economic_contract
     try:
+        if fresh:
+            from fresh_validation import check_submission as check_fresh
+            from review_proposal import _blind_packet
+            fresh_store = review_store_for_work()
+            check_fresh(fresh_store, tracked_run, payload, context_only=economic_context_only, sealing=seal_only)
+            fresh_input = _blind_packet(tracked_run, fresh_store.archive)
         check_economic_contract(tracked_run, payload, evaluation_archive(), context_only=economic_context_only)
     except ValueError as exc:
         raise AnalysisConflictError(str(exc)) from exc
@@ -10943,7 +10964,14 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
                 "SELECT id FROM analysis_version_key_variables WHERE analysis_version_id = ?", (base_version_id,),
             )]
             try:
-                review = review_key_variable_packet(packet, saved_variable_ids=saved_ids)
+                if fresh:
+                    from fresh_inputs import reviewed_set
+                    from review_recovery import same_binding
+                    final, review = reviewed_set(packet, fresh_input)
+                    if not same_binding(final, supplied_variables):
+                        raise AnalysisValidationError('Submitted fresh set differs from reviewed content')
+                else:
+                    review = review_key_variable_packet(packet, saved_variable_ids=saved_ids)
             except ValueError as exc:
                 raise AnalysisValidationError(str(exc)) from exc
             if review["status"] != "ready_for_analyst_review":
@@ -10954,12 +10982,16 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
                     raise AnalysisValidationError(f"key_variables[{index}] differs from the preflight packet")
             if len(packet["key_variables"]) != len(supplied_variables) or packet.get("removed_variables", []) != payload.get("removed_variables", []):
                 raise AnalysisValidationError("Submitted variables/removals must match the preflight packet")
-        variables = _normalize_manual_key_variables(supplied_variables)
+        storage_rows, removals = supplied_variables, payload.get("removed_variables")
+        if fresh and not (economic_context_only or seal_only):
+            from fresh_validation import translate
+            previous = {r['id']: r for r in _base_variable_rows(conn, base_version_id)}
+            storage_rows, removals, dispositions = translate(supplied_variables, payload['fresh_lineage'], previous)
+        variables = _normalize_manual_key_variables(storage_rows)
         if len(variables) < 6:
             raise AnalysisValidationError("A full analysis needs at least six material key variables")
-        removed_variables = validate_variable_change_review(
-            conn, base_version_id, variables, payload.get("removed_variables")
-        )
+        if not (fresh and (economic_context_only or seal_only)):
+            removed_variables = validate_variable_change_review(conn, base_version_id, variables, removals)
     else:
         variables = [
             dict(row) for row in conn.execute(
@@ -10973,6 +11005,9 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
         raise ValueError("Base version has no key variables")
     support_preview = _version_support_preview(variables) if score_methodology == FIVE_YEAR_OUTCOME_V2 else None
 
+    if fresh:
+        from fresh_inputs import local_support
+        support_preview = local_support(support_preview, supplied_variables)
     raw_runs = payload.get("scenario_runs")
     if not isinstance(raw_runs, list) or not 1 <= len(raw_runs) <= 20:
         raise ValueError("scenario_runs must contain 1 to 20 independent runs")
@@ -11072,15 +11107,18 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
     provenance_receipt = None
     economic_receipt = None
     if supplied_variables is not None and score_methodology == FIVE_YEAR_OUTCOME_V2:
-        saved_rows = _blind_review_rows(conn, base_version_id)
+        saved_rows = None if fresh else _blind_review_rows(conn, base_version_id)
         try:
             provenance_receipt = validate_full_review_provenance(
-                payload, symbol, base_version_id, saved_rows,
+                payload, symbol, base_version_id, saved_rows, fresh_input=fresh_input if fresh else None,
             )
         except AgenticProvenanceError as exc:
             raise AnalysisValidationError(str(exc)) from exc
         preview["review_provenance_receipt"] = provenance_receipt
         preview["evidence_provenance_receipt"] = evidence_receipt
+        if fresh:
+            from review_proposal import verify_preflights
+            verify_preflights(tracked_run, evaluation_archive(), payload, preview)
         if tracked_run and tracked_run.get('targeted'):
             from review_proposal import verify_preflights
             verify_preflights(tracked_run, evaluation_archive(), payload, preview)
@@ -11102,6 +11140,19 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
             except EconomicReviewError as exc:
                 raise AnalysisValidationError(str(exc)) from exc
         preview["economic_review_receipt"] = economic_receipt
+        if fresh:
+            from review_proposal import fingerprint
+            economics = dict(context=review_context(payload, final_scenarios, retained_indices),
+                             audit=economic_receipt, provenance=provenance_receipt,
+                             evidence=evidence_receipt, support=support_preview)
+            if seal_only:
+                return dict(economics_hash=fingerprint(economics), audit_hash=economic_receipt['challenge_input_hash'])
+            sealed = tracked_run['fresh_seal']
+            if (sealed['economics']['economics_hash'] != fingerprint(economics)
+                    or dispositions != tracked_run['fresh_lineage']['dispositions']):
+                raise AnalysisConflictError('Fresh economics or predecessor reconciliation changed')
+            preview['fresh_receipt'] = dict(payload['fresh_review'], seal_id=sealed['id'],
+                lineage_hash=tracked_run['fresh_lineage']['hash'], dispositions=dispositions, **sealed['economics'])
     elif economic_context_only:
         raise AnalysisValidationError("Economic context requires a full v2 Work-agent review")
     elif payload.get("economic_review") is not None:
@@ -19135,7 +19186,20 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
                     (latest_id,),
                 )
             ] if latest_id is not None else []
-            result = review_key_variable_packet(payload, saved_variable_ids=saved_ids)
+            if 'fresh_review' in payload:
+                from fresh_inputs import preflight
+                from fresh_review import current, hold, require
+                store = review_store_for_work()
+                try:
+                    run = store.get(payload.get('work_review_run_id'))
+                except KeyError as exc:
+                    raise ValueError('Require the matching fresh review journal') from exc
+                require(run.get('fresh') and run['symbol'] == symbol and not hold(run)
+                        and run['status'] not in ('completed', 'cancelled'), 'Open matching fresh journal required')
+                current(store, run)
+                result = preflight(run, store.archive, payload)
+            else:
+                result = review_key_variable_packet(payload, saved_variable_ids=saved_ids)
             return self._send_json({"ok": True, "symbol": symbol,
                                     "base_version_id": latest_id, **result})
         except ValueError as exc:

@@ -40,6 +40,9 @@ publication authority, including after a successful preview.
    the issuer is busy. Reconcile repeat arrivals against the existing journal.
    A later material development needs its own revision and fresh assessment.
    Keep the decision tied to the exact original revision when posting updates.
+   Syndicated copies cannot replace the original story. Post new disclosures
+   without the previous review link, then assess the new revision. For progress
+   updates preserve the title, factual summary, sources and material timestamp.
 4. Use the identical UTC cutoff and method pins in the managed archive. Archive
    the exact `targeted-review.md`, independently read it back, compare its bytes
    with the deployed metadata, then record `adopt_targeted_review` with `version`,
@@ -84,7 +87,8 @@ quote cannot authorize changing the saved case.
   checkpoint each original immediately. Use null stage, activity ID as both
   activity and lease ID, ten canonical files, adopted dependencies, screen
   receipt and one new JSON output and handoff per author. Keep private first
-  passes. Independently retrieve the complete bundle before recording completion.
+  passes. Reserve impact, proposal, reconciliation and resolution IDs for these
+  independent roles. Independently retrieve the complete bundle before recording completion.
   Preserve normal measurement and host requirements. Records cannot prove
   reading, independence, analytical completeness or worker termination.
 * Every review output binds `target_id`, `agent_id`, `input_hash`, `reason`,
@@ -127,7 +131,10 @@ each changed successor's zero-based `index`, `prior` rows with their IDs and
 `new` fields. Append retirements with one prior, null new and the justification
 as `reason`. Use variable_text, variable_type, driver_category, confidence and
 importance. Every predecessor must be accounted for. Additions have empty
-prior lists. Preserve one-to-many and many-to-one lineage.
+prior lists. Preserve one-to-many and many-to-one lineage. Use
+`source_variable_ids` for predecessor IDs. Any additional singular ID must
+match the sole predecessor. The comparison trims surrounding whitespace
+just as the submission endpoint does.
 
 | Result | Required action |
 | --- | --- |
@@ -151,7 +158,9 @@ with ID `resolution_N`, where N is the current length of `targeted_findings`.
 Use the finding document as the common input, plus the screen if available
 and the affected report files. Include the exact `finding` receipt and
 `resolved: true` only after verification. Record `resolve_targeted_hold` with
-that finding and lead reason. Do not overwrite any original. Model-only
+that finding and lead reason. Both the verifier and the lead must have no
+remaining objection. A resolution releases only its named hold. Keep other
+assignments and findings intact. Do not overwrite any original. Model-only
 questions stay held for a separate decision. Existing adopted amendment,
 linked finding and host-stop gates still apply. Preserve uncertain returns and
 reconcile before continuing. Never infer a stopped host or repeat a completed
@@ -162,7 +171,8 @@ For a five decision, verify reservations and activated bindings against
 and register its output contract. Record the three measured phases in order.
 During preparation include `work_review_run_id`, `targeted_decision_id`,
 `mode: "new_version"`, `dry_run: true`, the Evidence Pack, original models
-and the pinned methods. Obtain the actual economic context before adding a
+and the pinned methods. A new analytical objection pauses further scenario
+assignments, recovery and preview until resolved. Obtain the actual economic context before adding a
 challenge. Record `targeted_aggregate` with the active `lease_id`, archived
 context `request` and `response` receipts. Use the resulting `audit_hash` for
 the independent auditor's input with the returned context. Preserve the audit,
@@ -172,7 +182,9 @@ supervised reconciliation. Report it as an unsaved preview.
 
 A separate full review on the same Base after targeted work requires fresh
 `full_intent` with intent `full`, independent authorization_id and reason.
-Use no targeted parent. For separately authorized scenario-only work on that
+Use no targeted parent. If this separate full review itself needs explicit
+replacement, use a fresh `replacement.full_intent` and preserve supervision,
+read-only mode and all abandonment safeguards. For separately authorized scenario-only work on that
 Base, preserve the normal unchanged-variable submission, overlay title, weight,
 mode, evidence and approval rules. Supply a separate `scenario_only_intent` with
 intent `saved_variables` or `overlay` and an independent authorization_id. Never

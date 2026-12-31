@@ -199,7 +199,9 @@ def check_challenge_decision(store, run, reviewers, artifacts, decision):
     if hold:
         raise RunConflict(hold)
     require_current(store, run)
-    if decision != 're_evaluate':
+    # An independent resolution releases only its named hold. The remaining
+    # assignments still have to finish before the next targeted decision.
+    if decision not in ('re_evaluate', 'resolve_targeted_hold'):
         check_activities(run)
     if any(a['agent_id'] != a['agent_id'].strip() for a in reviewers):
         raise RunConflict('Require exact independent challenge reviewer IDs')

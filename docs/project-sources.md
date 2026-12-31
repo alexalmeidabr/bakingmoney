@@ -5,7 +5,8 @@
 After merge and restart, refresh MCP discovery. Verify `targeted_review_v1`,
 the advertised policy bytes and all ten method hashes. Replace the Stock Analysis
 and Work Review Operations canonical files together, plus Challenge Review,
-`work-supervisor.md`, `work-review-preflight.md` and this guide. Add `targeted-review.md`. Retain the separate
+`work-supervisor.md`, `work-review-preflight.md`, `review-replacement.md` and
+this guide. Add `targeted-review.md`. Retain the separate
 News Monitoring pilot with the section 5 amendment in the new policy. Use only
 the new targeted paragraph below when updating Project instructions. Preserve
 prior runs, approvals, history, budget counters and archived sources. Do not

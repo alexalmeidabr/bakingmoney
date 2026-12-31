@@ -56,7 +56,7 @@ def check_separate_intent(runs, payload):
             and type(payload.get('base_version_id')) is int
             and key(spec['authorization_id']) and spec['intent'] in ('saved_variables', 'overlay')
             and payload.get('mode') == ('add_to_existing' if spec['intent'] == 'overlay' else 'new_version')
-            and not any(k in payload for k in ('targeted_decision_id', 'work_review_run_id', 'key_variables',
+            and not any(k in payload for k in ('targeted', 'full_intent', 'targeted_decision_id', 'work_review_run_id', 'key_variables',
                 'removed_variables', 'key_variable_review_packet', 'review_provenance', 'economic_review')),
             'Require independent authorization for unchanged saved variables')
     for run in runs.values():
@@ -68,7 +68,7 @@ def check_separate_intent(runs, payload):
                     'Resolve targeted work first and obtain independent authorization')
 
 
-def admit(store, c, run, targeted, full_intent):
+def admit(store, c, run, targeted, full_intent, *, replacing_full=False):
     """Serialize event identity and Base checks with both news and review admission."""
     history = [dict(id=row[0], targeted=json.loads(row[1]) if row[1] else None,
                     full_intent=json.loads(row[2]) if row[2] else None) for row in c.execute("""
@@ -85,7 +85,7 @@ def admit(store, c, run, targeted, full_intent):
                     and set(full_intent) == {'intent', 'authorization_id', 'reason'}
                     and full_intent['intent'] == 'full' and key(full_intent['authorization_id'])
                     and run.get('supervisor_version')
-                    and not any(r['id'] == run.get('parent_run_id')
+                    and not any((r['id'] == run.get('parent_run_id') and not replacing_full)
                                 or full_intent['authorization_id'] == (r.get('targeted') or r['full_intent'])['authorization_id']
                                 for r in history),
                     'Require independent authorization for a new full review, never relabel targeted work')
@@ -112,24 +112,42 @@ def admit(store, c, run, targeted, full_intent):
     if t['intent'] == 'news':
         require(c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='news_story_revisions'").fetchone(),
                 'Record the news revision first')
-        row = c.execute("""SELECT revision,digest,data FROM news_story_revisions
+        row = c.execute("""SELECT revision,digest,data,overview FROM news_story_revisions
                          WHERE symbol=? AND story_id=? ORDER BY revision DESC LIMIT 1""",
                         (run['symbol'], t['issue_id'])).fetchone()
         require(row and row[0] == t['revision'] and
                 json.loads(row[2]).get('base_version_id', run['base_version_id']) == run['base_version_id'],
                 'Require current news revision and matching issuer and Base')
         run['story_digest'] = row[1]
+    event_owner = prior_news = None
     for prior in history:
         p = prior.get('targeted')
         if not p:
             continue
         if p['issue_id'].casefold() == t['issue_id'].casefold():
             require(t['revision'] > p['revision'], 'Reconcile existing issue revision in ' + prior['id'])
-        if p['event_id'].casefold() == t['event_id'].casefold():
-            # A second story about the same event gets a disposition, never a second author group.
-            if t['issue_id'] != p['issue_id']:
-                require(t['intent'] != 'user_challenge', 'Reconcile existing event in ' + prior['id'])
-                run.setdefault('duplicate_of', prior.get('id'))
+            if p['intent'] == t['intent'] == 'news' and p['event_id'].casefold() == t['event_id'].casefold():
+                prior_news = prior
+        if event_owner is None and p['event_id'].casefold() == t['event_id'].casefold():
+            event_owner = prior
+    # Syndication never transfers ownership of the underlying event. A later
+    # revision of its original issue gets a fresh novelty assessment.
+    if event_owner and event_owner['targeted']['issue_id'].casefold() != t['issue_id'].casefold():
+        require(t['intent'] != 'user_challenge', 'Reconcile existing event in ' + event_owner['id'])
+        run['duplicate_of'] = event_owner['id']
+    elif prior_news:
+        # A progress or decision write advances the News revision on its own.
+        # It is never a second material development for the same event.
+        from company_news import disclosure
+        p = prior_news['targeted']
+        earlier = c.execute("""SELECT data,overview FROM news_story_revisions
+                             WHERE symbol=? AND story_id=? AND revision=?""",
+                            (run['symbol'], p['issue_id'], p['revision'])).fetchone()
+        require(earlier, 'Restore the earlier news revision before assessing novelty')
+        base = run['base_version_id']
+        if (disclosure(json.loads(earlier[0]), json.loads(earlier[1])['material_at'], base)
+                == disclosure(json.loads(row[2]), json.loads(row[3])['material_at'], base)):
+            run['duplicate_of'] = prior_news['id']
     run['target_id'] = canonical_hash(dict(symbol=run['symbol'], base=run['base_version_id'],
         baseline=run['targeted_baseline'], methodology=run['input_hashes'], targeted=t,
         story=run.get('story_digest'), save_required=False, run_id=run['id']))
@@ -143,6 +161,8 @@ def fields(row):
             require(long not in row or row[long] == row[short], 'Conflicting variable fields')
             values[long] = row[short]
     text_fields(values, 'variable_text')
+    # Match the financial endpoint. Cosmetic outer whitespace is never an edit.
+    values['variable_text'] = values['variable_text'].strip()
     require(values['variable_type'] in ('Bullish', 'Bearish')
             and values['driver_category'] in ('Core Driver', 'Potential Driver'), 'Invalid type or category')
     for field in ('confidence', 'importance'):
@@ -157,9 +177,12 @@ def changes(previous, final, removed):
     require(isinstance(final, list) and isinstance(removed, list), 'Require complete final and removed sets')
     links, uses, retired = [], Counter(), set()
     for row in final:
-        ids = row.get('source_variable_ids') if isinstance(row, dict) else None
+        require(isinstance(row, dict), 'Invalid successor')
+        ids = row.get('source_variable_ids', [])
+        single = row.get('source_variable_id')
         require(isinstance(ids, list) and all(type(i) is int and i in old for i in ids)
-                and len(set(ids)) == len(ids) and 'source_variable_id' not in row, 'Invalid predecessor lineage')
+                and len(set(ids)) == len(ids) and (single is None or type(single) is int and ids == [single]),
+                'Invalid predecessor lineage')
         links.append((ids, fields(row)))
         uses.update(ids)
     delta = []
@@ -177,11 +200,21 @@ def changes(previous, final, removed):
     return delta
 
 
-def hold(run):
+def active_finding(run):
     if run.get('targeted_error'):
         return run['targeted_error']
     if run.get('targeted_hold'):
         return run['targeted_hold']['remedy']
+    if run.get('scenario_decision') and any(
+            not a.get('historical') and a.get('failure', {}).get('kind') == 'analytical_validation'
+            for a in run.get('activities', {}).values()):
+        return 'Resolve the analytical finding before proceeding'
+
+
+def hold(run):
+    reason = active_finding(run)
+    if reason:
+        return reason
     if not run.get('targeted_policy'):
         return 'Verify and adopt targeted review policy'
     if not run.get('screen'):
@@ -203,17 +236,20 @@ def status(run):
     return dict(intent=t['intent'], reason=t['reason'], issue_id=t['issue_id'], revision=t['revision'],
                 intake=run.get('intake', {}).get('decision'), outcome=final.get('decision'),
                 explanation=final.get('reason') or run.get('intake', {}).get('reason'),
-                hold=run.get('targeted_error') or finding.get('remedy'),
+                hold=active_finding(run),
                 finding=finding.get('reason'), sensitivity=finding.get('sensitivity'),
                 decision_id=final.get('id'), changes=len(final.get('changes', [])))
 
 
-def originals(run):
+def originals(run, *, decisions_only=False):
     if run.get('targeted_policy'):
         yield run['targeted_policy']
     for name in ('screen', 'intake', 'reconciliation', 'scenario_decision', 'targeted_aggregate'):
         if name in run:
-            yield from run[name]['artifacts']
+            if not decisions_only:
+                yield from run[name]['artifacts']
+            elif name != 'targeted_aggregate':
+                yield run[name]['artifacts'][0]
     for entry in run.get('targeted_findings', []):
         yield entry['document']
 
@@ -221,8 +257,13 @@ def originals(run):
 def check_current(store, run):
     require(same_binding(baseline(store, run), run['targeted_baseline']),
             'Saved Base, variables, overlay or settings changed. Reconcile first')
-    if run.get('targeted_policy'):
-        check_file(store.archive, run, run['targeted_policy'])
+    # Check the decision chain even before the first formal reservation. The
+    # complete archive (including models) is checked at the analytical gates.
+    for pin in originals(run, decisions_only=True):
+        try:
+            check_file(store.archive, run, pin)
+        except (KeyError, OSError, ValueError) as exc:
+            raise RunConflict('Restore the original targeted file ' + pin['path']) from exc
 
 
 def check_ready(store, run):
@@ -253,15 +294,15 @@ def document(store, run, pin):
     return doc
 
 
-def read_reviewers(store, run, roles, pin):
+def read_reviewers(store, run, roles, pin, *, resolving=False):
     from review_proposal import original_document
     from work_supervisor import check_challenge_decision
     people = [run.get('activities', {}).get(role, {}) for role in roles]
-    require(all(p.get('kind') == 'agent' and p['status'] == 'completed' and not p.get('historical')
+    require(all(p.get('kind') == 'agent' and p.get('stage') is None and p['status'] == 'completed' and not p.get('historical')
                 and p.get('output_bundle') and p.get('artifacts') for p in people)
             and len({p['agent_id'] for p in people}) == len(roles)
             and len({p['input_hash'] for p in people}) == 1, 'Require all independent ' + ', '.join(roles))
-    check_challenge_decision(store, run, people, [pin], 'no_change')
+    check_challenge_decision(store, run, people, [pin], 'resolve_targeted_hold' if resolving else 'no_change')
     reports = []
     for person in people:
         report = original_document(run, store.archive, person, 'output')
@@ -269,7 +310,7 @@ def read_reviewers(store, run, roles, pin):
                 and report.get('input_hash') == person['input_hash']
                 and report.get('target_id') == run['target_id'], 'Report identity differs from assignment')
         text_fields(report, 'reason', 'evidence')
-        require(type(report.get('unresolved')) is bool and
+        require(report.get('model_only', False) is False and type(report.get('unresolved')) is bool and
                 (not report['unresolved'] or resolved(run, person['id'])),
                 'Resolve outstanding reviewer objections independently')
         reports.append(report)
@@ -418,11 +459,12 @@ def finding(store, run, event, now, pin, doc):
                     subject=doc.get('subject'), sensitivity=doc.get('sensitivity'), at=now)
         run['targeted_hold'] = item
     else:
-        require(previous and previous['kind'] != 'model_only' and doc.get('finding') == previous['document'],
+        require(previous and previous['kind'] != 'model_only' and same_binding(doc.get('finding'), previous['document'])
+                and doc.get('model_only', False) is False and doc.get('unresolved', False) is False,
                 'Model-only issues require a separate decision. Preserve the exact open finding')
         reviewer = 'resolution_' + str(len(run['targeted_findings']))
-        report, = read_reviewers(store, run, [reviewer], pin)
-        require(report.get('resolved') is True and report.get('finding') == previous['document'],
+        report, = read_reviewers(store, run, [reviewer], pin, resolving=True)
+        require(report.get('resolved') is True and same_binding(report.get('finding'), previous['document']),
                 'Independent verification of this finding required')
         text_fields(doc, 'reason')
         item = dict(resolution_of=previous['subject'], reviewer=reviewer, document=pin, at=now)
@@ -499,21 +541,27 @@ def check_role(store, run, role, activity):
         condition = (finding and finding['kind'] != 'model_only'
                      and role == 'resolution_' + str(len(run['targeted_findings'])))
         common = dict(input_hash=canonical_hash(document(store, run, finding['document']))) if condition else {}
-    require(condition and activity.get('input_hash') == common['input_hash']
+    require(condition and activity.get('kind') == 'agent' and activity.get('stage') is None
+            and activity.get('input_hash') == common['input_hash']
             and not activity.get('inputs') and not activity.get('depends_on')
             and activity.get('status') == 'running', 'Require the next independent role and identical pinned input')
     agent = activity.get('agent_id')
     require(isinstance(agent, str) and agent.strip() == agent
-            and all(a.get('agent_id') != agent for a in
-                    [*run.get('activities', {}).values(), *run['stages'].values()]),
+            and all(a is activity or a.get('agent_id') != agent for a in
+                    [*run.get('activities', {}).values(), *run['stages'].values(),
+                     *(h['state'] for h in run.get('stage_history', []))]),
             'Distinct targeted reviewers and reconciler required')
 
 
-def role_contract(run, event):
+def role_contract(store, run, event):
     """Allow only shared inputs. Reconciliation alone consumes the sealed proposal originals."""
-    from work_supervisor import adopted_dependencies
+    from work_supervisor import adopted_dependencies, global_hold
     from economic_review import METHOD_FILES
     aid = event['activity_id']
+    require(isinstance(aid, str) and aid in run.get('activities', {}), 'Unknown targeted reviewer')
+    reason = global_hold(run, deciding_challenge=True)
+    require(not reason, reason)
+    check_role(store, run, aid, run['activities'][aid])
     required = list(adopted_dependencies(run))
     required += run.get('screen', {}).get('artifacts', [])
     if aid in (*PROPOSALS, RECONCILER):
@@ -531,9 +579,9 @@ def role_contract(run, event):
             and all(pin in required or isinstance(pin, dict) and pin.get('path') in METHOD_FILES for pin in deps),
             'Use only complete common inputs and applicable sealed reports')
     outputs = event.get('outputs', [])
-    require(isinstance(outputs, list) and sorted(p.get('kind', '') for p in outputs if isinstance(p, dict))
-            == ['handoff', 'output'] and all(isinstance(p, dict) and
-                (p['kind'] == 'handoff' or str(p.get('path')).lower().endswith('.json')) for p in outputs),
+    require(isinstance(outputs, list) and len(outputs) == 2 and all(isinstance(p, dict) and
+            (p.get('kind') == 'handoff' or p.get('kind') == 'output' and str(p.get('path')).lower().endswith('.json'))
+            for p in outputs) and outputs[0]['kind'] != outputs[1]['kind'],
             'Declare a JSON report and handoff before review')
 
 
@@ -561,10 +609,13 @@ def guard(store, run, event):
         role = body['id']
         old = run.get('activities', {}).get(role)
         if old:
-            if old['kind'] == 'agent' and not old.get('stage') and body.get('status') == 'completed':
+            if (old['kind'] == 'agent' and body.get('status') == 'completed'
+                    and (not old.get('stage') or old.get('phase') == 'economic_challenge')):
                 require(old.get('output_bundle'), 'Read back the original review bundle')
             return
         stage = body.get('stage')
+        if role in (*IMPACT, *PROPOSALS, RECONCILER) or re.fullmatch(r'resolution_[0-9]+', role):
+            require(stage is None and body.get('kind') == 'agent', 'Reserved targeted reviewer identity')
         if not stage and body.get('kind') != 'agent':
             return
         if not stage:
@@ -581,15 +632,22 @@ def guard(store, run, event):
             require(run['stages'][stage]['status'] == 'running', 'Open validation after all five originals')
             if body.get('phase') == 'economic_challenge' or body.get('kind') == 'agent':
                 require(body.get('phase') == 'economic_challenge' and body.get('kind') == 'agent'
-                        and run.get('targeted_aggregate') and body.get('input_hash') == run['targeted_aggregate']['audit_hash']
+                        and body.get('status') == 'running' and run.get('targeted_aggregate')
+                        and body.get('input_hash') == run['targeted_aggregate']['audit_hash']
+                        and not any(a.get('agent_id') == body.get('agent_id') and not a.get('stage')
+                                    and a['kind'] == 'agent' for a in run.get('activities', {}).values())
                         and not any(a.get('phase') == 'economic_challenge' and not a.get('historical')
                                     for a in run.get('activities', {}).values()),
                         'Require one independent audit of the actual server aggregate')
+                from work_supervisor import check_economic_reviewer
+                require(isinstance(body.get('agent_id'), str), 'Require a real economic reviewer')
+                check_economic_reviewer(run, body)
             if body.get('phase') == 'final_dry_run':
                 from work_supervisor import current_economic_challenge
-                require(current_economic_challenge(run)['status'] == 'completed', 'Complete the independent audit')
+                reviewer = current_economic_challenge(run)
+                require(reviewer['status'] == 'completed' and reviewer.get('output_bundle'), 'Complete the independent audit')
     elif action == 'output_contract' and event.get('activity_id') and not stage:
-        role_contract(run, event)
+        role_contract(store, run, event)
     if action not in ACTIONS | {'prepare_assignment', 'start', 'activate', 'reserve', 'complete', 'retry',
                                 'activity', 'output_contract', 'recovery_dispatch', 'correction_dispatch',
                                 'recover_output', 'recover_legacy_output', 'evidence_amendment'}:
@@ -626,12 +684,13 @@ def guard(store, run, event):
 def check_submission(store, run, payload, context_only):
     from economic_review import METHOD_FILES, challenge_input_hash
     from review_proposal import verify_scenario_inputs, verify_authors, verify_archive_originals
-    from work_supervisor import global_hold, SCENARIOS, check_completed_transfers
+    from work_supervisor import global_hold, SCENARIOS, check_completed_transfers, check_activities
     if not run or not run.get('targeted'):
         require('targeted_decision_id' not in payload, 'Targeted preview requires the matching current journal')
         return
     check_current(store, run)
     check_group(run)
+    check_activities(run)
     reason = global_hold(run)
     require(not reason, reason)
     final = run['scenario_decision']

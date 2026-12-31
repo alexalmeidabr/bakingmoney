@@ -30,6 +30,9 @@ Include work_review_run_id: "${run.id}" in every Work-agent submission. ${bounda
  }
  function matchesSupervised(run,old,spec) {
   const pins=run.input_hashes||{};
+  const intent=spec.full_intent;
+  if(intent ? !run.full_intent || !['intent','reason','authorization_id'].every(k=>run.full_intent[k]===intent[k])
+            : Boolean(run.full_intent))return false;
   return run.supervisor_version===supervisorVersion && run.save_required===false &&
    run.parent_run_id===old.id && run.base_version_id===spec.base_version_id && run.review_kind===spec.review_kind &&
    Object.keys(pins).length===Object.keys(spec.input_hashes).length &&
@@ -72,9 +75,13 @@ Include work_review_run_id: "${run.id}" in every Work-agent submission. ${bounda
   add('p','The replacement starts as an empty read-only journal. Continue it in Work after checking the review scope and current sources. Separate challenge intake stays intact.');
   const label=add('label','Reason for abandoning this review');const reason=add('textarea');reason.rows=3;reason.id='replacement-reason';label.htmlFor=reason.id;reason.maxLength=2000;
   const typeLabel=add('label','New review type');const type=add('select');type.id='replacement-kind';typeLabel.htmlFor=type.id;
-  for(const [value,text] of [['full','Full review'],['challenge','Challenge review']]){const n=doc.createElement('option');n.value=value;n.textContent=text;type.append(n);}type.value=run.review_kind||'full';
+  const full=doc.createElement('option');full.value='full';full.textContent='Full review';
+  const challenge=doc.createElement('option');challenge.value='challenge';challenge.textContent='Challenge review';
+  type.append(full,challenge);type.value=run.review_kind||'full';
   const supervised=add('input');supervised.type='checkbox';supervised.id='replacement-supervised';supervised.disabled=true;
   const phaseLabel=add('label','Phase 1 supervision unavailable');phaseLabel.htmlFor=supervised.id;
+  const fullConsent=add('input');fullConsent.type='checkbox';fullConsent.id='replacement-full-intent';fullConsent.hidden=true;
+  const consentLabel=add('label','I authorize a separate supervised full review for the reason above.');consentLabel.htmlFor=fullConsent.id;consentLabel.hidden=true;
   const acknowledge=add('input');acknowledge.type='checkbox';acknowledge.id='replacement-ack';
   const ackLabel=add('label','I understand this abandons the journal without confirming that external workers stopped.');ackLabel.htmlFor=acknowledge.id;
   const status=add('p','Checking current saved version and methodology…');status.setAttribute('role','status');
@@ -82,12 +89,14 @@ Include work_review_run_id: "${run.id}" in every Work-agent submission. ${bounda
   const check=add('button','Check replacement status');check.type='button';check.hidden=true;
   const close=add('button','Close');close.type='button';close.addEventListener('click',()=>box.close());
   box.addEventListener('close',()=>box.remove(),{once:true});doc.body.append(box);box.showModal();
-  let baseline=null,caps=null,busy=false;
+  let baseline=null,caps=null,busy=false,needsFullIntent=false;
   const current=()=>box.open && isCurrent();
   function enable(){
    supervised.disabled=busy||caps?.work_supervisor?.version!==supervisorVersion||caps.work_supervisor.read_only_replacement!==true;
-   confirm.disabled=busy||!baseline||!caps||!reason.value?.trim()||!acknowledge.checked||(supervised.checked&&supervised.disabled);
+   confirm.disabled=busy||!baseline||!caps||!reason.value?.trim()||!acknowledge.checked||(supervised.checked&&supervised.disabled)||
+    (challenge.disabled && type.value!=='full')||(needsFullIntent&&(!supervised.checked||!fullConsent.checked));
   }
+  type.addEventListener('change',enable);fullConsent.addEventListener('change',enable);
   supervised.addEventListener('change',enable);
   reason.addEventListener('input',enable);acknowledge.addEventListener('change',enable);
   function success(next) {
@@ -113,6 +122,7 @@ Include work_review_run_id: "${run.id}" in every Work-agent submission. ${bounda
    const event={event_id:win.crypto.randomUUID(),expected_revision:run.revision,reason:reason.value.trim(),acknowledge_unverified_workers:true,
     replacement:{run_id:win.crypto.randomUUID(),symbol:run.symbol,base_version_id:baseline,input_hashes:caps.methodology_hashes,review_kind:type.value,save_required:false}};
    if(supervised.checked)event.replacement.supervised=true;
+   if(needsFullIntent)event.replacement.full_intent={intent:'full',authorization_id:event.event_id,reason:event.reason};
    try {success(await submitOnce(win,run,event));}
    catch(e) {if(current()){status.textContent=e.message;check.hidden=!pending(win,run.id);}}
    finally {busy=confirm.hidden||Boolean(pending(win,run.id));enable();}
@@ -134,6 +144,12 @@ Include work_review_run_id: "${run.id}" in every Work-agent submission. ${bounda
     const versions=analysis.analysis?.versions||[];
     baseline=versions.reduce((a,b)=>a.version_number>b.version_number?a:b,{}).id;caps=capabilities;
     if(!baseline)throw Error('Latest saved version unavailable. No review was changed.');
+    if(caps.targeted_review?.version==='targeted_review_v1'){
+     challenge.disabled=true;
+     challenge.textContent='New challenges require separate targeted intake in Work';
+     needsFullIntent=Boolean(run.full_intent)||run.review_kind==='challenge';
+     fullConsent.hidden=consentLabel.hidden=!needsFullIntent;
+    }
     status.textContent='New review will use the latest saved Base ID '+baseline+'. The old review pins remain in its history.';enable();
     if(!supervised.disabled)phaseLabel.textContent='Use Phase 1 supervision for the new read-only review.';
    }catch(e){if(current())status.textContent=e.message;}

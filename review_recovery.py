@@ -353,8 +353,10 @@ def operational_hold(run):
             check_host_certainty(run)
         except RunConflict:
             return 'reconcile_delivery'
-        if run.get('targeted') and (run.get('targeted_hold') or run.get('targeted_error')):
-            return 'reconcile_targeted_review'
+        if run.get('targeted'):
+            from targeted_review import active_finding
+            if active_finding(run):
+                return 'reconcile_targeted_review'
     return None
 
 
@@ -583,5 +585,5 @@ def linked_execution(connection, symbol, run_id):
     result['coordinator'] = coordinator_summary(run, events, end if end is not None else now)
     from review_status import RUN_FIELDS
     result.update({k: run[k] for k in RUN_FIELDS if k in run and k not in {
-        'id', 'input_hashes', 'base_version_id', 'parent_run_id', 'symbol'}})
+        'id', 'input_hashes', 'base_version_id', 'parent_run_id', 'symbol', 'full_intent'}})
     return result

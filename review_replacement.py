@@ -24,6 +24,21 @@ def check_news_publication(c, symbol, story_id, body):
                     or body.get('base_version_id') != run['base_version_id']
                     or body.get('expected_revision', 0) < t['revision'] or body.get('saved_version_id') is not None):
                 raise ValueError('Targeted news must preserve the reviewed story, revision, Base and read-only status')
+            # Only workflow updates may carry the decision forward. Check the
+            # entire intervening history so a stale writer cannot undo new facts.
+            rows = c.execute("""SELECT revision,digest,data,overview FROM news_story_revisions
+                                WHERE symbol=? AND story_id=? AND revision>=? ORDER BY revision""",
+                             (symbol, story_id, t['revision']))
+            original = rows.fetchone()
+            if not original or original[0] != t['revision'] or original[1] != run['story_digest']:
+                raise ValueError('Restore the original targeted news revision')
+            from company_news import disclosure
+            material = json.loads(original[3])['material_at']
+            base = run['base_version_id']
+            pinned = disclosure(json.loads(original[2]), material, base)
+            if (disclosure(body, material, base) != pinned or any(
+                    disclosure(json.loads(r[2]), json.loads(r[3])['material_at'], base) != pinned for r in rows)):
+                raise ValueError('A changed disclosure requires its own targeted decision')
         if row and json.loads(row[0]).get('abandonment'):
             raise ValueError('Abandoned review publications are historical; late News cannot publish')
         # A full replacement snapshot must not erase the old story's fence by
@@ -68,17 +83,23 @@ def replace(store, run_id, body, validate_new=None, validate_old=None):
         check_dispatch_certainty(old)
         spec = body['replacement']
         required = {'run_id','symbol','base_version_id','input_hashes','review_kind','save_required'}
-        if (not isinstance(spec,dict) or set(spec) - {'supervised'} != required
+        if (not isinstance(spec,dict) or set(spec) - {'supervised', 'full_intent'} != required
                 or spec.get('symbol') != old['symbol'] or spec.get('save_required') is not False
                 or not isinstance(spec.get('run_id'),str)
                 or re.fullmatch(r'[A-Za-z0-9_-]{1,100}',spec['run_id']) is None
                 or spec.get('run_id') == run_id):
             raise ValueError('A distinct same-company read-only replacement specification is required')
+        spec = dict(spec)
+        full_intent = spec.pop('full_intent', None)
         new = store._prepare_run(**spec, parent_run_id=run_id)
         from targeted_review import admit
         if old.get('targeted'):
             raise RunConflict('Targeted decisions cannot be relabeled through replacement')
-        admit(store, c, new, None, None)
+        # A newer saved Base may have no prior journals in its admission history.
+        if old.get('full_intent') and (not isinstance(full_intent, dict) or
+                full_intent.get('authorization_id') == old['full_intent']['authorization_id']):
+            raise RunConflict('Obtain fresh authorization for the replacement full review')
+        admit(store, c, new, None, full_intent, replacing_full=old.get('review_kind', 'full') == 'full')
         if c.execute('SELECT 1 FROM work_review_runs WHERE id=?', (new['id'],)).fetchone():
             raise RunConflict('Replacement ID already exists; choose a fresh ID')
         store.check_archive_slot(c, new, replacing_supervised=bool(old.get('supervisor_version')))

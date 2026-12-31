@@ -66,6 +66,12 @@ def digest(body):
     return hashlib.sha256(string(packed(body), MAX_BODY).encode()).hexdigest()
 
 
+def disclosure(data, material_at, base):
+    """Compare normalized facts independently of the workflow and decision text."""
+    return (data['title'], data.get('news_summary', data.get('summary')), data.get('sources', []),
+            data.get('material_at', material_at), data.get('base_version_id', base))
+
+
 def validate_story(body):
     fields(body, 'expected_revision title summary news_summary decision_summary execution_log status development reason next_check sources agents '
                  'material_at base_version_id saved_version_id review_run_id')
@@ -322,7 +328,7 @@ class NewsStore:
             if current != body['expected_revision']:
                 raise NewsConflict(f'Story revision is {current}; read it before updating')
             from review_replacement import check_news_publication
-            check_news_publication(c, symbol, story_id, body)
+            check_news_publication(c, symbol, story_id, dict(data, expected_revision=current))
             self._pin_artifacts(c,symbol,story_id,current+1,data['agents'])
             now = timestamp(datetime.now(timezone.utc).isoformat())
             overview = {k:data[k] for k in ('title','summary','news_summary','decision_summary','status','development')}

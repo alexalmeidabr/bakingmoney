@@ -52,6 +52,21 @@ class Lineage(unittest.TestCase):
             with self.assertRaises(ValueError):
                 tr.changes(old, [{**final[0], **override}, *final[1:]], [])
 
+    def test_change_gate_matches_submission_lineage_and_trimmed_text(self):
+        old = variables()
+        final = retained(old)
+        addition = dict(tr.fields(old[0]), variable_text='New independent driver')
+        # The financial endpoint strips the outer whitespace on every claim.
+        with self.subTest(case='formatting'):
+            self.assertEqual(tr.changes(old, [dict(final[0], variable_text=' Driver 1 '), *final[1:]], []), [])
+        with self.subTest(case='compatible predecessor'):
+            self.assertEqual(tr.changes(old, [dict(final[0], source_variable_id=1), *final[1:]], []), [])
+        with self.subTest(case='addition'):
+            self.assertEqual(tr.changes(old, [*final, addition], []), [dict(index=6, prior=[], new=addition)])
+        for bad in (True, 1.0, 2):
+            with self.assertRaises(RunConflict):
+                tr.changes(old, [dict(final[0], source_variable_id=bad), *final[1:]], [])
+
 
 class Routing(unittest.TestCase):
     vote = dict(driver='Market share', direction='up', action='confidence')
@@ -122,7 +137,8 @@ class Routing(unittest.TestCase):
         refs += [self.policy_pin, *self.screened['artifacts']]
         if finding:
             refs.append(kw['finding'])
-            refs.extend(h.get()['activities'][finding['subject']]['artifacts'])
+            if 'subject' in finding:
+                refs.extend(h.get()['activities'][finding['subject']]['artifacts'])
         elif role not in tr.IMPACT:
             refs.extend(self.intake['artifacts'])
         if role == tr.RECONCILER:
@@ -208,6 +224,29 @@ class Routing(unittest.TestCase):
         self.assertEqual(result['review_outcome'], 'no_change')
         self.assertEqual(result['supervision']['author_executions'], 0)
 
+    def test_missing_reconciliation_blocks_research_before_reserving(self):
+        from unittest.mock import patch
+        self.begin()
+        self.investigate()
+        self.edits()
+        h = self.h
+        h.stage = 'evidence_assembler'
+        original = h.archive.read
+        def missing(symbol, run_id, path):
+            if path == self.reconciled['artifacts'][0]['path']:
+                raise KeyError(path)
+            return original(symbol, run_id, path)
+        dated = dict(h.research, as_of=h.cutoff[:10])
+        dated['source_manifest'][0].update(published_on='2026-11-29', checked_on=h.cutoff[:10])
+        h.inp = h.put('dated.json', json.dumps(dated).encode())
+        with patch.object(h.archive, 'read', side_effect=missing):
+            with self.assertRaisesRegex(RunConflict, 'Restore'):
+                h.store.update('run', h.prepare())
+            self.assertEqual(h.get()['supervision']['ready'], [])
+        self.assertIn('evidence_assembler', h.get()['supervision']['ready'])
+        self.assertEqual(h.get()['stages'][h.stage]['attempt'], 0)
+        h.store.update('run', h.prepare())
+
     def test_model_only_and_stale_hold(self):
         self.begin()
         self.screen()
@@ -243,6 +282,10 @@ class Routing(unittest.TestCase):
             h.apply('resolve_targeted_hold', document=resolution)
         finding = tr.document(h.store, h.get(), doc)
         self.author('resolution_1', finding=doc, resolved=True, resolve_input=finding)
+        for flag in ('unresolved', 'model_only'):
+            with self.subTest(flag=flag), self.assertRaises(RunConflict):
+                h.apply('resolve_targeted_hold', document=self.archive(
+                    dict(reason='Still open', finding=doc, **{flag: True})))
         h.apply('resolve_targeted_hold', document=resolution)
         self.record_intake('investigate')
         self.assertEqual(h.get()['targeted_findings'][1]['resolution_of'], 'impact_3')
@@ -273,6 +316,93 @@ class Routing(unittest.TestCase):
                 contrary_evidence='None found', saved_coverage='Modeled', overlay='None', classification='Fact',
                 sources=['Report'], calculation=False, development='Same', model_action='None',
                 milestone='Next release', novelty='incremental'))
+        h.store.update('copy', dict(action='cancel', event_id='stop-copy', expected_revision=0,
+                                    reason='Retain the duplicate for history'))
+        news.record_story('TEST', 'release', 'update',
+                          dict(story(2, base_version_id=1), news_summary='New guidance changes the outlook.'))
+        revision = h.store.create(**dict(self.create, run_id='new_guidance', targeted=dict(self.spec, revision=3)))
+        self.assertNotIn('duplicate_of', revision)
+
+    def test_story_lineage_allows_progress_but_never_backdates_new_facts(self):
+        from company_news import NewsStore
+        from test_company_news import story
+        news = NewsStore(self.h.store.db_path)
+        news.record_story('TEST', 'release', 'initial', story(base_version_id=1))
+        self.begin(intent='news', issue_id='release')
+        progress = dict(story(1, base_version_id=1, review_run_id='run'), status='reviewing')
+        news.record_story('TEST', 'release', 'progress', progress)
+        update = dict(progress, expected_revision=2, news_summary='Second disclosure reverses guidance.')
+        with self.assertRaises(ValueError):
+            news.record_story('TEST', 'release', 'stale-link', update)
+        del update['review_run_id']
+        news.record_story('TEST', 'release', 'new-facts', update)
+        with self.assertRaises(ValueError):
+            news.record_story('TEST', 'release', 'stale-progress', dict(progress, expected_revision=3))
+
+    def test_decision_update_is_not_a_new_disclosure(self):
+        from company_news import NewsStore
+        from test_company_news import story
+        news = NewsStore(self.h.store.db_path)
+        news.record_story('TEST', 'release', 'initial', story(base_version_id=1))
+        self.begin(intent='news', issue_id='release')
+        self.screen('covered')
+        self.record_intake('covered')
+        self.decision('targeted_final', 'no_change', intake_id=self.intake['id'], changes=[])
+        news.record_story('TEST', 'release', 'workflow-only', dict(story(1, base_version_id=1,
+                          review_run_id='run'), decision_summary='No change after review.'))
+        duplicate = self.h.store.create(**dict(self.create, run_id='decision', targeted=dict(self.spec, revision=2)))
+        self.assertEqual(duplicate.get('duplicate_of'), 'run')
+
+    def test_reserved_names_and_late_contract_while_held(self):
+        self.begin()
+        self.screen()
+        h = self.h
+        for name in ('impact_2', 'proposal_3', tr.RECONCILER, 'resolution_1'):
+            with self.subTest(name=name), self.assertRaises(RunConflict):
+                h.apply('activity', activity=dict(id=name, kind='system', status='completed', label='System task'))
+        role = 'impact_1'
+        h.apply('activity', activity=dict(id=role, label='Impact', kind='agent', agent_id='voter',
+                    input_hash=self.screened['input_hash'], status='running'))
+        doc = self.archive(dict(kind='evidence', reason='Missing results', remedy='Obtain filing'))
+        h.apply('targeted_hold', document=doc)
+        refs = [dict(path=n, sha256=v, bytes=h.archive.get('TEST','run')['files'][n]['bytes'])
+                for n,v in h.pins.items()]
+        contract = dict(activity_id=role, lease_id=role, dependencies=[*refs, self.policy_pin, *self.screened['artifacts']],
+                        outputs=[dict(path='review-'+k+'.json', kind=k) for k in ('output', 'handoff')])
+        with self.assertRaises(RunConflict):
+            h.apply('output_contract', **contract)
+        finding = tr.document(h.store, h.get(), doc)
+        self.author('resolution_1', finding=doc, resolved=True, resolve_input=finding)
+        h.apply('resolve_targeted_hold', document=self.archive(dict(reason='Filing verified', finding=doc)))
+        h.apply('output_contract', **contract)
+        with self.assertRaisesRegex(RunConflict, 'outstanding review activities'):
+            self.record_intake('covered')
+
+    def test_explicit_read_only_full_replacement_after_targeted_review(self):
+        from review_replacement import replace
+        self.begin(intent='company_update')
+        self.screen('covered')
+        self.record_intake('covered')
+        self.decision('targeted_final', 'no_change', intake_id=self.intake['id'], changes=[])
+        store = self.h.store
+        full = dict(intent='full', reason='Independent full review', authorization_id='fresh-full')
+        store.create(**dict(self.h.args, run_id='full', full_intent=full))
+        spec = dict(self.h.args, run_id='fresh', review_kind='full')
+        body = dict(event_id='replace', expected_revision=0, reason='Separate explicit replacement',
+                    acknowledge_unverified_workers=True, replacement=spec)
+        # A newer saved Base cannot silently drop or reuse the earlier consent.
+        with self.assertRaises(RunConflict):
+            replace(store, 'full', dict(body, replacement=dict(spec, base_version_id=2, full_intent=full)))
+        for invalid in (None, full, dict(full, authorization_id=self.spec['authorization_id'])):
+            with self.subTest(intent=invalid), self.assertRaises(ValueError):
+                replace(store, 'full', dict(body, replacement=dict(spec, full_intent=invalid)))
+            self.assertEqual(store.get('full')['status'], 'running')
+        spec['full_intent'] = dict(full, authorization_id='new-request')
+        replacement = replace(store, 'full', body)['replacement']
+        self.assertEqual(replacement['full_intent'], spec['full_intent'])
+        self.assertEqual(replacement['replaces_run_id'], 'full')
+        self.assertEqual(replace(store, 'full', body)['replacement']['id'], 'fresh')
+        self.assertFalse(replacement['save_required'])
 
     def test_bad_policy_replay_and_contract_bypass(self):
         h = self.h
@@ -332,7 +462,8 @@ class Routing(unittest.TestCase):
                 check_submission(c, 'TEST', unbound)
             separate = dict(unbound, scenario_only_intent=dict(intent='overlay', authorization_id='user-2'))
             self.assertIsNone(check_submission(c, 'TEST', separate))
-            for key, value in [('key_variables', []), ('targeted_decision_id', 'wrong'), ('mode', 'new_version')]:
+            for key, value in [('key_variables', []), ('targeted_decision_id', 'wrong'), ('mode', 'new_version'),
+                               ('targeted', self.spec), ('full_intent', dict(intent='full'))]:
                 with self.assertRaises(ValueError):
                     check_submission(c, 'TEST', {**separate, key: value})
 
@@ -363,6 +494,23 @@ class Routing(unittest.TestCase):
                 self.decision('targeted_final', 'no_change', changes=[], **kw)
             r = self.decision('targeted_final', 'five', changes=delta, **kw)
             self.assertEqual(r['supervision']['ready'], ['scenario_'+s for s in 'abcde'])
+            from work_supervisor import plan
+            from review_recovery import operational_hold
+            held = deepcopy(r)
+            held['activities']['objection'] = dict(id='objection', label='New linked finding',
+                kind='system', status='blocked', failure=dict(kind='analytical_validation', reason='Check sales'))
+            with self.subTest(gate='queue'):
+                self.assertEqual(plan(held, h.clock)['ready'], [])
+            with self.subTest(gate='recovery'):
+                self.assertEqual(operational_hold(held), 'reconcile_targeted_review')
+            with self.subTest(gate='direct'), self.assertRaisesRegex(RunConflict, 'analytical finding'):
+                tr.guard(h.store, held, h.prepare())
+            with self.subTest(gate='display'):
+                from review_presentation import presentation
+                from review_runs import STAGES
+                held['routing'] = tr.status(held)
+                items = presentation(held, h.clock, STAGES)['unresolved_blockers']
+                self.assertEqual([x['category'] for x in items], ['analytical_validation'])
             h.payload['targeted_decision_id'] = r['scenario_decision']['id']
             with self.assertRaises(ValueError):
                 h.apply('invalidate', reason='bypass')
@@ -407,6 +555,11 @@ class Routing(unittest.TestCase):
                 h.apply('activity', activity=dict(id='premature', phase='economic_challenge',
                         kind='agent', stage=h.stage, agent_id='early', status='running', input_hash='3'*64))
             receipt = h.web.submit_agent_scenarios(h.conn, 'TEST', request, economic_context_only=True)
+            held = h.get()
+            held['activities']['objection'] = dict(id='objection', label='Audit note', kind='system',
+                stage='scenario_validation', status='blocked', failure=dict(kind='analytical_validation'))
+            with self.subTest(gate='context'), self.assertRaisesRegex(RunConflict, 'analytical finding'):
+                tr.check_submission(h.store, held, request, True)
             for broken in (dict(request, targeted_decision_id='wrong'), dict(request, mode='add_to_existing'),
                            dict(request, scenario_runs=request['scenario_runs'][:4])):
                 with self.assertRaises(h.web.AnalysisConflictError):
@@ -416,6 +569,15 @@ class Routing(unittest.TestCase):
                 h.apply('targeted_aggregate', lease_id=lease, request=pin, response=pin)
             h.apply('targeted_aggregate', lease_id=lease, request=pin,
                     response=h.put('context-response.json', json.dumps(receipt).encode()))
+            audit_hash = h.get()['targeted_aggregate']['audit_hash']
+            body = dict(id='economic-check', phase='economic_challenge', kind='agent', stage=h.stage,
+                        label='Economic challenge', agent_id='independent', status='running', input_hash=audit_hash)
+            with self.subTest(gate='independence'), self.assertRaises(RunConflict):
+                tr.guard(h.store, h.get(), h.event('activity', activity=dict(body, agent_id='person-impact_1')))
+            started = h.get()
+            started['activities'][body['id']] = body
+            with self.subTest(gate='bundle'), self.assertRaises(RunConflict):
+                tr.guard(h.store, started, h.event('activity', activity=dict(id=body['id'], status='completed')))
 
         h.before_audit = audit
         h.setup_proposal(save=False, before_research=start, before_scenarios=freeze)

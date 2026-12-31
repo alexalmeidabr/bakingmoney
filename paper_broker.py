@@ -19,7 +19,7 @@ import cash_management
 import portfolio_refresh
 from broker_logging import install_paper_snapshot_logging, quiet_connection_refusals
 from linear_model_v2 import LINEAR_MODEL_V2
-from paper_execution import (MissingQuote, OrderNotSubmitted, QUOTE_EXPIRED, SPREAD_EXPIRED, is_paper_account_id,
+from paper_execution import (MissingQuote, OrderNotSubmitted, FUNDING_EXPIRED, QUOTE_EXPIRED, SPREAD_EXPIRED, is_paper_account_id,
                              diagnostic_value, quote_binding, quote_exhausted, TWS_REJECTION_CODES, submission_issue)
 from paper_preparation import Preparation, PreparationCancelled
 from paper_sessions import session_window, automatic_session
@@ -1197,6 +1197,8 @@ class PaperBroker:
         evidence = self._quote_evidence.get(c.conId)
         session = intent.get('trading_session', 'regular')
         now = utcnow()
+        if 'funding_expires_at' in intent and now >= datetime.fromisoformat(intent['funding_expires_at']):
+            raise ValueError(FUNDING_EXPIRED)
         if 'spread_expires_at' in intent and now >= datetime.fromisoformat(intent['spread_expires_at']):
             raise ValueError(SPREAD_EXPIRED)
         if 'quote_expires_at' in intent and now >= datetime.fromisoformat(intent['quote_expires_at']):

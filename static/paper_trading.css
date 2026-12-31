@@ -41,6 +41,7 @@
 #paper-trading .paper-kpi{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:17px 19px;min-width:0}
 #paper-trading .paper-kpi span{display:block;color:var(--muted);font-size:11px;font-weight:600;margin-bottom:10px}
 #paper-trading .paper-kpi strong{font-size:21px;font-weight:650;letter-spacing:-.6px;overflow-wrap:anywhere}
+#paper-trading .paper-kpi small{display:block;color:var(--muted);font-size:12px;margin-top:5px;overflow-wrap:anywhere}
 #paper-trading .paper-kpi.good strong,#paper-trading .paper-kpi.accent strong{color:var(--paper-accent)}
 #paper-trading .paper-kpi.warning strong{color:#b54708}
 #paper-trading .paper-toolbar,#paper-trading .paper-settings-footer,#paper-trading .paper-freshness{display:flex;justify-content:space-between;gap:12px;align-items:center}

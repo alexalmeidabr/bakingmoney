@@ -8,20 +8,23 @@
 
 Operational protocol, 8 December 2026. Apply alongside the analytical methodology. This protocol changes execution and recovery, not scoring, evidence standards, required independent roles, scenario probabilities, rating or allocation rules.
 
-## News-triggered review handoff
+## Targeted challenge, news or update
 
-User challenges use [Challenge Review methodology](BakingMoney_Challenge_Review_Methodology.md).
-Register `review_kind: challenge`, `save_required: false`, and `parent_run_id`
-when continuing a closed earlier review. After three independent impact reviews,
-record `challenge_decision` with completed reviewer invocation IDs and archived
-disposition artifacts. `re_evaluate` keeps the run open and requires automatic
-continuation to final dry run; `no_change` and `supplement_only` finish a documented
-challenge without completing unused full-review stages. Stop before saving for
-approval. Report actual agent invocations and milestones during execution, not
-only in a final batch. Company review history is distinct from saved-version
-provenance; do not cancel successful work merely because it created no version.
+Use [targeted review v1](../targeted-review.md) for new supervised, read-only
+work. Follow [Challenge Review](BakingMoney_Challenge_Review_Methodology.md)
+and retain the News Monitoring pilot with its targeted supplement. Verify
+the exact ticker chat, cutoff, methodology and current saved case. Queue new
+developments separately. Preserve triage, the three independent impact opinions
+when required, three proposals, separate reconciler and lead disposition.
 
-For the existing news-monitoring pilot, retain the adopted `BakingMoney_News_Monitoring.md` source. When a targeted review escalates, reuse the existing ticker Work chat, verify selected/latest, pin the actual cutoff and methodology, and check for a competing run. Monitoring artifacts do not waive analytical stages, typed economic review, final dry run, approval, readback or archive acceptance. Any approved-to-model key-variable change or material Core change to modeled inputs requires five independent full Bear/Base/Bull scenario passes. Source alignment alone neither schedules monitoring nor authorizes a valuation save.
+Keep intake and final decision separate. When changes remain plausible, complete
+the normal independent evidence and variable stages below. Compare one verified
+freeze by predecessor and field. A changed variable requires five independent
+scenarios once, the server aggregate, actual independent model audit and final
+dry run. If every edit falls away, record the reason and close without a valuation.
+Hold unresolved findings or model-only issues. Never save read-only work.
+Report actual milestones while work proceeds. Preserve historical single-decision
+journals on their original contract.
 
 ## Begin and checkpoint a full review
 

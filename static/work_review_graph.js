@@ -595,7 +595,8 @@
     reviews.value=context.selectedRunId||'';
     reviews.addEventListener('change',()=>onModeChange('company',reviews.value||null));toolbar.append(reviews);
    }
-   if(run && ongoing(run) && context.mode!=='viewed' && run.stages?.save?.status!=='completed' && win.ReviewReplacement) {
+   if(run?.routing) host.append(routingPanel(doc,run.routing));
+   if(run && !run.routing && ongoing(run) && context.mode!=='viewed' && run.stages?.save?.status!=='completed' && win.ReviewReplacement) {
     toolbar.append(button('Abandon and start new review',()=>{replacementDialog=win.ReviewReplacement.open(win,run,
      next=>onModeChange('company',next.id),()=>currentRun?.id===run.id && currentRun?.symbol===run.symbol); }));
    }
@@ -816,7 +817,27 @@
   doc.addEventListener('keydown',e=>{if(e.key==='Escape'&&expanded&&!dialog?.open){expanded=false;render(currentRun,context);}});
   return {render,clear};
  }
- const api={selectRun,visibleGraph,levels,edgePath,horizontalGraph,fitScale,observeGraph,readArtifact,enablePan,enableSelection,highlightConnections,revealGraphFocus,reviewStatus,duration,runtimeText,blockerText,infrastructurePanel,nodeKind,coordinatorTask,coordinatorPanel,create};
+ function routingPanel(doc,r) {
+    function el(name,text,klass) {
+     const node=doc.createElement(name);
+     if(klass) node.className=klass;
+     if(text!==undefined) node.textContent=text;
+     return node;
+    }
+    const heading={user_challenge:'User challenge',news:'News',company_update:'Company update'}[r.intent];
+    const decision={five:'Five scenarios required',no_change:'No variable change',supplement_only:'Supplement only'}[r.outcome];
+    const panel=el('section',undefined,'wr-routing');
+    panel.setAttribute('aria-label','Targeted review decision');
+    panel.append(el('strong',heading+' · '+r.issue_id+' · revision '+r.revision),el('p',r.reason));
+    if(r.intake) panel.append(el('p','Intake · '+r.intake.replaceAll('_',' ')));
+    if(decision) panel.append(el('strong',decision));
+    if(r.explanation) panel.append(el('p',r.explanation));
+    if(r.finding) panel.append(el('p',r.finding));
+    if(r.sensitivity) panel.append(el('p',r.sensitivity));
+    if(r.hold) panel.append(el('p','On hold · '+r.hold));
+    return panel;
+ }
+ const api={routingPanel,selectRun,visibleGraph,levels,edgePath,horizontalGraph,fitScale,observeGraph,readArtifact,enablePan,enableSelection,highlightConnections,revealGraphFocus,reviewStatus,duration,runtimeText,blockerText,infrastructurePanel,nodeKind,coordinatorTask,coordinatorPanel,create};
  if(typeof module!=='undefined')module.exports=api;
  if(scope)scope.WorkReviewGraph=api;
 })(typeof window!=='undefined'?window:null);

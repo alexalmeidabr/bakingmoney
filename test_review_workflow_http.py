@@ -37,8 +37,13 @@ class WorkflowHTTPTests(unittest.TestCase):
 
     def test_challenge_no_change_is_visible_in_history_and_requires_registered_artifacts(self):
         run='challenge-http'
-        self.assertEqual(self.request('/api/review-runs',dict(symbol='NVDA',base_version_id=1,
-            input_hashes={'method':'a'*64},run_id=run,review_kind='challenge',save_required=False))[0],201)
+        body = dict(symbol='NVDA', base_version_id=1, input_hashes={'method':'a'*64},
+                    run_id=run, review_kind='challenge', save_required=False)
+        self.assertEqual(self.request('/api/review-runs', body)[0], 409)
+        # A pre-deployment journal remains replayable under its original contract.
+        from recovery_test_support import existing_challenge
+        existing_challenge(web.ReviewRunStore(web.operational_db_path()), **body)
+        self.assertEqual(self.request('/api/review-runs', body)[0], 201)
         base='/api/evaluations/NVDA/'+run
         self.assertEqual(self.request(base,dict(base_version_id=1,research_cutoff='2026-12-22T08:00:00Z'))[0],201)
         raw=b'Independent review';pin=dict(path='review.md',sha256=hashlib.sha256(raw).hexdigest(),bytes=len(raw))

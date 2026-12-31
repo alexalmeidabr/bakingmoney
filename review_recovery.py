@@ -23,6 +23,10 @@ def binding(run, stage, activity_id=None):
         stage=stage, attempt=s.get('attempt',1), lease_id=s.get('lease_id',s.get('id')), agent_id=s['agent_id'],
         input_hash=s['input_hash'], methodology_hashes=copy.deepcopy(run['input_hashes']))
     if activity_id: result['activity_id']=activity_id
+    if run.get('targeted'):
+        result['target_id'] = run['target_id']
+        if stage in ('scenario_a', 'scenario_b', 'scenario_c', 'scenario_d', 'scenario_e', 'scenario_validation'):
+            result['targeted_decision_id'] = run['scenario_decision']['id']
     return result
 
 
@@ -196,12 +200,16 @@ def check_archive_identity(run, manifest):
     # Contextual pins remain in the wire binding, outside the canonical ten.
     if any(pinned.get(name) != value for name, value in archived.items() if name not in METHOD_FILES):
         raise ValueError('Managed archive additional dependency pins differ')
+    if run.get('targeted') and manifest.get('research_cutoff') != run['targeted']['cutoff']:
+        raise ValueError('Targeted archive cutoff differs from the original issue')
 
 
 def validate_archive_event(archive, run, event):
     stage=event.get('stage'); aid=event.get('activity_id'); s=target(run,stage,aid)
     if event['action']=='output_contract':
         c=contract(run,stage,event.get('dependencies'),event.get('outputs'),aid)
+        if run.get('targeted') and run.get('targeted_policy') not in c['dependencies']:
+            raise ValueError('Include the exact adopted targeted policy in every assignment')
         m=archive.get(run['symbol'],run['id'])
         from economic_review import METHOD_FILES
         if run.get('supervisor_version'):
@@ -211,7 +219,7 @@ def validate_archive_event(archive, run, event):
                 check_peer_dependencies(archive, run, stage, c['dependencies'], m['files'])
             elif aid and stage in AUTHOR_STAGES and s.get('kind') == 'agent':
                 check_peer_dependencies(archive, run, stage, c['dependencies'], m['files'], agent=s['agent_id'])
-            elif not aid and stage == 'scenario_validation' and run.get('economic_contract'):
+            elif not aid and stage == 'scenario_validation' and (run.get('economic_contract') or run.get('targeted')):
                 records = [p for p in c['outputs'] if p['kind'] in {'output', 'companion'}
                            and p['path'].lower().endswith('.json')]
                 if len(records) < 2:
@@ -345,6 +353,8 @@ def operational_hold(run):
             check_host_certainty(run)
         except RunConflict:
             return 'reconcile_delivery'
+        if run.get('targeted') and (run.get('targeted_hold') or run.get('targeted_error')):
+            return 'reconcile_targeted_review'
     return None
 
 
@@ -405,6 +415,8 @@ def recovery_plan(archive, run):
                   parent_run_id=run.get('parent_run_id'), replaces_run_id=run.get('replaces_run_id'))
     if 'supervision' in run:
         result['supervision'] = copy.deepcopy(run['supervision'])
+    if 'routing' in run:
+        result['routing'] = copy.deepcopy(run['routing'])
     archive_error = None
     if run.get('supervisor_version'):
         try:
@@ -546,6 +558,9 @@ def linked_execution(connection, symbol, run_id):
     if not row: return None
     run = json.loads(row[0])
     result = execution_summary(run)
+    if run.get('targeted'):
+        from targeted_review import status
+        run['routing'] = status(run)
     from review_execution import execution_state, lifecycle_events, runtime_accounting
     from review_presentation import presentation
     from review_runs import STAGES, TERMINAL

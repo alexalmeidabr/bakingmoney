@@ -32,7 +32,7 @@ def relative_artifact(value):
 class ReviewRunStore:
 
     def __init__(self, db_path, clock=time.time, archive=None, unsaved_validator=None, base_validator=None,
-                 preview_validator=None, readback_validator=None):
+                 preview_validator=None, readback_validator=None, targeted_baseline=None):
         self.db_path = str(db_path)
         self.clock = clock
         self.archive = archive
@@ -40,6 +40,7 @@ class ReviewRunStore:
         self.base_validator = base_validator
         self.preview_validator = preview_validator
         self.readback_validator = readback_validator
+        self.targeted_baseline = targeted_baseline
         if READ_ONLY_REQUEST.get():
             return  # The LAN reader never initializes or migrates schemas.
         with self.connect() as c:
@@ -70,6 +71,8 @@ class ReviewRunStore:
             except (KeyError, TypeError): raise ValueError('Parent review not found')
             if parent['symbol'] != symbol.upper():
                 raise ValueError('Parent review must belong to the same company')
+            if parent.get('targeted') and review_kind == 'full':
+                raise RunConflict('A targeted review cannot become the parent of a full re-evaluation')
         if not isinstance(input_hashes, dict) or not input_hashes or (not all((valid_hash(v) for v in input_hashes.values()))):
             raise ValueError('Pinned input_hashes required')
         if type(save_required) is not bool or not (type(warning_seconds) is int and type(blocked_seconds) is int and (10 <= warning_seconds < blocked_seconds <= 86400)):
@@ -84,9 +87,6 @@ class ReviewRunStore:
             raise ValueError('supervised must be boolean')
         if supervised:
             from work_supervisor import VERSION, supporting_hashes
-            from work_review_preflight import capabilities
-            if any(input_hashes.get(k) != h for k,h in capabilities()['methodology_hashes'].items()):
-                raise RunConflict('Supervised admission requires all ten deployed methodology pins')
             if review_kind == 'challenge' and save_required:
                 raise ValueError('Challenge proposals require read-only review')
             r['supervisor_version'] = VERSION
@@ -98,6 +98,10 @@ class ReviewRunStore:
         from evaluation_archive import token
         from review_recovery import check_archive_identity
         supervised = bool(run.get('supervisor_version'))
+        if supervised:
+            from work_review_preflight import capabilities
+            if any(run['input_hashes'].get(k) != h for k,h in capabilities()['methodology_hashes'].items()):
+                raise RunConflict('Supervised admission requires all ten deployed methodology pins')
         symbol, run_id = run['symbol'], run['id']
         if connection.execute("""SELECT 1 FROM work_review_runs
                 WHERE symbol=? AND id=? COLLATE NOCASE
@@ -123,20 +127,28 @@ class ReviewRunStore:
             check_existing_documents(self.archive, run, manifest)
 
     def create(self, symbol, base_version_id, input_hashes, run_id=None, save_required=True, warning_seconds=180, blocked_seconds=300,
-               review_kind='full', parent_run_id=None, supervised=False):
+               review_kind='full', parent_run_id=None, supervised=False, targeted=None, full_intent=None):
+        from targeted_review import admit
+        if targeted is not None and not run_id:
+            raise ValueError('Require a stable targeted run ID')
         r = self._prepare_run(symbol, base_version_id, input_hashes, run_id, save_required, warning_seconds,
                               blocked_seconds, review_kind, parent_run_id, supervised=supervised)
         run_id = r['id']; now = r['created_at']
         # Serialize new supervised journals with archive creation in either order.
         with ARCHIVE_LOCK if supervised else nullcontext(), self.connect() as c:
+            c.execute('BEGIN IMMEDIATE')
             old = c.execute('SELECT data FROM work_review_runs WHERE id=?', (run_id,)).fetchone()
             if old:
                 data = json.loads(old[0])
                 if any((data[k] != r[k] for k in ('symbol', 'base_version_id', 'input_hashes', 'save_required', 'warning_seconds', 'blocked_seconds'))):
                     raise RunConflict('Run ID already belongs to a different request')
-                if data.get('supervisor_version') != r.get('supervisor_version') or data.get('review_kind', 'full') != review_kind or data.get('parent_run_id') != parent_run_id:
+                from review_recovery import same_binding
+                if (data.get('supervisor_version') != r.get('supervisor_version') or data.get('review_kind', 'full') != review_kind
+                        or data.get('parent_run_id') != parent_run_id or not same_binding(data.get('targeted'), targeted)
+                        or not same_binding(data.get('full_intent'), full_intent)):
                     raise RunConflict('Run ID already belongs to a different request')
                 return self.get(run_id)
+            admit(self, c, r, targeted, full_intent)
             self.check_archive_slot(c, r)
             try:
                 c.execute('INSERT INTO work_review_runs VALUES(?,?,?,?,?)', (run_id, r['symbol'], 0, now, json.dumps(r)))
@@ -182,6 +194,14 @@ class ReviewRunStore:
                     for state in waiting:
                         if state['lease_id'] in approved:
                             state['reservation']['release_approved'] = True
+        if r.get('targeted'):
+            import targeted_review
+            if r['status'] not in TERMINAL:
+                try:
+                    targeted_review.check_current(self, r)
+                except (KeyError, OSError, ValueError, sqlite3.Error) as exc:
+                    r['targeted_error'] = str(exc)
+            r['routing'] = targeted_review.status(r)
         r.update(presentation(r, end if end is not None else now, STAGES, events))
         r.update(runtime_accounting(r, now, end, r, events))
         # Plan from the durable hold before projecting display-only boundary status.
@@ -314,7 +334,7 @@ class ReviewRunStore:
                         'presentation_status','presentation_label','unresolved_blockers','active_work_count',
                         'progress_warning_nodes','total_elapsed_seconds','execution_time_quality','execution_time_note',
                         'execution_excluded_seconds','execution_clock_running','infrastructure_recovery')},
-                     **({'validation_context': r['validation_context']} if 'validation_context' in r else {}),
+                     **({key: r[key] for key in ('validation_context', 'routing') if key in r}),
                      'saved_version_id': r['stages'].get('save', {}).get('saved_version_id')} for r in results]
         return results
 
@@ -364,6 +384,9 @@ class ReviewRunStore:
                     lease = event.get('lease_id')
                     if isinstance(lease, str) and lease in approved_stops(c, run_id):
                         raise RunConflict('Waiting worker stopped. Complete the approved release before reassignment')
+                if r.get('targeted'):
+                    import targeted_review
+                    targeted_review.guard(self, r, event)
                 before(self, r, event)
             if local:
                 if not r.get('supervisor_version') or r.get('restore_reconciliation_required'):
@@ -428,6 +451,10 @@ class ReviewRunStore:
             infrastructure_transition(self, r, e, now)
             return
         guard(r, e)
+        import targeted_review
+        if action in targeted_review.ACTIONS:
+            targeted_review.transition(self, r, e, now)
+            return
         reconciliation = None
         if action == 'reconcile_validation':
             from review_validation_reconciliation import prepare

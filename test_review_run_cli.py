@@ -14,7 +14,8 @@ class ArtifactTest(unittest.TestCase):
         (root / 'review.md').write_bytes(raw)
         pin = dict(path='review.md', sha256=hashlib.sha256(raw).hexdigest(), bytes=len(raw))
         store = ReviewRunStore(root / 'ops.db')
-        run = store.create('RDDT', 999, {'method': 'a'*64}, run_id='challenge',
+        from recovery_test_support import existing_challenge
+        run = existing_challenge(store, 'RDDT', 999, {'method': 'a'*64}, run_id='challenge',
                            review_kind='challenge', save_required=False)
         for i in range(3):
             run = store.update(run['id'], dict(expected_revision=run['revision'], action='activity', activity=dict(

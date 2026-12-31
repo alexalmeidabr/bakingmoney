@@ -17,6 +17,13 @@ def check_news_publication(c, symbol, story_id, body):
     run_id = body.get('review_run_id')
     if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_review_runs'").fetchone():
         row = c.execute('SELECT data FROM work_review_runs WHERE id=?', (run_id,)).fetchone()
+        if row and json.loads(row[0]).get('targeted'):
+            run = json.loads(row[0])
+            t = run['targeted']
+            if (t['intent'] != 'news' or t['issue_id'] != story_id or run['symbol'] != symbol
+                    or body.get('base_version_id') != run['base_version_id']
+                    or body.get('expected_revision', 0) < t['revision'] or body.get('saved_version_id') is not None):
+                raise ValueError('Targeted news must preserve the reviewed story, revision, Base and read-only status')
         if row and json.loads(row[0]).get('abandonment'):
             raise ValueError('Abandoned review publications are historical; late News cannot publish')
         # A full replacement snapshot must not erase the old story's fence by
@@ -68,6 +75,10 @@ def replace(store, run_id, body, validate_new=None, validate_old=None):
                 or spec.get('run_id') == run_id):
             raise ValueError('A distinct same-company read-only replacement specification is required')
         new = store._prepare_run(**spec, parent_run_id=run_id)
+        from targeted_review import admit
+        if old.get('targeted'):
+            raise RunConflict('Targeted decisions cannot be relabeled through replacement')
+        admit(store, c, new, None, None)
         if c.execute('SELECT 1 FROM work_review_runs WHERE id=?', (new['id'],)).fetchone():
             raise RunConflict('Replacement ID already exists; choose a fresh ID')
         store.check_archive_slot(c, new, replacing_supervised=bool(old.get('supervisor_version')))

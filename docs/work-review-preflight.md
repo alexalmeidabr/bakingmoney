@@ -6,8 +6,10 @@ allocation, trading or save authorization. They never start agents or an evaluat
 
 ## Startup before substantial work
 
-New challenge workflows declare `required_features` containing
-`challenge_reviews_v1` and `company_review_history_v1`. Compare with the deployed
+New challenge, news and update workflows declare `required_features` containing
+`challenge_reviews_v1`, `company_review_history_v1` and `targeted_review_v1`.
+Verify the advertised targeted policy bytes and follow [targeted review](targeted-review.md)
+before assigning any work. Compare with the deployed
 capabilities `features` list. Missing features fail startup even if new document
 bytes were copied into an older running application. Historical requirements
 without this optional declaration retain their original scope.

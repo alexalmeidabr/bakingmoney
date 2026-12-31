@@ -833,6 +833,8 @@ def assignment_record(run, task):
     # volatile. Every complete contract, pin, original and finding is retained.
     keys = ('id', 'symbol', 'base_version_id', 'input_hashes', 'save_required', 'revision',
             'review_kind', 'parent_run_id', 'stages', 'activities', 'stage_history',
+            'targeted', 'target_id', 'targeted_policy', 'targeted_baseline', 'screen', 'intake',
+            'reconciliation', 'scenario_decision', 'targeted_findings', 'targeted_hold',
             'continuation', 'evidence_correction', 'verifier_dispatch', 'economic_contract',
             'supervisor_version', 'supporting_hashes',
             'blockers', 'execution_measurements',

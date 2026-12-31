@@ -31,6 +31,8 @@ def lifecycle_events(connection, run):
             event['activity_target'] = None
         if event['action'] in {'reconcile_validation', 'reconcile_save', 'reconcile_readback'}:
             event['action'] = 'complete'
+        if event['action'] == 'targeted_final' and event['decision'] in ('no_change', 'supplement_only'):
+            event['action'] = 'challenge_decision'
     return events
 
 
@@ -285,7 +287,7 @@ def closed_activity_updates(connection, run):
             json_extract(data,'$.action') IN ('cancel','abandon_and_replace') OR
             (json_extract(data,'$.action') IN ('complete','reconcile_validation','reconcile_readback')
              AND json_extract(data,'$.stage')=?) OR
-            (json_extract(data,'$.action')='challenge_decision' AND
+            (json_extract(data,'$.action') IN ('challenge_decision','targeted_final') AND
              json_extract(data,'$.decision') IN ('no_change','supplement_only')))
         ORDER BY revision DESC LIMIT 1""", (run['id'], run['revision'], final)).fetchone()
     if closed is None:

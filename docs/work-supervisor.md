@@ -58,7 +58,14 @@ does not authorize dispatch. The old review keeps its original mode and pins.
    a later attempt. This includes switching between research and verification.
    A reservation released before activation does not count as an execution.
 
-A supervised challenge records its disposition once. Before accepting it,
+New challenges, news and company updates require the [targeted review policy](targeted-review.md).
+Adopt it before dispatch. Preserve the intake and the later verified comparison
+as separate decisions. The queue holds A–E until a final verified edit remains.
+Use the decision ID for context and preview, and verify the actual aggregate
+before the economic audit. Finish a no-change outcome in the same journal.
+No targeted journal can save or become a full review by replacement.
+
+An existing supervised v1 challenge without targeted admission records its disposition once. Before accepting it,
 the server verifies the current Base and the archive's run and methodology
 pins, checks for a committed save and reads the three reviewers' archived
 outputs and the disposition artifacts again. Each reviewer must record a

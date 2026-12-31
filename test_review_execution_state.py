@@ -261,7 +261,8 @@ class ExecutionStateTests(unittest.TestCase):
 
     def test_completed_only_challenge_timings_remain_unknown_after_closure(self):
         self.event('cancel', reason='Use distinct synthetic challenge')
-        self.run = self.store.create('TEST', 1, {'method': 'a'*64}, run_id='challenge',
+        from recovery_test_support import existing_challenge
+        self.run = existing_challenge(self.store, 'TEST', 1, {'method': 'a'*64}, run_id='challenge',
                                      review_kind='challenge', save_required=False)
         refs = [dict(path='review.json', sha256='c'*64, bytes=2)]
         for i in range(3):

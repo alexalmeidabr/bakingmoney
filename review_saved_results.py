@@ -107,6 +107,12 @@ def check_submission(c, symbol, payload):
     from review_runs import RunConflict
     runs = company_reviews(c, symbol)
     supplied = payload.get('work_review_run_id')
+    if 'scenario_only_intent' in payload:
+        # A *separate* saved-variable request retains the normal financial route.
+        # Remove no historical publication, correction, replacement or active-work fence.
+        from targeted_review import check_separate_intent
+        check_separate_intent(runs, payload)
+        runs = {k: r for k, r in runs.items() if not r.get('targeted')}
     fenced = any(r.get('abandonment') for r in runs.values())
     # Match the financial endpoint's accepted Base conversion before deciding
     # that an unbound request targets a different historical generation.

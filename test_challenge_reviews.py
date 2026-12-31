@@ -13,7 +13,8 @@ class ChallengeReviewsTest(unittest.TestCase):
         self.store=ReviewRunStore(Path(self.tmp.name)/'ops.db',clock=lambda:self.now)
         self.body=dict(symbol='MU',base_version_id=999,input_hashes={'method':'a'*64},run_id='challenge',
                        review_kind='challenge',save_required=False)
-        self.run=self.store.create(**self.body)
+        from recovery_test_support import existing_challenge
+        self.run=existing_challenge(self.store, **self.body)
 
     def emit(self,**event):
         self.run=self.store.update(self.run['id'],dict(expected_revision=self.run['revision'],**event))
@@ -70,7 +71,8 @@ class ChallengeReviewsTest(unittest.TestCase):
     def test_linked_continuation_preserves_closed_run_and_create_identity(self):
         self.decide('no_change')
         next_body=dict(self.body,run_id='next',parent_run_id='challenge')
-        next_run=self.store.create(**next_body)
+        from recovery_test_support import existing_challenge
+        next_run=existing_challenge(self.store, **next_body)
         self.assertEqual(next_run['parent_run_id'],'challenge')
         self.assertEqual(reconcile_create(self.store,next_body)['id'],'next')
         with self.assertRaises(RunConflict):self.store.create(**dict(next_body,review_kind='full'))

@@ -20,6 +20,19 @@ test('infrastructure panel discloses missing adapter, recorded checks, downtime 
  assert.equal(historical.querySelectorAll('button').length,0);
 });
 
+test('targeted decision precedes the graph and preserves the initial reason and hold as text',()=>{
+ const b=browser(async()=>new Response('{}'));
+ const record=run();
+ record.routing={intent:'news',issue_id:'quarter',revision:3,reason:'<b>Claim</b>',intake:'investigate',
+   explanation:'Opening debt',hold:'Separate valuation decision'};
+ b.renderer.render(record,{mode:'company'});
+ const panel=b.host.querySelector('.wr-routing');
+ assert.match(panel.textContent,/News .*quarter .*revision 3.*<b>Claim<\/b>.*investigate.*Opening debt.*Separate valuation/);
+ assert.equal(panel.querySelector('b'),null);
+ b.renderer.render({...record,routing:{...record.routing,hold:null,outcome:'no_change'}},{mode:'company'});
+ assert.match(b.host.querySelector('.wr-routing').textContent,/No variable change/);
+});
+
 test('duration formatting is padded across minute, hour and multi-day boundaries',()=>{
  const {duration}=require('./static/work_review_graph');
  for(const [seconds,expected] of [[0,'00h 00m 00s'],[1,'00h 00m 01s'],[59,'00h 00m 59s'],

@@ -455,6 +455,33 @@ def validate_review_base(symbol, base_version_id, *, blind_input=None):
         conn.close()
 
 
+def targeted_baseline(symbol, base_version_id):
+    """Pin the complete saved case and applicable settings, excluding live quote/portfolio data."""
+    from review_runs import RunConflict
+    from agentic_review_provenance import canonical_hash
+    with closing(get_db_connection()) as conn:
+        conn.execute('BEGIN')
+        row = conn.execute("""SELECT v.*, r.manual_price FROM analysis_versions v
+            JOIN analysis_roots r ON r.id=v.analysis_root_id
+            WHERE r.symbol=? ORDER BY v.version_number DESC LIMIT 1""", (symbol,)).fetchone()
+        if not row or row['id'] != base_version_id:
+            raise RunConflict('Targeted Base is no longer the latest saved version')
+        snapshot = dict(version=dict(row), probabilities=get_scenario_probability_settings(conn),
+                        ratings=get_rating_settings_v2(conn), linear=get_linear_settings_v2(conn))
+        for table in ('analysis_version_scenarios', 'analysis_version_scenario_passes',
+                      'analysis_version_key_variables', 'analysis_version_removed_variables',
+                      'analysis_external_scenarios'):
+            snapshot[table] = [dict(record) for record in conn.execute(
+                f'SELECT * FROM {table} WHERE analysis_version_id=? ORDER BY rowid', (base_version_id,))]
+        return dict(sha256=canonical_hash(snapshot), variables=_base_variable_rows(conn, base_version_id))
+
+
+def review_store_for_work():
+    return ReviewRunStore(operational_db_path(), archive=evaluation_archive(), unsaved_validator=validate_review_unsaved,
+                          base_validator=validate_review_base, preview_validator=validate_supervised_preview,
+                          readback_validator=validate_review_readback, targeted_baseline=targeted_baseline)
+
+
 def validate_review_unsaved(run):
     """Protected actual-result check shared by amendment and replacement."""
     from review_saved_results import require_unsaved
@@ -462,7 +489,7 @@ def validate_review_unsaved(run):
         require_unsaved(conn, run)
 
 
-def validate_supervised_preview(run, payload):
+def validate_supervised_preview(run, payload, *, economic_context_only=False):
     """Called under the journal writer lock. Re-run only the dry validator."""
     if payload.get('dry_run') is not True:
         raise ValueError('Dry run required')
@@ -470,7 +497,8 @@ def validate_supervised_preview(run, payload):
         from review_correction import check_submission
         check_submission(run, payload, evaluation_archive())
     with closing(get_db_connection()) as conn:
-        return _submit_agent_scenarios(conn, run['symbol'], payload, tracked_run=run)
+        return _submit_agent_scenarios(conn, run['symbol'], payload, tracked_run=run,
+                                       economic_context_only=economic_context_only)
 
 
 def _work_business_description(symbol, base, payload):
@@ -10776,6 +10804,12 @@ def submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=False
                 try:
                     checked_payload = {**payload, 'dry_run': True} if economic_context_only else payload
                     tracked_run = check_submission(c, symbol, checked_payload)
+                    if tracked_run and tracked_run.get('targeted'):
+                        from targeted_review import check_submission as check_targeted
+                        store.archive = evaluation_archive()
+                        store.unsaved_validator = validate_review_unsaved
+                        store.targeted_baseline = targeted_baseline
+                        check_targeted(store, tracked_run, checked_payload, economic_context_only)
                     if tracked_run and tracked_run.get('evidence_correction', {}).get('cycles'):
                         from review_correction import check_submission as check_correction_submission
                         check_correction_submission(tracked_run, checked_payload, evaluation_archive())
@@ -10791,6 +10825,8 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
     """Import Work-agent passes using the existing scenario and probability calculations."""
     if not isinstance(payload, dict):
         raise ValueError("JSON object is required")
+    if 'targeted_decision_id' in payload and not (tracked_run and tracked_run.get('targeted')):
+        raise AnalysisConflictError('Targeted decision requires its exact review journal')
     if economic_context_only:
         # Internal preflight mode is never accepted from an untrusted JSON flag.
         payload = {**payload, "dry_run": True}
@@ -11045,6 +11081,10 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
             raise AnalysisValidationError(str(exc)) from exc
         preview["review_provenance_receipt"] = provenance_receipt
         preview["evidence_provenance_receipt"] = evidence_receipt
+        if tracked_run and tracked_run.get('targeted'):
+            from review_proposal import verify_preflights
+            verify_preflights(tracked_run, evaluation_archive(), payload, preview)
+            preview['targeted_decision_id'] = tracked_run['scenario_decision']['id']
         retained_indices = [r["pass_index"] for r in retained]
         if economic_context_only:
             return {"dry_run": True, "save_permitted": False,
@@ -17477,7 +17517,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
                              'History is local diagnostics and is excluded from portfolio backups. No data exists before monitoring was installed.']
             return self._send_json(sm.bound_response(data))
         if dispatch_operational_request(self, 'GET', path, query,
-                lambda: ReviewRunStore(operational_db_path(), archive=evaluation_archive(), unsaved_validator=validate_review_unsaved, base_validator=validate_review_base, preview_validator=validate_supervised_preview, readback_validator=validate_review_readback), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts, validate_review_unsaved):
+                review_store_for_work, get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts, validate_review_unsaved):
             return
         if dispatch_evaluation_request(self, 'GET', path, query, evaluation_archive(),
                 validate_review_base, verify_archive_version, evaluation_version_context,
@@ -17607,7 +17647,7 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
         if path == '/api/ib-connections/refresh':
             return self.handle_ib_connections_refresh()
         if dispatch_operational_request(self, 'POST', path, parse_qs(urlparse(self.path).query),
-                lambda: ReviewRunStore(operational_db_path(), archive=evaluation_archive(), unsaved_validator=validate_review_unsaved, base_validator=validate_review_base, preview_validator=validate_supervised_preview, readback_validator=validate_review_readback), get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts, validate_review_unsaved):
+                review_store_for_work, get_job_manager, validate_review_base, validate_review_readback, validate_archived_artifacts, validate_review_unsaved):
             return
         if dispatch_evaluation_request(self, 'POST', path, parse_qs(urlparse(self.path).query),
                 evaluation_archive(), validate_review_base, verify_archive_version, evaluation_version_context,

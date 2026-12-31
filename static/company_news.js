@@ -250,6 +250,7 @@ const CompanyNews = (() => {
         el('p','Decision: '+text.decision,'news-story-decision'),
         el('small','First seen: '+fmt(story.first_seen_at)+' · Latest material update: '+fmt(story.material_at)+' · Record '+story.revision));
       if (failureText(story.review_execution)) screen.append(el('p',failureText(story.review_execution)));
+      if (story.review_execution?.routing) screen.append(reviewUI.routingPanel(document,story.review_execution.routing));
       if (story.review_execution?.presentation_label) {
         screen.append(el('p',reviewUI.runtimeText(story.review_execution)));
         if(story.review_execution.execution_time_note)screen.append(el('p',story.review_execution.execution_time_note));

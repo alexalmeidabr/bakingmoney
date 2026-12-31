@@ -241,13 +241,43 @@ class JointHTTPMCPTests(unittest.TestCase):
         unrelated=dict(base,event_id='joint-unrelated');unrelated.pop('review_run_id')
         self.assertEqual(self.request('/api/company-news/NVDA/stories/other-event',unrelated)[0],200)
 
+    def test_targeted_policy_admission_via_real_http_and_mcp(self):
+        caps = self.tool('get_work_review_capabilities')['data']
+        policy = caps['targeted_review']
+        name = 'targeted-transport'
+        spec = dict(version=policy['version'], intent='company_update', issue_id='issuer', revision=1,
+                    event_id='earnings', cutoff='2026-12-30T00:00:00Z', reason='New report',
+                    authorization_id='user', policy_sha256=policy['sha256'])
+        body = dict(symbol='NVDA', base_version_id=1, review_kind='challenge', supervised=True,
+                    save_required=False, run_id=name, input_hashes=caps['methodology_hashes'], targeted=spec)
+        result = self.tool('create_work_review_run', json_body=body)
+        self.assertEqual(result['status_code'], 201, result)
+        prefix = '/api/evaluations/NVDA/' + name
+        manifest = dict(base_version_id=1, methodology_hashes=body['input_hashes'])
+        self.assertNotEqual(self.request(prefix, dict(manifest, research_cutoff='2026-12-29T00:00:00Z'))[0], 201)
+        self.assertEqual(self.request(prefix, dict(manifest, research_cutoff=spec['cutoff']))[0], 201)
+        for file in [*body['input_hashes'], policy['path']]:
+            path = Path(__file__).parent / 'docs' / file
+            if not path.exists():
+                path = path.parent / 'methodology' / file
+            pin = self.upload(file, path.read_bytes(), prefix)
+        r = self.event('adopt_targeted_review', run_id=name, version=policy['version'], document=pin,
+                       readback_sha256=pin['sha256'])
+        self.assertEqual(r['status_code'], 200, r)
+        compact = self.tool('get_work_review_run', run_id=name, query={'summary':'1'})['data']['run']
+        self.assertEqual(compact['routing']['intent'], 'company_update')
+        self.assertEqual(compact['supervision']['ready'], [])
+        self.assertEqual(self.event('challenge_decision', run_id=name, decision='no_change')['status_code'], 409)
+
     def test_capabilities_compact_recovery_and_fresh_replacement_are_independent(self):
         self.setup_dispatch();caps=self.tool('get_work_review_capabilities')['data']
         self.assertCountEqual(caps['features'], [
             'challenge_reviews_v1', 'company_review_history_v1', 'review_preparation_v1',
             'review_measurements_v1', 'review_recovery_v1', 'review_reservations_v1',
             'review_continuation_v1', 'review_evidence_correction_v1', 'economic_contract_coverage_v1',
-            'review_verifier_dispatch_v1'])
+            'review_verifier_dispatch_v1', 'targeted_review_v1'])
+        from targeted_review import metadata
+        self.assertEqual(caps['targeted_review'], metadata())
         self.assertTrue(caps['verifier_dispatch']['opt_in'])
         self.assertEqual(caps['verifier_dispatch']['version'], 'review_verifier_dispatch_v1')
         self.assertEqual(caps['work_supervisor'], dict(

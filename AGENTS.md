@@ -24,13 +24,15 @@ For fresh authorized transfers and launches use `--measure` when supported.
 See `docs/review-observability.md` for the three validation activities, explicit
 delivery observations and the read-only execution baseline.
 
-For user challenges follow `docs/methodology/BakingMoney_Challenge_Review_Methodology.md`.
-Run independent impact reviews and record the disposition. Accepted material
-findings authorize read-only continuation through required re-evaluation, five
-independent scenario passes and final dry run; do not stop at recommending that
-work. Stop before saving for approval of the exact proposal. Record no-change
-and supplement outcomes without inventing a saved version. Report actual agent
-starts, milestones and outputs as work proceeds so Work Review can refresh.
+For new targeted challenges, news and updates use `docs/targeted-review.md` and
+`docs/methodology/BakingMoney_Challenge_Review_Methodology.md` after compatible
+deployment and explicit adoption. Classify requests first. Keep explanations,
+fresh full intent and independently authorized saved-variable work separate.
+Preserve the intake, dissent and independent gates. Run one A–E group only
+after a verified variable change survives the final comparison. Record resolved
+no-change and supplement outcomes without a valuation. Hold missing evidence,
+unresolved economics and model-only issues. Keep prior journals on their pins.
+Report actual milestones as they occur. Never save a read-only review.
 
 Before substantial new Work-review dispatch, follow `docs/work-review-preflight.md`:
 compare adopted contracts and ten methodology hashes with the read-only deployed

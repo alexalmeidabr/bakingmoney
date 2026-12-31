@@ -107,6 +107,9 @@ def journal_originals(run):
             pins.append(bundle['manifest'])
         yield from pins
     yield from recovery_originals(run)
+    if run.get('targeted'):
+        from targeted_review import originals
+        yield from originals(run)
 
 
 def verify_archive_originals(run, archive, *, store, checked_bundles=(), trace_files=()):
@@ -605,7 +608,7 @@ def verify_preflights(run, archive, payload, preview):
         raise RunConflict('Archive the matching variables_preflight packet and preserve its result')
 
 
-def verify_authors(run, archive, payload):
+def verify_authors(run, archive, payload, *, context_only=False):
     from work_supervisor import SCENARIOS, check_author_contract, current_economic_challenge
     roles = dict(assembler='evidence_assembler', omission_auditor='omission_auditor',
                  claim_verifier='evidence_verifier', evidence='variable_evidence',
@@ -653,6 +656,8 @@ def verify_authors(run, archive, payload):
                 or canonical_hash(raw) != canonical_hash(response)
                 or canonical_hash(models[i]) != canonical_hash(model)):
             raise RunConflict('Require exact declared scenario and economic model originals')
+    if context_only:
+        return
     challenge = payload['economic_review']['challenge']
     reviewer = current_economic_challenge(run)
     if (reviewer.get('status') != 'completed' or not reviewer.get('output_bundle')
@@ -753,6 +758,9 @@ def capture(store, run, event, *, reconciliation=None):
         raise RunConflict('Full five-author dry run on the pinned version required')
     from review_saved_results import check_supervised_versions
     check_supervised_versions(run, payload)
+    if run.get('targeted'):
+        from targeted_review import check_submission
+        check_submission(store, run, payload, False)
     if not store.preview_validator:
         raise RunConflict('Server dry-run verification unavailable')
     actual = store.preview_validator(run, payload)

@@ -1,6 +1,26 @@
 # BakingMoney user-initiated challenge reviews
 
-**22 December 2026 — continuation, approval and durable company review history.**
+**31 December 2026 · New supervised targeted challenges**
+
+Use [targeted review v1](../targeted-review.md) for all new admissions.
+First distinguish explanations from substantive objections. Compare the
+claim, primary sources, contrary evidence, DCF and uncertainty to the selected
+saved analysis. Retain all three independent opinions and the lead's intake.
+Require agreement on the same driver, action and direction before investigation.
+Keep three independent proposals, the separate reconciliation and dissent.
+The formal evidence and variable reviews remain independent.
+
+The final decision compares verified fields and complete predecessor lineage.
+Withdrawn or rejected edits may close without scenarios. A remaining supported
+variable change requires one A–E group, independent economic audit and read-only
+preview. Hold unresolved findings and material economics with unchanged
+variables. A broad investigation stays targeted. The journal cannot save.
+
+## Compatibility with the 22 December contract
+
+The remaining sections describe the original workflow for journals already
+pinned to that contract. Its single disposition and Core-only trigger apply
+exclusively to those journals. Preserve their original archived instructions.
 
 ## Entry rule
 

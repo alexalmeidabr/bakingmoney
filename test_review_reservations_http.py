@@ -23,7 +23,13 @@ class ReservationHTTPTests(unittest.TestCase):
         self.all_pins=dict(self.methods,research_cutoff=canonical_hash('synthetic-cutoff'),news_revision11=canonical_hash(11))
         if run_changes: run_changes(self.all_pins)
         self.run_id='synthetic_uber_recovery';self.prefix='/api/evaluations/NVDA/'+self.run_id
-        self.http('/api/review-runs',dict(symbol='NVDA',run_id=self.run_id,base_version_id=1,input_hashes=self.all_pins,save_required=False,review_kind=review_kind))
+        request = dict(symbol='NVDA',run_id=self.run_id,base_version_id=1,input_hashes=self.all_pins,
+                       save_required=False,review_kind=review_kind)
+        if review_kind == 'challenge':
+            # Preserve the legacy waiting-reservation regression on an existing v1 journal.
+            import web_server as web
+            support.existing_challenge(web.ReviewRunStore(web.operational_db_path()), **request)
+        self.http('/api/review-runs', request)
         if archive_base!=1:
             import web_server as web
             from contextlib import closing

@@ -1,5 +1,14 @@
 # Company News Monitor
 
+For new valuation handoffs apply [targeted review v1](targeted-review.md)
+alongside the separately adopted News Monitoring pilot. Pin the exact story
+revision before assessment and use a stable underlying event ID across reports.
+Record development, model action and next milestone separately. Link decisions
+back to the same story and Base. Progress updates with the targeted review ID
+must preserve the title, factual summary, sources and material timestamp.
+For a later disclosure omit the old link and assess the new revision separately.
+The read-only journal cannot establish Model Updated.
+
 Open **News** on a saved company. The tab reads records supplied by an authorized external monitor using the existing BakingMoney MCP bridge. It does not call an AI model, search websites, start a Work chat, change valuation data or approve a save. No records are seeded at installation, and Recent Events alerts are not imported as monitored stories.
 
 The list distinguishes last successful coverage from the latest failed/partial attempt; story development is independent of the model decision. A stable story ID groups repeat coverage; only the publisher can decide whether a report belongs to that story. Reported/confirmed/inferred/disputed source labels describe what the publisher established, not an app-verification claim.

@@ -69,6 +69,42 @@ test('navigation while readiness reads are pending cannot enable a stale mutatio
  assert(c.calls.every(x=>!x.init?.method));
 });
 
+test('targeted routing requires a fresh explicit full replacement and leaves the challenge route separate',async()=>{
+ const previous={...old,full_intent:{intent:'full',authorization_id:'initial',reason:'Earlier request'}};
+ const c=dom(async(url,init)=>{
+  if(init?.method)return reply({error:'fixture stops at POST'},409);
+  return url.startsWith('/api/analysis')?reply({analysis:{versions:[{id:7,version_number:1}]}}):
+   reply({review_replacement_version:'review_replacement_v1',methodology_hashes:event.replacement.input_hashes,
+    targeted_review:{version:'targeted_review_v1'},work_supervisor:{version:'work_supervisor_v1',read_only_replacement:true}});
+ });
+ const box=api.open(c,previous,()=>{});await settle();
+ const field=id=>box.children.find(n=>n.id===id);
+ assert.equal(field('replacement-kind').children.find(n=>n.value==='challenge').disabled,true);
+ const ack=field('replacement-ack'),supervised=field('replacement-supervised'),consent=field('replacement-full-intent');
+ field('replacement-reason').value='New explicit review';
+ ack.checked=true;await ack.fire('change');
+ const submit=box.children.find(n=>n.textContent==='Abandon and prepare new review');
+ assert.equal(submit.disabled,true);
+ supervised.checked=true;await supervised.fire('change');assert.equal(submit.disabled,true);
+ consent.checked=true;await consent.fire('change');assert.equal(submit.disabled,false);
+ await submit.fire('click');
+ const posted=JSON.parse(c.calls.find(x=>x.init?.method==='POST').init.body);
+ assert.equal(posted.replacement.supervised,true);
+ assert.deepEqual(posted.replacement.full_intent,{intent:'full',authorization_id:posted.event_id,reason:posted.reason});
+ assert.equal(posted.replacement.save_required,false);
+});
+
+test('uncertain replacement needs the exact full authorization on readback',async()=>{
+ const spec={...event.replacement,supervised:true,full_intent:{intent:'full',authorization_id:'new',reason:'Fresh work'}};
+ const replacement={...fresh,supervisor_version:'work_supervisor_v1',save_required:false,parent_run_id:old.id,
+                    input_hashes:spec.input_hashes,full_intent:{...spec.full_intent,authorization_id:'stale'}};
+ const c=client(async url=>url.endsWith('/old')?
+  reply({run:{...old,abandonment:{event_id:event.event_id,replacement_run_id:'fresh'}}}):reply({run:replacement}));
+ await assert.rejects(api.reconcile(c,old,{...event,replacement:spec}),/could not be verified/);
+ replacement.full_intent=spec.full_intent;
+ assert.deepEqual(await api.reconcile(c,old,{...event,replacement:spec}),replacement);
+});
+
 test('Phase 1 replacement requires matching capability and explicit opt-in',async()=>{
  for(const [version,supported,choose] of [['work_supervisor_v1',false,false],['other',true,false],['work_supervisor_v1',true,false],['work_supervisor_v1',true,true]]){
   const c=dom(async(url,init)=>{

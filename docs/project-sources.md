@@ -1,5 +1,28 @@
 # BakingMoney Project Source adoption
 
+## Targeted routing change pending separate approval
+
+After merge and restart, refresh MCP discovery. Verify `targeted_review_v1`,
+the advertised policy bytes and all ten method hashes. Replace the Stock Analysis
+and Work Review Operations canonical files together, plus Challenge Review,
+`work-supervisor.md`, `work-review-preflight.md`, `review-replacement.md` and
+this guide. Add `targeted-review.md`. Retain the separate
+News Monitoring pilot with the section 5 amendment in the new policy. Use only
+the new targeted paragraph below when updating Project instructions. Preserve
+prior runs, approvals, history, budget counters and archived sources. Do not
+replay any company or adopt a policy as a side effect of deployment.
+
+> Classify each request before assigning work. For a new targeted challenge,
+> news item or company update, follow targeted-review.md and verify the issue
+> against the selected saved analysis. Preserve the intake, independent reviews,
+> exact proposals, dissent and formal preflights. Start one group of five authors
+> only when a verified variable edit remains against the same saved version.
+> Record resolved no-change or supplement outcomes without a new valuation.
+> Hold missing evidence, unresolved economics and model-only questions. Preserve
+> separate full and explicitly authorized saved-variable and overlay workflows.
+
+## Other policy supplements
+
 For supervised verifier dispatch add `verifier-dispatch.md`, update
 `work-supervisor.md` and this guide, then refresh MCP discovery. Check
 `review_verifier_dispatch_v1` and the advertised policy digest. Preserve the ten

@@ -8,8 +8,14 @@ analytical completion, host cancellation, never-activation proof or a refund.
 The Company details **Work review** toolbar offers **Abandon and start new
 review** for an unfinished unsaved review. The dialog requires a reason and an
 acknowledgement that external worker termination remains unverified. It shows
-the latest saved Base and lets the user choose a full or challenge review. It
-keeps old history and separate challenge intake. Nothing happens just by opening
+the latest saved Base. With targeted routing enabled, use the separate Work
+intake for new challenges. A targeted journal cannot be converted into a
+full review through replacement. When replacing an independently authorized
+full review after targeted work, explicitly authorize another supervised
+read-only full review. The dialog records that choice under its new event ID.
+Via MCP include `replacement.full_intent` with `intent` set to `full`, a new
+`authorization_id` and the reason. No prior authorization transfers.
+The dialog keeps old history and separate challenge intake. Nothing happens just by opening
 the dialog. A saved-version historical view cannot offer this mutation.
 
 Confirmation atomically closes the old journal and creates a distinct linked

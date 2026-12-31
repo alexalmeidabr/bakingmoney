@@ -39,6 +39,9 @@ def global_hold(run, *, deciding_challenge=False, allow_research=False):
         check_host_certainty(run, allow_research=allow_research)
     except RunConflict as exc:
         return str(exc)
+    if not deciding_challenge and run.get('targeted'):
+        from targeted_review import hold
+        return hold(run)
     if not deciding_challenge and run.get('review_kind') == 'challenge' and not run.get('challenge_decision'):
         return 'Record the independent challenge disposition first'
     return None
@@ -78,6 +81,8 @@ def has_record_content(raw):
 
 def review_document_hashes(run):
     documents = {run['input_hashes'][name] for name in METHOD_FILES}
+    if run.get('targeted_policy'):
+        documents.add(run['targeted_policy']['sha256'])
     support = run.get('supporting_hashes')
     documents.update((support if support is not None else supporting_hashes()).values())
     for key in ('continuation', 'evidence_correction', 'economic_contract', 'verifier_dispatch'):
@@ -194,7 +199,9 @@ def check_challenge_decision(store, run, reviewers, artifacts, decision):
     if hold:
         raise RunConflict(hold)
     require_current(store, run)
-    if decision != 're_evaluate':
+    # An independent resolution releases only its named hold. The remaining
+    # assignments still have to finish before the next targeted decision.
+    if decision not in ('re_evaluate', 'resolve_targeted_hold'):
         check_activities(run)
     if any(a['agent_id'] != a['agent_id'].strip() for a in reviewers):
         raise RunConflict('Require exact independent challenge reviewer IDs')
@@ -302,7 +309,7 @@ def check_research_gate(run, stage):
             raise RunConflict('Finish research reconciliation before independent verification')
 
 
-def eligible(run, stage):
+def eligible(run, stage, *, deciding_targeted=False):
     check_research_gate(run, stage)
     hold = global_hold(run)
     if hold:
@@ -310,6 +317,9 @@ def eligible(run, stage):
     states = run['stages']
     if any(states[s]['status'] != 'completed' for s in STAGES[stage]):
         raise RunConflict('Predecessors incomplete')
+    if run.get('targeted') and stage in (*SCENARIOS, 'scenario_validation') and not deciding_targeted:
+        from targeted_review import check_group
+        check_group(run)
     if run.get('economic_contract'):
         from economic_contract_compatibility import needs_revalidation
         for predecessor in STAGES[stage]:
@@ -404,6 +414,10 @@ def plan(run, now):
     decision = proposal.get('decision', {}).get('outcome')
     if run['status'] == 'completed' and proposal and not run['save_required']:
         summary = 'Read-only dry run complete'
+    elif run['status'] == 'completed' and run.get('targeted'):
+        summary = run['scenario_decision']['reason']
+    elif run.get('targeted') and not hold and states['variables_preflight']['status'] == 'completed' and not run.get('scenario_decision'):
+        summary = 'Record the verified targeted scenario decision'
     elif hold:
         summary = hold
     elif cycle and cycle['status'] not in {'accepted','superseded'}:
@@ -712,6 +726,10 @@ def check_supporting_document(run, role, raw):
 
 def reserved_document_check(run, path, digest):
     """Protect documents needed later, before a new archive name becomes immutable."""
+    if run.get('targeted'):
+        from targeted_review import POLICY
+        if path.casefold() == POLICY.casefold() and (path != POLICY or digest != run['targeted']['policy_sha256']):
+            raise RunConflict('Filename reserved for the exact targeted review policy')
     for name in METHOD_FILES:
         if path.casefold() == name.casefold():
             if path != name or digest != run['input_hashes'][name]:
@@ -730,6 +748,9 @@ def reserved_document_check(run, path, digest):
 def check_existing_documents(archive, run, manifest):
     """Apply supervised upload checks to mandatory files archived before opt-in."""
     reserved = {name.casefold() for name in (*METHOD_FILES, *DISPATCH_ROLES.values())}
+    if run.get('targeted'):
+        from targeted_review import POLICY
+        reserved.add(POLICY.casefold())
     for name, pin in manifest['files'].items():
         if name.casefold() not in reserved:
             continue
@@ -959,6 +980,8 @@ def check_assignment(run, stage, agent, digest):
 
 def adopted_dependencies(run):
     policies = [run['continuation']['document']] if run.get('continuation') else []
+    if run.get('targeted_policy'):
+        policies.append(run['targeted_policy'])
     return policies + required_dependencies(run) + economic_dependencies(run)
 
 

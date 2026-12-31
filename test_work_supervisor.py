@@ -32,7 +32,7 @@ class WorkSupervisorTests(unittest.TestCase):
                          save_required=False, supervised=True,
                          input_hashes={**self.pins, 'cutoff': '1' * 64})
         self.store.create(**self.args)
-        self.archive.create('TEST', 'run', 1, '2026-12-26T00:00:00Z', self.pins)
+        self.archive.create('TEST', 'run', 1, getattr(self, 'cutoff', '2026-12-26T00:00:00Z'), self.pins)
         for name in self.pins:
             source = Path(__file__).parent / 'docs' / name
             if not source.exists():
@@ -82,7 +82,8 @@ class WorkSupervisorTests(unittest.TestCase):
     def challenge_reviewers(self, input_hash=None):
         self.store = ReviewRunStore(self.root / 'challenge.db', lambda: self.clock,
                                     self.archive, lambda r: None, lambda symbol, base: None)
-        self.store.create(**self.args, review_kind='challenge')
+        from recovery_test_support import existing_challenge
+        existing_challenge(self.store, **self.args, review_kind='challenge')
         ids = ['one', 'two', 'three']
         for agent in ids:
             report = self.put(agent+'.json', json.dumps(dict(reviewer=agent)).encode())
@@ -4298,7 +4299,8 @@ class WorkSupervisorTests(unittest.TestCase):
         self.assertIn('omission_auditor', self.store.update('run', event)['supervision']['ready'])
 
     def setup_proposal(self, save=True, *, substitute_challenge=False, peer_dependency=False, correction=False,
-                       evidence_only=False, substitute_preview=False, assessment=None, transport_block=False):
+                       evidence_only=False, substitute_preview=False, assessment=None, transport_block=False,
+                       before_research=None, before_scenarios=None):
         from test_agent_scenario_submission import AgentScenarioSubmissionTests
         import web_server as web
         from unittest.mock import patch
@@ -4317,6 +4319,8 @@ class WorkSupervisorTests(unittest.TestCase):
         self.store.unsaved_validator = web.validate_review_unsaved
         payload = dict(fixture.v2_payload(), dry_run=True, work_review_run_id='run')
         self.payload = payload
+        if before_research:
+            before_research()
         from evidence_provenance import evidence_research_input, evidence_verifier_input
         from agentic_review_provenance import blind_reviewer_input
         if save:
@@ -4361,6 +4365,8 @@ class WorkSupervisorTests(unittest.TestCase):
                       key_variables=payload['key_variables'], removed_variables=[],
                       base_case=payload['key_variable_review_packet']['base_case'])
         self.inp = self.put('common.json', json.dumps(common).encode())
+        if before_scenarios and before_scenarios(common) is False:
+            return self.get()
         for i, agent in enumerate(payload['review_provenance']['scenario_agents']):
             self.stage = name = 'scenario_' + 'abcde'[i]
             outputs = [dict(path=name+'-'+kind+'.json', kind=kind)
@@ -4383,6 +4389,9 @@ class WorkSupervisorTests(unittest.TestCase):
         payload = self.payload
         self.stage = 'scenario_validation'
         challenge = payload['economic_review']['challenge']
+        if payload.get('targeted_decision_id'):
+            r = self.apply('start', input_hash=canonical_hash(self.research), agent_id='validator')
+            self.before_audit()
         body = dict(id=prefix+'economic-check', kind='agent', agent_id=challenge['reviewer_id'],
                     label='Economic challenge', stage=self.stage, phase='economic_challenge',
                     input_hash=challenge['input_hash'], status='running')
@@ -4396,6 +4405,8 @@ class WorkSupervisorTests(unittest.TestCase):
             refs.extend(required_dependencies(self.get()))
             refs.append(self.get()['continuation']['document'])
         refs.append(self.contracts['economic-review.md'])
+        if payload.get('targeted_decision_id'):
+            refs.append(r['targeted_policy'])
         refs.append(self.put(prefix+'challenge-input.json',json.dumps(challenge_input).encode()))
         self.apply('output_contract', activity_id=aid, lease_id=aid, dependencies=refs,
                    outputs=[dict(path=prefix+'economic-challenge.json',kind='output'),
@@ -4416,7 +4427,7 @@ class WorkSupervisorTests(unittest.TestCase):
                        dict(path='preview.json', kind='companion') if transport_block else
                        dict(path='declared.json', kind='output'),
                        dict(path='validation-notes.json', kind='handoff')])
-        else:
+        elif not payload.get('targeted_decision_id'):
             r = self.apply('start', input_hash='2'*64, agent_id='validator')
         delivered = payload
         if transport_block:
@@ -4458,6 +4469,12 @@ class WorkSupervisorTests(unittest.TestCase):
             files = [request, self.put('declared.json', b'{"ok":false}'), self.put('validation-notes.json', b'{}')]
             self.apply('checkpoint_assignment', lease_id=lease, files=files)
             return self.apply('complete', lease_id=lease, artifacts=files+[response],
+                              proposal=dict(request=request, preview=response))
+        if payload.get('targeted_decision_id'):
+            lease = r['stages'][self.stage]['lease_id']
+            files = [request, response, self.put('validation-notes.json', b'{"checked":true}')]
+            self.apply('checkpoint_assignment', lease_id=lease, files=files)
+            return self.apply('complete', lease_id=lease, artifacts=files,
                               proposal=dict(request=request, preview=response))
         event = self.event('complete', lease_id=r['stages'][self.stage]['lease_id'],
                            artifacts=[request,response], proposal=dict(request=request,preview=response))

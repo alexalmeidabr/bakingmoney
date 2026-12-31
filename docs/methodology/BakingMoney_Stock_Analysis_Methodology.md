@@ -1,11 +1,14 @@
 # BakingMoney stock analysis methodology
 
-**User-initiated challenges:** follow
+For new user challenges, news and company updates follow the
+[targeted review policy](../targeted-review.md) and
 [Challenge Review methodology](BakingMoney_Challenge_Review_Methodology.md).
-Accepted material findings continue automatically through required re-evaluation
-and final dry run, stopping for approval before saving. An explanation or
-recommendation to re-evaluate is not a completed challenge. Record no-change,
-supplement-only and unsaved proposals in the company review journal.
+Compare with the pinned saved case, preserve dissent and complete independent
+review of plausible changes. The five-author steps below apply to targeted
+work only after the final verified comparison identifies a variable change.
+Record resolved no-change outcomes or linked supplements. Hold unresolved
+evidence and model-only corrections for a separate decision. Preserve older
+adoptions and the distinct full and authorized saved-variable routes.
 
 **Active server contract (alignment reviewed 22 December 2026):** new full v2 Work submissions must include the versioned `economic_review` contract in [../economic-review.md](../economic-review.md). The server enforces typed financial identities and bound review records in both dry run and save. Analysts remain responsible for source truth, real independence and economic realism. See the [Project Source adoption guide](../project-sources.md) for the current source set, compatibility check and historical-version rules.
 

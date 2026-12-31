@@ -53,7 +53,7 @@ const CompanyNews = (() => {
   function failureText(execution) {
     if(execution?.presentation_label) {
       const blockers=(execution.unresolved_blockers||[]).map(b=>reviewUI.blockerText(b));
-      return 'Work review: '+execution.presentation_label+'.'+(blockers.length?' Unresolved blockers: '+blockers.join(' '):'');
+      return 'Work review: '+reviewUI.reviewStatus(execution)+'.'+(blockers.length?' Unresolved blockers: '+blockers.join(' '):'');
     }
     const messages = new Map([
       ['infrastructure_interruption','The review was interrupted by an execution-environment problem.'],

@@ -760,3 +760,209 @@ test('subscription handoff cards separate unavailable timing from a recorded zer
  assert.match(b.host.textContent,/Host 00h 00m 00s/);
  assert.doesNotMatch(b.host.textContent,/Host timing unavailable/);
 });
+
+function validationRecord() {
+ const record=run('validation-test'),stage='scenario_validation',parent='stage:'+stage+':attempt1';
+ const pin={path:'model.json',sha256:'f'.repeat(64),bytes:12};
+ record.presentation_label='Running';
+ record.save_required=false;
+ record.validation_phase_ids=['prep','audit'];
+ record.validation_context={parent_id:parent,parent_progress_warning:true,
+  active_phases:[{id:'audit',phase:'economic_challenge'}]};
+ record.workflow.nodes=[
+  {id:'a',kind:'agent',origin:'stage',stage:'scenario_a',label:'Author',status:'completed',artifacts:[pin]},
+  {id:parent,stage,lease_id:'attempt1',kind:'coordinator',origin:'stage',label:'Scenario validation',
+   started_at:100,elapsed_seconds:330,status:'running',presentation_status:'running_progress_warning'},
+  {id:'prep',stage,origin:'activity',phase:'payload_preparation',label:'Collect original models',started_at:107,
+   finished_at:226,elapsed_seconds:119,status:'completed',kind:'coordinator',artifacts:[pin]},
+  {id:'audit',stage,origin:'activity',phase:'economic_challenge',label:'Review original economics',agent_id:'audit-owner',
+   started_at:230,elapsed_seconds:200,status:'running',kind:'agent',inputs:[{node_id:'prep',artifacts:[pin]}]},
+  ...['save','readback'].map(name=>({id:name,kind:'system',origin:'stage',stage:name,label:name.toUpperCase(),status:'pending'}))
+ ];
+ record.workflow.edges=[['a',parent],['prep',parent],['audit',parent],[parent,'save'],['save','readback']]
+   .map(([source,target])=>({source,target,kind:'dependency',artifacts:[]}));
+ record.workflow.edges.push({source:'a',target:'prep',kind:'handoff',artifacts:[pin]},
+  {source:'prep',target:'audit',kind:'handoff',artifacts:[pin]});
+ return record;
+}
+
+for(const desktop of [true,false])test('validation phases form one stage with real handoffs on '+(desktop?'desktop':'mobile'),async()=>{
+ const b=browser(async()=>new Response('{}'),()=>{},true,{matches:desktop,addEventListener(){},removeEventListener(){}});
+ const record=validationRecord(),original=structuredClone(record);
+ b.renderer.render(record,{mode:'company'});
+ const group=()=>b.host.querySelector('.wr-validation-group');
+ assert(group());
+ assert.deepEqual(group().querySelectorAll('.wr-node').map(c=>c.dataset.workflowCard),
+  [record.validation_context.parent_id,'prep','audit']);
+ assert.match(group().textContent,/Independent model audit/);
+ assert.match(group().textContent,/00h 03m 20s/);
+ assert.match(group().textContent,/Stage progress overdue/);
+ assert.match(b.host.querySelector('.wr-summary').textContent,/1 running · 2 completed · 0 pending/);
+ assert.doesNotMatch(b.host.textContent,/SAVE|READBACK/);
+ assert.match(b.host.querySelector('.wr-lineage').textContent,/Read-only/);
+ const arrows=()=>b.host.querySelectorAll('path').filter(p=>p.getAttribute('marker-end'));
+ assert.equal(arrows().length,3,'Only the formal stage prerequisite and two actual file transfers');
+ assert.equal(arrows().filter(p=>p.dataset.kind==='handoff').length,2);
+ assert.equal(b.host.querySelector('.wr-with-coordinator'),null,'No empty coordinator row for nested tasks');
+ b.button('Collapse phases').click();
+ assert.equal(group().querySelectorAll('.wr-node').length,1);
+ assert.match(group().textContent,/Independent model audit/);
+ assert.match(group().textContent,/00h 03m 20s/);
+ assert.match(b.host.querySelector('.wr-summary').textContent,/1 running/);
+ assert.equal(arrows().length,1);
+ b.renderer.render(record,{mode:'company'});
+ assert(b.button('Expand phases'));
+ b.button('Expand phases').click();
+ b.button('Hide coordinator & system steps').click();
+ assert.deepEqual(group().querySelectorAll('.wr-node').map(n=>n.dataset.workflowCard),[record.validation_context.parent_id,'audit']);
+ assert.equal(arrows().filter(p=>p.dataset.kind==='handoff').length,0);
+ b.button('Show coordinator & system steps').click();
+ b.button('Details and files for Review original economics').click();
+ const info=b.doc.body.querySelector('dialog');
+ assert.match(info.textContent,/Review original economics/);
+ assert.match(info.textContent,/audit-owner/);
+ assert.deepEqual(record,original);
+ b.renderer.clear();await settle();
+});
+
+test('completed dry-run activity does not close a blocked stage or suppress eligibility of save-capable steps',()=>{
+ const b=browser(),r=validationRecord(),parent=r.workflow.nodes[1];
+ delete r.validation_context;
+ Object.assign(parent,{status:'blocked',presentation_status:'blocked',finished_at:510});
+ Object.assign(r.workflow.nodes[3],{status:'completed',finished_at:431});
+ r.workflow.nodes.push({id:'validate',stage:'scenario_validation',phase:'final_dry_run',kind:'system',
+  origin:'activity',label:'Inspect proposal',started_at:440,finished_at:490,status:'completed',elapsed_seconds:50});
+ r.workflow.edges.push({source:'validate',target:parent.id,kind:'dependency',artifacts:[]});
+ r.validation_phase_ids.push('validate');
+ r.workflow.nodes.push({...r.workflow.nodes[3],id:'archived',historical:true,label:'Previous auditor'});
+ b.renderer.render(r,{mode:'company'});
+ const group=()=>b.host.querySelector('.wr-validation-group');
+ assert.match(group().textContent,/Blocked/);
+ assert.match(group().textContent,/Final dry run/);
+ assert.match(b.host.querySelector('.wr-summary').textContent,/0 running · 4 completed · 0 pending.*1 blocked/);
+ b.button('Show previous attempts').click();
+ assert.match(b.host.textContent,/Previous auditor/);
+ assert.doesNotMatch(group().textContent,/Previous auditor/);
+ r.save_required=true;b.renderer.render(r,{mode:'company'});
+ assert.match(b.host.querySelector('.wr-summary').textContent,/2 pending/);
+ assert.match(b.host.textContent,/SAVE/);
+ b.renderer.clear();
+});
+
+test('unphased, retired and out-of-window activity stays separate without inferred timers',()=>{
+ const b=browser(),r=validationRecord();delete r.validation_context;
+ r.validation_phase_ids=[];
+ r.workflow.nodes[2].started_at=90;
+ delete r.workflow.nodes[3].phase;
+ b.renderer.render(r,{mode:'viewed'});
+ assert.equal(b.host.querySelector('.wr-validation-group'),null);
+ assert.match(b.host.textContent,/Review original economics/);
+ assert.match(b.host.textContent,/Collect original models/);
+ assert.match(b.host.textContent,/Running – progress warning/);
+ b.renderer.clear();
+});
+
+test('only server-bound phases group, and hiding their cards must not revive a parent warning',()=>{
+ const b=browser(),r=validationRecord(),p=r.workflow.nodes[2];
+ r.workflow.nodes.splice(3,1);
+ r.validation_phase_ids=['prep'];
+ r.validation_context.active_phases=[{id:'prep',phase:'payload_preparation'}];
+ Object.assign(p,{status:'running',elapsed_seconds:41,finished_at:null});
+ b.renderer.render(r,{mode:'company'});
+ assert.match(b.host.querySelector('.wr-summary').textContent,/1 running/);
+ b.button('Hide coordinator & system steps').click();
+ assert.doesNotMatch(b.host.textContent,/Running – progress warning/);
+ assert.match(b.host.textContent,/Stage progress overdue/);
+ assert.match(b.host.textContent,/Prepare models and aggregate/);
+ b.button('Show coordinator & system steps').click();
+ delete r.validation_context;
+ r.validation_phase_ids=[];
+ b.renderer.render(r,{mode:'company'});
+ assert.equal(b.host.querySelector('.wr-validation-group'),null);
+ assert.match(b.host.querySelector('.wr-summary').textContent,/2 running/);
+ delete r.validation_phase_ids;
+ b.renderer.render(r,{mode:'company'});
+ assert.equal(b.host.querySelector('.wr-validation-group'),null);
+ b.renderer.clear();
+});
+
+test('phase summaries keep child warnings and parent detail distinct even in the collapsed group',async()=>{
+ const b=browser(async()=>new Response('{}')),r=validationRecord();
+ r.workflow.nodes[3].presentation_status='running_progress_warning';
+ r.progress_warning_nodes=['audit'];
+ r.presentation_label='Running – progress warning';
+ b.renderer.render(r,{mode:'company'});
+ b.button('Collapse phases').click();
+ const group=b.host.querySelector('.wr-validation-group');
+ assert.equal(group.querySelector('.wr-node').dataset.state,'warning');
+ assert.match(group.textContent,/Independent model audit.*progress warning/);
+ assert.match(group.textContent,/Stage progress overdue/);
+ assert.equal(b.button('Collapse coordinator tasks'),undefined);
+ b.button('Details and files for Scenario validation').click();
+ const dialog=b.doc.body.querySelector('dialog');
+ assert.match(dialog.textContent,/Independent model audit.*progress warning/);
+ assert.match(dialog.textContent,/Stage progress overdue/);
+ b.renderer.clear();await settle();
+});
+
+test('a separate intermediate task retains dependencies and does not restore the double count',()=>{
+ const b=browser(undefined,undefined,true),r=validationRecord();
+ r.workflow.nodes.push({id:'separate',kind:'agent',origin:'activity',label:'Independent check',status:'completed'});
+ for(const [source,target] of [['prep','separate'],['separate','audit']])
+  r.workflow.edges.push({source,target,kind:'dependency',artifacts:[]});
+ b.renderer.render(r,{mode:'company'});
+ assert.match(b.host.querySelector('.wr-summary').textContent,/1 running · 3 completed/);
+ assert.match(b.host.textContent,/Independent check/);
+ assert.match(b.host.textContent,/Stage progress overdue/);
+ assert.doesNotMatch(b.host.textContent,/Running – progress warning/);
+ b.renderer.clear();
+});
+
+test('hiding concurrent coordinator phases keeps their actual count and individual warnings',()=>{
+ const b=browser(),r=validationRecord();
+ Object.assign(r.workflow.nodes[2],{status:'running',finished_at:null,presentation_status:'running_progress_warning'});
+ Object.assign(r.workflow.nodes[3],{phase:'final_dry_run',kind:'system'});
+ r.validation_context.active_phases=[{id:'prep',phase:'payload_preparation'},{id:'audit',phase:'final_dry_run'}];
+ r.progress_warning_nodes=['prep'];
+ b.renderer.render(r,{mode:'company'});
+ b.button('Hide coordinator & system steps').click();
+ assert.match(b.host.querySelector('.wr-summary').textContent,/2 running/);
+ assert.match(b.host.textContent,/Prepare models and aggregate.*progress warning/);
+ b.renderer.clear();
+});
+
+test('phase header replaces only generic supervisor work, preserving an explicit hold',async()=>{
+ const b=browser(),r=validationRecord();
+ r.supervision={assignments:[{stage:'scenario_validation',next:'continue_current_task'}],
+  summary:'Reconcile restored state first'};
+ const summary={},details={open:false,addEventListener(){}};
+ b.win.WorkReviewGraph={...require('./static/work_review_graph'),create:()=>b.renderer};
+ b.doc.hidden=false;b.doc.visibilityState='visible';
+ b.doc.getElementById=id=>({'work-review-summary':summary,'work-review-progress':{},'work-review-details':details,
+  analysis:{classList:{contains:()=>true}},'analysis-detail-view':{classList:{contains:()=>false}}}[id]);
+ b.win.fetch=async url=>new Response(JSON.stringify(url.includes('?')?{runs:[r]}:{run:r}));
+ b.win.sessionStorage={getItem:()=>null,setItem(){}};
+ const controller=require('./static/review_progress').install(b.win);
+ try{
+  await controller.showCompany('MU',1);
+  assert.match(summary.textContent,/Independent model audit.*Reconcile restored state first/);
+  r.supervision.summary='Current work — scenario validation / continue current task';
+  await controller.showCompany('MU',1);
+  assert.doesNotMatch(summary.textContent,/continue current task/);
+ }finally{controller.hideCompany();b.renderer.clear();}
+});
+
+for(const desktop of [true,false])test('cross-phase transfers have their own route on '+(desktop?'desktop':'mobile'),()=>{
+ const b=browser(undefined,undefined,true,{matches:desktop,addEventListener(){},removeEventListener(){}}),r=validationRecord();
+ r.workflow.nodes.push({id:'last',stage:'scenario_validation',phase:'final_dry_run',kind:'system',
+  origin:'activity',label:'Validate',started_at:440,status:'running',elapsed_seconds:3});
+ r.validation_phase_ids.push('last');
+ for(const source of ['prep','audit'])r.workflow.edges.push({source,target:'last',kind:'handoff',artifacts:r.workflow.nodes[0].artifacts});
+ b.renderer.render(r,{mode:'company'});
+ const transfers=b.host.querySelectorAll('path').filter(p=>p.dataset.kind==='handoff');
+ assert.equal(transfers.length,4);
+ assert.match(transfers[2].getAttribute('d'),/V/,'skip an intervening card along the side');
+ assert.doesNotMatch(transfers[3].getAttribute('d'),/V/,'adjacent phases have a short vertical edge');
+ if(!desktop)assert.match(transfers[0].getAttribute('d'),/V/,'avoid crossing the validation header on mobile');
+ b.renderer.clear();
+});

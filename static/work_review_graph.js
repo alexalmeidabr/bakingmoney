@@ -2,10 +2,26 @@
 (function (scope) {
  'use strict';
  const ongoing = run => ['running','blocked','failed'].includes(run.status);
- const reviewStatus = run => run.presentation_label || (run.execution_status==='prepared' ? 'Prepared – awaiting start' : run.status);
+ const phaseLabels = new Map([
+  ['payload_preparation','Prepare models and aggregate'],
+  ['economic_challenge','Independent model audit'],
+  ['final_dry_run','Final dry run']
+ ]);
+ const parentSignal = context => context?.parent_progress_warning ?
+  (context.parent_heartbeat_only?'Stage heartbeat overdue':'Stage progress overdue') : '';
+ const phaseText = (run,phase) => {
+  const label=phaseLabels.get(phase.phase);
+  return label && run.progress_warning_nodes?.includes(phase.id) ? label+' – progress warning' : label;
+ };
+ function reviewStatus(run) {
+  const label=run.presentation_label || (run.execution_status==='prepared' ? 'Prepared – awaiting start' : run.status);
+  const context=run.validation_context;
+  const phases=context?.active_phases?.map(p=>phaseText(run,p)).filter(Boolean);
+  return phases?.length ? [label,...phases,parentSignal(context)].filter(Boolean).join(' · ') : label;
+ }
  const outcomes={no_change:'No change',supplement_only:'Evidence supplement only',awaiting_approval:'Awaiting approval',
   re_evaluation_required:'Re-evaluation in progress',dry_run_complete:'Dry run complete'};
- const outcomeLabel=run=>run.presentation_label || (run.abandonment?'Abandoned - worker termination unverified':['cancelled','failed','blocked'].includes(run.status)?run.status:
+ const outcomeLabel=run=>run.presentation_label ? reviewStatus(run) : (run.abandonment?'Abandoned - worker termination unverified':['cancelled','failed','blocked'].includes(run.status)?run.status:
   run.execution_status==='prepared'?reviewStatus(run):outcomes[run.review_outcome]||run.status);
  const duration = seconds => {
   if(typeof seconds!=='number'||!Number.isFinite(seconds)||seconds<0)return 'Unavailable';
@@ -76,7 +92,8 @@
    if(historicalCount&&onHistoryToggle){const history=el('button',historyShown?'Hide previous coordinator tasks':'Show previous coordinator tasks');
     history.type='button';history.setAttribute('aria-pressed',String(historyShown));history.addEventListener('click',onHistoryToggle);section.append(history);}
   }
-  const hasVisibleTasks=!taskVisibility||taskVisibility.currentCount>0||taskVisibility.historyShown&&taskVisibility.historicalCount>0;
+  const hasVisibleTasks=!taskVisibility||(taskVisibility.visibleCount??taskVisibility.currentCount)>0||
+   taskVisibility.historyShown&&taskVisibility.historicalCount>0;
   if(onToggle&&hasVisibleTasks){const toggle=el('button',expanded?'Collapse coordinator tasks':'Expand coordinator tasks');toggle.type='button';
    toggle.setAttribute('aria-expanded',String(expanded));toggle.addEventListener('click',onToggle);section.append(toggle);}
   if(hasVisibleTasks)section.append(el('p','Collapsed tasks keep labeled connection anchors and information icons. Expand for duration and file counts.','wr-legend'));
@@ -110,6 +127,34 @@
   }
   return {nodes,edges};
  }
+ // Layout only. The journal's activity -> stage associations express containment.
+ // Keep actual handoff endpoints and files on the individual cards.
+ function reviewLayout(run,showSystem,showHistory,showCoordinatorHistory) {
+  const raw=run.workflow||{nodes:[],edges:[]};
+  const nodes=(raw.nodes||[]).filter(n=>!(run.save_required===false && n.origin==='stage' &&
+   !n.historical && ['save','readback'].includes(n.stage) && n.status==='pending' &&
+   !n.attempt && !n.lease_id && n.started_at==null && !n.artifacts?.length));
+  const parent=nodes.find(n=>n.stage==='scenario_validation'&&n.origin==='stage'&&!n.historical);
+  // The server checks the current lease and immutable event order. Older
+  // responses without membership retain their original individual cards.
+  const ids=new Set(run.validation_phase_ids||[]);
+  const members=new Set(nodes.filter(n=>parent && ids.has(n.id) && n.origin==='activity' &&
+   !n.historical && n.stage===parent.stage && phaseLabels.has(n.phase)).map(n=>n.id));
+  const edges=(raw.edges||[]).filter(e=>!(members.has(e.source)&&e.target===parent.id&&e.kind==='dependency'));
+  const graph=visibleGraph({nodes,edges},showSystem,showHistory,showCoordinatorHistory);
+  const phases=graph.nodes.filter(n=>members.has(n.id)).sort((a,b)=>a.started_at-b.started_at);
+  if(!phases.length)return {graph,layout:graph,parent:members.size?parent:null,phases};
+  const anchor=id=>members.has(id)?parent.id:id;
+  const layout={nodes:graph.nodes.filter(n=>!members.has(n.id)),
+   edges:graph.edges.map(e=>({source:anchor(e.source),target:anchor(e.target)})).filter(e=>e.source!==e.target)};
+  // An unrelated operation can sit between two phases. Contracting that path
+  // would produce a cycle, so retain the individual cards in that case.
+  try {levels(layout);} catch {
+   const original=visibleGraph({nodes,edges:raw.edges},showSystem,showHistory,showCoordinatorHistory);
+   return {graph,layout:original,parent,phases:[]};
+  }
+  return {graph,layout,parent,phases};
+ }
  function levels(graph) {
   const remaining = new Map(graph.nodes.map(n => [n.id,n])), rows = [], done = new Set();
   while (remaining.size) {
@@ -133,6 +178,20 @@
   const y2=(horizontal?b.top+b.height/2:b.top-3)-root.top;
   return horizontal ? `M ${x1} ${y1} C ${(x1+x2)/2} ${y1}, ${(x1+x2)/2} ${y2}, ${x2} ${y2}` :
    `M ${x1} ${y1} C ${x1} ${(y1+y2)/2}, ${x2} ${(y1+y2)/2}, ${x2} ${y2}`;
+ }
+ // Phases stack vertically in both layouts. Skip over intervening cards
+ // on the right, and keep incoming mobile links clear of the stage header.
+ function phasePath(a,b,root,horizontal,from,to) {
+  const internal=from>=0&&to>=0;
+  const incoming=!horizontal&&from<0&&to>=0;
+  if(!incoming&&(!internal||to===from+1))return edgePath(a,b,root,!internal&&horizontal);
+  const sx=a.left-root.left+(incoming?a.width/2:a.width);
+  const sy=a.top-root.top+(incoming?a.height:a.height/2);
+  const tx=b.left-root.left+(incoming?-3:b.width+3);
+  const ty=b.top-root.top+b.height/2;
+  const side=incoming?Math.max(3,tx-12-to*4):tx+10;
+  const start=incoming?' v 10 H '+side:' H '+side;
+  return 'M '+sx+' '+sy+start+' V '+ty+' H '+tx;
  }
  function observeGraph(win,drawing,draw,viewport) {
   const observer=win.ResizeObserver?new win.ResizeObserver(draw):null;
@@ -241,7 +300,7 @@
   let showSystem = true, showHistory = false, showCoordinatorHistory = false, expanded = false, tasksExpanded = true, currentRun = null, context = {};
   let observer = null, dialog = null, stopPan = null, replacementDialog = null;
   let dragging = false, pendingRender = null, renderTimer = null;
-  let graphZoom = 1;
+  let graphZoom = 1, collapsedValidation = null;
   let selectedNode = null;
   const requests = new WeakMap();
   const el = (tag,text,cls) => { const n=doc.createElement(tag); if (text !== undefined) n.textContent=text; if (cls) n.className=cls; return n; };
@@ -350,7 +409,8 @@
   }
   function showNode(node) {
    const run=currentRun,box=openDialog(node.label);
-   box.append(el('p',nodeKind(node)+' · '+status(node)+' · '+duration(node.elapsed_seconds)));
+   const validation=run.validation_context?.parent_id===node.id;
+   box.append(el('p',nodeKind(node)+' · '+(validation?reviewStatus(run):status(node))+' · '+duration(node.elapsed_seconds)));
    if (node.agent_id) box.append(el('p','Agent: '+node.agent_id));
    if (node.attempt) box.append(el('p','Attempt '+node.attempt+(node.historical?' · Previous attempt':'')));
    if(node.reservation) box.append(el('p','Reservation '+node.reservation.phase.replaceAll('_',' ')));
@@ -457,12 +517,13 @@
    if (node.status==='running' && ['warning','blocked'].includes(node.health)) return 'Running · '+(node.health==='warning'?'progress overdue':'no recent progress');
    return node.status==='pending'?'Pending':node.status[0].toUpperCase()+node.status.slice(1);
   }
-  function coordinatorSummary(run, target) {
+  function coordinatorSummary(run, target, hiddenTasks) {
    // Older servers/historical receipts may lack this projection. Never fall
    // back to review status, analytical agents or the last completed task.
    const recorded=run.workflow?.coordinator;
    const tasks=(run.workflow?.nodes||[]).filter(coordinatorTask);
    const taskVisibility={currentCount:tasks.filter(n=>!n.historical).length,
+    visibleCount:tasks.filter(n=>!n.historical&&!hiddenTasks.has(n.id)).length,
     historicalCount:tasks.filter(n=>n.historical).length,historyShown:showHistory||showCoordinatorHistory};
    target.append(coordinatorPanel(doc,recorded,{expanded:tasksExpanded,historical:run.version_view?.historical,taskVisibility,
     onHistoryToggle:showHistory?undefined:()=>{showCoordinatorHistory=!showCoordinatorHistory;render(currentRun,context);},onDetails:summary=>{
@@ -476,7 +537,7 @@
   }
   function render(run, nextContext) {
    const sameView=currentRun?.id===run?.id&&context.mode===nextContext.mode&&context.versionId===nextContext.versionId;
-   if(!sameView){graphZoom=1;selectedNode=null;}
+   if(!sameView){graphZoom=1;selectedNode=null;collapsedValidation=null;}
    if(sameView&&dragging){pendingRender={run,context:{...nextContext}};return;}
    discardPendingRender();
    stopPan?.();stopPan=null;
@@ -551,13 +612,21 @@
    const reason=run.challenge_decision?.reason||run.events?.at(-1)?.reason;
    if(reason) host.append(el('p',reason,'wr-legend'));
    host.append(el('p',run.id+' · Starting version ID '+run.base_version_id+
-    (run.stages?.save?.saved_version_id?' → Saved version ID '+run.stages.save.saved_version_id:' · No saved result yet'),'wr-lineage'));
+    (run.stages?.save?.saved_version_id?' → Saved version ID '+run.stages.save.saved_version_id:
+     run.save_required===false?' · Read-only · Save and readback excluded':' · No saved result yet'),'wr-lineage'));
    if (run.version_binding_status === 'unverified') host.append(el('p','Saved-version binding could not be verified. This is historical activity, not confirmed provenance for the viewed version.','status error'));
    if (run.version_view?.historical) host.append(el('p',run.version_view.snapshot_available
     ? 'Historical producing attempt. Select Active review for current progress.'
     : 'Historical producing attempt: retained save receipt only. The earlier graph was not captured. Select Active review for current progress.','wr-version-context wr-legend'));
-   const graph=visibleGraph(run.workflow||{nodes:[],edges:[]},showSystem,showHistory,showCoordinatorHistory);
-   const nodes=graph.nodes, count=s=>nodes.filter(n=>!n.historical&&
+   const {graph,layout,parent,phases}=reviewLayout(run,showSystem,showHistory,showCoordinatorHistory);
+   const validation=parent && run.validation_context?.parent_id===parent.id ? run.validation_context : null;
+   const active=(validation?.active_phases||[]).map(p=>run.workflow.nodes.find(n=>n.id===p.id&&n.phase===p.phase))
+    .filter(n=>n&&!n.historical&&n.status==='running'&&!awaitingReturn(n));
+   const collapsed=parent && collapsedValidation===parent.id;
+   const phaseIds=new Set(phases.map(n=>n.id));
+   const nodes=graph.nodes;
+   const counted=active.length ? [...nodes.filter(n=>n!==parent),...active.filter(n=>!nodes.includes(n))] : nodes;
+   const count=s=>counted.filter(n=>!n.historical&&
     (awaitingReturn(n)?n.presentation_status:n.status)===s).length;
    host.append(el('p',count('running')+' running · '+count('completed')+' completed · '+count('pending')+' pending'+
     (count('awaiting_reconciliation')?' / '+count('awaiting_reconciliation')+' awaiting reconciliation':'')+
@@ -575,13 +644,13 @@
    if(showSystem){
     const details=el('details',undefined,'wr-coordinator-details');details.open=coordinatorDetailsOpen;
     const summary=el('summary','Coordinator details');summary.dataset.graphControl='Coordinator details';
-    details.append(summary);coordinatorSummary(run,details);
+    details.append(summary);coordinatorSummary(run,details,collapsed?phaseIds:new Set());
     header.append(details);
    }
    const clocks=el('p',runtimeText(run),'wr-runtime');clocks.setAttribute('aria-label','Review timing');header.append(clocks);
    frame.append(header,viewport);host.append(frame);
    const drawing=el('div',undefined,'wr-graph'),svg=doc.createElementNS(NS,'svg');svg.classList.add('wr-edges');
-   const hasTasks=nodes.some(coordinatorTask);
+   const hasTasks=layout.nodes.some(coordinatorTask);
    if(hasTasks)drawing.classList.add('wr-with-coordinator');
    if(!tasksExpanded)drawing.classList.add('wr-tasks-collapsed');
    const canvas=el('div',undefined,'wr-canvas');
@@ -599,10 +668,53 @@
     }
    });
    let rows;
-   try {rows=levels(graph);} catch(e) {drawing.append(el('p',e.message,'status error'));return;}
+   try {rows=levels(layout);} catch(e) {drawing.append(el('p',e.message,'status error'));return;}
    const cards=new Map(),links=[];
    if(!nodes.some(n=>n.id===selectedNode))selectedNode=null;
    enableSelection(viewport,()=>selectedNode,id=>{selectedNode=id;highlightConnections(cards,links,selectedNode);});
+   function nodeCard(node) {
+     const isPhase=phaseIds.has(node.id);
+     const title=isPhase?phaseLabels.get(node.phase):node.label;
+     const card=el('section',undefined,'wr-node');card.dataset.state=awaitingReturn(node)?'pending':node.presentation_status==='running_progress_warning'?'warning':node.presentation_status==='running'?'running':node.health==='ok'?node.status:node.health||node.status;
+     card.dataset.workflowCard=node.id;card.setAttribute('tabindex','0');card.setAttribute('role','group');
+     card.setAttribute('aria-label',title+'. Press Enter to highlight connected arrows.');
+     if(coordinatorTask(node))card.classList.add('wr-coordinator-task');
+     if(analyticalCoordination(node))card.classList.add('wr-analytical-review');
+     if(node.historical) card.classList.add('wr-historical');
+     card.append(el('small',node===parent?'Validation stage':nodeKind(node),'wr-kind'));
+     const info=button('ⓘ',()=>showNode(node));info.className='wr-info';info.dataset.workflowNode=node.id;
+     info.setAttribute('aria-label','Details and files for '+node.label);card.append(info);
+     const current=node===parent&&parent.status==='running'&&active.length>0;
+     if(current)card.dataset.state=active.some(n=>run.progress_warning_nodes?.includes(n.id))?'warning':'running';
+     const state=current ? active.map(n=>phaseText(run,n)+' · '+duration(n.elapsed_seconds)).join(' / ') : status(node);
+     card.append(el('strong',title),el('span',state,'wr-status'));
+     if(current&&parentSignal(validation))card.append(el('small',parentSignal(validation),'wr-parent-signal'));
+     const observed=node.execution_timings?.observed_host_span?.seconds;
+     const returned=awaitingReturn(node)||
+      ((node.status==='blocked'||(node.status==='completed'&&node.checkpoint))&&node.reservation?.activation?.id?.startsWith('sub-'));
+     const timing=returned?
+      (Number.isFinite(observed)?'Host '+duration(observed)+' / ':'Host timing unavailable / '):coordinatorTask(node)?(node.started_at!=null?duration(node.elapsed_seconds):node.status==='pending'?'Not started':'Unavailable')+' · ':
+      node.started_at?duration(node.elapsed_seconds)+' · ':'';
+     if(node===parent)card.append(el('small','Stage elapsed · '+duration(node.elapsed_seconds)));
+     card.append(el('small',(node===parent?'':timing)+nodeFiles(node).length+' files'+
+      (node.attempt?' · Attempt '+node.attempt:'')+(node.historical?' · Previous':''),'wr-task-metadata'));
+     cards.set(node.id,card);
+     return card;
+   }
+   function validationGroup() {
+    const group=el('section',undefined,'wr-validation-group');
+    group.setAttribute('aria-label','Scenario validation and recorded phases');
+    const toggle=control(collapsed?'Expand phases':'Collapse phases',()=>{
+     collapsedValidation=collapsed?null:parent.id;
+     if(!collapsed&&phaseIds.has(selectedNode))selectedNode=null;
+     render(currentRun,context);
+    });
+    toggle.dataset.graphControl='Validation phases';
+    toggle.setAttribute('aria-expanded',String(!collapsed));
+    group.append(nodeCard(parent),toggle);
+    if(!collapsed)for(const child of phases)group.append(nodeCard(child));
+    return group;
+   }
    for(const row of rows) {
     const line=el('div',undefined,'wr-level');
     const taskLane=el('div',undefined,'wr-coordinator-lane'),workLane=el('div',undefined,'wr-analytical-lane');
@@ -612,25 +724,8 @@
      line.append(taskLane,workLane);
     }
     for(const node of row) {
-     const card=el('section',undefined,'wr-node');card.dataset.state=awaitingReturn(node)?'pending':node.presentation_status==='running_progress_warning'?'warning':node.presentation_status==='running'?'running':node.health==='ok'?node.status:node.health||node.status;
-     card.dataset.workflowCard=node.id;card.setAttribute('tabindex','0');card.setAttribute('role','group');
-     card.setAttribute('aria-label',node.label+'. Press Enter to highlight connected arrows.');
-     if(coordinatorTask(node))card.classList.add('wr-coordinator-task');
-     if(analyticalCoordination(node))card.classList.add('wr-analytical-review');
-     if(node.historical) card.classList.add('wr-historical');
-     card.append(el('small',nodeKind(node),'wr-kind'));
-     const info=button('ⓘ',()=>showNode(node));info.className='wr-info';info.dataset.workflowNode=node.id;
-     info.setAttribute('aria-label','Details and files for '+node.label);card.append(info);
-     card.append(el('strong',node.label),el('span',status(node),'wr-status'));
-     const observed=node.execution_timings?.observed_host_span?.seconds;
-     const returned=awaitingReturn(node)||
-      ((node.status==='blocked'||(node.status==='completed'&&node.checkpoint))&&node.reservation?.activation?.id?.startsWith('sub-'));
-     const timing=returned?
-      (Number.isFinite(observed)?'Host '+duration(observed)+' / ':'Host timing unavailable / '):coordinatorTask(node)?(node.started_at!=null?duration(node.elapsed_seconds):node.status==='pending'?'Not started':'Unavailable')+' · ':
-      node.started_at?duration(node.elapsed_seconds)+' · ':'';
-     card.append(el('small',timing+nodeFiles(node).length+' files'+
-      (node.attempt?' · Attempt '+node.attempt:'')+(node.historical?' · Previous':''),'wr-task-metadata'));
-     (hasTasks?(coordinatorTask(node)?taskLane:workLane):line).append(card);cards.set(node.id,card);
+     const target=hasTasks?(coordinatorTask(node)?taskLane:workLane):line;
+     target.append(node===parent&&phases.length?validationGroup():nodeCard(node));
     }
     drawing.append(line);
    }
@@ -657,7 +752,8 @@
     for(const edge of graph.edges) {
      const a=cards.get(edge.source)?.getBoundingClientRect(),b=cards.get(edge.target)?.getBoundingClientRect();if(!a||!b)continue;
      const path=doc.createElementNS(NS,'path'),title=doc.createElementNS(NS,'title');
-     path.setAttribute('d',edgePath(a,b,root,horizontalGraph(win)));
+     path.setAttribute('d',phasePath(a,b,root,horizontalGraph(win),
+      phases.findIndex(p=>p.id===edge.source),phases.findIndex(p=>p.id===edge.target)));
      path.setAttribute('marker-end','url(#wr-arrow)');path.dataset.kind=edge.kind;
      path.setAttribute('tabindex','0');path.setAttribute('role','button');
      const label=(edge.kind==='handoff'?'Files: '+edge.artifacts.map(f=>f.path).join(', '):'Workflow dependency')+

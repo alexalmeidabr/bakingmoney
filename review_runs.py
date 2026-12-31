@@ -307,6 +307,7 @@ class ReviewRunStore:
                         'presentation_status','presentation_label','unresolved_blockers','active_work_count',
                         'progress_warning_nodes','total_elapsed_seconds','execution_time_quality','execution_time_note',
                         'execution_excluded_seconds','execution_clock_running','infrastructure_recovery')},
+                     **({'validation_context': r['validation_context']} if 'validation_context' in r else {}),
                      'saved_version_id': r['stages'].get('save', {}).get('saved_version_id')} for r in results]
         return results
 

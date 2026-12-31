@@ -2149,6 +2149,18 @@ th.sortable[data-sort-direction='desc']::after {
 .wr-node.wr-selected { outline: 3px solid #1d4ed8; outline-offset: 2px; box-shadow: 0 0 0 5px #1d4ed81c; }
 .wr-node:focus-visible { outline: 3px solid #1d4ed8; outline-offset: 2px; }
 .wr-node.wr-analytical-review { border-left: 4px solid #7863ad; }
+.wr-validation-group {
+ display: flex; flex-direction: column; align-items: center; gap: .55rem;
+ width: min(100%,14rem); padding: .55rem; box-sizing: border-box;
+ border: 1px solid #b6b0d7; border-radius: .65rem;
+}
+.wr-validation-group > .wr-node { width: 100%; padding: .65rem; }
+.wr-validation-group .wr-node + .wr-node { margin-top: .9rem; }
+.wr-validation-group .wr-kind { padding-right: 1.4rem; font-size: .68rem; }
+.wr-validation-group .wr-node strong { margin: .32rem 0; font-size: .85rem; }
+.wr-validation-group .wr-status { margin-bottom: .28rem; }
+.wr-validation-group .wr-parent-signal { color: #855913; margin-bottom: .25rem; }
+.wr-validation-group > button { position: relative; z-index: 1; padding: .22rem .55rem; font-size: .75rem; }
 .wr-tasks-collapsed { --wr-coordinator-width: 11rem; }
 .wr-tasks-collapsed .wr-coordinator-task { padding: .4rem; width: 100%; box-shadow: none; }
 .wr-tasks-collapsed .news-node.wr-coordinator-task { flex-basis: auto; }

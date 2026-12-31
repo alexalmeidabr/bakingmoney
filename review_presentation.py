@@ -1,7 +1,7 @@
 """Read-only activity presentation. Never used to authorize a review transition."""
 import math
 
-from review_workflow import timing_markers
+from review_workflow import FINISHED, VALIDATION_PHASES, stage_node_id, timing_markers
 
 
 LABELS = {
@@ -109,6 +109,76 @@ def resolution_route(run, blocker, cycle):
     return 'inspect', 'Classify the recorded blocker before attempting recovery.'
 
 
+def _validation_phases(stage, activities, now, events):
+    """Bind graph members and active counts to the same current validation attempt."""
+    start, end = stage.get('started_at'), stage.get('finished_at')
+    if (not stage.get('lease_id') or stage.get('historical') or not finite(start)
+            or end is None and stage.get('status') != 'running'
+            or end is not None and (not finite(end) or not start <= end <= now)):
+        return {}
+    # Activity records carry the stage name, not the parent's lease ID. On stored
+    # journals check both boundaries in revision order, even within one clock tick.
+    closing = {'completed': ('complete',), 'failed': ('fail',),
+               'blocked': ('block', 'classify_blocker')}.get(stage.get('status'), ())
+    parent, closures, starts, finishes = None, [], {}, {}
+    for i, event in enumerate(events or ()):
+        action, at = event.get('action'), event.get('at')
+        if action == 'activity':
+            key, status = event.get('activity_id'), event.get('activity_status')
+            if status in ('running', 'blocked'):
+                starts.setdefault(key, (i, at))
+            elif status in FINISHED:
+                finishes.setdefault((key, status, at), []).append(i)
+        elif event.get('stage') == 'scenario_validation':
+            if action == 'start':
+                parent = i if at == start else None
+            elif action in closing and event.get('lease_id') == stage['lease_id'] and at == end:
+                closures.append(i)
+    if end is not None and len(closures) != 1:
+        return {}
+    phases = {}
+    for key, node in activities.items():
+        phase = node.get('phase')
+        if (node.get('historical') or node.get('stage') != 'scenario_validation'
+                or phase not in VALIDATION_PHASES or phase == 'economic_challenge' and node.get('kind') != 'agent'):
+            continue
+        first, last = node.get('started_at'), node.get('finished_at')
+        if not finite(first) or not start <= first <= now:
+            continue
+        if end is not None or last is not None:
+            if (node.get('status') == 'running' or not finite(last)
+                    or not first <= last <= (now if end is None else end)):
+                continue
+        order, at = starts.get(key, (-1, None))
+        if events is not None and (parent is None or order <= parent or at != first):
+            continue
+        if end is not None:
+            matches = finishes.get((key, node['status'], last), ())
+            if len(matches) != 1 or not order < matches[0] < closures[0]:
+                continue
+        phases[key] = phase
+    return phases
+
+
+def _validation_context(run, active, warning, now, members):
+    """Keep the validation lease visible without counting it alongside its running phases."""
+    stage = run.get('stages', {}).get('scenario_validation', {})
+    if not members or run.get('abandonment') or run['status'] in {'completed', 'historical', 'cancelled'}:
+        return None
+    parent_id = stage_node_id('scenario_validation', stage)
+    if not any(node['id'] == parent_id for node in active):
+        return None
+    phases = [dict(id=node['id'], phase=members[node['id']]) for node in active if node['id'] in members]
+    if not phases:
+        return None
+    stale = parent_id in warning
+    progress = stage.get('progress_at', stage['started_at'])
+    heartbeat_only = (stale and finite(stage.get('heartbeat_at')) and finite(progress)
+                      and now - progress < run.get('warning_seconds', 180))
+    return dict(parent_id=parent_id, parent_progress_warning=stale, parent_heartbeat_only=heartbeat_only,
+                active_phases=phases)
+
+
 def presentation(run, now, stage_names, events=None):
     from economic_contract_compatibility import needs_revalidation
     from review_continuation import descendants
@@ -120,7 +190,7 @@ def presentation(run, now, stage_names, events=None):
         unresolved.append({**{k: blocker[k] for k in (
             'id', 'category', 'status', 'stage', 'reason', 'remediation', 'completion_criteria')
             if k in blocker}, 'affected_stages': sorted(descendants(barrier, stage_names))})
-    nodes = [dict(state, id='stage:' + name + ':' + state.get('lease_id', 'pending'), stage=name)
+    nodes = [dict(state, id=stage_node_id(name, state), stage=name)
              for name, state in run.get('stages', {}).items()]
     for activity in run.get('activities', {}).values():
         if activity.get('historical'):
@@ -152,6 +222,12 @@ def presentation(run, now, stage_names, events=None):
                if (status := node_presentation(node, run, now)) in ('awaiting_validation', 'awaiting_reconciliation')}
     active = [node for node in nodes if node.get('status') == 'running' and node['id'] not in waiting]
     warning = [node['id'] for node in active if node_presentation(node, run, now) == 'running_progress_warning']
+    validation_stage = run.get('stages', {}).get('scenario_validation', {})
+    members = _validation_phases(validation_stage, run.get('activities', {}), now, events)
+    validation = _validation_context(run, active, warning, now, members)
+    if validation:
+        active = [node for node in active if node['id'] != validation['parent_id']]
+        warning = [key for key in warning if key != validation['parent_id']]
     status = run['status']
     if run.get('abandonment'):
         state = 'abandoned'
@@ -229,5 +305,10 @@ def presentation(run, now, stage_names, events=None):
     task = run.get('infrastructure_recovery')
     if task and task['state'] in ACTIVE and not boundary(run):
         state = 'paused_infrastructure'
-    return dict(presentation_status=state, presentation_label=LABELS.get(state, state),
-                unresolved_blockers=unresolved, active_work_count=len(active), progress_warning_nodes=warning)
+    result = dict(presentation_status=state, presentation_label=LABELS.get(state, state),
+                  unresolved_blockers=unresolved, active_work_count=len(active), progress_warning_nodes=warning)
+    if validation_stage.get('lease_id'):
+        result['validation_phase_ids'] = list(members)
+    if validation:
+        result['validation_context'] = validation
+    return result

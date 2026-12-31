@@ -75,7 +75,7 @@
       const quote=quoteProgress();
       if(quote)return `${quote.symbol} quote retry ${quote.attempt} of ${quote.limit}`;
       const command = pendingAction || data?.control?.operation || data?.control?.command?.name;
-      if (command) return ({preview:'Preparing preview',reconcile:'Syncing broker',recover:'Reconciling reviewed holdings',run:'Executing plan',arm:'Enabling schedule',stop:'Cancelling orders',settings:'Saving settings'})[command] || '';
+      if (command) return ({preview:'Preparing preview',reconcile:'Syncing broker',recover:'Reconciling reviewed holdings',run:'Executing plan',arm:'Enabling schedule',stop:'Cancelling orders',pause:'Pausing execution',settings:'Saving settings'})[command] || '';
       if (data?.control?.busy) return 'Checking paper account';
       if (!['manual','running'].includes(data?.control?.state)) return '';
       const plan=data?.current_plan, count=data?.activity?.pending_orders || 0;
@@ -86,6 +86,26 @@
         if (count >= (plan.plan?.settings?.max_working_orders || 5)) return 'Waiting for an order slot';
       }
       return data.control.state === 'manual' ? 'Executing plan' : '';
+    }
+    function completedExecution() {
+      const c=data?.control, plan=data?.current_plan, rows=plan?.plan?.rows, orders=plan?.orders;
+      const preview=c?.operation_receipts?.preview;
+      // Manual activation advances the preview revision, then completion
+      // advances controls once more. Scheduled execution skips the first bump.
+      // A later Pause, Stop, settings change or restart retains its own status.
+      return valid && exactAccount() && c.state==='paused' && !operation() && !working()
+        && !localOperations.preview && !c.cancel_requested && !c.baseline_recovery
+        && !c.order_resolution_conflict && !c.order_resolution_requires_preview
+        && plan?.state==='completed' && Number.isInteger(plan.revision) && c.revision===plan.revision+1
+        && preview?.status==='completed' && preview.cycle_id===plan.id
+        && Number.isInteger(preview.revision) && preview.revision>=0 && plan.revision===preview.revision+1
+        && plan.plan.account===c.account && !plan.interruption_reason
+        && !plan.blocked?.length && !plan.spread_retries?.length && !plan.quote_retries?.length
+        && Array.isArray(rows) && rows.length>0 && plan.next_index===rows.length
+        && Array.isArray(orders) && orders.length===rows.length
+        && rows.every((row,index)=>orders.filter(o=>o.row_index===index && o.symbol===row.symbol
+          && o.cycle_id===plan.id && o.account===c.account && o.state==='FILLED'
+          && Number.isFinite(o.quantity) && o.quantity>0 && o.filled===o.quantity).length===1);
     }
     const shortReason = reason => {
       if (!reason) return '-';
@@ -150,17 +170,19 @@
         if(action==='preview' && status==='completed') {
           const plan=data?.current_plan;
           const preparing=data?.control?.preparation?.status==='running';
-          const historical=preparing || plan?.state==='active';
+          const historical=preparing || plan?.state==='active' || plan?.state==='completed';
+          const completed=completedExecution();
           const matches=plan?.id===receipt.cycle_id && plan?.state==='preview' && plan?.preview_status==='complete';
           const current=valid && !dirty.size && !operation() && !working() && matches && previewCurrent();
           const results=matches?plan.preview_results || []:[];
           const planned=results.filter(r=>r.state==='planned').length, blocked=results.filter(r=>r.state==='blocked').length;
-          text=current?(planned?'Ready':'No executable trades'):historical?'Previous preview':'Outdated — preview again';
-          tone=current && planned?'completed':historical?'idle':'interrupted';
+          text=completed?'Executed':current?(planned?'Ready':'No executable trades'):historical?'Previous preview':'Outdated — preview again';
+          tone=completed || current && planned?'completed':historical?'idle':'interrupted';
           detail=`Last completed preview: ${fullTime(receipt)}.${matches?` ${planned} planned · ${blocked} blocked.`:''}`;
-          if(current)detail+=` Execute this plan before ${new Date(plan.validation.expires_at).toLocaleTimeString()}. Fresh quotes, broker balances and fees are checked again.`;
+          if(completed)detail+=' All orders filled. Start a new preview when you want to prepare another plan.';
+          else if(current)detail+=` Execute this plan before ${new Date(plan.validation.expires_at).toLocaleTimeString()}. Fresh quotes, broker balances and fees are checked again.`;
           if(current && !planned)detail+=' Checks completed; no trades are currently eligible.';
-          else if(!current)detail+=dirty.size?' Save settings, then preview again.':preparing?' A replacement plan is being prepared; these preview results are historical.':plan?.state==='active'?' Execution has started; these preview results are historical.':' Run a new preview to check current holdings and market conditions.';
+          else if(!current && !completed)detail+=dirty.size?' Save settings, then preview again.':preparing?' A replacement plan is being prepared; these preview results are historical.':plan?.state==='active'?' Execution has started; these preview results are historical.':' Run a new preview to check current holdings and market conditions.';
         }
         el(`paper-${prefix}-status`).textContent=text;
         el(`paper-${prefix}-status`).className=`paper-operation-status ${tone}`;
@@ -217,6 +239,8 @@
         message('Broker connection evidence changed or expired. Run Preview plan again before Execute.', 'error');
       }
       workflowStatus();
+      const execution=el('paper-execution-status');
+      if(execution)execution.textContent=valid ? operation() || (completedExecution()?'Completed':({paused:'Paused',running:'Scheduled',manual:'Executing once'})[data.control.state] || value(data.control.state)) : 'Unavailable';
       renderOrderResolution();
       renderOrderReview();
       actions.forEach(a => { el(`paper-${a}`).disabled = !permitted(a); });
@@ -247,9 +271,10 @@
       else if (working()) readiness = operation() ? `${operation()}. Follow progress in Plan & orders below.`
         : data.control.state === 'paused' ? 'Execution is paused. Broker order status still needs reconciliation; see the pause reason below.'
         : 'Orders are being checked. Follow their status below.';
+      else if (completedExecution()) readiness = 'All orders filled. Start a new preview to prepare another action plan. Automatic trading remains off.';
       else if (!previewCurrent()) readiness = data.current_plan?.stale_reason || 'Run Preview plan before Execute. Previews expire after at most five minutes or at session close.';
       el('paper-readiness').textContent = readiness; el('paper-readiness').hidden = !readiness;
-      const pauseReason = valid && data?.control?.state === 'paused' ? data.control.reason : '';
+      const pauseReason = valid && !completedExecution() && data?.control?.state === 'paused' ? data.control.reason : '';
       el('paper-execution-message').textContent = pauseReason ? `Last pause reason: ${pauseReason}` : '';
       el('paper-execution-message').hidden = !pauseReason;
       const issue=data?.control?.last_reconciliation_issue;
@@ -492,9 +517,9 @@
       el('paper-account-state').textContent = p.configured && exactAccount() ? 'Verified paper account' : 'Setup required';
       const status = el('paper-summary'); status.replaceChildren();
       const stateLabels = {paused:'Paused',running:'Scheduled',manual:'Executing once'};
-      const kpi = (label, text, tone='') => { const card = node('div',undefined,status); card.className=`paper-kpi ${tone}`; node('span',label,card); node('strong',text,card); };
+      const kpi = (label, text, tone='') => { const card = node('div',undefined,status); card.className=`paper-kpi ${tone}`; node('span',label,card); return node('strong',text,card); };
       const pending=data.activity?.pending_orders ?? (data.orders || []).filter(o=>!terminal.has(o.state)).length;
-      kpi('Execution',operation() || stateLabels[c.state] || value(c.state),c.state === 'paused' && !operation() ? '' : 'accent');
+      kpi('Execution',operation() || (completedExecution()?'Completed':stateLabels[c.state] || value(c.state)),completedExecution() || c.state !== 'paused' || operation() ? 'accent' : '').id='paper-execution-status';
       kpi('Order monitor',data.monitor_running === true ? pending ? `Monitoring ${pending} ${pending === 1 ? 'order' : 'orders'}` : 'Idle · no open orders' : data.monitor_running === false ? 'Stopped' : 'Unavailable',data.monitor_running === true ? '' : 'warning');
       kpi('Pending orders',String(pending));
       kpi('Portfolio value',money(snap.nav)); kpi('Available funds',money(snap.available_funds));

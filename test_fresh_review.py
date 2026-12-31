@@ -316,18 +316,42 @@ class Fresh(unittest.TestCase):
                 result = h.store.update('run', params)
                 self.assertEqual(result['stages'][h.stage]['status'],'reserved')
 
+    def test_excluded_original_and_complex_lineage_survive_readback(self):
+        from economic_review_test_support import build_review
+        p = self.payload
+        p['scenario_runs'][-1] = financial.run(90)
+        p['review_provenance']['scenario_agents'][-1]['raw_response'] = json.dumps(p['scenario_runs'][-1])
+        p['economic_review'] = build_review(p)
+        self.begin(save=True)
+        self.research()
+        self.freeze()
+        self.scenarios()
+        self.audit()
+        for row, ids in zip(self.mapping['links'], ([1], [1], [2,3], [], [4], [6]), strict=True):
+            row.update(predecessor_ids=ids, reason='Synthetic separation of overlapping funded outcomes.')
+        self.mapping['retired'] = [dict(predecessor_id=5, reason='Mechanism no longer material in synthetic model.')]
+        r = self.reconcile()
+        self.assertEqual(self.preview['outlier_pass_indices'], [5])
+        self.assertEqual(self.preview['retained_run_count'], 4)
+        self.assertEqual(len(self.preview['economic_review_receipt']['model_hashes']), 5)
+        self.assertEqual([x['dispositions'] for x in self.preview['fresh_receipt']['dispositions']],
+                         [['split'], ['split'], ['merged'], ['added'], ['revised'], ['retained']])
+        self.publish(r)
+
     def test_publication_requires_exact_approval_and_replay(self):
         self.begin(save=True)
         self.research()
         self.freeze()
         self.scenarios()
         self.audit()
-        r = self.reconcile()
+        self.publish(self.reconcile())
+
+    def publish(self, run):
         publish = dict(self.payload, dry_run=False)
         with self.assertRaises(ValueError):
             self.web.submit_agent_scenarios(self.conn, 'TEST', publish)
         h = self.h
-        proposal = r['stages']['scenario_validation']['proposal']
+        proposal = run['stages']['scenario_validation']['proposal']
         run = h.approve_and_start(proposal['id'])
         with self.assertRaises(ValueError):
             self.web.submit_agent_scenarios(self.conn, 'TEST', dict(publish, business_model='Changed'))

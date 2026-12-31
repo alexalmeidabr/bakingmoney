@@ -137,3 +137,18 @@ test('blocker guidance retains the recorded reason and affected stages',()=>{
   reason:'Source mismatch.',next_step:'Revalidate the amended pack.',affected_stages:['lead','scenario_a']});
  assert.match(text,/Source mismatch.*Revalidate the amended pack.*lead, scenario_a/);
 });
+
+test('current phase is shared by Work Review and linked News Monitor without inventing dispatch or hiding blockers',()=>{
+ const ui=require('./static/work_review_graph'),news=require('./static/company_news');
+ const r={presentation_label:'Running',validation_context:{parent_id:'stage:scenario_validation:v',
+   active_phases:[{id:'phase1',phase:'economic_challenge'}],parent_progress_warning:true},
+   unresolved_blockers:[{category:'analytical_validation',reason:'Still unresolved'}]};
+ assert.match(ui.reviewStatus(r),/Running.*Independent model audit/);
+ assert.match(news.failureText(r),/Independent model audit.*Stage progress overdue.*Still unresolved/);
+ r.validation_context.supervisor_hold='Reconcile committed host dispatch before retiring its binding';
+ assert.match(ui.reviewStatus(r),/Independent model audit.*Reconcile committed host dispatch/);
+ assert.match(news.failureText(r),/Reconcile committed host dispatch.*Still unresolved/);
+ delete r.validation_context;
+ assert.equal(ui.reviewStatus(r),'Running');
+ assert.doesNotMatch(news.failureText(r),/Independent model audit/);
+});

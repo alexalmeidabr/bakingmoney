@@ -10,7 +10,8 @@ from database_monitoring import READ_ONLY_REQUEST
 from contextlib import contextmanager, nullcontext
 from evaluation_archive import LOCK as ARCHIVE_LOCK
 from pathlib import Path, PurePosixPath
-from review_workflow import HOST_MILESTONES, workflow, record_activity, preserve_attempts, stage_node_id, record_measurement
+from review_workflow import (HOST_MILESTONES, workflow, record_activity, preserve_attempts,
+                             stage_node_id, record_measurement, phase_running_intervals)
 STAGES = {'evidence_assembler': [], 'omission_auditor': [], 'evidence_verifier': ['evidence_assembler', 'omission_auditor'], 'evidence_preflight': ['evidence_verifier'], **{k: ['evidence_preflight'] for k in ('variable_evidence', 'variable_challenger', 'variable_impact')}, 'lead': ['variable_evidence', 'variable_challenger', 'variable_impact'], 'variables_preflight': ['lead'], **{'scenario_' + k: ['variables_preflight'] for k in 'abcde'}, 'scenario_validation': ['scenario_' + k for k in 'abcde'], 'save': ['scenario_validation'], 'readback': ['save']}
 TERMINAL = {'completed', 'cancelled'}
 
@@ -195,6 +196,7 @@ class ReviewRunStore:
             r['workflow']['execution_baseline'] = execution_baseline(r, STAGES)
             from review_coordinator import coordinator_summary
             r['workflow']['coordinator'] = coordinator_summary(r, events, end if end is not None else now)
+            validation_phases = set(r.get('validation_phase_ids', ()))
             for node in r['workflow']['nodes']:
                 node_end = node.get('finished_at')
                 if node.get('historical'):
@@ -211,6 +213,9 @@ class ReviewRunStore:
                     (node.get('started_at') is not None and node['started_at'] > node_end) or
                     ((node.get('phase') or node.get('historical')) and 'started_at' not in node) else
                     max(0, node_end - node.get('started_at', node_end)))
+                if node['id'] in validation_phases:
+                    spans = phase_running_intervals(node, observed_at=node_end)
+                    node['phase_running_seconds'] = sum(b - a for a, b in spans) if spans else None
                 if node['status'] == 'running' and not node.get('historical'):
                     age = max(0, now - node.get('progress_at', now))
                     node['health'] = 'blocked' if age >= r['blocked_seconds'] else 'warning' if age >= r['warning_seconds'] else 'ok'
@@ -307,6 +312,7 @@ class ReviewRunStore:
                         'presentation_status','presentation_label','unresolved_blockers','active_work_count',
                         'progress_warning_nodes','total_elapsed_seconds','execution_time_quality','execution_time_note',
                         'execution_excluded_seconds','execution_clock_running','infrastructure_recovery')},
+                     **({'validation_context': r['validation_context']} if 'validation_context' in r else {}),
                      'saved_version_id': r['stages'].get('save', {}).get('saved_version_id')} for r in results]
         return results
 

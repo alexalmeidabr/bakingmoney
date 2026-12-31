@@ -8,7 +8,7 @@ RUN_FIELDS = ('supervisor_version', 'supervision', 'id', 'symbol', 'base_version
               'execution_started_at', 'execution_elapsed_seconds', 'warning_seconds',
               'blocked_seconds', 'restore_reconciliation_required', 'abandonment', 'replaces_run_id',
               'presentation_status', 'presentation_label', 'unresolved_blockers', 'active_work_count',
-              'progress_warning_nodes', 'total_elapsed_seconds', 'execution_time_quality',
+              'progress_warning_nodes', 'validation_context', 'total_elapsed_seconds', 'execution_time_quality',
               'execution_time_note', 'execution_excluded_seconds', 'execution_clock_running',
               'infrastructure_recovery')
 NODE_FIELDS = ('status', 'health', 'attempt', 'execution_attempts', 'lease_id', 'agent_id',
@@ -16,7 +16,7 @@ NODE_FIELDS = ('status', 'health', 'attempt', 'execution_attempts', 'lease_id', 
                'message', 'failure_kind', 'reason', 'reserved_at', 'started_at',
                'progress_at', 'heartbeat_at', 'finished_at', 'no_progress_seconds',
                'saved_version_id', 'submission_hash', 'historical', 'retired_at',
-               'recorded_status', 'elapsed_seconds', 'presentation_status')
+               'recorded_status', 'elapsed_seconds', 'phase_running_seconds', 'presentation_status')
 
 
 def compact_status(run):

@@ -94,9 +94,11 @@ def receipt(value):
     return copy.deepcopy(value)
 
 
-def phase_running_intervals(activity):
-    """Return witnessed running intervals for a closed validation activity."""
+def phase_running_intervals(activity, *, observed_at=None):
+    """Return recorded intervals, optionally through a snapshot of an open phase."""
     start, end = activity.get('started_at'), activity.get('finished_at')
+    if end is None and activity.get('updates') and activity.get('status') in ('running', 'blocked'):
+        end = observed_at
     if (type(start) not in (int, float) or type(end) not in (int, float)
             or not math.isfinite(start) or not math.isfinite(end) or end < start):
         return []

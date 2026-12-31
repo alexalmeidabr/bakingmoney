@@ -26,6 +26,31 @@ historical work. Previous coordinator tasks remain labeled **Previous** and neve
 change the coordinator's recorded status or count as current running work. When
 there are no visible task cards, the empty collapse/expand control is omitted.
 
+## Scenario validation
+
+The **Scenario validation** card shows elapsed time for the whole stage. Its
+clock can start before the first task. Expand the group to see the recorded
+tasks for that attempt, each with its own clock and original details.
+
+- **Prepare models and aggregate** collects the five original models.
+- **Independent model audit** checks those models and their aggregate. It is
+  separate from a user challenge that initiates a company review.
+- **Final dry run** validates the proposed submission.
+
+Phase clocks count recorded running intervals and exclude time spent blocked.
+**Not recorded** means there was no measured interval. The details retain wall
+time, including holds. While a phase is running, the active count includes that
+work once. A late stage heartbeat or progress update has its own label. A
+warning on the active task or a supervisor hold remains visible when the group
+is collapsed. Linked company reviews in News use the same phase names and status.
+
+The graph groups only activities that the recorded events tie to the current
+validation attempt. Older records with no phase binding keep their individual
+cards. Read-only reviews omit unused pending save and readback cards. Recorded
+attempts, handoffs, files and original task names remain available.
+Cancelled and abandoned reviews show the last reported activity. Closing the
+journal provides no proof that an external worker stopped.
+
 ## Recording real invocations
 
 Work Review opens at Actual size (100%) so cards remain readable. Fit graph

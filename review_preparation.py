@@ -164,7 +164,7 @@ class _InputFiles:
             reading_scope='Full current mandatory reading and independent discovery remain required.')
 
 
-def _dispatch(root, plan, files, historical=False, *, continuation=None):
+def _validate_dispatch(root, plan, files, check_contract, *, historical, continuation=None):
     fields = {'version', 'run_id', 'role', 'requirements', 'capabilities', 'methodology', 'input', 'contracts', 'outputs'}
     if not isinstance(plan, dict) or set(plan) != fields or plan['version'] != 'review_dispatch_v1':
         raise ValueError('Explicit review_dispatch_v1 plan required')
@@ -198,7 +198,7 @@ def _dispatch(root, plan, files, historical=False, *, continuation=None):
     contracts = plan['contracts']
     if not isinstance(contracts, list) or not contracts:
         raise ValueError('Pinned full supporting output contracts required')
-    from review_releases import check_contract
+
     contract_names = set()
     for pin in contracts:
         name, raw = Path(pin['path']).name, files.read(pin)
@@ -294,6 +294,13 @@ def handoff_report(root, plan):
         outputs=plan['outputs'], output_checks=checks, status='files_ready_for_role_validation',
         scope='Original file identity and syntax only; full role validation, real authorship, archive verification and ordinary stage events remain required.')
     return report
+
+
+# All operational entry points bind the release checker here. Only offline
+# inspection supplies its own historical contract check to _validate_dispatch.
+def _dispatch(root, plan, files, historical=False, *, continuation=None):
+    from review_releases import check_contract
+    return _validate_dispatch(root, plan, files, check_contract, historical=historical, continuation=continuation)
 
 
 def continuation_report(root, plan, run, archive, live):

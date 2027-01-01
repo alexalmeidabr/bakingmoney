@@ -75,6 +75,57 @@ live reader. A saved handoff can be inspected without permission to dispatch.
 Recovery and correction claims require intact adoption records. A late host
 acknowledgement can still be recorded during a hold.
 
+## Inspect earlier unsupervised reviews
+
+Run `python -B -m maintenance.work_releases.inspect_history --help` from the
+repository root. This command checks historical file identity only. It opens
+an existing operations journal read-only and never extracts archive members.
+Supply the exact run ID and revision. Select reports by their registered
+filenames. With no reports it checks only the original document set and
+journal identity, including adoption history. For example, in PowerShell
+
+```powershell
+python -B -m maintenance.work_releases.inspect_history `
+  --journal $operationsPath --archive $evaluationsPath `
+  --run-id $runId --revision $revision --report $dispatchName `
+  --bundle $zipName $zipSha256 $zipByteCount
+```
+
+Omit `--bundle` for direct originals. For a checkpoint, supply one audit ZIP
+whose exact receipt occurs in the journal, an original activity or completion
+event and the managed manifest. The command checks event fingerprints and
+compares the journal and manifest again after reading the selected reports.
+Inspect independent copies separately. The ten methods and three guides must
+form a complete set directly or in one checkpoint. Identical direct copies
+are allowed. A flat journal dependency must remain registered and intact.
+Members need exact root names,
+sizes and SHA-256 values. The reader rejects duplicate or unsafe paths, links,
+conflicting originals and unrecognized layouts. It never searches by basename
+or digest. Limits are 16 MiB per file, 2,048 members or inputs, 64 MiB total
+expanded ZIP data and 128 MiB of inputs per report.
+
+This profile covers read-only journals without supervision or an adopted
+workflow route. Methods and adopted policies must agree with one catalog
+snapshot from #124 through #184. The three guides must match the Git bytes
+at #117, including the earlier preflight. Every selected dispatch must still
+declare challenge reviews, company history, preparation and measurements.
+Each report retains its actual feature list and startup receipt. The only
+directory mapping allowed is the complete ten-file `adopted_sources/` layout
+to directly registered canonical names in the same archive.
+
+Repeat `--report` for other records. A matched report requires every input,
+the separately pinned original plan and the complete regenerated receipt.
+An input match with a missing plan stays on hold. Unverified context pins,
+agent reading, author identity, host state, output acceptance, economic
+findings and approvals remain separate. This cannot start or resume work,
+change any execution budget, authorize delivery or enable a save.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | The selected inspection passed. Unselected records remain unverified. |
+| 1 | At least one selected report is on hold. Check its unresolved receipts. |
+| 2 | The journal, archive, document set or command arguments require attention. |
+
 ## Rollback rehearsal
 
 1. Preserve the earlier and current checkouts, original database, archive,

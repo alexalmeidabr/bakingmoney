@@ -116,7 +116,8 @@ def inspect_originals(journal, archive, run, *, cutoff=None, last=CURRENT):
         raise RunConflict('Restore the original policy, methodology and journal evidence') from exc
 
 
-def _inspect(journal, archive, run, cutoff, last):
+def _inspect(journal, archive, run, cutoff, last, *, read_method=None):
+    """Only offline inspection supplies a method reader. Policies always require direct originals."""
     from work_supervisor import VERSION, supporting_digest
     _require(journal is not None and archive is not None, 'Original journal and managed archive required')
     row = journal.execute('SELECT data FROM work_review_runs WHERE id=?', (run['id'],)).fetchone()
@@ -146,7 +147,13 @@ def _inspect(journal, archive, run, cutoff, last):
     policies = _policies(archive, run, journal)
     matches = matching_releases({**pins, **policies}, first=152 if supervised else 124, last=last)
     for name, digest in pins.items():
-        check_file(archive, run, dict(path=name, sha256=digest, bytes=length(digest)))
+        pin = dict(path=name, sha256=digest, bytes=length(digest))
+        if read_method is None:
+            check_file(archive, run, pin)
+        else:
+            raw = read_method(pin)
+            _require(len(raw) == pin['bytes'] and hashlib.sha256(raw).hexdigest() == digest,
+                     'Historical methodology bytes differ')
     if supervised or 'supporting_hashes' in run:
         approved = supporting_pins(run)
         # A recorded dependency cannot disappear, even if its manifest entry is gone.

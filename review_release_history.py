@@ -128,7 +128,10 @@ def _inspect(journal, archive, run, cutoff, last):
     _require(all((key in saved) == (key in run) and same_binding(saved.get(key), run.get(key))
                  for key in fields), 'Conflicting historical journal identity or adoption')
     source = archive.get(run['symbol'], run['id'])
-    check_archive_identity(run, source)
+    try:
+        check_archive_identity(run, source)
+    except (KeyError, ValueError, TypeError) as exc:
+        raise RunConflict('Managed archive identity or original pins differ') from exc
     actual = source.get('research_cutoff')
     _require(isinstance(actual, str) and (cutoff is None or cutoff == actual), 'Original research cutoff differs')
     if source.get('research_cutoff_precision') == 'date':

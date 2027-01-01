@@ -1,4 +1,4 @@
-"""Phase 2B.2 developer checks. No application, credentials or live HTTP."""
+"""Offline Work reference checks. No application, credentials or live HTTP."""
 import ast
 from collections import Counter
 from copy import deepcopy
@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import bakingmoney_mcp_server as bridge
 from economic_review import METHOD_FILES
-from maintenance.work_reference import build, catalog, inventory
+from maintenance.work_reference import build, catalog, excerpts, inventory, transition
 from review_preparation import DISPATCH_ROLES
 
 
@@ -83,18 +83,23 @@ class CatalogTests(unittest.TestCase):
                     "destructiveHint": method == "DELETE" or name in {
                         "import_backup", "reset_prompt_configuration", "replace_work_review_run"}})
 
-    def test_detect_historical_guide_gaps_without_replacing_it(self):
+    def test_exact_published_guide_and_historical_verification(self):
         guide = (ROOT / "docs/BakingMoney_MCP_Documentation.md").read_text(encoding="utf-8")
-        old = re.findall(r"^\| `(\w+)` \| `([A-Z]+)` \| `(/api/[^\x60]+)` \|$", guide, re.M)
-        self.assertEqual(len(old), len(set(old)))
-        self.assertFalse(set(old) - set(bridge.ENDPOINTS))
-        missing = [method for name, method, route in bridge.ENDPOINTS if (name, method, route) not in old]
-        self.assertEqual(Counter(missing), Counter(GET=19, POST=17, PUT=1, DELETE=1))
-        queries = guide.split("### Allowed query keys")[1].split("### Generic API tool")[0]
-        old_keys = re.findall(r"^\| `(\w+)` \|", queries, re.M)
-        self.assertEqual(len(set(old_keys)), len(old_keys))
-        self.assertFalse(set(old_keys) - bridge.QUERY_KEYS)
-        self.assertEqual(len(bridge.QUERY_KEYS - set(old_keys)), 13)
+        actual = re.findall(r"^\| `(\w+)` \| `([A-Z]+)` \| `(/api/[^\x60]+)` \|$", guide, re.M)
+        self.assertEqual(actual, bridge.ENDPOINTS)
+        self.assertEqual(len(actual), len(set(actual)))
+        queries = guide.split("| Allowed query key |")[1].split("<!-- END BRIDGE CATALOG -->")[0]
+        self.assertEqual(re.findall(r"^\| `(\w+)` \|$", queries, re.M), sorted(bridge.QUERY_KEYS))
+        history = guide.split("## 9. Historical coverage")[1]
+        self.assertIn("all 69 named operations", history)
+        self.assertIn("70 tools", history)
+        self.assertIn("replace_work_review_run", guide.split("## 8. Data access")[1])
+        self.assertEqual(excerpts.guide(guide), guide)
+        for marker in ("BEGIN", "END"):
+            with self.assertRaises(ValueError):
+                excerpts.guide(guide + f"<!-- {marker} BRIDGE CATALOG -->")
+        self.assertEqual(len(excerpts.render()), 10)
+        excerpts.check()
 
     def test_reject_edited_or_reordered_generated_output(self):
         text = catalog.render()
@@ -219,19 +224,19 @@ class InventoryTests(unittest.TestCase):
         for key, row in docs.items():
             if Path(row["path"]).name in METHOD_FILES:
                 lines = (ROOT / row["path"]).read_text(encoding="utf-8").splitlines()
-                [notice] = [i for i, line in enumerate(lines, 1) if "**Economic safeguards update:" in line]
+                [notice] = [i for i, line in enumerate(lines, 1) if "**Economic safeguards**" in line]
                 self.assertTrue({"58", "35", "37", "38"} <= linked(key, notice))
-        self.assertTrue({"30", "74"} <= linked("stock", 44))
-        self.assertIn("30", linked("ops", 79))
+        self.assertTrue({"30", "74"} <= linked("stock", 46))
+        self.assertIn("30", linked("ops", 82))
         self.assertIn("31", linked("fresh", 134))
-        self.assertIn("32", linked("check", 7))
+        self.assertIn("32", linked("check", 16))
         self.assertEqual(duties["82"]["status"], "historical")
         self.assertIn("82", linked("pilot", 45))
         self.assertTrue({"16", "68", "82"} <= linked("target", 73))
         self.assertEqual(duties["10"]["version"], "fresh")
         self.assertEqual(duties["16"]["version"], "targeted")
         self.assertEqual(duties["37"]["version"], "financial")
-        self.assertIn("74", linked("mcp", 342))
+        self.assertIn("74", linked("mcp", 395))
         self.assertIn("74", linked("vars", 395))
         self.assertIn("60", linked("vars", 409))
 
@@ -267,13 +272,13 @@ class InventoryTests(unittest.TestCase):
     def test_scope_and_exception_references_reach_the_source_clauses(self):
         _, duties, _, locations = inventory.inventory()
         for duty, key, line in [
-            ("05", "mcp", 74), ("74", "mcp", 74), ("74", "mcp", 89),
-            ("74", "mcp", 209), ("74", "mcp", 215), ("74", "mcp", 342),
+            ("05", "mcp", 82), ("74", "mcp", 82), ("74", "mcp", 97),
+            ("74", "mcp", 260), ("74", "mcp", 266), ("74", "mcp", 395),
             ("10", "fresh", 29), ("41", "fresh", 169), ("40", "fresh", 164),
             ("01", "api", 79), ("17", "api", 77), ("81", "api", 77),
             ("16", "target", 141), ("49", "recon", 47), ("49", "recon", 58),
             ("33", "pilot", 45), ("82", "pilot", 45),
-            ("56", "tech", 333), ("57", "cli", 55)]:
+            ("56", "tech", 335), ("57", "cli", 55)]:
             with self.subTest(duty=duty, source=key, line=line):
                 self.assertTrue(any(k == key and lo <= line <= hi for k, lo, hi in locations[duty]))
         self.assertNotIn("Core-only", str(duties["82"]))
@@ -402,6 +407,64 @@ class InventoryTests(unittest.TestCase):
                 if fragment:
                     headings = re.findall(r"^#+ (.+)$", path.read_text(encoding="utf-8"), re.M)
                     self.assertIn(fragment, {h.lower().replace(" ", "-") for h in headings}, target)
+
+
+class TransitionTests(unittest.TestCase):
+    def setUp(self):
+        self.old = ["Introduction", "Test the strongest contrary explanation.", "Keep dissent."]
+        self.new = ["Introduction", "Test the strongest contrary explanation,",
+                    "even if it does not change the result.", "Keep dissent."]
+        self.edit = dict(original="2-2", candidate="2-3", reason="contract", duties="34,35")
+        self.before = {1: {"01"}, 2: {"34", "35"}, 3: {"42"}}
+        self.after = {1: {"01"}, 2: {"34", "35"}, 3: {"34", "35"}, 4: {"42"}}
+
+    def compare(self, edits):
+        return transition.compare("fixture", self.old, self.new, edits, self.before, self.after)
+
+    def test_map_both_edges_of_an_expanded_clause(self):
+        self.assertEqual(self.compare([self.edit]), {1: (1, 1), 2: (2, 3), 3: (4, 4)})
+
+    def test_reject_unexplained_changed_text_or_duplicate_mapping(self):
+        for edits in ([], [self.edit, self.edit], [dict(self.edit, reason="unreviewed")],
+                      [dict(self.edit, duties="34")], [dict(self.edit, original="2-1")]):
+            with self.subTest(edits=edits), self.assertRaises(ValueError):
+                self.compare(edits)
+        self.new[-1] = "Drop dissent."
+        with self.assertRaises(ValueError):
+            self.compare([self.edit])
+
+    def test_reject_missing_obligation_even_if_text_stays_intact(self):
+        for line in (1, 2, 3, 4):
+            with self.subTest(line=line), patch.dict(self.after, {line: set()}), self.assertRaises(ValueError):
+                self.compare([self.edit])
+
+    def test_exact_transitions_for_git_and_windows(self):
+        with (HERE / "sources.tsv").open(encoding="utf-8", newline="") as src:
+            rows = list(csv.DictReader(src, delimiter="\t"))
+        self.assertEqual(len(rows), 40)
+        self.assertEqual(len({r['path'] for r in rows}), 20)
+        docs = inventory.inventory()[0]
+        for old, new in zip(rows[::2], rows[1::2], strict=True):
+            self.assertEqual((old["key"], old["path"], old["release"]), (new["key"], new["path"], "193"))
+            self.assertEqual(new["release"], "194")
+            doc = docs[new["key"]]
+            self.assertEqual(doc["path"], new["path"])
+            for field in ("bytes", "sha256"):
+                self.assertEqual(doc[field], new["git_" + field])
+                win = doc["windows_" + field]
+                self.assertEqual(doc[field] if win == "-" else win, new["windows_" + field])
+            self.assertNotEqual(old["windows_sha256"], new["windows_sha256"])
+            self.assertEqual(old["git_sha256"] == new["git_sha256"], new["key"] in {"cont", "assets"})
+
+    def test_generated_excerpts_reject_missing_owners_and_duplicate_markers(self):
+        owner = (ROOT / "docs/economic-review.md").read_text(encoding="utf-8")
+        guide = (ROOT / "docs/BakingMoney_MCP_Documentation.md").read_text(encoding="utf-8")
+        for text in (owner.replace("## Effective economic contract", ""), owner + owner):
+            with self.assertRaises(ValueError):
+                excerpts.notices(text)
+        for text in (guide.replace("<!-- BEGIN BRIDGE CATALOG -->", ""), guide + "<!-- END BRIDGE CATALOG -->"):
+            with self.assertRaises(ValueError):
+                excerpts.guide(text)
 
 
 class RebuildTests(unittest.TestCase):

@@ -2,6 +2,7 @@
 import hashlib
 import json
 import tarfile
+import tempfile
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -41,6 +42,50 @@ def opposite(raw):
     return raw.replace(b'\r\n', b'\n') if b'\r\n' in raw else raw.replace(b'\n', b'\r\n')
 
 
+class CheckoutTests(unittest.TestCase):
+    def test_accept_only_known_unmodified_windows_copies(self):
+        from maintenance.work_releases.checkout import candidates, POLICY_FILES
+        old, new = release(192, 'windows'), release(CURRENT)
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work).resolve()
+            (folder / 'docs').mkdir()
+            paths = [folder / 'docs' / name for name in POLICY_FILES]
+            for file in paths:
+                file.write_bytes(ORIGINALS[old[file.name]])
+            self.assertEqual(candidates(folder, old, new), ['docs/' + n for n in POLICY_FILES])
+            paths[0].write_bytes(ORIGINALS[new[paths[0].name]])
+            self.assertEqual(candidates(folder, old, new), ['docs/' + POLICY_FILES[1]])
+            paths[1].write_bytes(ORIGINALS[new[paths[1].name]])
+            self.assertEqual(candidates(folder, old, new), [])
+            for body in (b'', paths[1].read_bytes() + b'edit', ORIGINALS[old[paths[0].name]]):
+                paths[1].write_bytes(body)
+                with self.assertRaises(ValueError):
+                    candidates(folder, old, new)
+                self.assertEqual(paths[1].read_bytes(), body)
+
+    def test_checkout_refuses_missing_or_linked_files_before_install(self):
+        from maintenance.work_releases.checkout import candidates, POLICY_FILES
+        old, new = release(192, 'windows'), release(CURRENT)
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work).resolve()
+            (root / 'docs').mkdir()
+            with self.assertRaises(ValueError):
+                candidates(root, old, new)
+            for name in POLICY_FILES:
+                (root / 'docs' / name).write_bytes(ORIGINALS[old[name]])
+            from types import SimpleNamespace
+            actual_stat = Path.stat
+
+            def linked(path, *args, **kwargs):
+                stat = actual_stat(path, *args, **kwargs)
+                if path.name == POLICY_FILES[-1]:
+                    return SimpleNamespace(st_mode=stat.st_mode, st_nlink=2, st_file_attributes=0)
+                return stat
+
+            with patch.object(Path, 'stat', linked), self.assertRaises(ValueError):
+                candidates(root, old, new)
+
+
 class ContinuityTests(unittest.TestCase):
     def fixture(self, cls):
         case = cls('runTest')
@@ -77,8 +122,10 @@ class ContinuityTests(unittest.TestCase):
 
     def test_existing_reconciliation_no_repeat_or_save(self):
         import review_continuation
-        h = self.fixture(supervision.WorkSupervisorTests)
-        with patch.object(review_continuation, 'policy_document', return_value=opposite(review_continuation.policy_document())):
+        h = self.historical(192, 'windows')
+        raw = ORIGINALS[release(192, 'windows')['review-continuation.md']]
+        self.assertNotEqual(raw, review_continuation.policy_document())
+        with patch.object(review_continuation, 'policy_document', return_value=raw):
             event = h.setup_proposal(save=False, transport_block=True)
         before = h.get()
         after = h.store.update('run', event)
@@ -95,9 +142,10 @@ class ContinuityTests(unittest.TestCase):
         files = release(pr, variant)
         h.pins = canonical(files)
         h.args['input_hashes'] = dict(h.pins, cutoff='1' * 64)
-        h.archive = supervision.EvaluationArchive(h.root / 'previous')
-        h.store = supervision.ReviewRunStore(h.root / 'previous.db', lambda: h.clock,
-                                             h.archive, lambda r: None, lambda symbol, base: None)
+        h.root = h.root / 'previous'
+        h.root.mkdir()
+        h.archive = supervision.EvaluationArchive(h.root / 'archive')
+        h.restart()
         run = h.store._prepare_run(**h.args)
         if legacy:
             del run['supporting_hashes']
@@ -128,7 +176,13 @@ class ContinuityTests(unittest.TestCase):
                 files = release(row['pr'], variant)
                 self.assertTrue(METHOD_FILES <= files.keys())
                 self.assertTrue(set(files.values()) <= ORIGINALS.keys())
-        self.assertEqual(release(189), release(CURRENT))
+        self.assertEqual(release(189), release(192))
+        self.assertEqual(CURRENT, 194)
+        for name in (*METHOD_FILES, *SUPPORT):
+            self.assertNotEqual(release(192)[name], release(CURRENT)[name])
+        for name, _ in POLICIES.values():
+            self.assertEqual(release(192)[name], release(CURRENT)[name])
+            self.assertEqual(release(CURRENT)[name], release(CURRENT, 'windows')[name])
         for variant in ('git', 'windows'):
             files = release(CURRENT, variant)
             caps = capabilities()
@@ -145,7 +199,8 @@ class ContinuityTests(unittest.TestCase):
 
     def test_original_inputs_remain_eligible_without_migration(self):
         for pr, variant, legacy in ((152, 'windows', True), (159, 'git', False),
-                                    (186, 'windows', False), (192, 'git', True)):
+                                    (186, 'windows', False), (192, 'git', True),
+                                    (192, 'windows', False), (CURRENT, 'git', False)):
             with self.subTest(pr=pr):
                 h = self.historical(pr, variant, legacy=legacy)
                 before = h.get()
@@ -204,6 +259,45 @@ class ContinuityTests(unittest.TestCase):
             self.inspect(new, last=186)
         self.assertIn((192, 'windows'), self.inspect(new)['releases'])
         self.assertEqual(snapshots, [h.get() for h in (old, new)])
+
+    def test_release_cutover_and_rollback(self):
+        old = self.historical(192, 'windows')
+        new = self.historical(CURRENT)
+        before = [h.get() for h in (old, new)]
+        self.assertIn((192, 'windows'), self.inspect(old, last=192)['releases'])
+        with self.assertRaises(RunConflict):
+            self.inspect(new, last=192)
+        self.assertIn((CURRENT, 'git'), self.inspect(new)['releases'])
+        self.assertEqual(before, [h.get() for h in (old, new)])
+        for variant in ('git', 'windows'):
+            files = release(192, variant)
+            caps = capabilities()
+            caps['methodology_hashes'] = canonical(files)
+            for key, (name, _) in POLICIES.items():
+                if 'policy_sha256' in caps[key]:
+                    caps[key]['policy_sha256'] = files[name]
+            from review_releases import check_discovery
+            check_discovery(caps, current=False)
+            with self.assertRaises(RunConflict):
+                check_startup(caps, requirements(caps))
+        # Neither a partial checkout nor a matched pair of old Windows policies
+        # can become the current release by keeping new canonical hashes.
+        caps = capabilities()
+        for key in ('continuation', 'economic_contract_coverage'):
+            caps[key]['policy_sha256'] = release(192, 'windows')[POLICIES[key][0]]
+            with self.assertRaises(RunConflict):
+                check_startup(caps, requirements(caps))
+
+    def test_wrong_installed_policy_cannot_pin_an_unusable_adoption(self):
+        import review_continuation as policy
+        h = self.fixture(supervision.WorkSupervisorTests)
+        before = h.get()
+        raw = ORIGINALS[release(192, 'windows')['review-continuation.md']]
+        with patch.object(policy, 'policy_document', return_value=raw):
+            with self.assertRaises(RunConflict):
+                h.apply('adopt_recovery_policy', policy_version=policy.VERSION, reason='Wrong checkout',
+                        document=h.put('stale.md', raw))
+        self.assertEqual(h.get(), before)
 
     def test_known_prior_handoff_holds_new_dispatch(self):
         h = self.fixture(handoffs.HandoffTests)
@@ -322,7 +416,7 @@ class ContinuityTests(unittest.TestCase):
 
     def test_old_canonical_set_cannot_be_admitted_through_unmanaged_route(self):
         h = self.fixture(supervision.WorkSupervisorTests)
-        for pr in (159, 186):
+        for pr in (159, 186, 192):
             with self.assertRaises(RunConflict):
                 h.store.create('OLD', 1, canonical(release(pr)), run_id=f'old-{pr}', save_required=False)
 

@@ -106,7 +106,7 @@ def render():
         f"`{GENERIC}` is separate and marked destructive. It accepts both reads and writes.",
         "Read the [operating cautions](README.md#bridge-safety) and the",
         "[full guide](../../docs/BakingMoney_MCP_Documentation.md).",
-        "Treat the guide’s counts, partial tables and verification story in sections 1–4 and 9 as historical.",
+        "The guide uses the same registry. Its section 9 describes historical verification only.",
         "",
         "<!-- BEGIN BRIDGE CATALOG -->",
         f"**{len(rows) + 1} tools** · {len(rows)} named endpoints · 1 generic tool · {len(keys)} query keys",

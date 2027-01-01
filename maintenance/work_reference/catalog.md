@@ -8,7 +8,7 @@ Check the actual deployed tools before use. Hold the affected path if a required
 `call_bakingmoney_api` is separate and marked destructive. It accepts both reads and writes.
 Read the [operating cautions](README.md#bridge-safety) and the
 [full guide](../../docs/BakingMoney_MCP_Documentation.md).
-Treat the guide’s counts, partial tables and verification story in sections 1–4 and 9 as historical.
+The guide uses the same registry. Its section 9 describes historical verification only.
 
 <!-- BEGIN BRIDGE CATALOG -->
 **108 tools** · 107 named endpoints · 1 generic tool · 20 query keys

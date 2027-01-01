@@ -11,7 +11,7 @@ from work_review_preflight import check_startup
 
 class EconomicContractHTTPTests(unittest.TestCase):
     def setUp(self):
-        self.h=fixtures.SavedResultHTTPTests('runTest');self.h.setUp();self.addCleanup(self.h.doCleanups)
+        self.h=fixtures.SavedResultHTTPTests('runTest');self.addCleanup(self.h.doCleanups);self.h.setUp()
 
     def prepare(self):
         self.h.f.fixture()

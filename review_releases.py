@@ -8,8 +8,8 @@ from economic_review import METHOD_FILES
 from review_runs import RunConflict
 from review_recovery import same_binding
 
-CURRENT = 192
-CATALOG_SHA256 = '94f2c0a1b3909ad0051183f7fb08b92448c8851b5690339796cd11bf6f5c14ef'
+CURRENT = 194
+CATALOG_SHA256 = 'fd564d6d54f852584439ec13276a92cd1b4ff171281404b367c355bd1eb146c8'
 SUPPORT = ('work-review-preflight.md', 'agentic-review-provenance.md', 'economic-review.md')
 # Discovery key, policy path and version. The last two routes use sha256 and bytes.
 POLICIES = {
@@ -161,11 +161,14 @@ def check_current(deployed):
 
 def check_policy_pair(run):
     """Do not strand a journal by committing an incompatible second adoption."""
-    pins = {}
+    # The previous Windows pair is valid only for its own methodology set.
+    # Check the combined identity before the first immutable adoption as well.
+    full = run.get('supervisor_version') or METHOD_FILES <= run['input_hashes'].keys()
+    pins = methods(run) if full else {}
     for key, name in (('continuation', 'review-continuation.md'), ('economic_contract', 'economic-review-v2.md')):
         if key in run:
             pins[name] = run[key]['document']['sha256']
-    matching_releases(pins)
+    matching_releases(pins, first=152 if run.get('supervisor_version') else 124)
 
 
 def check_admission(run):

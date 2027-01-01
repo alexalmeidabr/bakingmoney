@@ -1,8 +1,10 @@
-# Phase 2B.3 release continuity
+# Work release continuity · Phase 2B.4
 
 This directory contains test evidence for the compatibility reader. Keep it
-outside Project Sources, dispatch inputs and review archives. No document is
-being released. The current declaration is the unchanged #189 set at #192.
+outside Project Sources, dispatch inputs and review archives. The deployed #193 reader
+uses the unchanged #189 documents captured at #192. See the [release record](phase-2b4.md)
+for the proposed coordinated transition. The intermediate document commit
+is an immutable source reference only. Never deploy it alone.
 
 ## Scope of the inventory
 
@@ -20,9 +22,10 @@ the run's own files. It has no path to load a substitute from the collection.
 | #140, #145, #149 | Continuation, evidence correction and economic extension. |
 | #152, #159, #184 | Supervised journals, verifier dispatch and validation reconciliation. |
 | #186 | Targeted review and revised canonical and supporting documents. |
-| #189, #192 | Fresh review and the verified baseline for this change. |
+| #189, #192 | Fresh review and the verified baseline for the #193 reader. |
+| #194 | New methods and role contracts, with LF for all six new policy inputs. |
 
-The 15 snapshots cover the ten canonical paths, three role contracts and
+The 16 snapshots cover the ten canonical paths, three role contracts and
 six explicitly adopted policy files as they became available. A matching
 set identifies possible releases. It cannot determine a unique deployment
 date, prove reading or supply a missing adoption. Generic historical cutoffs
@@ -30,12 +33,12 @@ come from the original archive. Compare an independently known cutoff
 exactly. Routed work must also match its journal cutoff. Additional contextual
 pins remain opaque and unchanged.
 
-| Exact adopted policy | Git bytes | Windows bytes |
+| Exact adopted policy | Git and #194 Windows bytes | Earlier Windows bytes |
 | --- | ---: | ---: |
 | review-continuation.md | 8,872 | 9,011 |
 | economic-review-v2.md | 14,597 | 14,861 |
 
-Use one coherent release for both policies. Each adoption retains its own
+Use one coherent release for both policies and the original methods. Each adoption retains its own
 exact receipt, request fingerprint and original event. The economic extension
 also requires the original manifest and revalidation plan. Only the three role
 contracts use the existing supporting digest rule. Legacy journals without
@@ -58,11 +61,11 @@ The builder uses a temporary index and checkout per commit. It never refreshes
 the approved reader digest. Compare member names, lengths and exact content if
 compression changes between platforms.
 
-The seven updated reference checks cover startup, the two uses of role
-validation, dispatch, both handoff references and economic submission. The
-original published links keep the ranges at their immutable target. The startup
-comparison includes the recorded checks split out of the public function.
-The two generated views and all 99 duties remain unchanged.
+The [passage comparison](../work_reference/changes.tsv) and [source list](../work_reference/sources.tsv)
+describe the changes from #193. Check both with the full-history transition
+command. All 99 duties retain their scope, owner and acceptance checks.
+Use the normal Git merge commit so the document anchor remains reachable
+from the released history.
 
 A new declaration of canonical methods must match the installed release, including
 an unsupervised request or replacement. Exact replays stay on the original journal.
@@ -88,6 +91,6 @@ acknowledgement can still be recorded during a hold.
    Retain that reader and correct forward. Never revert a database, remove an
    archive, recreate an adoption, refund an execution or transfer an approval.
 
-Deployment, independent clause comparison, any line-ending change and coordinated
-Project publication remain separate decisions for Phase 2B.4. No automatic
-execution or company replay follows from this test.
+Run `python -B -m maintenance.work_releases.rehearse` in a clean,
+full-history candidate checkout. Deployment and Project publication require
+separate approval. No automatic execution or company replay follows.

@@ -22,8 +22,8 @@ CLOSE = ('covered', 'immaterial', 'unsupported', 'deferred', 'supplement_only')
 FIELDS = ('variable_text', 'variable_type', 'driver_category', 'confidence', 'importance')
 
 
-def metadata():
-    raw = (Path(__file__).parent / 'docs' / POLICY).read_bytes()
+def metadata(*, root=None):
+    raw = ((Path(__file__).parent if root is None else Path(root)) / 'docs' / POLICY).read_bytes()
     return dict(version=VERSION, path=POLICY, sha256=hashlib.sha256(raw).hexdigest(), bytes=len(raw))
 
 

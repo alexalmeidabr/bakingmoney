@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from review_releases import CURRENT, matching_releases
+from review_releases import CATALOG_SHA256, CURRENT, matching_releases
 
 ROOT = Path(__file__).resolve().parents[2]
 POLICY_FILES = ("review-continuation.md", "economic-review-v2.md")
@@ -46,11 +46,21 @@ def check(install=False):
     def git(*args, env=None):
         return subprocess.check_output(["git", *args], env=env, cwd=ROOT)
 
+    if any(key in os.environ for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+                                         "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")):
+        raise ValueError("Install only in an ordinary checkout without Git path overrides")
     if Path(os.fsdecode(git("rev-parse", "--show-toplevel").strip())).resolve() != ROOT:
         raise ValueError("Require the matching Git working tree")
     head = git("rev-parse", "HEAD").decode().strip()
+    # Both policy blobs already existed at #193. A copied script and unstaged
+    # attributes must never authorize changing files on the earlier release.
+    if sha256(git("show", head + ":review_release_catalog.json")).hexdigest() != CATALOG_SHA256:
+        raise ValueError("Require the Phase 2B.4 release catalog in HEAD before installation")
     paths = ["docs/" + name for name in POLICY_FILES]
-    git("diff", "--cached", "--quiet", head, "--", ".gitattributes", *paths)
+    controls = [".gitattributes", "review_release_catalog.json", "review_releases.py",
+                "maintenance/work_releases/checkout.py"]
+    git("diff", "--cached", "--quiet", head, "--", *controls, *paths)
+    git("diff", "--quiet", head, "--", *controls)
     for rel in paths:
         raw = git("show", head + ":" + rel)
         if (sha256(raw).hexdigest() != current[Path(rel).name]

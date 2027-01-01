@@ -4,7 +4,7 @@ import re
 import unicodedata
 
 from agentic_review_provenance import canonical_hash
-from fresh_review import VERSION, explanation, marker, record, require
+from fresh_review import explanation, marker, record, require
 from review_preparation import DISPATCH_ROLES, _json
 from review_recovery import check_file, receipt, same_binding
 from review_runs import RunConflict
@@ -399,12 +399,18 @@ def supporting_inputs(store, run, event, refs, capture_map, dispatch):
             'Dispatch receipt must identify the exact fresh input, policy, role and original destinations')
     startup_pins = [receipt(plan['requirements']), receipt(plan['capabilities'])]
     requirements, deployed = [record(store.archive, run, p) for p in startup_pins]
-    require(set(requirements) == {'capabilities_version', 'economic_review_version', 'policy_version',
-            'candidate_preflight_version', 'methodology_hashes', 'required_features'}
-            and isinstance(requirements.get('required_features'), list)
-            and VERSION in requirements['required_features'] and same_binding(deployed, capabilities()),
-            'Supply only neutral current capabilities and explicit startup requirements')
-    startup = check_startup(deployed, requirements)
+    from review_releases import check_fresh_plan, check_prior_transfer, check_transfer_adoptions, prior_release
+    live = capabilities()
+    if prior_release(run):
+        # The original neutral discovery stays pinned. The current reader and
+        # its installed contracts are verified separately before reservation.
+        archive = store.archive.get(run['symbol'], run['id'])
+        startup = check_prior_transfer(plan, deployed, requirements, run, archive, live)
+    else:
+        check_fresh_plan(run, plan, requirements)
+        require(same_binding(deployed, live), 'Supply only neutral current capabilities')
+        startup = check_startup(deployed, requirements)
+        check_transfer_adoptions(run, deployed, startup)
     require(set(FEATURES) <= set(requirements['required_features'])
             and len(plan['methodology']) == len(METHOD_FILES)
             and {receipt(p)['path'] for p in plan['methodology']} == METHOD_FILES

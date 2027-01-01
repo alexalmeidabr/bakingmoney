@@ -9,7 +9,9 @@ from review_runs import RunConflict
 from review_recovery import same_binding
 
 CURRENT = 194
-CATALOG_SHA256 = 'fd564d6d54f852584439ec13276a92cd1b4ff171281404b367c355bd1eb146c8'
+# Keep earlier advertised reader identities when adding a successor.
+READER_CATALOGS = {194: 'fd564d6d54f852584439ec13276a92cd1b4ff171281404b367c355bd1eb146c8'}
+CATALOG_SHA256 = READER_CATALOGS[CURRENT]
 SUPPORT = ('work-review-preflight.md', 'agentic-review-provenance.md', 'economic-review.md')
 # Discovery key, policy path and version. The last two routes use sha256 and bytes.
 POLICIES = {
@@ -93,6 +95,17 @@ def check_contract(name, raw, deployed):
                 raise RunConflict('Policy contract differs from its discovery receipt')
 
 
+def reader_metadata(root):
+    """Report the active reader and the installed role contracts without reading a journal."""
+    from work_supervisor import supporting_digest
+    try:
+        _catalog()  # A constant alone cannot establish that the installed reader loaded its catalog.
+        roles = {name: supporting_digest((root / 'docs' / name).read_bytes()) for name in SUPPORT}
+    except OSError as exc:
+        raise RunConflict('Deployed release catalog or supporting contract unavailable') from exc
+    return dict(reader=CURRENT, catalog_sha256=CATALOG_SHA256, supporting_hashes=roles)
+
+
 def check_discovery(deployed, *, current):
     """Validate a recorded set independently from the local installation."""
     if not isinstance(deployed, dict) or not isinstance(deployed.get('methodology_hashes'), dict):
@@ -113,8 +126,9 @@ def check_discovery(deployed, *, current):
         from economic_review import SUPPORTED_VERSIONS
         # Use the same feature declaration as the dispatch helper.
         from review_preparation import FEATURES
+        required = set(FEATURES) | {version for _, version in POLICIES.values()}
         if (deployed.get('supported_economic_review_versions') != list(SUPPORTED_VERSIONS)
-                or not set(FEATURES) <= set(deployed.get('features', []))):
+                or not required <= set(deployed.get('features', []))):
             raise RunConflict('Reconcile deployed Work features and economic contracts')
     for key, (name, version) in POLICIES.items():
         if not current and key not in deployed and version not in deployed.get('features', []):
@@ -139,23 +153,27 @@ def check_discovery(deployed, *, current):
         if not isinstance(digest, str):
             raise RunConflict('Missing Work policy digest')
         pins[name] = digest
-    matching_releases(pins, first=CURRENT if current else 124)
+    matches = matching_releases(pins, first=CURRENT if current else 124)
+    # Earlier receipts lacked reader metadata. They remain valid only for
+    # their own historical documents. Check a declared reader even on replay.
+    allowed = {pr for pr, _, _ in matches}
+    if not current and 'work_release' not in deployed and min(allowed) < min(READER_CATALOGS):
+        return
+    roles = supporting_pins({'input_hashes': pins})
+    if not any(same_binding(deployed.get('work_release'),
+                            dict(reader=pr, catalog_sha256=READER_CATALOGS[pr], supporting_hashes=roles))
+               for pr in allowed & READER_CATALOGS.keys()):
+        raise RunConflict('Reconcile the running Work reader and all three supporting contracts')
 
 
 def check_current(deployed):
     from work_review_preflight import capabilities
-    from work_supervisor import supporting_hashes
     local = capabilities()
     check_discovery(local, current=True)
     check_discovery(deployed, current=True)
-    supporting_pins({'input_hashes': local['methodology_hashes'], 'supporting_hashes': supporting_hashes()})
     for key in ('capabilities_version', 'economic_review_version', 'policy_version', 'candidate_preflight_version',
                 'work_supervisor', 'supported_economic_review_versions', *POLICIES):
-        expected, actual = local[key], deployed.get(key)
-        if key in ('continuation', 'economic_contract_coverage'):
-            # Both exact platform pairs were checked above. Compare all other fields.
-            actual = dict(actual, policy_sha256=expected['policy_sha256'])
-        if not same_binding(actual, expected):
+        if not same_binding(deployed.get(key), local[key]):
             raise RunConflict('Reconcile current Work deployment metadata: ' + key)
 
 
@@ -190,13 +208,46 @@ def prior_release(run):
 
 def continuation_startup(plan, recorded, requirements, run, archive, live):
     """Existing supervised transfers still require live checks and all new dispatch gates."""
+    if plan['role'] not in run['supervision']['ready']:
+        raise RunConflict('Require an eligible existing supervised assignment')
+    return check_prior_transfer(plan, recorded, requirements, run, archive, live)
+
+
+# Complete neutral discovery objects emitted by #189 through #193 (LF and Windows).
+# Use the same typed JSON comparison as same_binding. Never accept extra fields
+# or substitute a new capability document in an isolated historical assignment.
+PRIOR_FRESH_DISCOVERY = frozenset({
+    '8c967d2c02ddbf168406f2c4d73464632c56495a7e1d6bfcb1b547774116ca8f',
+    'c385f2c016a8a5d0ce2d8bc3fffeee6d14e63df6c79da53701f05cd7c2815249',
+})
+
+
+def check_fresh_plan(run, plan, requirements):
+    from fresh_review import VERSION
+    fields = {'capabilities_version', 'economic_review_version', 'policy_version',
+              'candidate_preflight_version', 'methodology_hashes', 'required_features'}
+    if (not isinstance(requirements, dict) or set(requirements) != fields
+            or not isinstance(requirements['required_features'], list)
+            or VERSION not in requirements['required_features']
+            or not isinstance(plan.get('contracts'), list) or not run.get('fresh_policy')
+            or run['fresh_policy'] not in plan['contracts']):
+        raise RunConflict('Require exact fresh startup fields and the adopted policy')
+
+
+def check_prior_transfer(plan, recorded, requirements, run, archive, live):
+    """The helper checks the queue. The server independently checks eligibility under lock."""
     from work_review_preflight import _recorded_startup
     from review_recovery import check_archive_identity
     from work_supervisor import VERSION
     if (run.get('supervisor_version') != VERSION or not prior_release(run)
-            or plan['run_id'] != run['id'] or plan['role'] not in run['supervision']['ready']):
+            or plan['run_id'] != run['id']):
         raise RunConflict('Require an eligible existing supervised assignment')
     check_archive_identity(run, archive)
+    if run.get('fresh'):
+        check_fresh_plan(run, plan, requirements)
+        raw = json.dumps(recorded, sort_keys=True, allow_nan=False).encode()
+        if hashlib.sha256(raw).hexdigest() not in PRIOR_FRESH_DISCOVERY:
+            raise RunConflict('Require the complete original neutral fresh capability receipt')
     result = _recorded_startup(recorded, requirements)
     pins = methods(run)
     if result['methodology_hashes'] != pins or not recorded.get('work_supervisor'):
@@ -208,7 +259,31 @@ def continuation_startup(plan, recorded, requirements, run, archive, live):
     # The transfer independently reads back these originals before any upload.
     check_current(live)
     required = set(requirements.get('required_features', []))
-    required.update(POLICIES[key][1] for state, key in ADOPTIONS.values() if state in run)
+    required.update(check_transfer_adoptions(run, recorded, result))
     if not required <= set(live['features']):
         raise RunConflict('Missing current features for the original assignment')
     return result
+
+
+def check_transfer_adoptions(run, recorded, startup):
+    """Check an upcoming transfer against its journal. Never reinterpret an old handoff."""
+    from economic_review import ASSET_VERSION, VERSION
+    expected = ASSET_VERSION if 'economic_contract' in run else VERSION
+    if startup.get('economic_review_version') != expected:
+        raise RunConflict('Select the economic version matching the recorded adoption before transfer')
+    required = set()
+    for state, key in ADOPTIONS.values():
+        if state not in run:
+            continue
+        name, feature = POLICIES[key]
+        policy = recorded.get(key, {})
+        digest = policy.get('policy_sha256', policy.get('sha256'))
+        adopted = run[state]
+        if state not in ('targeted_policy', 'fresh_policy') and isinstance(adopted, dict):
+            adopted = adopted.get('document')
+        if (feature not in recorded.get('features', []) or not isinstance(adopted, dict)
+                or not digest or adopted.get('sha256') != digest or type(adopted.get('bytes')) is not int
+                or adopted['bytes'] != length(digest)):
+            raise RunConflict('Original deployment receipt differs from the adopted policy: ' + name)
+        required.add(feature)
+    return required

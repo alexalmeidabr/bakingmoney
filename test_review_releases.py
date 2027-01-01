@@ -272,6 +272,7 @@ class ContinuityTests(unittest.TestCase):
         for variant in ('git', 'windows'):
             files = release(192, variant)
             caps = capabilities()
+            caps.pop('work_release')
             caps['methodology_hashes'] = canonical(files)
             for key, (name, _) in POLICIES.items():
                 if 'policy_sha256' in caps[key]:
@@ -288,6 +289,140 @@ class ContinuityTests(unittest.TestCase):
             with self.assertRaises(RunConflict):
                 check_startup(caps, requirements(caps))
 
+    def test_existing_transfer_uses_adopted_economic_version_only(self):
+        from review_releases import continuation_startup
+        h = self.historical(192)
+        plan = dict(run_id='run', role=h.stage)
+        caps = capabilities()
+        caps.pop('work_release')
+        caps['methodology_hashes'] = canonical(release(192))
+        req = dict(requirements(caps), required_features=caps['features'])
+        for adopted in (False, True):
+            if adopted:
+                h.adopt_after_proposal()
+            before = h.get()
+            manifest = h.archive.get('TEST', 'run')
+            expected = 'economic_review_v2' if adopted else 'economic_review_v1'
+            for version in ('economic_review_v1', 'economic_review_v2'):
+                with self.subTest(adopted=adopted, version=version):
+                    args = (plan, caps, dict(req, economic_review_version=version),
+                            before, manifest, capabilities())
+                    if version == expected:
+                        self.assertEqual(continuation_startup(*args)['economic_review_version'], version)
+                    else:
+                        with self.assertRaises(RunConflict):
+                            continuation_startup(*args)
+                    self.assertEqual(h.get(), before)
+
+    def test_v2_selection_without_adoption_cannot_upload_a_current_dispatch(self):
+        from tools.review_control import transfer
+        control = self.fixture(supervision.ControlHTTPTests)
+        files, client, spec = control.transfer_fixture()
+        caps = capabilities()
+        req = dict(requirements(caps), required_features=caps['features'], economic_review_version='economic_review_v2')
+        spec['dispatch']['requirements'] = files.file('v2-req.json', req)
+        with self.assertRaisesRegex(RunConflict, 'economic'):
+            transfer(files.root, spec, client)
+        self.assertEqual(client.get(spec['run_id'])['revision'], 0)
+        self.assertFalse((files.root / spec['report']).exists())
+        self.assertFalse(client.request('/api/evaluations/NVDA/' + spec['run_id'])['evaluation']['files'])
+
+    def test_running_reader_and_remote_role_contracts_are_required_for_startup(self):
+        # A #193 process serving the #194 files used to report the same ten
+        # hashes and policy metadata as the new reader after a pull.
+        caps = capabilities()
+        req = requirements(caps)
+        previous = dict(caps)
+        previous.pop('work_release', None)
+        with self.assertRaises(RunConflict):
+            check_startup(previous, req)
+        from review_releases import CATALOG_SHA256
+        proof = caps['work_release']
+        self.assertEqual(proof, dict(reader=CURRENT, catalog_sha256=CATALOG_SHA256,
+                                    supporting_hashes={name: release(CURRENT)[name] for name in SUPPORT}))
+        for invalid in (dict(proof, reader=192), dict(proof, catalog_sha256='0'*64),
+                        dict(proof, supporting_hashes={}), dict(proof, reader=float(CURRENT))):
+            with self.subTest(proof=invalid), self.assertRaises(RunConflict):
+                check_startup(dict(caps, work_release=invalid), req)
+        for name in SUPPORT:
+            stale = dict(proof['supporting_hashes'], **{name: release(192)[name]})
+            with self.subTest(name=name), self.assertRaises(RunConflict):
+                check_startup(dict(caps, work_release=dict(proof, supporting_hashes=stale)), req)
+
+    def test_explicit_checkout_never_borrows_a_policy_from_the_running_application(self):
+        from shutil import copytree
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            docs = copytree(ROOT / 'docs', root / 'docs')
+            normal = capabilities()
+            self.assertEqual(normal, capabilities(root))
+            for key, (name, _) in POLICIES.items():
+                with self.subTest(policy=name):
+                    path = docs / name
+                    original = path.read_bytes()
+                    try:
+                        path.write_bytes(original + b'local edit')
+                        with self.assertRaises(RunConflict):
+                            check_startup(capabilities(root), requirements(normal))
+                        path.unlink()
+                        with self.assertRaises(ValueError):
+                            capabilities(root)
+                    finally:
+                        path.write_bytes(original)
+
+    def test_remote_discovery_reads_its_own_role_contracts(self):
+        from shutil import copytree
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            docs = copytree(ROOT / 'docs', root / 'docs')
+            caps = capabilities()
+            req = requirements(caps)
+            for name in SUPPORT:
+                path = docs / name
+                for variant in ('git', 'windows'):
+                    path.write_bytes(ORIGINALS[release(CURRENT, variant)[name]])
+                    self.assertEqual(check_startup(capabilities(root), req)['status'], 'compatible')
+                path.write_bytes(ORIGINALS[release(192)[name]])
+                with self.assertRaises(RunConflict):
+                    check_startup(capabilities(root), req)
+                path.unlink()
+                with self.assertRaises(ValueError):
+                    capabilities(root)
+                path.write_bytes(ORIGINALS[release(CURRENT)[name]])
+
+    def test_live_reader_requires_all_release_features_even_with_minimal_request(self):
+        caps = capabilities()
+        for feature in caps['features']:
+            missing = [v for v in caps['features'] if v != feature]
+            with self.subTest(feature=feature), self.assertRaises(RunConflict):
+                check_startup(dict(caps, features=missing), requirements(caps))
+
+    def test_historical_transfer_binds_original_windows_adoption_before_upload(self):
+        import review_continuation as policy
+        from review_releases import continuation_startup
+        h = self.historical(192, 'windows')
+        files = release(192, 'windows')
+        raw = ORIGINALS[files['review-continuation.md']]
+        with patch.object(policy, 'policy_document', return_value=raw):
+            h.apply('adopt_recovery_policy', policy_version=policy.VERSION, reason='Windows adoption',
+                    document=h.put('original.md', raw))
+        before = h.get()
+        plan = dict(run_id='run', role=h.stage)
+        manifest = h.archive.get('TEST', 'run')
+        recorded = capabilities()
+        recorded.pop('work_release', None)
+        recorded['methodology_hashes'] = canonical(files)
+        req = dict(requirements(recorded), required_features=list(review_preparation.FEATURES))
+        live = capabilities()
+        # The LF pair is valid in isolation, but contradicts the durable adoption.
+        with self.assertRaises(RunConflict):
+            continuation_startup(plan, recorded, req, before, manifest, live)
+        for key in ('continuation', 'economic_contract_coverage'):
+            recorded[key]['policy_sha256'] = files[POLICIES[key][0]]
+        receipt = continuation_startup(plan, recorded, req, before, manifest, live)
+        self.assertEqual(receipt['status'], 'compatible')
+        self.assertEqual(h.get(), before)
+
     def test_wrong_installed_policy_cannot_pin_an_unusable_adoption(self):
         import review_continuation as policy
         h = self.fixture(supervision.WorkSupervisorTests)
@@ -303,6 +438,7 @@ class ContinuityTests(unittest.TestCase):
         h = self.fixture(handoffs.HandoffTests)
         files = release(186)
         caps = capabilities()
+        caps.pop('work_release')
         caps.pop('fresh_review')
         caps['features'].remove('fresh_review_v1')
         caps['methodology_hashes'] = canonical(files)
@@ -483,6 +619,78 @@ class ContinuityTests(unittest.TestCase):
         self.assertFalse((files.root / spec['report']).exists())
         self.assertFalse(client.request('/api/evaluations/NVDA/' + spec['run_id'])['evaluation']['files'])
 
+    def test_isolated_transfer_from_prior_release_needs_original_neutral_receipt(self):
+        from test_fresh_review import Fresh, financial, fresh, inputs, canonical_hash
+        from work_review_preflight import FEATURES
+        from review_preparation import continuation_report
+        for variant in ('git', 'windows'):
+            with self.subTest(variant=variant):
+                previous = release(192, variant)
+                pins = canonical(previous)
+                t = self.fixture(Fresh)
+                h = t.h
+                # Build a pre-upgrade journal with pristine archive bytes. Restore
+                # the normal admission guards before attempting a transfer.
+                h.archive = h.store.archive = supervision.EvaluationArchive(h.root / 'prior')
+                h.archive.create('TEST', 'run', 1, h.cutoff, pins)
+                t.args['input_hashes'] = dict(pins, cutoff='1' * 64)
+                h.pins = pins
+                for name in pins:
+                    h.put(name, ORIGINALS[pins[name]])
+                support = {name: release(192)[name] for name in SUPPORT}
+                h.contracts = {name: h.put(name, ORIGINALS[previous[name]]) for name in SUPPORT}
+                policy = fresh.POLICY
+                t.policy = h.put(policy, ORIGINALS[previous[policy]])
+                with patch('review_releases.check_admission'), patch('work_supervisor.supporting_hashes',
+                                                                    return_value=support):
+                    run = t.begin()
+                h.stage = 'evidence_assembler'
+                files = self.fixture(handoffs.DispatchTests)
+                caps = capabilities()
+                caps.pop('work_release')
+                caps['methodology_hashes'] = pins
+                for key in ('continuation', 'economic_contract_coverage'):
+                    caps[key]['policy_sha256'] = previous[POLICIES[key][0]]
+                req = {key: caps[key] for key in ('capabilities_version', 'economic_review_version',
+                       'policy_version', 'candidate_preflight_version', 'methodology_hashes')}
+                req['required_features'] = [*FEATURES, fresh.VERSION]
+                role = financial.evidence_research_input(t.payload['core_evidence_pack'],
+                                                             t.payload['evidence_provenance']['source_manifest'])
+                plan = dict(files.plan, run_id='run', role=h.stage, requirements=files.file('fresh-req.json', req),
+                            input=files.file('inventory.json', role), capabilities=files.file('neutral.json', caps),
+                            methodology=[files.raw_file(n, ORIGINALS[pins[n]]) for n in sorted(pins)],
+                            contracts=[files.raw_file(n, ORIGINALS[previous[n]]) for n in
+                                       (review_preparation.DISPATCH_ROLES[h.stage], policy)],
+                            outputs=[dict(path=k+'.json', format='json') for k in ('answer', 'handoff')])
+                meta = h.archive.get('TEST', 'run')
+                with self.assertRaises(ValueError):
+                    files.dispatch(plan)
+                report = continuation_report(files.root, plan, run, meta, capabilities())
+                deps = [h.put(pin['path'], (files.root/pin['path']).read_bytes()) for pin in report['files']]
+                dispatch = t.put('dispatch', report)
+                kwargs = dict(h.prepare(), role_input=plan['input'], dispatch=dispatch, dependencies=deps+[dispatch],
+                              isolation=inputs.isolation(run, h.stage, 'worker', canonical_hash(role)))
+                # A lookalike receipt can carry unapproved context to an isolated author.
+                bad_caps = files.file('extra.json', dict(caps, prior_target=12))
+                bad_plan = dict(plan, capabilities=bad_caps)
+                with self.assertRaisesRegex(RunConflict, 'neutral fresh'):
+                    continuation_report(files.root, bad_plan, run, meta, capabilities())
+                with self.assertRaisesRegex(RunConflict, 'fresh startup fields'):
+                    extra = dict(plan, requirements=files.file('extra-req.json', dict(req, note='extra')))
+                    continuation_report(files.root, extra, run, meta, capabilities())
+                stale = capabilities()
+                del stale['work_release']
+                with self.assertRaises(RunConflict):
+                    continuation_report(files.root, plan, run, meta, stale)
+                bad = t.put('changed', dict(report, plan=bad_plan))
+                h.put(bad_caps['path'], (files.root/bad_caps['path']).read_bytes())
+                with self.assertRaisesRegex(RunConflict, 'neutral fresh'):
+                    h.store.update('run', dict(kwargs, dispatch=bad, dependencies=deps+[bad_caps, bad]))
+                self.assertEqual(h.get()['revision'], run['revision'])
+                result = h.store.update('run', kwargs)
+                self.assertEqual(result['stages'][h.stage]['status'], 'reserved')
+                self.assertEqual(result['input_hashes'], run['input_hashes'])
+
     def test_transfer_for_existing_older_supervised_run_keeps_both_checks(self):
         import base64
         import web_server as web
@@ -505,6 +713,7 @@ class ContinuityTests(unittest.TestCase):
             raw = ORIGINALS[docs[name]]
             store.archive.upload('NVDA', 'previous', name, docs[name], len(raw), 0, base64.b64encode(raw).decode())
         caps = capabilities()
+        caps.pop('work_release')
         caps.pop('fresh_review')
         caps['features'].remove('fresh_review_v1')
         caps['methodology_hashes'] = pins

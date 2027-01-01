@@ -98,6 +98,15 @@ else:
     assert supported
 assert h.get() == before
 if supported:
+    if not same:
+        from hashlib import sha256
+        from review_releases import PRIOR_FRESH_DISCOVERY, continuation_startup
+        from work_review_preflight import capabilities
+        assert sha256(json.dumps(caps, sort_keys=True, allow_nan=False).encode()).hexdigest() in PRIOR_FRESH_DISCOVERY
+        proof = continuation_startup(dict(run_id='run', role=h.stage), caps,
+                                     dict(caps, required_features=caps['features']),
+                                     before, h.archive.get('TEST', 'run'), capabilities())
+        assert proof['methodology_hashes'] == caps['methodology_hashes']
     result = handoff_report(store / 'handoff', meta['handoff'])
     assert result['status'] == 'files_ready_for_role_validation' and not result['stage_completion_permitted']
     h.active()
@@ -119,6 +128,37 @@ def snapshot(path):
     return {f.relative_to(path): sha256(f.read_bytes()).digest() for f in path.rglob("*") if f.is_file()}
 
 
+def mixed_reader(temp, candidate):
+    """Simulate a pull without restart. Old application code can see the new files."""
+    path = temp / "stale-reader"
+    checkout(path, BASE, False)
+    shutil.copytree(candidate / "docs", path / "docs", dirs_exist_ok=True)
+    observed = probe(path, """
+import json
+from work_review_preflight import capabilities
+print(json.dumps(capabilities()))
+""")
+    receipt = temp / "stale.json"
+    receipt.write_bytes(observed)
+    probe(candidate, """
+import json, sys
+from pathlib import Path
+from work_review_preflight import capabilities, check_startup
+from review_runs import RunConflict
+stale = json.loads(Path(sys.argv[1]).read_bytes())
+expected = capabilities()
+assert stale['methodology_hashes'] == expected['methodology_hashes']
+assert 'work_release' not in stale
+try:
+    check_startup(stale, dict(expected, required_features=expected['features']))
+except RunConflict as exc:
+    assert 'reader' in str(exc)
+else:
+    raise AssertionError('An older reader advertised a compatible new checkout')
+""", receipt)
+    print("Held an earlier reader with all ten new methodology hashes.")
+
+
 def rehearse_upgrade(path, ref):
     """Use a disposable HEAD and index to exercise the exact operator command."""
     if any(k in os.environ for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")):
@@ -135,6 +175,23 @@ def rehearse_upgrade(path, ref):
     tree = subprocess.check_output(["git", "rev-parse", ref + "^{tree}"], cwd=ROOT, text=True).strip()
     fixture = run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                   "commit-tree", tree, "-m", "Isolated checkout test")
+    run("update-ref", "HEAD", BASE)
+    run("read-tree", "HEAD")
+    probe(path, """
+from maintenance.work_releases.checkout import ROOT, POLICY_FILES, check
+files = [ROOT / 'docs' / name for name in POLICY_FILES]
+for path in files:
+    path.write_bytes(path.read_bytes().replace(b'\\r\\n', b'\\n').replace(b'\\n', b'\\r\\n'))
+before = [p.read_bytes() for p in files]
+try:
+    check(True)
+except ValueError as exc:
+    assert 'catalog in HEAD' in str(exc)
+    assert before == [p.read_bytes() for p in files]
+else:
+    raise AssertionError('Changed files before the release was installed')
+""")
+    print("Held an earlier Git HEAD with the new installer and attributes.")
     run("update-ref", "HEAD", fixture)
     run("read-tree", "HEAD")
     probe(path, """
@@ -191,6 +248,7 @@ def rehearse(ref):
                 if comparison != values:
                     raise ValueError(f"Different aggregate, receipt scope or financial results for {path.name}")
                 print(path.name, "four economic controls", sha256(values).hexdigest(), flush=True)
+        mixed_reader(temp, temp / "candidate-lf")
         for writer, (state, origin) in cases.items():
             pins = snapshot(state)
             for reader, (_, destination) in cases.items():

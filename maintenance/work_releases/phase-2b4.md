@@ -76,7 +76,9 @@ The comparison starts at #193, commit `94e9bb8e42f9d1e549df655a9263c5cc9ae2b87d`
   original records. No second group for a targeted case. Preserve the final
   same-Base comparison and no-valuation exits.
 * `catalog` completes the registry with 38 previously undocumented rows and
-  13 query keys. No change to exposed operations, permissions or transport.
+  13 query keys. The existing read-only capabilities response adds
+  `work_release`. No tool name, input schema, path, permission or transport
+  changes.
   `settings` and `release` separate dated snapshots, concurrency notes and
   earlier rollout examples from current instructions.
 
@@ -90,6 +92,40 @@ The checked digest is
 It covers sorted paths, a tab, the lowercase SHA-256 of Git bytes and LF per
 path. Renew the review if this set changes. The decision excludes human
 approval, attachment identity, deployment, test execution and company work.
+
+### Deployment checks added during review
+
+The running server used to read the ten files from disk even if the operator
+had pulled a newer release without restarting. In a disposable checkout, the
+#193 server with #194 files returned the same capability report as #194. A
+different server with two stale supporting contracts also passed startup.
+
+The existing capabilities tool now reports `work_release.reader` (194),
+`work_release.catalog_sha256` (the active reader's catalog) and
+`work_release.supporting_hashes` for the three installed role contracts.
+Check the returned values against the reviewed catalog and source inventory.
+Only these role contracts use the existing supporting digest rule. The raw
+archive and policy bytes stay exact. All six policies must be read from the
+checkout under test. Missing files hold startup. Require all twelve deployed
+features, even when a particular startup request uses a subset. Keep every
+applicable explicit feature declaration in that request.
+
+For new assignments select v1 unless the run has already adopted operating
+v2. For v2 require the explicit startup selection and feature. A historical
+transfer must match its recorded deployment to every adopted policy, including
+the earlier Windows variants, and check the live reader separately. If a
+receipt contradicts the run, preserve the original and hold before uploading.
+Older records need no new reader field or rewritten handoff. A successful
+historical inspection grants no new assignment.
+
+For an existing isolated full review, the transfer helper and server both
+verify the complete neutral discovery record emitted by #189 through #193.
+Only two typed JSON digests qualify, one per checkout mode. They were checked
+against the responses produced by #189, #192 and #193. A new field, including
+an extra instruction, changes the digest. The server independently checks
+the current reader, original journal, archive, six startup fields, adopted
+policy, eligible assignment and isolation before reservation. New journals
+still require the exact current response.
 
 ### Validation record
 
@@ -128,7 +164,8 @@ disposable checkout as described in the [reader guide](README.md).
 
 The rehearsal compared #193 and #194 using both LF and Windows Git checkouts.
 All eight same-release reads and four forward reads passed. All four attempts
-to use #193 for a #194 journal held. Each eligible copy preserved original
+to use #193 for a #194 journal held. The old running reader with new files
+and the new installer on the old commit both held. Each eligible copy preserved original
 pins, read-only intent and adoption and started the expected synthetic first
 assignment once. Original fixture bytes were unchanged. Four earlier journals
 (#159 LF, #186 Windows, #192 LF and Windows) also passed the forward check.
@@ -158,16 +195,17 @@ Compare results within the same environment. Never hash normalized archive data.
    previously clean Windows files at 9,011 and 14,861 bytes after an in-place
    upgrade. If the check reports these exact earlier copies, the operator
    can run `python -B -m maintenance.work_releases.checkout --install` in the
-   approved Git checkout. It checks both paths, the index, release blobs and
-   checkout filters. It can replace only the known prior copies. Keep local
+   approved Git checkout. The installer refuses a copied candidate on top
+   of #193. It checks the committed catalog, both paths, the index, release
+   blobs and checkout filters. It can replace only the known prior copies. Keep local
    edits and hold on any other mismatch. Repeat the check. The required LF
    lengths are 8,872 for `review-continuation.md` and 14,597 for
    `economic-review-v2.md`. Never run it on archived inputs.
 4. Restart and confirm live startup against the reviewed release. Check
    all ten hashes, all six exact policy receipts, all three role contracts,
    the twelve features, supervisor v1, default v1 and explicit operating v2.
-   Recheck named and generic discovery. The current #193 response differs
-   from the candidate in the ten hashes and the two Windows policy digests.
+   Recheck named and generic discovery. The current #193 response lacks
+   `work_release` and differs in the ten hashes and two Windows policy digests.
    A stale response must block new assignments. Refresh tools only for a
    changed exposed contract or stale discovery.
 5. For separately authorized Project publication use [the source guide](../../docs/project-sources.md)

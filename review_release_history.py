@@ -164,10 +164,7 @@ def _inspect(journal, archive, run, cutoff, last):
 
 def check_reader():
     from work_review_preflight import capabilities
-    from work_supervisor import supporting_hashes
-    deployed = capabilities()
-    check_discovery(deployed, current=True)
-    supporting_pins({'input_hashes': deployed['methodology_hashes'], 'supporting_hashes': supporting_hashes()})
+    check_discovery(capabilities(), current=True)
 
 
 def check_execution(journal, archive, run):

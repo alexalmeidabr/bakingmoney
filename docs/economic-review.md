@@ -6,12 +6,25 @@ challenger receives fresh_validation.audit_input with all actual cases and
 the reproduced server context. Preserve the lead adjudication before opening
 the saved comparison. The final mapped preview must reproduce that exact
 economic review. Both supported versions retain their existing adoption rules.
+For fresh scenario JSON under either version, use only the [fresh role fields](agentic-review-provenance.md#fresh-full-reviews). Preserve every separate dependency and companion.
 
-New **full v2 Work-agent** submissions to `/api/analysis/{symbol}/agent-scenarios`
-require `economic_review` in both dry run and save. This implements the numeric
-and review-record portions of `economic_safeguards_2026_12_17`. Existing
-scoring/probability aggregation, ratings, Linear/Frontier behavior and portfolio
-allocation are unchanged. Sector-specific capital models are supported.
+## Effective economic contract
+
+**Full v2 Work submissions.** The scoring rubric does not select the economic contract. Dry run and save require typed `economic_review` and bound financial identities and review records. Default to `economic_review_v1`. Only explicitly adopted operating `economic_review_v2` adds asset coverage. Financial-sector models stay on v1. Hold unsupported or conflicting cases. Only a tracked, server-verified original pre-rollout validation qualifies for the historical exception, without new certification.
+
+**Economic safeguards** (`economic_safeguards_2026_12_17`) remain mandatory. Follow startup and the applicable contract. Keep substantive coordinator review and independent challenge. Analysts verify source truth, independence and realism. Verify live settings and treat dated calibration and implementation as history. No change to scoring, aggregation, ratings, Linear or save authority.
+
+For `/api/analysis/{symbol}/agent-scenarios`, keep the full sector-specific
+capital model, probability rules, Frontier and portfolio allocation unchanged.
+Follow [startup](work-review-preflight.md) and [source adoption](project-sources.md).
+For the operating extension only, require user authority, feature support,
+explicit v2 startup selection, exact
+policy archive and independent readback, the matching event, manifest, marker
+and revalidations under [the operating extension](economic-review-v2.md).
+For fresh reviews adopt that extension, if applicable, before discovery. Never mix contracts or downgrade.
+Neither a capability nor adoption grants an execution, release or save.
+The [original validation exception](#legacy-continuation) requires the tracked
+original journal and checkpoint. A date alone cannot establish eligibility.
 
 Receipts describe the saved internal baseline, not a later external overlay or
 an edited scenario set. Do not present an internal receipt as validation of
@@ -44,7 +57,9 @@ coverage and unresolved material findings reject before a successful submission.
    modeled Base. Archive original companion files and hashes using existing
    evaluation/archive routes; do not rewrite agent output after the fact.
 5. Submit the full `economic_review` with the final `dry_run: true` payload,
-   inspect the receipt, then save the identical request changing **only**
+   inspect the receipt and stop for read-only work. For a save, require
+   authorization and all gates, including exact local approval under supervision.
+   Submit the identical request changing **only**
    `dry_run`. If evidence/models/aggregation change, get fresh context and
    economic challenge. A context-only call is never the final dry run.
 6. Independently GET the saved version. Read back the contract, receipt and
@@ -58,7 +73,7 @@ the context operation is a separate, explicitly noncommitting server route.
 
 | Field | Content |
 | --- | --- |
-| `version` | `economic_review_v1` |
+| `version` | `economic_review_v1` by default, or `economic_review_v2` only with the operating extension above |
 | `policy_version` | `economic_safeguards_2026_12_17` |
 | `currency`, `price_currency` | Three-letter model and traded-price currency codes |
 | `units` | `millions`: monetary amounts and share counts use millions; prices use per-share/traded-unit currency |
@@ -276,6 +291,8 @@ and cannot attach an economic receipt pretending to describe a full review.
 Legacy scoring versions retain legacy semantics. A full v2 request cannot
 silently omit the new contract. Original exact saved retries return their
 stored result before current validation, preserving idempotent recovery.
+
+<a id="legacy-continuation"></a>
 
 Pre-existing pinned reviews are not silently migrated. The server initializes
 an internal, backup-preserved `economic_review_rollout_at` once. To finish a

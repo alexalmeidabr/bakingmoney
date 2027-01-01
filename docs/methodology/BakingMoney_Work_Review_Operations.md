@@ -12,12 +12,13 @@ then fresh_lineage. Submit the exact final preview after complete comparison.
 A late omission holds publication. Follow the existing approval, committed-save,
 readback and recovery rules. The saved-list procedure below applies to older
 pinned and other authorized routes.
+For fresh reviews the isolated role contract also takes precedence over saved-ID examples in supervisor and controller guidance. Require complete run-local coverage, hold a mismatched helper and keep all other gates.
 
 **Workflow visibility update: 18 December 2026.** Follow [../work-review-graph.md](../work-review-graph.md) to record additional real agent invocations, coordinator/system operations and hash-bound file handoffs through the existing journal event endpoint. Existing stage/lease events and analytical gates remain mandatory. Publish generated Markdown and reusable outputs as they become available. Activity records supplement the journal; they never replace stage validation or save authorization. Older reviews retain their original recorded history and disclose missing activity/handoffs.
 
-**Economic safeguards update: 17 December 2026 — `economic_safeguards_2026_12_17`.** These are mandatory analytical requirements for reviews using this revision. They do not change score rubrics, scenario aggregation, rating/Linear formulas or save authorization. The deployed server requires the typed `economic_review_v1` contract in addition to the coordinator's substantive review; follow the current economic-review contract and Work review startup protocol. Historical calibration/implementation statements below remain dated context; verify the live model and settings rather than treating an old snapshot as current.
+**Full v2 Work submissions.** The scoring rubric does not select the economic contract. Dry run and save require typed `economic_review` and bound financial identities and review records. Default to `economic_review_v1`. Only explicitly adopted operating `economic_review_v2` adds asset coverage. Financial-sector models stay on v1. Hold unsupported or conflicting cases. Only a tracked, server-verified original pre-rollout validation qualifies for the historical exception, without new certification. See [contract](../economic-review.md#effective-economic-contract) and [source adoption](../project-sources.md).
 
-**Active server contract (alignment reviewed 22 December 2026):** new full v2 Work submissions must include the versioned `economic_review` contract in [../economic-review.md](../economic-review.md). The server enforces typed financial identities and bound review records in both dry run and save. Analysts remain responsible for source truth, real independence and economic realism. See the [Project Source adoption guide](../project-sources.md) for the current source set, compatibility check and historical-version rules.
+**Economic safeguards** (`economic_safeguards_2026_12_17`) remain mandatory. Follow startup and the applicable contract. Keep substantive coordinator review and independent challenge. Analysts verify source truth, independence and realism. Verify live settings and treat dated calibration and implementation as history. No change to scoring, aggregation, ratings, Linear or save authority.
 
 Operational protocol, 8 December 2026. Apply alongside the analytical methodology. This protocol changes execution and recovery, not scoring, evidence standards, required independent roles, scenario probabilities, rating or allocation rules.
 
@@ -69,6 +70,8 @@ Keep originals. Completed artifacts need JSON syntax, role/ID coverage and input
 
 ## Required stage journal
 
+This table gives shared dependencies. Apply [fresh](../fresh-review.md) discovery, seal and lineage gates or the [targeted](../targeted-review.md) intake, proposals and final decision as required. Do not mark unused stages complete. No targeted scenarios until a verified edit survives.
+
 | Stage | Required predecessors |
 |---|---|
 | `evidence_assembler`, `omission_auditor` | None; independent first passes |
@@ -77,12 +80,12 @@ Keep originals. Completed artifacts need JSON syntax, role/ID coverage and input
 | `variable_evidence`, `variable_challenger`, `variable_impact` | Evidence preflight; independent role reviews |
 | `lead` | All three variable reviewers; one finalized set |
 | `variables_preflight` | Lead |
-| `scenario_a` through `scenario_e` | Variables preflight; five real independent agents |
+| `scenario_a` through `scenario_e` | Successful preflight on the exact adjudicated set and all route gates, including the targeted comparison where applicable. Five real independent agents |
 | `scenario_validation` | All five scenario agents; financial identities, final Base reconciliation and API dry run |
 | `save` | Scenario validation; authorized save only |
 | `readback` | Save; independently read the resulting version |
 
-A read-only run completes after scenario validation; a saving run completes after readback. Completing a journal stage is an execution record, not proof of analytical truth. The existing evidence, key-variable and submission validators still apply. A key-variable-only pilot should not pretend to be a completed full review; retain its partial journal or explicitly close it with an explanation.
+A read-only scenario review completes after validation. Targeted no-change and supplement closures retain their own terminal records without valuation. A saving run completes after readback. Completing a journal stage is an execution record, not proof of analytical truth. The existing evidence, key-variable and submission validators still apply. A key-variable-only pilot should not pretend to be a completed full review; retain its partial journal or explicitly close it with an explanation.
 
 For each event, first read `GET /api/review-runs/{run_id}` and use its `revision` as `expected_revision`. Send events to `POST /api/review-runs/{run_id}/events`. Use a unique `event_id` and retain the exact event body when retrying an uncertain event; exact replay does not apply it twice. Do not reuse an event ID for different content.
 
@@ -129,7 +132,9 @@ The app's own analysis creation, scenario reruns, recent-event checks and earnin
 
 On server restart, unfinished jobs are marked interrupted and are never automatically repeated. A worker with no progress for five minutes is shown as blocked, not killed. It may still finish. Inspect any saved result before manually starting another job. Polling timeout or loss of a browser tab does not cancel a job. Each individual status read is bounded as well as the overall poll. The browser reconnects outstanding jobs on reload and offers Check status and Clear after reconciliation controls for terminal work; clearing does not start a new job. `GET /api/jobs?request_id=...` resolves a request whose acceptance response was lost. Existing Work-agent submissions remain synchronous validation/import operations; do not replace a Work review with the in-app AI job system.
 
-While an in-app AI job is queued/running, ordinary business edits/saves/restores are rejected with 409 so existing long-running calculations cannot delete a newer draft or race a backup restore. Journal/status reads and updates use a separate operations database and remain available. The worker uses its own IB client connection rather than sharing an event-loop-bound connection with the HTTP thread. Monitoring failures cannot enter the business analysis error path; a worker that loses durable bookkeeping stops accepting new work and requires reconciliation.
+Current [resource admission](../http-concurrency.md) permits unrelated writes and uses one dedicated TWS connection worker. Reconcile conflicts before retry. The following queue-wide exclusion and separate worker connection are historical. The current TWS worker owns the broker connection. Monitoring and reconciliation duties still apply.
+
+ While an in-app AI job is queued/running, ordinary business edits/saves/restores are rejected with 409 so existing long-running calculations cannot delete a newer draft or race a backup restore. Journal/status reads and updates use a separate operations database and remain available. The worker uses its own IB client connection rather than sharing an event-loop-bound connection with the HTTP thread. Monitoring failures cannot enter the business analysis error path; a worker that loses durable bookkeeping stops accepting new work and requires reconciliation.
 
 Company detail shows journal progress only for reviews whose coordinator reports it. An empty panel means no recorded run, not evidence that a hidden review is healthy or finished. Completed reviews remain visible as completed records. The application is a status store and in-app worker, not a remote supervisor for ChatGPT agents.
 
@@ -180,6 +185,6 @@ These are analytical companion artifact filenames, not individual top-level subm
 
 Before completing a stage, verify artifact syntax, real agent identity, source/model linkage, input hashes, byte size and SHA256, plus its substantive checks. Upload finished outputs through the supported managed evaluation archive and verify receipts where archive-enabled; read-only pilots retain files but cannot publish an accepted saved-version baseline. Persist original/corrected outputs separately. These files supplement the existing accepted component documents and do not introduce a fifth acceptance component.
 
-If the economic gate identifies a changed input, invalidate the earliest affected stage using existing semantics and rerun affected work; preserve independent unaffected artifacts. A finding is not closed by rewriting an original agent response, removing a lower-valued run, or changing the target in submission JSON. Missing/failed role work must be reported, not relabeled as independent review.
+If the economic gate identifies a changed input, invalidate the earliest affected stage using existing semantics and rerun affected work; preserve independent unaffected artifacts. A finding is not closed by rewriting an original agent response, removing a lower-valued run, or changing the target in submission JSON. Missing/failed role work must be reported, not relabeled as independent review. Keep route limits and required independent revalidation. Hold if correction would need another targeted group, exceed a budget or retune sealed work.
 
 The coordinator must not complete `scenario_validation` or advance to authorized `save` while required economic artifacts or material resolutions are missing. The server enforces the typed numeric and bound-review contract; the coordinator remains responsible for source truth, real independence and economic realism. Dry run may be used diagnostically to inspect aggregation, but its success never closes an economic finding. Record separate `economic_challenge`, `payload_preparation` and `final_dry_run` activities as described in [../work-review-preflight.md](../work-review-preflight.md). Freeze the final resolved payload, validate it, then save the identical payload changing only `dry_run` when authorized; independently read back and finish archive acceptance. Archive failure after save is recovered without a second valuation save.

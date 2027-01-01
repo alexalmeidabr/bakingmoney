@@ -4,6 +4,15 @@
 available through the Work-agent HTTP/MCP bridge. It does not change company
 variables, scenarios, ratings, allocation or prompt settings.
 
+For formal Work readiness require the three complete reviews and lead adjudication before formal
+preflight. Inspect and bind the receipt before releasing scenarios under the
+appropriate route. Private checks, stored drafts and structural readiness
+cannot replace those gates. [Fresh reviews](fresh-review.md) use an isolated
+Base, full run-local driver coverage and the matching fresh packet instead of
+the saved-ID shape and examples below. Never expose saved claims before seal.
+
+## Saved-list and initial analysis inputs
+
 The request must identify the latest saved `base_version_id` for an existing
 company (or `null` for a new company). A mismatch returns HTTP 409. Submit
 the complete proposed variable set (at least six distinct material claims).
@@ -59,7 +68,7 @@ Example:
 ```
 
 The example illustrates one record; an actual company submission must include
-at least six distinct material variables and complete saved-ID disposition.
+at least six distinct material variables and, for saved lists, complete saved-ID disposition.
 
 For a qualitative outcome, use `base_comparisons: []` with a substantive
 `qualitative_base_difference` that says how five-year owner value differs

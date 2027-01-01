@@ -26,7 +26,15 @@ intervals; missing data and inconsistent clocks stay unknown.
 
 ## User challenges and company review history
 
-Follow `BakingMoney_Challenge_Review_Methodology.md`. Create challenge journals
+For new challenges, news and updates use [targeted review](targeted-review.md)
+with supervision and read-only intent. Declare `targeted_review_v1` alongside
+the two history features below. Preserve the screen, independent intake,
+proposals and reconciliation when required, dissent and formal gates. Open
+one A–E group only for a verified edit surviving final comparison against the
+same Base. Hold unresolved findings and model-only issues. Never save a
+read-only review.
+
+**Original challenge journals only.** Follow `BakingMoney_Challenge_Review_Methodology.md`. Create challenge journals
 with `review_kind: challenge`, `save_required: false` and optional same-company
 `parent_run_id`. Record `action: challenge_decision`, `decision` (`no_change`,
 `supplement_only`, `re_evaluate`), evidence-backed `reason`, three completed
@@ -55,23 +63,23 @@ the final three-role evidence preflight or typed economic review. See
 receipts, mismatch handling and separate validation phase activities. Restart the
 app/tunnel and refresh MCP tool discovery after deploying these new routes.
 
-**Active server contract (alignment reviewed 22 December 2026):** new full v2 Work submissions must include the versioned `economic_review` contract in [economic-review.md](economic-review.md). The server enforces typed financial identities and bound review records in both dry run and save. Analysts remain responsible for source truth, real independence and economic realism. See the [Project Source adoption guide](project-sources.md) for the current source set, compatibility check and historical-version rules.
+**Full v2 Work submissions.** The scoring rubric does not select the economic contract. Dry run and save require typed `economic_review` and bound financial identities and review records. Default to `economic_review_v1`. Only explicitly adopted operating `economic_review_v2` adds asset coverage. Financial-sector models stay on v1. Hold unsupported or conflicting cases. Only a tracked, server-verified original pre-rollout validation qualifies for the historical exception, without new certification. See [contract](economic-review.md#effective-economic-contract) and [source adoption](project-sources.md).
 
-**Economic safeguards update: 17 December 2026 — `economic_safeguards_2026_12_17`.** These are mandatory analytical requirements for reviews using this revision. They do not change score rubrics, scenario aggregation, rating/Linear formulas or save authorization. The deployed server requires the typed economic_review_v1 contract in addition to the coordinator substantive review; follow the current economic-review contract and Work review startup protocol. Historical calibration/implementation statements below remain dated context; verify the live model and settings rather than treating an old snapshot as current.
+**Economic safeguards** (`economic_safeguards_2026_12_17`) remain mandatory. Follow startup and the applicable contract. Keep substantive coordinator review and independent challenge. Analysts verify source truth, independence and realism. Verify live settings and treat dated calibration and implementation as history. No change to scoring, aggregation, ratings, Linear or save authority.
 
 ## Economic safeguards transport boundary — 17 December 2026
 
-Work reviews using `economic_safeguards_2026_12_17` must archive the trajectory, annual owner-cash/financing models and independent economic-gate artifacts described in the methodology. Use the supported review journal and managed evaluation archive routes available in the deployed server. Discover current route capabilities rather than relying on this document's dated operation count. The bridge transports requests; it does not judge sustainable growth, cash normalization, financing feasibility or terminal multiples.
+Work reviews using `economic_safeguards_2026_12_17` must archive the trajectory, annual owner-cash/financing models and independent economic-gate artifacts described in the methodology. Use the supported review journal and managed evaluation archive routes available in the deployed server. Discover current route capabilities rather than relying on a static catalog alone. The bridge transports requests; it does not judge sustainable growth, cash normalization, financing feasibility or terminal multiples.
 
 The deployed Work-agent endpoint requires the supported typed `economic_review` field for new full v2 submissions. Follow [economic-review.md](economic-review.md), obtain the noncommitting context binding, and retain independent economic challenge, original artifact receipts and final dry run/save/readback. No new journal stage or fifth acceptance component is introduced. Numeric/record validation does not establish source truth or economic realism. Only the server-verified tracked historical-continuation path can retain its original pre-deployment contract; do not present that exception as new validation. Never use an in-app rerun to bypass these safeguards.
 
-**Implementation reviewed:** 29 November 2026  
+**Original implementation review** · 29 November 2026. Registry tables generated for Phase 2B.4.
 **Bridge:** `bakingmoney_mcp_server.py`  
 **Scope:** Local BakingMoney HTTP API exposed through the BakingMoney MCP connection
 
 ## 1. What the connection does
 
-The BakingMoney MCP bridge lets an MCP client, including ChatGPT, call BakingMoney's local HTTP API. It exposes **69 named operations** and a generic `call_bakingmoney_api` operation. The named operations cover the implemented portfolio, analysis, scenario, action plan, simulator, execution trigger, earnings review, configuration, alert, and backup routes.
+The BakingMoney MCP bridge lets an MCP client, including ChatGPT, call BakingMoney's local HTTP API. It exposes **107 named operations** and a generic `call_bakingmoney_api` operation. The named operations cover the implemented portfolio, analysis, scenario, action plan, simulator, execution trigger, earnings review, configuration, alert, backup, Work review, archive, news and monitoring routes.
 
 The bridge is a thin transport layer. It does not independently calculate forecasts or obtain market data. It forwards a validated request to BakingMoney at `127.0.0.1:8080` and returns the application's response. The HTTP server, local computer, and secure MCP tunnel must be running for remote ChatGPT calls to work.
 
@@ -86,7 +94,7 @@ The tunnel configuration starts the Python bridge on its `main` channel. The bri
 
 ## 2. Tool discovery and naming
 
-`tools/list` returns **70 tools**: 69 named endpoint tools plus `call_bakingmoney_api`. Each named tool fixes an HTTP method and a path template, so the caller supplies only path variables, an optional query object, and, for POST/PUT, a body. The generic tool accepts an exact method and API path.
+`tools/list` returns **108 tools** covering 107 named endpoint tools plus `call_bakingmoney_api`. Each named tool fixes an HTTP method and a path template, so the caller supplies only path variables, an optional query object, and, for POST/PUT, a body. The generic tool accepts an exact method and API path.
 
 Tool definitions are generated from one endpoint catalog. Their descriptions state the method and route, but do **not** provide detailed request-body schemas. For POST/PUT operations, consult the underlying BakingMoney API handler or a known working application request before writing data. The MCP interface accepts JSON bodies as `json_body`; binary and multipart payloads use `body_base64` together with `content_type`.
 
@@ -96,26 +104,65 @@ The local implementation's named-tool catalog is below. The tools made available
 
 Paths in braces are parameters supplied as tool arguments. For example, `get_analysis` takes `symbol: "NBIS"` and requests `GET /api/analysis/NBIS`. Positive numeric IDs are supplied as JSON integers; symbols are path segments such as `NBIS`.
 
-### Portfolio, analysis, and action plan
+<!-- BEGIN BRIDGE CATALOG -->
+**108 tools** · 107 named endpoints · 1 generic tool · 20 query keys
 
-| Tool | Method | API route |
+| Named tool | Method | Route template |
 | --- | --- | --- |
+| `get_system_monitor` | `GET` | `/api/admin/system-monitor` |
+| `get_work_review_capabilities` | `GET` | `/api/work-review/capabilities` |
+| `preflight_evidence_candidate` | `POST` | `/api/analysis/{symbol}/core-evidence/candidate-preflight` |
+| `get_news_monitor` | `GET` | `/api/company-news` |
+| `list_company_news` | `GET` | `/api/company-news/{symbol}` |
+| `get_company_news_story` | `GET` | `/api/company-news/{symbol}/stories/{story_id}` |
+| `read_company_news_artifact` | `GET` | `/api/company-news/{symbol}/stories/{story_id}/artifacts/{agent_id}/{filename}` |
+| `record_company_news_scan` | `POST` | `/api/company-news/{symbol}/scan/{scan_id}` |
+| `record_company_news_story` | `POST` | `/api/company-news/{symbol}/stories/{story_id}` |
+| `list_evaluations` | `GET` | `/api/evaluations/{symbol}` |
+| `get_evaluation` | `GET` | `/api/evaluations/{symbol}/{run_id}` |
+| `create_evaluation` | `POST` | `/api/evaluations/{symbol}/{run_id}` |
+| `upload_evaluation_file` | `POST` | `/api/evaluations/{symbol}/{run_id}/files` |
+| `read_evaluation_file` | `GET` | `/api/evaluations/{symbol}/{run_id}/files/{filename}` |
+| `upload_evaluation_batch` | `POST` | `/api/evaluations/{symbol}/{run_id}/files-batch` |
+| `read_evaluation_batch` | `POST` | `/api/evaluations/{symbol}/{run_id}/read-batch` |
+| `accept_evaluation` | `POST` | `/api/evaluations/{symbol}/{run_id}/accept` |
+| `list_work_review_runs` | `GET` | `/api/review-runs` |
+| `get_work_review_run` | `GET` | `/api/review-runs/{run_id}` |
+| `get_work_review_recovery` | `GET` | `/api/review-runs/{run_id}/recovery` |
+| `get_economic_contract_compatibility` | `GET` | `/api/review-runs/{run_id}/economic-contract` |
+| `create_work_review_run` | `POST` | `/api/review-runs` |
+| `record_work_review_event` | `POST` | `/api/review-runs/{run_id}/events` |
+| `replace_work_review_run` | `POST` | `/api/review-runs/{run_id}/replace` |
+| `list_background_jobs` | `GET` | `/api/jobs` |
+| `get_background_job` | `GET` | `/api/jobs/{job_id}` |
 | `get_positions` | `GET` | `/api/positions` |
 | `get_ib_accounts` | `GET` | `/api/ib-accounts` |
+| `get_ib_connections` | `GET` | `/api/ib-connections` |
+| `get_paper_trade_monitor` | `GET` | `/api/paper-trading` |
+| `refresh_ib_connections` | `POST` | `/api/ib-connections/refresh` |
 | `list_analyses` | `GET` | `/api/analysis` |
 | `get_analysis` | `GET` | `/api/analysis/{symbol}` |
 | `create_analysis` | `POST` | `/api/analysis` |
 | `delete_analysis` | `DELETE` | `/api/analysis/{symbol}` |
+| `delete_analysis_version` | `DELETE` | `/api/analysis/{symbol}/versions/{version_id}` |
 | `import_analyses_from_positions` | `POST` | `/api/analysis/import-from-positions` |
 | `rerun_all_analysis_scenarios` | `POST` | `/api/analysis/rerun-scenarios` |
 | `refresh_analysis_prices` | `POST` | `/api/analysis/refresh-prices` |
 | `update_analysis_momentum` | `POST` | `/api/analysis/momentum/update` |
 | `import_analysis_key_variables` | `POST` | `/api/analysis/{symbol}/key-variables/import` |
+| `preflight_analysis_core_evidence` | `POST` | `/api/analysis/{symbol}/core-evidence/preflight` |
+| `get_economic_review_context` | `POST` | `/api/analysis/{symbol}/economic-review/context` |
+| `preflight_analysis_key_variables` | `POST` | `/api/analysis/{symbol}/key-variables/preflight` |
+| `list_key_variable_review_drafts` | `GET` | `/api/analysis/{symbol}/key-variables/review-drafts` |
+| `get_key_variable_review_draft` | `GET` | `/api/analysis/{symbol}/key-variables/review-drafts/{draft_id}` |
+| `create_key_variable_review_draft` | `POST` | `/api/analysis/{symbol}/key-variables/review-drafts` |
+| `revise_key_variable_review_draft` | `PUT` | `/api/analysis/{symbol}/key-variables/review-drafts/{draft_id}` |
 | `save_analysis_key_variables` | `POST` | `/api/analysis/{symbol}/key-variables` |
 | `save_analysis_business_model` | `POST` | `/api/analysis/{symbol}/business-model` |
 | `save_analysis_business_summary` | `POST` | `/api/analysis/{symbol}/business-summary` |
 | `save_analysis_frontier_optionality` | `POST` | `/api/analysis/{symbol}/frontier-optionality` |
 | `rerun_analysis_scenarios` | `POST` | `/api/analysis/{symbol}/rerun-scenarios` |
+| `submit_agent_scenarios` | `POST` | `/api/analysis/{symbol}/agent-scenarios` |
 | `list_external_scenarios` | `GET` | `/api/analysis/versions/{version_id}/external-scenarios` |
 | `create_external_scenario` | `POST` | `/api/analysis/versions/{version_id}/external-scenarios` |
 | `update_external_scenario` | `PUT` | `/api/analysis/versions/{version_id}/external-scenarios/{scenario_id}` |
@@ -123,11 +170,6 @@ Paths in braces are parameters supplied as tool arguments. For example, `get_ana
 | `recalculate_final_scenario` | `POST` | `/api/analysis/versions/{version_id}/final-scenario/recalculate` |
 | `get_action_plan` | `GET` | `/api/action-plan` |
 | `get_action_plan_detail` | `GET` | `/api/action-plan/{symbol}` |
-
-### Action Plan Simulator
-
-| Tool | Method | API route |
-| --- | --- | --- |
 | `list_simulations` | `GET` | `/api/action-plan-simulations` |
 | `create_simulation` | `POST` | `/api/action-plan-simulations` |
 | `get_simulation` | `GET` | `/api/action-plan-simulations/{simulation_id}` |
@@ -140,21 +182,11 @@ Paths in braces are parameters supplied as tool arguments. For example, `get_ana
 | `get_simulation_trigger` | `GET` | `/api/action-plan-simulations/{simulation_id}/triggers/{symbol}` |
 | `save_simulation_trigger` | `PUT` | `/api/action-plan-simulations/{simulation_id}/triggers/{symbol}` |
 | `delete_simulation_trigger` | `DELETE` | `/api/action-plan-simulations/{simulation_id}/triggers/{symbol}` |
-
-### Execution triggers and quotes
-
-| Tool | Method | API route |
-| --- | --- | --- |
 | `list_manual_execution_triggers` | `GET` | `/api/manual-execution-triggers` |
 | `get_manual_execution_trigger` | `GET` | `/api/manual-execution-triggers/{symbol}` |
 | `save_manual_execution_trigger` | `PUT` | `/api/manual-execution-triggers/{symbol}` |
 | `delete_manual_execution_trigger` | `DELETE` | `/api/manual-execution-triggers/{symbol}` |
 | `refresh_manual_execution_quotes` | `POST` | `/api/manual-execution-quotes/refresh` |
-
-### Earnings review and calendar
-
-| Tool | Method | API route |
-| --- | --- | --- |
 | `list_earnings_reviews` | `GET` | `/api/earnings-review` |
 | `add_earnings_review_symbol` | `POST` | `/api/earnings-review/symbols` |
 | `list_earnings_calendar` | `GET` | `/api/earnings-review/calendar` |
@@ -172,11 +204,6 @@ Paths in braces are parameters supplied as tool arguments. For example, `get_ana
 | `upload_earnings_review_document` | `POST` | `/api/earnings-review/{symbol}/{review_id}/documents` |
 | `delete_earnings_review_document` | `DELETE` | `/api/earnings-review/{symbol}/{review_id}/documents/{document_id}` |
 | `download_earnings_review_document` | `GET` | `/api/earnings-review/{symbol}/{review_id}/documents/{document_id}/download` |
-
-### Configuration, alerts, and backup
-
-| Tool | Method | API route |
-| --- | --- | --- |
 | `get_prompt_configuration` | `GET` | `/api/configuration/prompts` |
 | `save_prompt_configuration` | `PUT` | `/api/configuration/prompts` |
 | `preview_prompt_configuration` | `POST` | `/api/configuration/prompts/preview` |
@@ -189,6 +216,30 @@ Paths in braces are parameters supplied as tool arguments. For example, `get_ana
 | `check_recent_alert_events` | `POST` | `/api/alerts/check-recent-events` |
 | `export_backup` | `GET` | `/api/backup/export` |
 | `import_backup` | `POST` | `/api/backup/import` |
+
+| Allowed query key |
+| --- |
+| `account_id` |
+| `compact_receipt` |
+| `development` |
+| `download` |
+| `execution_modes` |
+| `hours` |
+| `include_env` |
+| `include_workflow` |
+| `limit` |
+| `offset` |
+| `ownership` |
+| `q` |
+| `refresh` |
+| `request_id` |
+| `restore_env` |
+| `revision` |
+| `status` |
+| `summary` |
+| `symbol` |
+| `version_id` |
+<!-- END BRIDGE CATALOG -->
 
 ### Route notes
 
@@ -206,13 +257,15 @@ Paths in braces are parameters supplied as tool arguments. For example, `get_ana
 | Argument | Applies to | Meaning |
 | --- | --- | --- |
 | Path arguments, such as `symbol`, `version_id`, `review_id`, `simulation_id` | Paths containing braces | Required. Numeric IDs must be positive JSON integers. Other segments must match letters, digits, `.`, `_`, or `-`. |
-| `query` | Any named operation | Optional object of string values; only the keys in the next table are accepted. |
+| `query` | Any named operation | Optional object of string values; only keys in the generated allowlist in section 3 are accepted. |
 | `json_body` | POST and PUT | JSON payload, serialized as UTF-8 with `Content-Type: application/json`. |
 | `body_base64` and `content_type` | POST and PUT | Alternative to `json_body` for binary or multipart data. Base64 must be valid; MIME type is required. |
 
 The bridge rejects a named tool's unexpected arguments. It also validates the resulting path against the method-specific route allowlist. A request cannot use path traversal (`..`) or a doubled slash (`//`). For GET, a body is rejected. `json_body` and `body_base64` cannot be supplied together. Each query value must be a string of at most 200 characters.
 
-### Allowed query keys
+### Query examples
+
+See section 3 for the complete registry. Retain the handler-specific checks below.
 
 | Key | Typical use |
 | --- | --- |
@@ -228,7 +281,7 @@ The bridge permits these keys globally, but each HTTP handler decides which keys
 
 ### Generic API tool
 
-`call_bakingmoney_api` accepts `method` (`GET`, `POST`, `PUT`, or `DELETE`), an exact `path` beginning with `/api/`, optional `query`, and optional body fields. It uses the same allowlist, input validation, transport, and size limits as the named tools. It is useful when a named tool is unavailable in the client's current tool snapshot. It is deliberately marked as potentially destructive because one tool can select a write or delete route.
+`call_bakingmoney_api` accepts `method` (`GET`, `POST`, `PUT`, or `DELETE`), an exact `path` beginning with `/api/`, optional `query`, and optional body fields. It uses the same allowlist, input validation, transport, and size limits as the named tools. It is useful when a named tool is unavailable in the client's current tool snapshot. It is deliberately marked as potentially destructive because one tool can select a write or delete route. Use generic access only when independently permitted. Never use it to bypass a required named tool, a missing permission or explicit replacement approval. Hold the affected path.
 
 ## 5. Examples
 
@@ -331,13 +384,13 @@ The tool list may be a snapshot for a conversation. A new conversation is a clea
 ## 8. Data access and caution for write operations
 
 - GET tools are annotated `readOnlyHint: true`. This describes the HTTP method; a GET with `refresh=1` can still initiate a market-data refresh in BakingMoney.
-- DELETE tools are annotated as destructive. `import_backup` and `reset_prompt_configuration` are also marked destructive. Other POST/PUT tools are mutations or operations that may start calculation, external data retrieval, or AI work.
+- All DELETE operations, `import_backup`, `reset_prompt_configuration` and `replace_work_review_run` are marked destructive. Replacement requires its named tool, capability and explicit authority. The four POST tools with a read-only hint are `preflight_analysis_core_evidence`, `preflight_analysis_key_variables`, `preflight_evidence_candidate` and `read_evaluation_batch`. Treat other POST and PUT calls as potentially mutating or starting calculations, retrieval or AI work. Verify the handler and authorization first.
 - `save_general_configuration`, prompt edits, trigger edits, scenario edits, analysis deletion, document deletion, and backup import can materially change the user's local application state. Read the current object and identify the target version/account before changing it.
 - The generic tool can call both read and write routes and is annotated as destructive for its entire schema. Client approval or permissions may therefore differ from a dedicated GET tool.
 - The bridge listens only to the local application over loopback. Remote access is provided by the configured secure tunnel; the bridge code itself does not implement user authentication. Access and approval depend on the tunnel and the ChatGPT app/plugin configuration.
 - `include_env=1` can put local environment secrets into an exported ZIP. The MCP bridge defaults it to `0`; use the application backup workflow for larger archives or sensitive restore operations.
 
-## 9. Coverage and verification status
+## 9. Historical coverage and verification · 29 November 2026
 
 The endpoint catalog was compared against the application's `do_GET`, `do_POST`, `do_PUT`, `do_DELETE`, and simulation dispatch code. A local dispatch check exercised **all 69 named operations** with mocked HTTP calls and confirmed that each resulting method/path matches the bridge allowlist. `tools/list` locally returned **70 tools**. This verifies bridge routing, **not** every underlying HTTP handler or every payload schema.
 
@@ -345,4 +398,4 @@ A real MCP read through the connected generic tool returned NBIS analysis versio
 
 ## 10. Source of truth for future changes
 
-This document reflects the bridge and the application routes reviewed on the date above. The endpoint catalog and tool schemas are defined in `bakingmoney_mcp_server.py`; request-body validation and response contents are implemented in BakingMoney's `web_server.py` and its service modules. When an application route or body contract changes, update the bridge catalog/allowlist as needed, retest dispatch, restart the tunnel, and refresh the connected app's tool list.
+Sections 1–4 use the release registry. Section 9 records an earlier check. Check live discovery separately and hold any affected operation if unavailable. The endpoint catalog and tool schemas are defined in `bakingmoney_mcp_server.py`; request-body validation and response contents are implemented in BakingMoney's `web_server.py` and its service modules. When an application route or body contract changes, update the bridge catalog/allowlist as needed, retest dispatch, restart the tunnel, and refresh the connected app's tool list.

@@ -209,6 +209,12 @@ def review_hashes(directory, duties, locations):
             recorded = control("work_review_preflight.py:_recorded_startup")
             lines = (ROOT / path).read_text(encoding="utf-8").splitlines()
             fields.extend(lines[recorded.lineno-1:recorded.end_lineno])
+        if row["control"] == "web_server.py:aggregate_scenario_runs":
+            # D39 and D85 also depend on the actual screen and endpoint checks.
+            lines = (ROOT / path).read_text(encoding="utf-8").splitlines()
+            for name in ("_screen_scenario_runs", "_require_scenario_order", "compute_price_mid"):
+                helper = control(f"{path}:{name}")
+                fields.extend(lines[helper.lineno-1:helper.end_lineno])
         fields.extend(f"{doc}:{start}-{end}" for doc, start, end in locations[key])
         result["D" + key] = digest("\n".join(fields).encode())
     return result

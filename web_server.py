@@ -81,6 +81,8 @@ import portfolio_refresh
 
 from analysis_service import (
     AnalysisValidationError,
+    SCENARIO_ORDER,
+    SCENARIO_SET,
     calculate_confidence_breakdown,
     calculate_expected_price,
     calculate_overall_confidence,
@@ -7943,7 +7945,7 @@ def compute_price_mid(price_low, price_high):
     try:
         low = float(price_low)
         high = float(price_high)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
     if not all(math.isfinite(v) for v in (low, high)):
@@ -8057,11 +8059,22 @@ def score_scenario_run(run, medians=None):
 
 
 def filter_outlier_runs(valid_runs, enabled=True):
+    retained, _ = _screen_scenario_runs(valid_runs, enabled)
+    return retained
+
+
+def _screen_scenario_runs(valid_runs, enabled):
+    """Keep the screen decision for diagnostics without changing saved run data."""
+    for index, run in enumerate(valid_runs, 1):
+        # A finite pair of endpoints can overflow on addition. Do not silently
+        # turn an unusable midpoint into an outlier or a nonfinite score.
+        if any(not math.isfinite(mid) for mid in run["midpoints"].values()):
+            _require_scenario_order(run["parsed"]["scenarios"], f"Pass {run.get('pass_index', index)} before screening")
     if not enabled or len(valid_runs) < 3:
         for run in valid_runs:
             run["is_outlier"] = False
             run["avg_relative_deviation"] = 0.0
-        return valid_runs
+        return valid_runs, "filter disabled" if not enabled else "fewer than three valid passes"
 
     bear_medians = statistics.median([r["midpoints"]["Bear"] for r in valid_runs])
     base_medians = statistics.median([r["midpoints"]["Base"] for r in valid_runs])
@@ -8081,23 +8094,48 @@ def filter_outlier_runs(valid_runs, enabled=True):
     if not retained:
         # The existing fallback aggregates every valid run; label them as
         # retained so persisted flags and API reporting describe that result.
+        logger.info("Scenario outlier screen flagged all %d valid passes. Retaining all.", len(valid_runs))
         for run in valid_runs:
             run["is_outlier"] = False
-        return valid_runs
-    return retained
+        return valid_runs, "all flagged, retained all valid passes"
+    excluded = [r.get("pass_index", i) for i, r in enumerate(valid_runs, 1) if r["is_outlier"]]
+    return retained, f"excluded passes {excluded}"
 
 
-def aggregate_scenario_runs(runs, symbol, current_price=None):
+def _require_scenario_order(scenarios, source):
+    """Check actual endpoints, never a cached midpoint or the screen's median."""
+    by_name = {s["scenario_name"]: s for s in scenarios}
+    if len(scenarios) != len(SCENARIO_ORDER) or by_name.keys() != SCENARIO_SET:
+        raise AnalysisValidationError(f"{source} requires exactly one Bear, Base and Bull")
+    mids = [compute_price_mid(by_name[k]["price_low"], by_name[k]["price_high"]) for k in SCENARIO_ORDER]
+    if all(mid is not None and math.isfinite(mid) for mid in mids) and mids[0] < mids[1] < mids[2]:
+        return
+    bounds = ", ".join(
+        f"{name} [{by_name[name]['price_low']}, {by_name[name]['price_high']}] midpoint {mid}"
+        for name, mid in zip(SCENARIO_ORDER, mids)
+    )
+    raise AnalysisValidationError(
+        f"{source} requires finite midpoints with Bear < Base < Bull. {bounds}."
+    )
+
+
+def aggregate_scenario_runs(runs, symbol, current_price=None, *, screen=None):
     if not runs:
         raise AnalysisValidationError("No scenario runs available for aggregation")
+    passes = [run.get("pass_index", i) for i, run in enumerate(runs, 1)]
+    details = f"retained passes {passes}"
+    if screen:
+        details += f", {screen}"
+    source = f"Scenario aggregate ({details})"
     if len(runs) == 1:
         final = dict(runs[0]["parsed"])
+        _require_scenario_order(final["scenarios"], source)
         final["scenarios"] = _normalize_probabilities(final["scenarios"])
         final["scenarios"] = enrich_scenarios_with_midpoints(final["scenarios"], current_price=current_price)
         return final
 
     final_scenarios = []
-    for scenario_name in ["Bear", "Base", "Bull"]:
+    for scenario_name in SCENARIO_ORDER:
         scenario_values = []
         for run in runs:
             scenario = next(item for item in run["parsed"]["scenarios"] if item["scenario_name"] == scenario_name)
@@ -8112,6 +8150,9 @@ def aggregate_scenario_runs(runs, symbol, current_price=None):
             }
         )
 
+    # Independently taking the two endpoint medians can invert even strictly
+    # ordered authors. Never repair that by moving labels or dropping a pass.
+    _require_scenario_order(final_scenarios, source)
     final_scenarios = _normalize_probabilities(final_scenarios)
     final_scenarios = enrich_scenarios_with_midpoints(final_scenarios, current_price=current_price)
     assumptions = [
@@ -8200,7 +8241,7 @@ def generate_scenarios_multi_pass(symbol, key_variables, prompt_text, pass_count
         runs.append(run)
 
     valid_runs = [r for r in runs if r["validation_status"] == "valid"]
-    retained_runs = filter_outlier_runs(valid_runs, enabled=outlier_filter_enabled)
+    retained_runs, screen = _screen_scenario_runs(valid_runs, outlier_filter_enabled)
     retained_ids = {id(r) for r in retained_runs}
     for run in runs:
         if run["validation_status"] == "valid" and id(run) not in retained_ids:
@@ -8231,7 +8272,7 @@ def generate_scenarios_multi_pass(symbol, key_variables, prompt_text, pass_count
     for run in runs:
         run["quality_score"] = score_scenario_run(run, medians=medians)
 
-    aggregated = aggregate_scenario_runs(retained_runs, symbol=symbol, current_price=current_price)
+    aggregated = aggregate_scenario_runs(retained_runs, symbol=symbol, current_price=current_price, screen=screen)
     return aggregated, runs
 
 
@@ -9587,7 +9628,7 @@ def _normalize_external_weight(value):
 def _safe_external_float(value, field_name):
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise ValueError(f"{field_name} must be numeric")
     if not math.isfinite(number):
         raise ValueError(f"{field_name} must be numeric")
@@ -9650,6 +9691,7 @@ def _normalize_external_scenario_payload(raw_scenarios, current_price=None):
         item = dict(by_name[name])
         item["probability"] = item["probability"] / divisor
         normalized.append(enrich_scenario_with_midpoints(item, current_price=current_price, default_cagr=None))
+    _require_scenario_order(normalized, "External scenario set")
     return _normalize_probabilities(normalized)
 
 
@@ -9934,9 +9976,8 @@ def _external_overlay_summary(conn, version_id):
     }
 
 
-def recalculate_final_scenario_overlay(conn, version_id, *, commit=True):
-    version_id = _analysis_version_exists(conn, version_id)
-    version = conn.execute("SELECT id, current_price FROM analysis_versions WHERE id = ?", (version_id,)).fetchone()
+def _blend_scenario_overlay(conn, version_id, external_scenarios, current_price):
+    """Validate the same blend on a dry run and inside the saving transaction."""
     bakingmoney_rows = conn.execute(
         """
         SELECT scenario_name, price_low, price_mid, price_high, cagr_low, cagr_mid, cagr_high, probability
@@ -9946,12 +9987,12 @@ def recalculate_final_scenario_overlay(conn, version_id, *, commit=True):
         """,
         (version_id,),
     ).fetchall()
-    if len(bakingmoney_rows) != 3:
-        raise ValueError("BakingMoney scenario must include Bear, Base, and Bull before recalculating")
+    _require_scenario_order(bakingmoney_rows, f"BakingMoney version {version_id}")
     bakingmoney = {row["scenario_name"]: dict(row) for row in bakingmoney_rows}
-    external_scenarios = list_external_scenarios(conn, version_id)
     if not external_scenarios:
         raise ValueError("Add at least one external scenario before recalculating")
+    for external in external_scenarios:
+        _require_scenario_order(external["scenarios"], f"External scenario set {external.get('id', 'preview')}")
     total_external_weight = sum(float(item["external_weight"] or 0) for item in external_scenarios)
     if total_external_weight > 1.0 + 1e-9:
         raise ValueError("External scenario weights total more than 100%. Reduce weights before recalculating.")
@@ -9974,10 +10015,19 @@ def recalculate_final_scenario_overlay(conn, version_id, *, commit=True):
             blended["probability"] += float(scenario["probability"]) * weight
         final_scenarios.append(blended)
 
-    final_scenarios = [
-        enrich_scenario_with_midpoints(item, current_price=version["current_price"], default_cagr=None)
-        for item in _normalize_probabilities(final_scenarios)
-    ]
+    _require_scenario_order(final_scenarios, "Final scenario overlay")
+    final_scenarios = enrich_scenarios_with_midpoints(
+        _normalize_probabilities(final_scenarios), current_price=current_price, default_cagr=None
+    )
+    return final_scenarios, total_external_weight, bakingmoney_weight
+
+
+def recalculate_final_scenario_overlay(conn, version_id, *, commit=True):
+    version_id = _analysis_version_exists(conn, version_id)
+    version = conn.execute("SELECT id, current_price FROM analysis_versions WHERE id = ?", (version_id,)).fetchone()
+    final_scenarios, total_external_weight, bakingmoney_weight = _blend_scenario_overlay(
+        conn, version_id, list_external_scenarios(conn, version_id), version["current_price"]
+    )
     expected_price = calculate_expected_price(final_scenarios)
     expected_cagr = calculate_expected_cagr_from_price(expected_price, version["current_price"])
     upside = calculate_upside(expected_price, version["current_price"])
@@ -10239,6 +10289,7 @@ def _insert_analysis_version(
     now = utc_now_iso()
 
     scenarios_with_cagr = enrich_scenarios_with_midpoints(scenarios, current_price=current_price)
+    _require_scenario_order(scenarios_with_cagr, "Analysis version")
     expected_price = calculate_expected_price(scenarios_with_cagr)
     expected_cagr = calculate_expected_cagr_from_price(expected_price, current_price)
     upside = calculate_upside(expected_price, current_price)
@@ -11061,13 +11112,13 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
             "probability_total_pct": sum(s["probability"] for s in parsed["scenarios"]) * 100,
             "is_outlier": False,
         })
-    retained = filter_outlier_runs(runs, enabled=get_scenario_generation_config(conn)["scenario_outlier_filter_enabled"])
+    retained, screen = _screen_scenario_runs(runs, get_scenario_generation_config(conn)["scenario_outlier_filter_enabled"])
     medians = {name: statistics.median(r["midpoints"][name] for r in retained) for name in EXTERNAL_SCENARIO_NAMES}
     for run in runs:
         if run not in retained:
             run["rejection_reason"] = "outlier"
         run["quality_score"] = score_scenario_run(run, medians=medians)
-    aggregated = aggregate_scenario_runs(retained, symbol, current_price=current_price)
+    aggregated = aggregate_scenario_runs(retained, symbol, current_price=current_price, screen=screen)
     if mode == "new_version" and score_methodology == FIVE_YEAR_OUTCOME_V2:
         reconciliation = payload.get("final_base_reconciliation")
         if (not isinstance(reconciliation, dict) or reconciliation.get("consistent") is not True
@@ -11219,10 +11270,16 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
         if not isinstance(title, str) or not title.strip() or weight is None:
             raise ValueError("title and external_weight are required when adding to an existing version")
         normalized_weight = _normalize_external_weight(weight)
-        prior_weight = sum(item["external_weight"] for item in list_external_scenarios(conn, base_version_id))
+        existing_sets = list_external_scenarios(conn, base_version_id)
+        prior_weight = sum(item["external_weight"] for item in existing_sets)
         if prior_weight + normalized_weight > 1.0 + 1e-9:
             raise ValueError("External scenario weights total more than 100%")
         preview["external_total_weight_after"] = prior_weight + normalized_weight
+        if payload.get("dry_run") is True:
+            # Keep the existing set-only preview contract, but reject an invalid
+            # prospective blend just as we would at commit.
+            proposed = {"external_weight": normalized_weight, "scenarios": final_scenarios}
+            _blend_scenario_overlay(conn, base_version_id, [*existing_sets, proposed], current_price)
     if payload.get("dry_run") is True:
         return {"dry_run": True, **preview}
     if tracked_run and tracked_run.get('supervisor_version'):

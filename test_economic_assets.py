@@ -108,7 +108,9 @@ class AssetCoverageTests(unittest.TestCase):
 
     def test_owner_cash_equity_includes_explicit_cash_and_assets_without_debt_twice(self):
         for model in self.payload['economic_review']['scenario_models']:
-            for s in model['scenarios']:s['valuation'].update(level='equity',basis='owner_cash',multiple_low=20,multiple_high=25)
+            # Keep Base at 20–25x and distinguish the other owner-cash outcomes.
+            for s, low in zip(model['scenarios'], (15, 20, 25)):
+                s['valuation'].update(level='equity',basis='owner_cash',multiple_low=low,multiple_high=low+5)
         refresh(self.payload,self.fixture.conn)
         self.validate()
         scenario=self.payload['scenario_runs'][0]['scenarios'][1]

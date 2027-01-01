@@ -4047,6 +4047,7 @@ function parseDownloadFilename(contentDispositionValue, fallbackName) {
 
 async function exportBackupFile() {
   let response = null;
+  let destination = null;
   backupStatusEl.textContent = 'Preparing backup download…';
   backupStatusEl.className = 'status';
   backupExportBtn.disabled = true;
@@ -4089,12 +4090,17 @@ async function exportBackupFile() {
       try { payload = await response.json(); } catch (_error) { payload = null; }
       throw new Error(extractErrorMessage(payload, 'Unable to download backup.'));
     }
-    const destination = await file.createWritable();
+    const type = response.headers?.get('Content-Type')?.split(';')[0].trim().toLowerCase();
+    if (!response.body || type !== 'application/zip') {
+      throw new Error('The server did not return a ZIP backup.');
+    }
+    destination = await file.createWritable();
     // pipeTo closes on success and aborts the destination on transfer failure.
     await response.body.pipeTo(destination);
     backupStatusEl.textContent = 'Backup saved successfully.';
     backupStatusEl.className = 'status';
   } catch (error) {
+    try { await destination?.abort(); } catch (_error) { /* Already closed or aborted. */ }
     // A denied/unavailable destination must not leave the download running.
     try { await response?.body?.cancel(); } catch (_error) { /* Already aborted by pipeTo. */ }
     if (error.name === 'AbortError') {

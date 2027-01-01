@@ -127,7 +127,11 @@ compatible; larger packages require this version on the restoring computer too.
 Export builds a ZIP in a private temporary file and sends it in bounded 1 MiB reads only
 after validation and size checks. Restore receives the declared upload in bounded 1 MiB
 reads into a private temporary file, then performs the existing staged validation and
-installation. Temporary ZIP files close on success, validation failure, I/O failure and
+installation. Export enforces the compressed cap as bytes are written, including ZIP
+metadata. Upload and download socket operations have a 60-second timeout; total transfer
+duration may exceed that. A timed-out upload returns HTTP 408 without starting restore,
+and timed-out downloads close without appending an error document to the partial ZIP.
+Temporary ZIP files close on success, validation failure, I/O failure and
 client disconnect. Interrupted downloads cannot be used as backups. Allow sufficient free
 space in the OS temporary directory for the ZIP and export's staged snapshots/archive;
 restore also needs room under `backups` for extracted files and the pre-restore safety copy.
@@ -135,8 +139,9 @@ restore also needs room under `backups` for extracted files and the pre-restore 
 Supported browsers stream export directly to a chosen file; other browsers use the native
 download manager. Neither path builds the entire ZIP as a JavaScript Blob. Native download
 requests are not proof of completion: check the browser's download result. Restore uploads
-the selected File directly. The MCP bridge retains its smaller transport limits; use the
-local Backup & Restore screen for large packages.
+the selected File directly. Streamed downloads require a ZIP response with a body before
+opening the destination; any failed transfer aborts the destination. The MCP bridge retains
+its smaller transport limits; use the local Backup & Restore screen for large packages.
 
 Restore validates the full package, artifact checksums and accepted-version lineage before
 replacement. An archive for a deleted historical analysis is retained with a warning and

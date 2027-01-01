@@ -1,6 +1,6 @@
 """Portable v2 backups: stage, verify, then install with durable rollback."""
 import hashlib
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 import json
 import os
 import shutil
@@ -17,6 +17,7 @@ MAX_EXPANDED_BYTES = 32 * 1024 * 1024 * 1024
 MAX_ENTRIES = 50000
 MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 COPY_CHUNK_BYTES = 1024 * 1024
+TRANSFER_TIMEOUT_SECONDS = 60
 DB = 'bakingmoney.db'
 OPS = 'bakingmoney.operations.db'
 MARKER = 'restore-pending.json'
@@ -24,6 +25,39 @@ MARKER = 'restore-pending.json'
 
 class BackupLimitError(ValueError):
     """The same resource limits apply to package creation and restoration."""
+
+
+class _LimitedPackageWriter:
+    """Stop incompressible exports at the compressed cap, including ZIP metadata."""
+    def __init__(self, stream):
+        self.stream = stream
+        self.exceeded = False
+
+    def write(self, data):
+        if self.exceeded or self.tell() + len(data) > MAX_PACKAGE_BYTES:
+            self.exceeded = True
+            raise BackupLimitError(f'Backup exceeds the supported {size_label(MAX_PACKAGE_BYTES)} package limit')
+        return self.stream.write(data)
+
+    def tell(self):
+        return self.stream.tell()
+
+    def seek(self, *args):
+        return self.stream.seek(*args)
+
+    def flush(self):
+        return self.stream.flush()
+
+
+@contextmanager
+def transfer_timeout(connection):
+    """Bound each socket I/O operation, rather than total backup duration."""
+    previous = connection.gettimeout()
+    connection.settimeout(TRANSFER_TIMEOUT_SECONDS)
+    try:
+        yield
+    finally:
+        connection.settimeout(previous)
 
 
 def size_label(size):
@@ -156,10 +190,12 @@ def build_package(destination, db, ops, evaluations, manifest, env=None, tunnel=
             raise BackupLimitError('Backup manifest exceeds the supported size limit')
         if sum(x['bytes'] for x in files.values()) + len(manifest_bytes) > MAX_EXPANDED_BYTES:
             raise BackupLimitError(f'Backup exceeds the supported {size_label(MAX_EXPANDED_BYTES)} expanded limit')
-        with zipfile.ZipFile(destination, 'w', compression=zipfile.ZIP_DEFLATED, allowZip64=True) as z:
-            for name in files:
-                z.write(stage / name, name)
-            z.writestr('manifest.json', manifest_bytes)
+        output = open(destination, 'w+b') if isinstance(destination, (str, os.PathLike)) else nullcontext(destination)
+        with output as stream:
+            with zipfile.ZipFile(_LimitedPackageWriter(stream), 'w', compression=zipfile.ZIP_DEFLATED, allowZip64=True) as z:
+                for name in files:
+                    z.write(stage / name, name)
+                z.writestr('manifest.json', manifest_bytes)
         check_package_size(destination)
 
 

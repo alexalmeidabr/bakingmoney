@@ -18515,14 +18515,15 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
                     _backup_tunnel_identity() if include_env else None)
                 length = evaluation_backup.check_package_size(package)
                 package.seek(0)
-                response_started = True
-                self.send_response(200)
-                self.send_header('Content-Type', 'application/zip')
-                self.send_header('Cache-Control', 'no-store')
-                self.send_header('Content-Disposition', f'attachment; filename="bakingmoney-backup-{datetime.now():%Y-%m-%d-%H%M}.zip"')
-                self.send_header('Content-Length', str(length))
-                self.end_headers()
-                evaluation_backup.copy_exact(package, self.wfile, length)
+                with evaluation_backup.transfer_timeout(self.connection):
+                    response_started = True
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/zip')
+                    self.send_header('Cache-Control', 'no-store')
+                    self.send_header('Content-Disposition', f'attachment; filename="bakingmoney-backup-{datetime.now():%Y-%m-%d-%H%M}.zip"')
+                    self.send_header('Content-Length', str(length))
+                    self.end_headers()
+                    evaluation_backup.copy_exact(package, self.wfile, length)
         except evaluation_backup.BackupLimitError as exc:
             self._send_json({'error': str(exc)}, 413)
         except Exception as exc:
@@ -18551,7 +18552,11 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
                 return self._send_json({'error': 'Wait for active AI jobs before restoring'}, 409)
             restore_env = parse_qs(urlparse(self.path).query).get('restore_env', ['0'])[0].lower() in {'1', 'true', 'yes', 'on'}
             with tempfile.TemporaryFile(mode='w+b') as package:
-                evaluation_backup.copy_exact(self.rfile, package, length)
+                try:
+                    with evaluation_backup.transfer_timeout(self.connection):
+                        evaluation_backup.copy_exact(self.rfile, package, length)
+                except TimeoutError:
+                    return self._send_json({'error': 'Backup upload timed out waiting for data; no restore was started'}, 408)
                 package.seek(0)
                 # Shut down the idle manager before replacing its durable store; rebuild lazily afterwards.
                 with _job_manager_lock:

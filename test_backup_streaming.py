@@ -1,6 +1,7 @@
 """Bounded disk-backed transfers and shared backup limits; synthetic data only."""
 from contextlib import ExitStack, closing
 import hashlib
+import http.client
 from io import BytesIO
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import zipfile
 
 import evaluation_backup as backup
 import test_evaluation_backup as fixtures
+import test_evaluation_archive_http as http_fixtures
 import web_server as web
 from evaluation_archive import atomic_json
 
@@ -69,6 +71,8 @@ class BackupTransportTests(unittest.TestCase):
         self.h.path = '/api/backup/import?restore_env=0'
         self.h.wfile = CountingSink()
         self.h.rfile = BoundedReader(b'')
+        self.h.connection = mock.Mock()
+        self.h.connection.gettimeout.return_value = None
         self.h._send_json = mock.Mock()
         self.h.send_response = mock.Mock()
         self.h.send_header = mock.Mock()
@@ -204,12 +208,77 @@ class BackupTransportTests(unittest.TestCase):
         self.h._send_json.assert_called_once_with({'error': 'size limit'}, 413)
         self.assertTrue(all(f.closed for f in self.files))
 
+    def test_idle_upload_times_out_without_installing_or_leaking_spool(self):
+        self.h.headers = {'Content-Length': '100', 'Content-Type': 'application/zip'}
+        self.h.connection = mock.Mock()
+        self.h.connection.gettimeout.return_value = None
+        self.h.rfile.read = mock.Mock(side_effect=TimeoutError('upload stalled'))
+        with mock.patch.object(backup, 'restore_package') as restore:
+            self.h.handle_backup_import()
+        restore.assert_not_called()
+        self.assertEqual(self.h._send_json.call_args.args[1], 408)
+        self.h.connection.settimeout.assert_any_call(backup.TRANSFER_TIMEOUT_SECONDS)
+        self.h.connection.settimeout.assert_called_with(None)
+        self.assertTrue(all(f.closed for f in self.files))
+
+    def test_download_timeout_does_not_append_json_and_restores_socket_timeout(self):
+        def build(stream, *args):
+            stream.write(b'a' * (backup.COPY_CHUNK_BYTES + 1))
+
+        self.h.wfile.write = mock.Mock(side_effect=TimeoutError('download stalled'))
+        with mock.patch.object(backup, 'build_package', side_effect=build):
+            self.h.handle_backup_export(False)
+        self.h.send_response.assert_called_once_with(200)
+        self.h._send_json.assert_not_called()
+        self.h.connection.settimeout.assert_called_with(None)
+        self.assertTrue(self.h.close_connection)
+        self.assertTrue(all(f.closed for f in self.files))
+
+    def test_timeout_during_installation_is_not_reported_as_unstarted_upload(self):
+        self.h.headers = {'Content-Length': '3', 'Content-Type': 'application/zip'}
+        self.h.rfile = BoundedReader(b'zip')
+        with mock.patch.object(backup, 'restore_package', side_effect=TimeoutError('install failed')):
+            self.h.handle_backup_import()
+        self.assertEqual(self.h._send_json.call_args.args[1], 500)
+        self.assertNotIn('no restore was started', self.h._send_json.call_args.args[0]['error'])
+        self.assertTrue(all(f.closed for f in self.files))
+
+
+class BackupIdleHTTPTests(unittest.TestCase):
+    def test_stalled_upload_releases_real_http_maintenance_admission(self):
+        fixture = http_fixtures.ArchiveHTTPTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        self.addCleanup(fixture.tearDown)
+        conn = http.client.HTTPConnection('127.0.0.1', fixture.server.server_port, timeout=2)
+        self.addCleanup(conn.close)
+        with mock.patch.object(backup, 'TRANSFER_TIMEOUT_SECONDS', 0.05), \
+                mock.patch.object(backup, 'restore_package') as install:
+            conn.putrequest('POST', '/api/backup/import')
+            conn.putheader('Content-Type', 'application/zip')
+            conn.putheader('Content-Length', '100')
+            conn.endheaders()
+            conn.send(b'partial')
+            response = conn.getresponse()
+            self.assertEqual(response.status, 408)
+            response.read()
+            install.assert_not_called()
+        self.assertEqual(fixture.request('/api/health')[0], 200)
+        self.assertFalse(web._activity_gate.exclusive)
+
 
 class SharedBackupLimitTests(unittest.TestCase):
     def setUp(self):
         self.fixture = fixtures.BackupTests()
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
+
+    def test_compressed_limit_stops_writes_before_temporary_zip_exceeds_limit(self):
+        f = self.fixture
+        with tempfile.TemporaryFile(mode='w+b') as out, mock.patch.object(backup, 'MAX_PACKAGE_BYTES', 500):
+            with self.assertRaises(backup.BackupLimitError):
+                backup.build_package(out, f.db, f.ops, f.archive.root, {})
+            self.assertLessEqual(backup.package_size(out), backup.MAX_PACKAGE_BYTES)
 
     def test_actual_disk_package_roundtrip_and_zip64(self):
         f = self.fixture

@@ -23,8 +23,8 @@ def explanation(value):
     return isinstance(value, str) and len(value.strip()) >= 12
 
 
-def metadata():
-    data = (Path(__file__).parent / 'docs' / POLICY).read_bytes()
+def metadata(*, root=None):
+    data = ((Path(__file__).parent if root is None else Path(root)) / 'docs' / POLICY).read_bytes()
     return dict(version=VERSION, path=POLICY, sha256=hashlib.sha256(data).hexdigest(),
                 bytes=len(data), contracts=['isolation', 'candidates', 'preflight', 'provenance',
                                             'scenarios', 'economic_context', 'seal', 'lineage', 'approval'])

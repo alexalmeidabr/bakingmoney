@@ -4,7 +4,7 @@ from collections import defaultdict
 from pathlib import Path
 import tempfile
 
-from . import catalog, inventory
+from . import catalog, excerpts, inventory
 from .inventory import HERE, STAGES, VERSIONS, control, owner
 
 
@@ -78,14 +78,6 @@ def prior_locations(ranges):
     return ", ".join(f"{key} {first}–{last}" for key, first, last in segments)
 
 
-ORIGINAL_RANGES = {
-    "work_review_preflight.py:check_startup": (67, 108),
-    "economic_contract_compatibility.py:check_submission": (162, 281),
-    "review_preparation.py:dispatch_report": (238, 239),
-    "review_preparation.py:handoff_report": (242, 289),
-}
-
-
 def render_index(data):
     docs, duties, spans, locations = data
     if {key for _, ids, _ in READING for key in ids.split()} != duties.keys():
@@ -99,8 +91,8 @@ def render_index(data):
         "discovery and the original review gates. No row proves reading, authority or completion.",
         "If sources conflict, preserve both and hold the affected work. See the [review notes](README.md)",
         "for exceptions and unverified attachments. Use [source keys](baseline.tsv) to read the ranges.",
-        "The [coverage map](coverage.tsv) gives every prior",
-        "location. All clauses remain verbatim in their original sources, including example qualifications.",
+        "The [coverage map](coverage.tsv) covers the candidate. The [transition table](changes.tsv)",
+        "maps changed passages back to the prior release. Unlisted passages retain their exact text.",
         "",
         "## Reading order by task",
         "",
@@ -125,9 +117,7 @@ def render_index(data):
             source = ref(path, start, end, Path(path).name.lstrip("@"))
             code, symbol = row["control"].split(":")
             node = control(row["control"])
-            # Published links target REVISION. The separate review lock still checks
-            # the full current implementation and its current source location.
-            start_line, end_line = ORIGINAL_RANGES.get(row["control"], (node.lineno, node.end_lineno))
+            start_line, end_line = node.lineno, node.end_lineno
             implementation = ref(code, start_line, end_line, f"`{symbol}`")
             lines.extend([
                 f"### D{key}",
@@ -150,6 +140,7 @@ def render_index(data):
 
 
 def render(external=None):
+    excerpts.check()
     data = inventory.inventory(external=external)
     return {"catalog.md": catalog.render().encode(), "index.md": render_index(data).encode()}
 

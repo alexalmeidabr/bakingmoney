@@ -138,6 +138,10 @@ def transfer(root, spec, client, *, require_utf8=False, measure=False):
             live = client.request('/api/work-review/capabilities')
             if not same_binding(live, _json(_read(root, plan['capabilities']))):
                 raise ValueError('Refresh the live capability receipt before transfer')
+            from review_releases import check_fresh_plan, check_transfer_adoptions
+            if run.get('fresh'):
+                check_fresh_plan(run, plan, _json(_read(root, plan['requirements'])))
+            check_transfer_adoptions(run, live, report['startup_receipt'])
         for pin in expanded:
             if require_utf8:
                 # The subscription transport embeds every dependency as text.

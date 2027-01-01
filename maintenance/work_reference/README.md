@@ -1,4 +1,4 @@
-# Offline Work references · Phase 2B.2
+# Offline Work references · Phase 2B.4
 
 The [bridge catalog](catalog.md) answers which operations the bridge exposes.
 The [duty index](index.md) points reviewers to the owner, applicable contract,
@@ -16,7 +16,8 @@ python -B -m maintenance.work_reference.build
 python -B -m unittest test_work_reference
 ```
 
-The first command compares both views byte for byte. `--write` replaces
+The first command checks the derived passages in all ten complete files and
+compares both views byte for byte. `--write` replaces
 only the two Markdown views here. It cannot update the review baseline.
 No application process, database, network, model, broker or Git history is needed.
 The tests substitute a mock at the HTTP connection for every named route.
@@ -28,9 +29,8 @@ subprocess access blocked inside each builder.
 Keep the [MCP guide](../../docs/BakingMoney_MCP_Documentation.md) alongside
 the catalog. Its route notes, validation, examples, body and transport limits,
 refresh procedure and write cautions remain in sections 3–8. Examples confer
-no permission. The historical count claims in sections 1, 2 and 9, the named
-table in section 3 and the query list and completeness claim in section 4
-describe the earlier release. Check current discovery before use.
+no permission. The reviewed count and delimited tables follow the registry. Preserve the
+dated verification story as historical evidence. Check discovery before use.
 
 The generic tool can change or delete data. It checks the method, exact path
 and allowed query keys. The free-form query schema grants no extra keys.
@@ -47,8 +47,8 @@ with refresh can contact a provider. The builder never rewrites these notes.
 2. Find the inclusive source line in [coverage.tsv](coverage.tsv). Each part
    of the source belongs to one contiguous range, including examples, tables,
    code, dated sections and exceptions. Mixed ranges point to several duties.
-   Read the surrounding section. Every clause stays in place. No shorter
-   statement replaces a source passage.
+   Read the surrounding section and check its prior location in
+   [changes.tsv](changes.tsv). The index cannot substitute for either source.
 3. Inspect the corresponding D numbers in the index or [duties.tsv](duties.tsv).
    Each has one owner location, a role, readers, trigger, route, version,
    evidence, stop condition, control to inspect and acceptance criterion.
@@ -75,7 +75,7 @@ Operator-only identifies the accountable operator. None reduces mandatory readin
 | --- | --- | --- |
 | What authorizes work? | D01–D04, D75, D83 | User authority sets scope. Check current server support independently. The original journal and exact archive govern existing work. Hold conflicts without replacing the original. |
 | Which economic version? | D34–D38, D58 | The five-year scoring rubric and workflow policy do not select an economic version. The dated v1 notices in all ten files describe the default. Check the supported and selected version, adoption and marker. Only explicit operating v2 adoption adds the asset bridge. For fresh work this precedes discovery. Financial models retain v1. The pre-rollout exception needs original server proof. |
-| Does preflight authorize a freeze? | D08, D09, D29–D32, D65 | Keep the 7 December pilot ordering at Stock Analysis line 44 in context. A private draft check or stored draft cannot replace three complete formal reviews and adjudication. Work Operations places formal preflight of that exact set after the lead. Hold a failure. |
+| Does preflight authorize a freeze? | D08, D09, D29–D32, D65 | Keep the earlier 7 December pilot ordering in its historical scope. A private draft check or stored draft cannot replace three complete formal reviews and adjudication. Work Operations places formal preflight of that exact set after the lead. Hold a failure. |
 | Whose variables? | D10, D11, D31, D32, D42, D67, D99 | Apply the fresh override through the sealed audit. Only administration then maps historical lineage. The older score-blind packet and saved-list examples describe their own route. A new issuer has no predecessor. |
 | Does a challenge trigger scenarios? | D12–D18, D68, D82, D92 | The targeted amendment to News Monitoring sections 2–5 retains coverage, notification and independence. The extra trigger for a Core evidence change affecting a modeled assumption belongs to older records. Use the verified final comparison for new cases. Intake alone cannot open A–E. |
 | What happens after uncertain delivery? | D43, D45–D49, D51 | Read the journal and reconcile the original identity first. Repeating an identical reconciliation event is idempotent. Never redispatch an uncertain assignment or rerun completed analysis. |
@@ -87,14 +87,28 @@ Operator-only identifies the accountable operator. None reduces mandatory readin
 
 ## Baseline and review boundary
 
-The inspected Git revision is `917d2b78a153c683a2451d6dbe9afabd106dfffe`.
-The original MCP guide lists 69 matching named operations and seven query
-keys. Its count and dated verification paragraphs stay intact. The reviewed
-bridge adds 38 missing rows and 13 missing query keys to the staged view.
+The document snapshot is `80acd87e8e59feea74f05083665a00563bcf0a18`.
+Retain this ancestor in Git. Its document and control links are reference
+points only. Install the complete approved release. The guide now includes
+the 38 previously undocumented named routes and 13 missing query keys.
 Exactly one generic tool remains separate. Discovery and mock routing
-do not establish handler behavior, permission, or deployment.
+cannot establish handler behavior, permission or deployment.
 
-[reviewed.tsv](reviewed.tsv) records the first mapping for change detection.
+With Git history present, compare [sources.tsv](sources.tsv) and the two
+directions of the passage map with `python -B -m maintenance.work_reference.transition`.
+Every line outside those edits must still match in order. Changed passages
+use inclusive ranges and retain the original duties. Unchanged external
+text still requires the separate checks below. See the [release record](../work_releases/phase-2b4.md)
+for the scope of each change and outstanding decisions.
+
+The first two paragraphs of the effective economic contract in
+[economic review](../../docs/economic-review.md) supply the ten standalone
+notices. The bridge registry supplies the machine-generated catalog.
+Run `python -B -m maintenance.work_reference.excerpts` for the read-only check.
+Use its `--write` only in a disposable candidate, then inspect the entire diff,
+rebuild the inventory and renew independent review for changed guides.
+
+[reviewed.tsv](reviewed.tsv) records the current mapping for change detection.
 It is an engineering comparison, never a human approval or a run pin. It binds
 the source inventory, pinned revision, canonical file set, exact role assignments
 and each duty’s fields, resolved version, locations and referenced Python block.
@@ -104,8 +118,8 @@ index claim to its authority. Record any changes to scope, roles, triggers,
 evidence, budgets, exceptions or stops. Preserve the earlier baseline in Git.
 Only after explicit review of intended differences should maintainers update
 the affected comparison rows using `inventory.review_hashes` and rebuild.
-A second reader must record the decision on analytical equivalence before
-any coordinated source release. That decision remains open.
+The independent Work reader checked the candidate against the originals.
+Keep human release approval separate.
 
 The two `@` entries represent extracted text outside Git. Their fingerprints
 cover UTF-8 text with LF between lines and no trailing newline. The Project
@@ -117,8 +131,7 @@ unchecked. Never infer attached file identity from an extracted text match.
 The release owner must verify the actual attachments, including the pilot,
 before analytical use.
 
-No release compatibility is asserted. In particular, the deployed Windows
-copies of continuation and economic v2 differ from Git. The baseline recognizes
-those observed bytes for offline comparison only. Phase 2B.3 still owns
-historical verification, continuation eligibility and rollback. Phase 2B.4
-still owns independent clause review, source publication and post-deployment checks.
+The [compatibility reader](../work_releases/README.md) retains the earlier
+Windows policy bytes for their original cohorts. Both policies use LF for
+new admissions in this candidate. Keep startup and release checks separate
+from coverage verification.

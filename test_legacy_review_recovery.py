@@ -30,8 +30,8 @@ class LegacyHandoffTests(_ReviewFiles, unittest.TestCase):
         capabilities.pop('legacy_output_recovery_version',None)
         self.plan['requirements']=self.file('requirements.json',requirements)
         self.plan['capabilities']=self.file('observed-capabilities.json',capabilities)
-        # Generate an authentic old helper report before simulating an upgrade.
-        with patch.object(prepare,'FEATURES',OLD_FEATURES):
+        with (patch.object(prepare, 'FEATURES', OLD_FEATURES),
+              patch.object(prepare, 'check_startup', prepare._recorded_startup)):
             saved=self.dispatch()
         return self.file('original-dispatch.json',saved)
 

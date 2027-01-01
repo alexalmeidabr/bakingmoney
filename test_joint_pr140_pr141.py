@@ -7,8 +7,8 @@ import base64
 import copy
 import hashlib
 import json
+from contextlib import closing
 from pathlib import Path
-import select
 import subprocess
 import sys
 import threading
@@ -16,6 +16,7 @@ import unittest
 from unittest.mock import patch
 
 import test_review_reservations_http as fixtures
+from test_review_saved_results_http import read_reply
 import test_review_replacement_safeguards as saved_fixtures
 from agentic_review_provenance import canonical_hash
 from review_continuation import dispatch_identity
@@ -51,8 +52,7 @@ class JointHTTPMCPTests(unittest.TestCase):
         self.sequence+=1
         request=dict(jsonrpc='2.0',id=self.sequence,method=method,params=params or {})
         self.process.stdin.write((json.dumps(request)+'\n').encode());self.process.stdin.flush()
-        if not select.select([self.process.stdout],[],[],15)[0]:self.fail('Isolated MCP bridge timed out')
-        raw=self.process.stdout.readline();self.assertTrue(raw,'MCP bridge exited')
+        raw=read_reply(self.process.stdout);self.assertTrue(raw,'MCP bridge exited')
         response=json.loads(raw);self.assertEqual(response['id'],self.sequence)
         return response
 
@@ -202,7 +202,7 @@ class JointHTTPMCPTests(unittest.TestCase):
         self.assertEqual(self.current()['revision'],old_before['revision'])
         after=self.current('joint-new')
         self.assertEqual(after['stages'],new_before['stages']);self.assertEqual(after['revision'],0)
-        with web.get_db_connection() as c:self.assertEqual(c.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0],1)
+        with closing(web.get_db_connection()) as c, c:self.assertEqual(c.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0],1)
 
     def test_lost_response_replay_and_competing_requests_create_one_replacement(self):
         self.setup_dispatch();body=self.replacement_body();before=self.current()
@@ -408,7 +408,7 @@ class JointHTTPMCPTests(unittest.TestCase):
         # Disposable fixture only, to use the real five-author validator and
         # valuation commit without mocking either function.
         from test_agent_scenario_submission import variables
-        with web.get_db_connection() as c:
+        with closing(web.get_db_connection()) as c, c:
             c.execute('DELETE FROM analysis_versions WHERE id=1')
             c.execute("DELETE FROM sqlite_sequence WHERE name='analysis_versions'")
             id=web._insert_analysis_version(c,1,'NVDA','Synthetic Co',25,'Model','Summary','Prior assumptions',
@@ -502,7 +502,7 @@ class JointHTTPMCPTests(unittest.TestCase):
         for t in threads:t.start()
         for t in threads:t.join(10);self.assertFalse(t.is_alive())
         codes=(results['save'][0],results['replace'][0]);self.assertIn(codes,[(201,409),(409,201)],results)
-        with web.get_db_connection() as c:
+        with closing(web.get_db_connection()) as c, c:
             self.assertEqual(c.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0],2 if codes[0]==201 else 1)
         if codes[0]==201:
             self.assertNotIn('abandonment',self.current())
@@ -511,7 +511,7 @@ class JointHTTPMCPTests(unittest.TestCase):
 
     def test_replacement_does_not_change_other_company_review(self):
         self.setup_dispatch()
-        with web.get_db_connection() as c:
+        with closing(web.get_db_connection()) as c, c:
             c.execute("INSERT INTO analysis_roots(id,symbol,created_at,updated_at) VALUES(2,'OTHER','test','test')")
             c.execute("INSERT INTO analysis_versions(id,analysis_root_id,version_number,symbol,expected_price,created_at) VALUES(100,2,1,'OTHER',100,'test')")
             c.commit()

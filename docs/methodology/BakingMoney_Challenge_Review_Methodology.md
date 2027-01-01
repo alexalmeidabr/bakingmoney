@@ -6,7 +6,7 @@ Use [targeted review v1](../targeted-review.md) for all new admissions.
 First distinguish explanations from substantive objections. Compare the
 claim, primary sources, contrary evidence, DCF and uncertainty to the selected
 saved analysis. Retain all three independent opinions and the lead's intake.
-Require agreement on the same driver, action and direction before investigation.
+Require at least two of the three opinions to agree on the same driver, action and direction before investigation.
 Keep three independent proposals, the separate reconciliation and dissent.
 The formal evidence and variable reviews remain independent.
 
@@ -22,7 +22,7 @@ The remaining sections describe the original workflow for journals already
 pinned to that contract. Its single disposition and Core-only trigger apply
 exclusively to those journals. Preserve their original archived instructions.
 
-## Entry rule
+## Entry rule · 22 December journals only
 
 A user challenging a saved company's evidence, variables, confidence, Base,
 valuation or scenario probabilities requests a substantive challenge review.
@@ -37,7 +37,7 @@ to continue accepted material findings. Stop for a genuine blocker or unresolved
 user choice, and for approval of the exact final proposal before saving. Do not
 prescribe a downgrade, target price, probability or confidence score.
 
-## Intake and recorded execution
+## Intake and recorded execution · 22 December journals only
 
 Use the existing ticker Work chat; check selected/latest, source compatibility
 and competing active work. A closed scoped review is input to a continuation,
@@ -58,7 +58,7 @@ not only after every agent finishes. Preserve original outputs and corrections.
 Create the ordinary managed archive and verify required file receipts before
 adopting outputs. Registration is not source verification or save approval.
 
-## Independent impact review and disposition
+## Independent impact review and disposition · 22 December journals only
 
 Give three reviewers the same version-pinned snapshot, source brief and cutoff.
 Collect first passes independently. Identify exact affected drivers, evidence or
@@ -82,7 +82,7 @@ hashes. It cannot certify independent thinking or the substantive decision.
 Do not use `cancel` to mean a successfully completed challenge. Cancellation is
 for a real cancellation or documented abandonment, not analytical escalation.
 
-## Material findings continue to a validated proposal
+## Material findings continue to a validated proposal · 22 December journals only
 
 Where targeted edits are supported, use three independent exact-change proposers
 and a separate reconciler under the existing News Monitoring protocol. Finalize
@@ -97,7 +97,9 @@ and cash history, opening claims and separately labeled annual Base. Complete
 required evidence and variable reviews and preflights. Targeted impact/proposal
 roles do not automatically satisfy complete formal stage roles.
 
-Any key-variable change (text, type, category, Confidence, Importance, addition
+**Only for the original 22 December journals.** For new targeted reviews follow the final comparison above and the adopted targeted policy.
+
+ Any key-variable change (text, type, category, Confidence, Importance, addition
 or retirement), or a Core evidence change affecting a modeled assumption,
 requires five actual independent full Bear/Base/Bull scenario passes on identical
 frozen inputs. A citation-only supplement changing neither does not. A full
@@ -111,9 +113,11 @@ receipts do not replace this work. A real blocker requires a recorded reason,
 completed work and recovery action, without claiming the evaluation finished.
 All ordinary methodologies and economic safeguards remain mandatory.
 
-## Approval and visibility
+## Approval and visibility · 22 December journals only
 
-The read-only journal completes after final scenario validation with outcome
+**Original 22 December journals only. New targeted journals cannot save.**
+
+ The read-only journal completes after final scenario validation with outcome
 `awaiting_approval` for a challenge proposal. No version is created by that
 journal result. Present exact proposed evidence/variable changes, disagreements,
 before/after prices, support, probabilities and price bases, plus final payload

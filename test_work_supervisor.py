@@ -6418,7 +6418,14 @@ class WorkSupervisorTests(unittest.TestCase):
                 outputs=[dict(path=x,format='json') for x in ('verified.json','handed.json')])
             client=Mock()
             client.get.return_value=run
-            client.request.return_value={'evaluation':self.archive.get('TEST','run')}
+            archive = self.archive.get('TEST', 'run')
+            live = capabilities()
+            def request(path):
+                if path == '/api/work-review/capabilities':
+                    return live
+                self.assertEqual(path, '/api/evaluations/TEST/run')
+                return {'evaluation': archive}
+            client.request.side_effect = request
             client.update.return_value=run
             # The journal mutation's return is not needed to verify transfer.
             # Capture the event and end at that boundary.
@@ -6431,12 +6438,16 @@ class WorkSupervisorTests(unittest.TestCase):
                 return self.archive.read('TEST','run',pin['path'])[0]
             with patch('tools.review_control.get_file',side_effect=check_read), patch(
                     'tools.review_control.preserve_files') as upload:
-                archived = client.request.return_value['evaluation']['methodology_hashes']
+                archived = archive['methodology_hashes']
                 archived['cutoff'] = '0' * 64
                 with self.assertRaisesRegex(ValueError, 'additional dependency'):
                     transfer(fixture.root,spec,client)
                 upload.assert_not_called()
                 del archived['cutoff']
+                with patch.dict(live, policy_version='stale'):
+                    with self.assertRaisesRegex(ValueError, 'live capability'):
+                        transfer(fixture.root, spec, client)
+                upload.assert_not_called()
                 with self.assertRaises(HandoffChecked):
                     transfer(fixture.root,spec,client)
                 uploaded=upload.call_args.args[2]

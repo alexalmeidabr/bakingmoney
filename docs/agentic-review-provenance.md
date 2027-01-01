@@ -8,7 +8,13 @@ the hash of {fresh_review, key_variables}. Bind the marker in the proof,
 retain all three complete reviewer originals and the isolated lead's exact
 freeze, and require five scenario agents. Record predecessor linkage only
 after sealing the actual aggregate, audit and adjudication. Preserve all
-other structural, evidence and analytical requirements.
+other structural, evidence and analytical requirements. For explicitly adopted operating v2, the fresh
+contract still controls the lead and author packets. Never add
+`removed_variables` or saved variable IDs. Each scenario input contains exactly
+`fresh_review`, `core_evidence_pack`, `base_case`, `key_variables` plus
+`economic_contract_adoption` and `asset_inventory` for operating v2 only.
+Keep all mandatory files, citations, manifests and originals as separate
+dependencies. Preserve the fresh lead output, hash and all v2 checks.
 
 ## Saved-list provenance
 

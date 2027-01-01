@@ -11,7 +11,7 @@ import re
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-REVISION = "917d2b78a153c683a2451d6dbe9afabd106dfffe"
+REVISION = "80acd87e8e59feea74f05083665a00563bcf0a18"
 EXTERNAL = {"project": "@Project-instructions", "pilot": "@BakingMoney_News_Monitoring.md"}
 ROUTES = set("all analysis work release bridge draft fresh targeted news saved older scenarios typed "
              "operating financial predecessor publication report tooling initial".split())
@@ -195,6 +195,7 @@ def review_hashes(directory, duties, locations):
     # source blocks. Rendering never writes or approves this independent snapshot.
     result = {
         "sources": digest((directory / "baseline.tsv").read_bytes()),
+        "transition": digest((directory / "changes.tsv").read_bytes()),
         "dependencies": digest(json.dumps([REVISION, *dependencies()]).encode()),
     }
     for key, row in duties.items():

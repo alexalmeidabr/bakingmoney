@@ -1,6 +1,31 @@
 # BakingMoney Project Source adoption
 
-## Isolated full review rollout pending approval
+## Coordinated Work documents · Phase 2B.4
+
+Use the matching deployed reader and one verified release. Pause affected
+assignments on any mismatch. Replace the ten canonical files together.
+Update all three role contracts, Challenge Review, the key-variable preflight
+and shadow draft guides, the operator runbook and this guide. Verify all six
+policies byte for byte, including LF for continuation and the operating
+extension on Windows. Retain all other required sources and the separate News
+Monitoring pilot. Check actual attachments, including the pilot, independently.
+An inventory or downloaded package alone cannot establish attachment identity.
+
+Keep the existing Project instructions, including subscription-only operation,
+supervision, independent evidence coverage, measurement and recovery controls.
+Neither LF nor CRLF text may reach 8,000 characters. Refresh MCP tools only
+if the exposed tool contract changes. Require current discovery regardless.
+Do not attach the offline reference, generated inventory or rollback corpus.
+Follow the [adoption sequence](#adoption-sequence) and retain original pins.
+
+## Earlier release instructions
+
+The rollout notes and sample paragraphs below through the 22 December
+alignment describe their own releases. Keep the applicable policy requirements.
+Do not apply older installation steps or replace current Project instructions
+with historical samples.
+
+### Isolated full review rollout
 
 After merge, pull and restart, refresh MCP tools and verify fresh_review_v1,
 work_supervisor_v1, targeted_review_v1, supported economics and all ten method
@@ -24,7 +49,7 @@ rules and the 8,000-character limit. Use this compact text after deployment.
 > five authors. Seal the audit of all originals and actual aggregate before
 > separate exhaustive lineage. Hold late omissions. Never retune sealed work.
 
-## Earlier targeted routing rollout
+### Earlier targeted routing rollout
 
 After merge and restart, refresh MCP discovery. Verify `targeted_review_v1`,
 the advertised policy bytes and all ten method hashes. Replace the Stock Analysis
@@ -45,7 +70,7 @@ replay any company or adopt a policy as a side effect of deployment.
 > Hold missing evidence, unresolved economics and model-only questions. Preserve
 > separate full and explicitly authorized saved-variable and overlay workflows.
 
-## Other policy supplements
+### Other policy supplements
 
 For supervised verifier dispatch add `verifier-dispatch.md`, update
 `work-supervisor.md` and this guide, then refresh MCP discovery. Check
@@ -147,17 +172,17 @@ invocation-level measurements. This changes supporting instructions and local CL
 formats only; it adds no server feature or canonical methodology hash. Capabilities
 alone cannot detect an older installed helper that lacks these commands.
 
-User challenges follow [Challenge Review methodology](methodology/BakingMoney_Challenge_Review_Methodology.md).
-Accepted material findings automatically continue to required re-evaluation and
-final dry run; approval is needed before saving, not to prepare the proposal.
-No-change and supplement-only decisions remain company review history. Export
-and attach the Challenge Review methodology as an additional supporting source;
-it does not add an eleventh canonical hash. New `requirements.json` declares
-`challenge_reviews_v1` and `company_review_history_v1` in `required_features`.
-Merge, pull and restart the matching application before adopting the package.
-Update the Project instructions with the same entry rule.
+For new challenges, news and updates use [targeted review](targeted-review.md)
+and [Challenge Review](methodology/BakingMoney_Challenge_Review_Methodology.md).
+Retain all decisions in company history. Only a verified edit remaining against
+the same Base triggers one group of five and a read-only audited preview.
+Hold material model-only issues. Keep older automatic continuation on the
+original pinned route. Preserve the separate Challenge source outside the ten
+canonical files. Require `challenge_reviews_v1`, `company_review_history_v1`
+and `targeted_review_v1` alongside the applicable startup requirements. Merge,
+pull, restart and verify the matching application before adoption.
 
-For new full v2 Work-agent reviews:
+For full v2 Work-agent reviews apply the following shared gates. For [fresh re-evaluations](fresh-review.md) use isolated discovery, run-local drivers, the fresh packet and all five authors. Seal audit and adjudication before opening administrative lineage. Initial analyses have no predecessor.
 
 1. Compare independently adopted source-byte hashes and required contract versions
    with `GET /api/work-review/capabilities` before substantial dispatch. Follow
@@ -170,7 +195,7 @@ For new full v2 Work-agent reviews:
 3. Reconcile one annual provisional Base, complete the three score-blind variable
    reviewer roles, and have the lead adjudicate exactly one variable set. Keep at
    least six distinct material variables, with no fixed maximum. Complete the
-   key-variable preflight before dispatching five independent scenario agents.
+   key-variable preflight before dispatching five independent scenario agents. Respect the route decision.
 4. Each scenario agent independently supplies Bear, Base and Bull five-year paths
    and its own annual financial models from the same frozen inputs. Preserve raw
    outputs, including excluded runs. Confidence informs assessment of the complete
@@ -253,6 +278,11 @@ Include these supporting documents in the Project Sources as well:
 - [Mechanical preparation and quality risk controls](work-review-preparation.md).
 - This adoption guide.
 
+- [Key-variable preflight](key_variable_preflight.md) and [stored draft rules](key_variable_review_drafts.md).
+- [Operational runbook](work-review-operations.md) and [resource admission](http-concurrency.md).
+- [Fresh](fresh-review.md) and [targeted](targeted-review.md) review policies.
+- [Continuation](review-continuation.md), [correction](evidence-correction.md), [verifier dispatch](verifier-dispatch.md) and [operating extension](economic-review-v2.md) policies.
+- Keep the required [supervisor](work-supervisor.md), [observability](review-observability.md), [recovery](work-review-recovery.md), [replacement](review-replacement.md) and [subscription controller](subscription-controller.md) references.
 Retain the separately adopted `BakingMoney_News_Monitoring.md` pilot and any
 company-specific evidence and reports. Do not silently substitute app-owned
 news transport documentation for the approved pilot instructions. Source

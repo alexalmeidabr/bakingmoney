@@ -1,14 +1,14 @@
 # BakingMoney technical architecture, functionality and calculations
 
-**Economic safeguards update: 17 December 2026 — `economic_safeguards_2026_12_17`.** These are mandatory analytical requirements for reviews using this revision. They do not change score rubrics, scenario aggregation, rating/Linear formulas or save authorization. The deployed server requires the typed `economic_review_v1` contract in addition to the coordinator's substantive review; follow the current economic-review contract and Work review startup protocol. Historical calibration/implementation statements below remain dated context; verify the live model and settings rather than treating an old snapshot as current.
+**Full v2 Work submissions.** The scoring rubric does not select the economic contract. Dry run and save require typed `economic_review` and bound financial identities and review records. Default to `economic_review_v1`. Only explicitly adopted operating `economic_review_v2` adds asset coverage. Financial-sector models stay on v1. Hold unsupported or conflicting cases. Only a tracked, server-verified original pre-rollout validation qualifies for the historical exception, without new certification. See [contract](../economic-review.md#effective-economic-contract) and [source adoption](../project-sources.md).
 
-**Active server contract (alignment reviewed 22 December 2026):** new full v2 Work submissions must include the versioned `economic_review` contract in [../economic-review.md](../economic-review.md). The server enforces typed financial identities and bound review records in both dry run and save. Analysts remain responsible for source truth, real independence and economic realism. See the [Project Source adoption guide](../project-sources.md) for the current source set, compatibility check and historical-version rules.
+**Economic safeguards** (`economic_safeguards_2026_12_17`) remain mandatory. Follow startup and the applicable contract. Keep substantive coordinator review and independent challenge. Analysts verify source truth, independence and realism. Verify live settings and treat dated calibration and implementation as history. No change to scoring, aggregation, ratings, Linear or save authority.
 
 ## Economic safeguards implementation boundary — 17 December 2026
 
 `economic_safeguards_2026_12_17` requires annual operating/owner-cash/financing models, trajectory/recovery and downside tests, terminal cash cross-checks and a resolved independent economic challenge. These analytical requirements do not alter any expected-value arithmetic, confidence support, probability aggregation, rating, Linear score, allocation or Frontier optionality formula/settings. Treat dated implementation/calibration snapshots below as historical and verify the live deployment.
 
-The deployed full-v2 Work-agent boundary requires `economic_review_v1` in both dry run and save. It validates annual owner-cash, cash/debt/share and applicable capital identities; evidence/model/context bindings; coherent Base metrics; challenge coverage and recorded material resolutions. The version stores `economic_review`, `economic_review_receipt` and its status, exposed by independent GET and preserved through backup/restore. See [economic-review.md](../economic-review.md) for the exact contract, tolerances, receipt scope and narrowly verified historical-continuation exception. Mathematical consistency and recorded review do not establish source truth or forecast realism.
+The deployed full-v2 Work-agent boundary requires the applicable typed economic contract in both dry run and save. It validates annual owner-cash, cash/debt/share and applicable capital identities; evidence/model/context bindings; coherent Base metrics; challenge coverage and recorded material resolutions. The version stores `economic_review`, `economic_review_receipt` and its status, exposed by independent GET and preserved through backup/restore. See [economic-review.md](../economic-review.md) for the exact contract, tolerances, receipt scope and narrowly verified historical-continuation exception. Mathematical consistency and recorded review do not establish source truth or forecast realism.
 
 **Reviewed:** 3 December 2026
 
@@ -66,6 +66,8 @@ Key variables are Bullish or Bearish, Core Driver or Potential Driver. Confidenc
 Compute Core Bull, Core Bear, Potential Bull and Potential Bear independently. **Core net = Core Bull − Core Bear; Potential net = Potential Bull − Potential Bear.** Also compute combined Bull/Bear across both categories and overall weighted confidence. Missing/zero-weight groups return null; the Linear score later treats a missing net as zero. The bullish Potential Driver count is a separate rating gate. Confidence scores are analyst/AI assessments of outcomes, not market-derived statistical probabilities.
 
 ### AI generation and scenario passes
+
+The following settings describe the dated in-app implementation. Preserve the financial checks. Work reviews use the subscription workflow and cannot invoke in-app generation as a substitute. Tagged five-year v2 uses retained author probabilities under [the submission contract](../agent-scenario-api.md). The backend blend and weighted means below are legacy. Verify current settings separately and keep rating and allocation cues away from independent forecasts.
 
 The workflow qualifies the company via IBKR, resolves an initial price, then applies configured prompts to generate: business model/summary → at least six key variables → Core evidence pack → Bear/Base/Bull price ranges, probabilities and assumptions. OpenAI calls use structured JSON validation and store evidence and telemetry. The live settings run **five scenario passes** with outlier filtering. Valid scenarios require three unique names, positive low/high prices with low ≤ high, probabilities approximately summing to one and midpoint order Bear ≤ Base ≤ Bull. Pass probabilities are normalized.
 
@@ -435,7 +437,7 @@ The full live inventory below allows reproduction of the November 2026 settings.
 
 ### Important current-vs-default distinction
 
-Code defaults are used when saved settings are missing/invalid. The live minimum Linear Score is **0.30** as of December 3, 2026; verify saved settings before each review. Similarly, code default rating thresholds differ from the live values above. Record configuration, account, analysis version, effective overlay freshness and price provenance when reproducing any result.
+Code defaults are used when saved settings are missing/invalid. The recorded minimum Linear Score was **0.30** as of December 3, 2026; verify saved settings before each review. Similarly, code default rating thresholds differ from the live values above. Record configuration, account, analysis version, effective overlay freshness and price provenance when reproducing any result.
 
 ## 8. Source and verification map
 

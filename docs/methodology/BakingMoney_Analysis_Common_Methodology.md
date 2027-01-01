@@ -8,9 +8,9 @@ throughout. Defer comparison with earlier assumptions, targets and conclusions
 until the new economics, audit and adjudication are sealed. This overrides
 earlier saved-Base reading requirements for isolated re-evaluations.
 
-**Economic safeguards update: 17 December 2026 — `economic_safeguards_2026_12_17`.** These are mandatory analytical requirements for reviews using this revision. They do not change score rubrics, scenario aggregation, rating/Linear formulas or save authorization. The deployed server requires the typed `economic_review_v1` contract in addition to the coordinator's substantive review; follow the current economic-review contract and Work review startup protocol. Historical calibration/implementation statements below remain dated context; verify the live model and settings rather than treating an old snapshot as current.
+**Full v2 Work submissions.** The scoring rubric does not select the economic contract. Dry run and save require typed `economic_review` and bound financial identities and review records. Default to `economic_review_v1`. Only explicitly adopted operating `economic_review_v2` adds asset coverage. Financial-sector models stay on v1. Hold unsupported or conflicting cases. Only a tracked, server-verified original pre-rollout validation qualifies for the historical exception, without new certification. See [contract](../economic-review.md#effective-economic-contract) and [source adoption](../project-sources.md).
 
-**Active server contract (alignment reviewed 22 December 2026):** new full v2 Work submissions must include the versioned `economic_review` contract in [../economic-review.md](../economic-review.md). The server enforces typed financial identities and bound review records in both dry run and save. Analysts remain responsible for source truth, real independence and economic realism. See the [Project Source adoption guide](../project-sources.md) for the current source set, compatibility check and historical-version rules.
+**Economic safeguards** (`economic_safeguards_2026_12_17`) remain mandatory. Follow startup and the applicable contract. Keep substantive coordinator review and independent challenge. Analysts verify source truth, independence and realism. Verify live settings and treat dated calibration and implementation as history. No change to scoring, aggregation, ratings, Linear or save authority.
 
 Version: September 2026
 Reorganized: November 29, 2026 (sections preserved; see index for reading order)
@@ -113,7 +113,7 @@ Score Key Variable Confidence under the explicitly identified rubric in the key-
 
 For a full v2 Work review, follow `BakingMoney_Core_Evidence_Pack_Methodology.md`. Independently assemble the draft and audit the sources for omissions, then verify the reconciled claims against the original disclosures. The lead resolves findings and freezes one factual pack after read-only evidence preflight. Use the preflight pack and its audit record through key-variable and scenario review. Build the provisional economic Base after evidence preflight.
 
-For a full company review, prepare or refresh a concise, company-specific Core Evidence Pack before building scenarios. An existing pack may be reused only after checking its research date and material facts against newer disclosures. The pack is a dated research artifact; it is separate from this persistent methodology.
+For a full company review, prepare or refresh a concise, company-specific Core Evidence Pack before building scenarios. An existing pack may be reused only after checking its research date and material facts against newer disclosures. The pack is a dated research artifact; it is separate from this persistent methodology. Fresh re-evaluations always rebuild from current primary evidence. Neither prior packs nor administrative comparisons may enter the analytical context.
 
 - Record the research as-of date, latest reporting period and release date, and the sources for material claims. Prefer primary disclosures and include source title, publication date, type, and URL when available. Never invent missing values or source details.
 - Distinguish reported facts, company guidance, announced but unrealized developments, and third-party estimates. Replace materially superseded figures with current evidence.
@@ -121,7 +121,7 @@ For a full company review, prepare or refresh a concise, company-specific Core E
 - Keep the pack thesis-neutral. Include material adverse and favorable facts because they matter economically, not because they support an existing Bull or Bear view. The pack does not generate Key Variables, scenarios, probabilities, target prices, ratings, or recommendations.
 - Compress overlapping facts and exclude routine price moves, generic sentiment, duplicate reports, promotional claims without supporting facts, and immaterial quarterly detail. The pack is a common factual baseline, not an exhaustive research report or risk register.
 
-For a tagged new-rubric review, separately record the selected saved analysis version ID and a dated provisional five-year economic Base. Reconcile the Base's revenue, margin, normalized owner cash, capital needs, terminal debt or unrestricted cash, and diluted shares with the selected scenario assumptions. These are *model assumptions*, not observed facts in the Core Evidence Pack. If a saved variable cites a different Base value, resolve the inconsistency before scoring; do not assume either figure is right. Each variable's complete Bullish or Bearish outcome must change funded per-share economics relative to this common Base. Run the structured key-variable preflight and then perform the lead analyst's qualitative review before freezing the set. After independent scenarios are aggregated, reconcile their Base economics with this same anchor. Material changes require a targeted variable reassessment, preflight and scenario revision; document the final check in the Work-agent submission. A preflight response is not evidence that the supplied Base was transcribed correctly, and new-rubric support never enters legacy rating or allocation thresholds.
+For tagged reviews, keep the dated provisional five-year Base. Fresh analysts reconcile only to the independently rebuilt Base. Administration binds the saved version separately and delays historical comparison until after seal. For the following saved-list comparison, separately record the selected saved analysis version ID and a dated provisional five-year economic Base. Reconcile the Base's revenue, margin, normalized owner cash, capital needs, terminal debt or unrestricted cash, and diluted shares with the selected scenario assumptions on those routes. These are *model assumptions*, not observed facts in the Core Evidence Pack. If a saved variable cites a different Base value, resolve the inconsistency before scoring; do not assume either figure is right. Each variable's complete Bullish or Bearish outcome must change funded per-share economics relative to this common Base. After three independent reviews, the lead resolves qualitative issues and adjudicates one exact set. Preflight that set, verify the result and resolve every finding before release. After independent scenarios are aggregated, reconcile their Base economics with this same anchor. Material changes require reassessment, preflight and scenario revision through authorized correction gates. Hold if the route, seal or budget forbids this. Never retune sealed work or launch a second targeted group. Document the final check in the Work-agent submission. A preflight response is not evidence that the supplied Base was transcribed correctly, and new-rubric support never enters legacy rating or allocation thresholds.
 
 Give every independent scenario analyst the same dated pack and the same finalized Key Variables. Analysts must interpret the evidence independently and may investigate material gaps. If additional research reveals a material fact that was missing or supersedes the pack, verify it and account for the changed factual baseline before comparing or consolidating scenario outputs. Absence from the pack is not evidence that a Key Variable is invalid.
 
@@ -249,12 +249,12 @@ Current calculation explanations should transparently show:
 For every full BakingMoney review:
 
 STEP 1 — UPDATE EVIDENCE
-Review latest earnings, guidance, filings and material developments. Prepare or refresh the dated Core Evidence Pack as the shared factual baseline.
+Review latest earnings, guidance, filings and material developments. Prepare or refresh the dated Core Evidence Pack as the shared factual baseline. For fresh reviews, rebuild it without prior work.
 
 STEP 2 — DEFINE THE ECONOMIC BASE
 Determine what normal five-year execution means before writing Bull/Bear variables.
 
-STEP 3 — REVIEW EXISTING KEY VARIABLES
+STEP 3 — REVIEW ALL RUN-LOCAL CANDIDATES (FRESH) OR EXISTING KEY VARIABLES (SAVED LIST)
 Check each variable for:
 - specificity;
 - materiality;
@@ -286,7 +286,7 @@ Particularly inspect:
 - business-model transition risk.
 
 STEP 7 — SCORE
-For an explicitly tagged v2 review, give the evidence reviewer, independent challenger and financial-impact reviewer the same dated evidence and provisional Base. Hide saved scores, rating and allocation during first pass. The lead resolves material discrepancies and finalizes one variable set under the five-year outcome Confidence and conditional per-share Importance rubrics in the key-variable methodology. Historical versions retain the legacy scoring definition.
+For an explicitly tagged v2 review, give the evidence reviewer, independent challenger and financial-impact reviewer the same dated evidence and provisional Base. Hide saved scores, rating and allocation during first pass. The lead resolves material discrepancies and finalizes one variable set under the five-year outcome Confidence and conditional per-share Importance rubrics in the key-variable methodology. Preserve every recorded rubric, including historical v2. Only legacy versions use the legacy scoring definition. For fresh work, isolate all analysts from saved work through seal. Require independent coverage of each run-local driver and the exact fresh preflight before A–E.
 
 STEP 8 - CALCULATE
 Show exact Core Bull / Bear and Potential Bull / Bear arithmetic with both the scoring rubric and calculation version. The tagged additive preview sums `max(0, Confidence - 5) x Importance / 10` within each group; neutral outcomes contribute zero and never dilute existing support. It has no fixed maximum; scrutinize overlapping variables and the number of distinct material outcomes. Legacy arithmetic remains unchanged; never compare or mix the two Nets.
@@ -366,13 +366,19 @@ EVIDENCE → KEY VARIABLES → CONFIDENCE → SCENARIOS → VALUATION → RATING
 
 For user challenges, follow `BakingMoney_Challenge_Review_Methodology.md`.
 The entry rule is distinct from the final economic-challenger role below.
-Accepted material findings continue through required refreshed evidence and
-variables, five independent scenario passes and final dry run without a second
-request to re-evaluate. Saving requires approval of the exact resulting proposal.
+For [new targeted cases](../targeted-review.md), investigate eligible findings
+within scope. Only a verified variable change surviving comparison to the same
+saved Base opens one five-author group and final audited read-only dry run.
+Close resolved no-change and supplement cases without valuation. Hold missing
+evidence, unresolved dissent and model-only issues. Preserve minority views. Never save a read-only journal.
+Only older pinned challenge journals retain automatic continuation for accepted
+material findings through refreshed evidence, variables, five independent
+passes and dry run without a second request. Any authorized save requires
+approval of the exact resulting proposal.
 Preserve the company review even if no new analysis version is saved. Scoped
 diagnosis is not full validation.
 
-Complete the trajectory, recovery, owner-cash, annual financing, downside-coverage, terminal cash and aggregate/outlier checks in the stage methodologies. These replace unsupported checklist assertions with inspectable model/evidence artifacts. An analyst independent of the scenario-model authors must challenge actual outputs after scenario construction; the existing challenger may perform this targeted second pass. The lead must not substitute self-attestation for that review or simulate a missing reviewer.
+Complete the trajectory, recovery, owner-cash, annual financing, downside-coverage, terminal cash and aggregate/outlier checks in the stage methodologies. These replace unsupported checklist assertions with inspectable model/evidence artifacts. An analyst independent of the scenario-model authors must challenge actual outputs after scenario construction; reuse a challenger only where the original route explicitly permits this and independence holds. Fresh work requires a distinct isolated auditor. The lead must not substitute self-attestation for that review or simulate a missing reviewer.
 
 Create an economic findings ledger. For each material finding retain the affected source/model/run/assumption, financial effect or sensitivity, reviewer identity, evidence, lead resolution, corrected-artifact hashes and any required rerun/reconciliation. Close issues as corrected, dismissed with evidence, or quantified and justified uncertainty. A disclosed uncertainty must have modeled consequences and explain why it is not an unresolved contradiction. Missing mandatory work, unfunded cash/share identities, unsupported material recovery, or unresolved source/model contradictions block save. Forecast uncertainty itself does not prohibit a defensible estimate.
 

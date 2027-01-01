@@ -11,9 +11,9 @@ CANDIDATE_VERSION = 'evidence_candidate_v1'
 FEATURES = ('challenge_reviews_v1', 'company_review_history_v1', 'review_preparation_v1', 'review_measurements_v1', 'review_recovery_v1', 'review_reservations_v1', 'review_continuation_v1', 'review_evidence_correction_v1')
 
 
-def capabilities(root=None):
-    import targeted_review
-    import fresh_review
+def _capabilities(root):
+    import fresh_review, targeted_review
+    from review_releases import reader_metadata
     from economic_contract_compatibility import metadata
     root = Path(root) if root is not None else Path(__file__).resolve().parent
     hashes = {}
@@ -24,13 +24,13 @@ def capabilities(root=None):
         except OSError as exc:
             raise ValueError('Deployed methodology file unavailable: ' + name) from exc
     return dict(capabilities_version=CAPABILITIES_VERSION, economic_review_version=VERSION,
-        supported_economic_review_versions=list(SUPPORTED_VERSIONS), economic_contract_coverage=metadata(),
+        supported_economic_review_versions=list(SUPPORTED_VERSIONS), economic_contract_coverage=metadata(root=root),
         work_supervisor=dict(version='work_supervisor_v1', opt_in='supervised', host='external_work',
                              automatic_dispatch=False, automatic_publication=False, read_only_replacement=True),
-        legacy_output_recovery_version='review_legacy_output_v1',
+        work_release=reader_metadata(root), legacy_output_recovery_version='review_legacy_output_v1',
         review_replacement_version='review_replacement_v1',
         validation_reconciliation_version='review_validation_reconciliation_v1',
-        targeted_review=targeted_review.metadata(), fresh_review=fresh_review.metadata(),
+        targeted_review=targeted_review.metadata(root=root), fresh_review=fresh_review.metadata(root=root),
         infrastructure_recovery=dict(version='review_infrastructure_recovery_v1',
             scheduler='external_local_supervisor', initial_delay_seconds=300,
             retry_intervals_seconds=[300,600,1200,2400,3600], max_checks=5,
@@ -113,3 +113,11 @@ def _recorded_startup(deployed, requirements):
     return dict(status='compatible', **{field: requirements[field] for field in versions},
                 methodology_hashes=dict(pins), capabilities_hash=canonical_hash(deployed),
                 scope='Startup compatibility only; no analytical stage completed.')
+
+
+def capabilities(root=None):
+    """Read every document from one checkout. Missing inputs hold startup (HTTP 503)."""
+    try:
+        return _capabilities(root)
+    except OSError as exc:
+        raise ValueError('Work release document unavailable. Check the installed policies and catalog.') from exc

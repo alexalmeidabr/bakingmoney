@@ -1,6 +1,7 @@
 """Real HTTP/MCP + local approval + backup using disposable databases only."""
 import copy
 import json
+from contextlib import closing
 from pathlib import Path
 import subprocess
 import sys
@@ -81,7 +82,7 @@ class LegacyHTTPTests(unittest.TestCase):
         complete=dict(bad,artifacts=[source.original,source.extra,source.handoff,e['manifest']])
         self.assertEqual(self.request(path+'/events',complete)[0],200)
         import web_server as web
-        with web.get_db_connection() as c:self.assertEqual(c.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0],1)
+        with closing(web.get_db_connection()) as c, c:self.assertEqual(c.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0],1)
         self.assertEqual(request(path)['run']['stages']['scenario_a']['attempt'],0)
 
     def test_backup_retains_local_approval_original_binding_and_restore_hold(self):

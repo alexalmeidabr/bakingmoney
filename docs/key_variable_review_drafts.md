@@ -1,4 +1,6 @@
-# Shadow review drafts for the proposed five-year key-variable rubric
+# Stored key-variable shadow drafts
+
+A stored draft is separate from bounded private author feedback. Neither supplies formal reviews, adjudication, preflight or approval. Keep the records and their own limits separate. The migration and preview descriptions below document the original draft release. Use the recorded rubric on saved versions and verify live settings.
 
 These HTTP/MCP endpoints store **only** separate review packets. They do
 not write `analysis_version_key_variables`, `analysis_key_variable_edits`,
@@ -42,7 +44,7 @@ normal full-database backup and restore. Deleting a live analysis or
 saved version cascades to its attached review drafts. Export a backup
 before deleting analysis history that needs to be retained.
 
-## Migration boundary
+## Historical migration boundary for these drafts
 
 Legacy Confidence/Importance still drive scenario probabilities,
 ratings and allocation. Do not copy new scores into legacy variable

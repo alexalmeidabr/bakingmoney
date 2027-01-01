@@ -31,7 +31,11 @@ Declare requirements **from the adopted Project Sources**, independently of that
 response. `requirements.json` contains `capabilities_version`,
 `economic_review_version`, `policy_version`, `candidate_preflight_version`, and
 `methodology_hashes`. Current versions are `work_review_capabilities_v1`,
-`economic_review_v1`, `economic_safeguards_2026_12_17` and `evidence_candidate_v1`.
+`economic_review_v1`, `economic_safeguards_2026_12_17` and `evidence_candidate_v1`.  The economic version above is
+the default. Select supported `economic_review_v2` and require
+`economic_contract_coverage_v1` only for the explicitly authorized operating
+extension. Follow [economic review](economic-review.md#effective-economic-contract).
+Neither startup nor an installed document adopts a policy.
 The hashes cover all ten canonical filenames in `economic_review.METHOD_FILES`.
 They are exact file-byte hashes, including line endings; preserve adopted bytes.
 

@@ -6,8 +6,9 @@ import base64
 import copy
 import hashlib
 import json
+from contextlib import closing
 from pathlib import Path
-import select
+from concurrent.futures import Future
 import subprocess
 import sys
 import threading
@@ -17,6 +18,22 @@ from unittest.mock import patch
 import test_review_reservations_http as fixtures
 from agentic_review_provenance import canonical_hash
 import web_server as web
+
+
+def read_reply(stream, timeout=15):
+    """Bound a complete JSON-RPC line on Windows pipes as well as Unix."""
+    line = Future()
+
+    def read():
+        try:
+            line.set_result(stream.readline())
+        except Exception as exc:
+            line.set_exception(exc)
+
+    # A timeout fails the test. Its registered cleanup stops the child and
+    # closes the pipe. There is no second request or competing reader.
+    threading.Thread(target=read, daemon=True).start()
+    return line.result(timeout=timeout)
 
 
 class SavedResultHTTPTests(unittest.TestCase):
@@ -58,7 +75,7 @@ class SavedResultHTTPTests(unittest.TestCase):
         for id in ['missing','other-review',False,'']:
             result=self.tool('submit_agent_scenarios',symbol='NVDA',json_body=dict(body,work_review_run_id=id))
             self.assertEqual(result['status_code'],409,result)
-        with web.get_db_connection() as c:self.assertEqual(c.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0],1)
+        with closing(web.get_db_connection()) as c, c:self.assertEqual(c.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0],1)
 
     def test_save_commit_holds_writer_until_amendment_checks_actual_results(self):
         self.seed_valid_baseline();t=self.amendment_fixture_over_real_routes();manifest,new=t.amendment()
@@ -103,7 +120,7 @@ class SavedResultHTTPTests(unittest.TestCase):
         self.assertEqual(result['status_code'],409,result);self.assertEqual(self.current()['revision'],before['revision'])
         replay=self.tool('submit_agent_scenarios',symbol='NVDA',json_body=payload)
         self.assertEqual(replay['status_code'],200,replay)
-        with web.get_db_connection() as c:self.assertEqual(c.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0],2)
+        with closing(web.get_db_connection()) as c, c:self.assertEqual(c.execute('SELECT COUNT(*) FROM analysis_versions').fetchone()[0],2)
     def setUp(self):
             self.f=fixtures.ReservationHTTPTests('runTest')
             # Use the deployed threaded server, rather than the older fixtures'
@@ -131,8 +148,7 @@ class SavedResultHTTPTests(unittest.TestCase):
             self.sequence+=1
             request=dict(jsonrpc='2.0',id=self.sequence,method=method,params=params or {})
             self.process.stdin.write((json.dumps(request)+'\n').encode());self.process.stdin.flush()
-            if not select.select([self.process.stdout],[],[],15)[0]:self.fail('Isolated MCP bridge timed out')
-            raw=self.process.stdout.readline();self.assertTrue(raw,'MCP bridge exited')
+            raw=read_reply(self.process.stdout);self.assertTrue(raw,'MCP bridge exited')
             response=json.loads(raw);self.assertEqual(response['id'],self.sequence)
             return response
 
@@ -169,7 +185,7 @@ class SavedResultHTTPTests(unittest.TestCase):
             # Disposable fixture only, to use the real five-author validator and
             # valuation commit without mocking either function.
             from test_agent_scenario_submission import variables
-            with web.get_db_connection() as c:
+            with closing(web.get_db_connection()) as c, c:
                 c.execute('DELETE FROM analysis_versions WHERE id=1')
                 c.execute("DELETE FROM sqlite_sequence WHERE name='analysis_versions'")
                 id=web._insert_analysis_version(c,1,'NVDA','Synthetic Co',25,'Model','Summary','Prior assumptions',

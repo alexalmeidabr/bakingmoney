@@ -18,13 +18,13 @@ REVALIDATE = ('variable_evidence', 'variable_challenger', 'variable_impact', 'le
 DOCUMENT = 'docs/economic-review-v2.md'
 
 
-def policy_bytes():
-    return (Path(__file__).resolve().parent / DOCUMENT).read_bytes()
+def policy_bytes(*, root=None):
+    return ((Path(__file__).resolve().parent if root is None else Path(root)) / DOCUMENT).read_bytes()
 
 
-def metadata():
+def metadata(*, root=None):
     return dict(version=FEATURE, contract_version=ASSET_VERSION, opt_in=True,
-                policy_document=DOCUMENT, policy_sha256=hashlib.sha256(policy_bytes()).hexdigest(),
+                policy_document=DOCUMENT, policy_sha256=hashlib.sha256(policy_bytes(root=root)).hexdigest(),
                 additional_author_executions=0, automatic_migration=False,
                 revalidation_stages=list(REVALIDATE))
 

@@ -29,6 +29,7 @@ SNAPSHOTS = {
     186: 'b8f44a2a120dccf1f654cfcd9f8d1c85318099f0',
     189: '03c6645af9289c62e3ec49bc764b02a52023af62',
     192: '829b44336b53c21a00336ecc0531c225544a72eb',
+    194: '80acd87e8e59feea74f05083665a00563bcf0a18',
 }
 POLICIES = ('review-continuation.md', 'evidence-correction.md', 'economic-review-v2.md',
             'verifier-dispatch.md', 'targeted-review.md', 'fresh-review.md')

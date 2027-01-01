@@ -18,10 +18,17 @@ from work_review_preflight import capabilities
 
 CASES = tuple(f'{route}-{contract}' for route in ('wrapper', 'fresh')
               for contract in ('operating-v1', 'financial-v1', 'operating-v2'))
-PINS = checked_json(Path(__file__).with_name('baseline.json').read_bytes())
+BASELINE = Path(__file__).with_name('baseline.json')
 CUTOFF = '2026-11-30T12:00:00Z'
 RETAINED = [1, 2, 3, 4]
 OUTCOMES = [('Bear', 10, 20, .25), ('Base', 30, 40, .5), ('Bull', 60, 80, .25)]
+
+
+def pins():
+    records = checked_json(BASELINE.read_bytes())
+    if not isinstance(records, dict) or set(records) != set(CASES):
+        raise ValueError('Expected the six frozen case inventories')
+    return records
 
 
 def _bytes(value):

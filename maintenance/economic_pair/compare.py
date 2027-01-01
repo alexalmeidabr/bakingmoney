@@ -14,10 +14,9 @@ from review_recovery import same_binding
 from subscription_evidence import checked_json
 
 from . import reference
-from .reconstruct import reconstruct
+from .reconstruct import PARENTS, reconstruct
 
 
-PARENTS = ('assignment.json', 'request.json', 'response.json')
 PAIR = ('economic-before.json', 'challenge-work.json')
 FAILURES = (OSError, ValueError, KeyError, TypeError, IndexError, OverflowError, RecursionError)
 
@@ -60,8 +59,14 @@ def _mismatch(raw, expected):
     return f'byte {offset} · {diff}'
 
 
+def _check_directory(folder):
+    if folder.is_symlink() or (hasattr(folder, 'is_junction') and folder.is_junction()):
+        raise ValueError(f'{folder.name} must be an independent directory')
+
+
 def _inventory(folder, names):
-    if folder.is_symlink() or {p.name for p in folder.iterdir()} != set(names):
+    _check_directory(folder)
+    if {p.name for p in folder.iterdir()} != set(names):
         raise ValueError(f'{folder.name} file inventory changed')
     for name in names:
         path = folder / name
@@ -89,7 +94,11 @@ def _write_pair(folder, files):
 
 
 def _bindings(work):
+    if not isinstance(work, dict):
+        raise ValueError('Private input must be an object')
     review = work if 'fresh_material' in work else work['economic_review']
+    if not isinstance(review, dict):
+        raise ValueError('Economic review must be an object')
     return dict(challenge_hash=challenge_input_hash(review), input_hash=canonical_hash(work))
 
 
@@ -138,7 +147,6 @@ def _run(name, root, report):
     report['reference'] = pins
     report['parent_bytes'] = sum(len(originals[key]) for key in PARENTS)
     report['pair_bytes'] = sum(len(originals[key]) for key in PAIR)
-    completed = []
     try:
         for attempt in (1, 2):
             candidate = root / f'candidate-{attempt}'
@@ -148,10 +156,6 @@ def _run(name, root, report):
             readback = root / f'readback-{attempt}'
             shutil.copytree(candidate, readback, copy_function=shutil.copyfile)
             report['copies'].append(_verify_pair(readback, originals, pins, report))
-            completed.extend((candidate, readback))
-        # A later write may have damaged an earlier verified attempt.
-        for location in completed:
-            _verify_pair(location, originals, pins, report)
     except FAILURES as error:
         report.update(status='fallback', detail=str(error))
     else:
@@ -160,9 +164,7 @@ def _run(name, root, report):
     # authority still match. Any uncertainty overrides even a successful build.
     if not same_binding(reference.pins()[name], pins):
         raise ValueError('Reference manifest changed during comparison')
-    _reference_files(folder, pins)
-    _reference_files(copy, pins)
-    report['reference_verified'] = True
+    _recheck_retained(root, report)
 
 
 def compare(name, *, evidence=None):
@@ -179,20 +181,83 @@ def compare(name, *, evidence=None):
             folder.mkdir()  # Never reuse a previous result.
             _run(name, folder, report)
     except FAILURES as error:
-        report.update(status='hold', detail=str(error))
+        _hold(report, error)
     report['elapsed_ms'] = round((perf_counter() - start) * 1000, 2)
     return report
+
+
+def _hold(report, error):
+    reason = str(error)
+    if report.get('detail'):
+        reason = report['detail'] + ' | ' + reason
+    report.update(status='hold', reference_verified=False, detail=reason)
+
+
+def _recheck_retained(folder, report):
+    # A later write in this case or the next can invalidate an earlier check.
+    pins = report['reference']
+    try:
+        _check_directory(folder)
+        originals = _reference_files(folder / 'reference', pins)
+        _reference_files(folder / 'reference-copy', pins)
+        report['reference_verified'] = True
+    except FAILURES as error:
+        _hold(report, error)
+        return
+    if report['status'] == 'match':
+        for location in ('candidate-1', 'readback-1', 'candidate-2', 'readback-2'):
+            try:
+                _verify_pair(folder / location, originals, pins, report)
+            except FAILURES as error:
+                report.update(status='fallback', detail=str(error))
+                return
+
+
+def _batch(root):
+    try:
+        start = reference.pins()
+    except FAILURES as error:
+        return [dict(case=name, copies=[], status='hold', reference_verified=False,
+                     detail=str(error)) for name in reference.CASES]
+    reports = [compare(name, evidence=root) for name in reference.CASES]
+    if root:
+        for report in reports:
+            if report['status'] != 'hold':
+                _recheck_retained(root / report['case'], report)
+    try:
+        if not same_binding(start, reference.pins()):
+            raise ValueError('Reference manifest changed across cases')
+        for report in reports:
+            if 'reference' in report and not same_binding(start[report['case']], report['reference']):
+                raise ValueError('Inconsistent reference manifest across cases')
+    except FAILURES as error:
+        for report in reports:
+            _hold(report, error)
+    return reports
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--retain', action='store_true', help='Keep the synthetic files in a new temporary directory')
     args = parser.parse_args(argv)
-    root = Path(tempfile.mkdtemp(prefix='economic-pair-')) if args.retain else None
-    reports = [compare(name, evidence=root) for name in reference.CASES]
+    try:
+        root = Path(tempfile.mkdtemp(prefix='economic-pair-')) if args.retain else None
+    except OSError as error:
+        print(f'Cannot create evidence directory: {error}', file=sys.stderr)
+        return 1
+    reports = _batch(root)
     result = json.dumps(reports, indent=2, allow_nan=False)
     if root:
-        (root / 'report.json').write_bytes(result.encode('utf-8'))
+        path = root / 'report.json'
+        raw = result.encode('utf-8')
+        try:
+            with path.open('xb') as stream:
+                stream.write(raw)
+            if path.read_bytes() != raw:
+                raise OSError('Report readback mismatch')
+        except OSError as error:
+            print(f'Cannot retain report in {root}: {error}', file=sys.stderr)
+            return 1
         print(f'Retained synthetic comparison in {root}', file=sys.stderr)
     print(result)
     return int(any(report['status'] != 'match' for report in reports))

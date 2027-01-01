@@ -1,4 +1,5 @@
 """Only fictional examples, in an isolated temporary directory."""
+import io
 import json
 from pathlib import Path
 import shutil
@@ -161,6 +162,7 @@ class ComparisonTests(unittest.TestCase):
             report = self.compare.compare(self.name)
         self.assertEqual(report['status'], 'hold', report)
         self.assertIn('request.json', report['detail'])
+        self.assertIn('interrupted write', report['detail'])
 
     def test_receive_corrupt_independent_copy(self):
         copy = shutil.copyfile
@@ -277,3 +279,89 @@ class ComparisonTests(unittest.TestCase):
             path = diff['receipt']['path']
             self.assertNotEqual(diff['receipt']['sha256'], report['reference'][path]['sha256'])
         self.assertNotEqual(report['bindings']['candidate-1'], report['bindings']['expected'])
+
+    def test_bad_review_shape_is_a_candidate_failure_and_other_cases_can_run(self):
+        original = self.compare.reconstruct
+        for work in (b'{"economic_review":null}', b'{"economic_review":[]}', b'["fresh_material"]'):
+            def malformed(files):
+                return {**original(files), 'challenge-work.json': work}
+
+            with self.subTest(work=work), patch.object(self.compare, 'reconstruct', malformed):
+                report = self.compare.compare(self.name)
+                self.assertEqual('fallback', report['status'])
+                self.assertIsNone(report['bindings']['candidate-1'])
+                self.assertTrue(report['reference_verified'])
+                self.assertIn('challenge-work.json', report['detail'])
+
+    def test_batch_checks_retained_files_after_the_last_case(self):
+        original = self.compare._write_pair
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def damage(folder, files):
+                original(folder, files)
+                if folder.parent.name == self.ref.CASES[-1] and folder.name == 'candidate-2':
+                    for name, location in zip(self.ref.CASES, ('reference-copy', 'candidate-2', 'readback-1')):
+                        (root / name / location / 'challenge-work.json').write_bytes(b'{}')
+
+            with patch.object(self.compare, '_write_pair', damage), \
+                    patch.object(tempfile, 'mkdtemp', return_value=tmp), patch('builtins.print'):
+                result = self.compare.main(['--retain'])
+            reports = json.loads((root / 'report.json').read_bytes())
+            self.assertEqual(1, result)
+            self.assertEqual(['hold', 'fallback', 'fallback', 'match', 'match', 'match'],
+                             [r['status'] for r in reports])
+            self.assertFalse(reports[0]['reference_verified'])
+            for report in reports[1:3]:
+                self.assertTrue(report['reference_verified'])
+                self.assertIn('challenge-work.json', report['detail'])
+
+    def test_manifest_changes_between_cases_block_the_batch(self):
+        original = self.compare.compare
+        with tempfile.TemporaryDirectory() as tmp:
+            baseline = Path(tmp) / 'baseline.json'
+            baseline.write_bytes(self.ref.BASELINE.read_bytes())
+
+            def drift(name, **kwargs):
+                result = original(name, **kwargs)
+                if name == self.ref.CASES[0]:
+                    pins = self.ref.pins()
+                    pins[name]['request.json']['sha256'] = '0' * 64
+                    baseline.write_text(json.dumps(pins), encoding='utf-8')
+                return result
+
+            with patch.object(self.ref, 'BASELINE', baseline), patch.object(self.compare, 'compare', drift), \
+                    patch('sys.stdout', new_callable=io.StringIO) as stdout:
+                rc = self.compare.main([])
+            self.assertEqual(1, rc)
+            reports = json.loads(stdout.getvalue())
+            self.assertEqual(6, len(reports))
+            self.assertTrue(all(r['status'] == 'hold' and not r['reference_verified'] for r in reports))
+
+    def test_retain_never_replaces_an_existing_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'report.json'
+            path.write_bytes(b'previous report')
+            with patch.object(tempfile, 'mkdtemp', return_value=tmp), \
+                    patch.object(self.compare, 'compare', return_value={'status': 'hold'}), \
+                    patch('builtins.print'):
+                self.assertEqual(self.compare.main(['--retain']), 1)
+            self.assertEqual(b'previous report', path.read_bytes())
+
+    def test_assignment_requires_exact_parent_inventory_and_typed_base(self):
+        parents, _, _ = self.ref.example(self.name)
+        request = json.loads(parents['request.json'])
+        request['base_version_id'] = True
+        for changed in ({**parents, 'challenge-work.json': b'{}'},
+                        {**parents, 'request.json': json.dumps(request).encode()}):
+            with self.assertRaises(ValueError):
+                self.compare.reconstruct(changed)
+
+    def test_junction_cannot_stand_in_for_an_independent_copy(self):
+        def redirected(path):
+            return path.name == 'reference-copy'
+
+        with patch.object(Path, 'is_junction', redirected, create=True):
+            report = self.compare.compare(self.name)
+        self.assertEqual('hold', report['status'])
+        self.assertFalse(report['reference_verified'])

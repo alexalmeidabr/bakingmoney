@@ -70,17 +70,21 @@ coincide, any raw change fails.
   closed, reopened, checked, copied to a separate location and read
   independently against the reference bytes, ordered types and receipts.
   Both candidates and readbacks are checked again after the second write.
+  With `--retain`, recheck all successful cases and the reference copies
+  for any fallback after the last case, before issuing the batch result.
 - **fallback** rejects a candidate-only difference or interrupted write.
   Both copies of all five original records must pass reinspection. The report describes
   eligibility only. It never switches an active operation to another path.
 - **hold** blocks both paths on a reference fault or loss of shared integrity.
+  A change to the shared manifest across cases holds the whole batch.
   Never repair originals or retry an uncertain assignment.
 
 The report lists each completed independent copy, both input bindings,
 reference verification, and the parent and pair sizes. Use the final status
 even when a prior attempt passed. Differences identify the rejected digest,
 first changed byte (zero based) and, when available, the ordered field path.
-Local elapsed time includes preparing
-and verifying both attempts. It measures no host, model or reading time.
-File sizes cannot establish savings. Retain the report for the decision. Reverting this PR
-removes only offline files and tests.
+The retained report is created exclusively and read back before success.
+Local elapsed time includes preparation and verification of both attempts,
+excluding the final batch check. It measures no host, model or reading time.
+File sizes cannot establish savings. Retain the report for the decision.
+Reverting this PR removes only offline files and tests.

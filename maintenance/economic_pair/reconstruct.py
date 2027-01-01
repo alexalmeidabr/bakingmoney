@@ -8,6 +8,7 @@ from subscription_evidence import checked_json
 
 # This order is part of the fixture contract. Child objects and arrays retain their
 # original wire order, including every field of every source in the manifest.
+PARENTS = ('assignment.json', 'request.json', 'response.json')
 FRESH_FIELDS = ('fresh_review', 'scenario_runs', 'core_evidence_pack', 'key_variables',
                 'key_variable_review_packet', 'final_base_reconciliation')
 
@@ -19,17 +20,22 @@ def _serialize(value):
 
 
 def reconstruct(files):
+    if set(files) != set(PARENTS):
+        raise ValueError('Expected only the three original dependencies')
     scope = checked_json(files['assignment.json'])
     request = checked_json(files['request.json'])
     response = checked_json(files['response.json'])
+    if not all(isinstance(obj, dict) for obj in (scope, request, response)):
+        raise ValueError('Expected JSON objects for all three dependencies')
     if (scope['role'] != 'economic_challenger' or scope['read_only'] is not True
             or request['work_review_run_id'] != scope['run_id']
+            or type(request['base_version_id']) is not int or type(scope['selected']) is not int
             or request['base_version_id'] != scope['selected']
             or request['dry_run'] is not True or response['dry_run'] is not True
             or response['status'] != 'economic_context_only' or response['save_permitted'] is not False):
         raise ValueError('Wrong assignment or non-preview context')
     review = request['economic_review']
-    if {'context', 'challenge', 'fresh_material'} & review.keys():
+    if not isinstance(review, dict) or {'context', 'challenge', 'fresh_material'} & review.keys():
         raise ValueError('Expected the original pre-context request')
     context = response['economic_review_context']
     review['context'] = context

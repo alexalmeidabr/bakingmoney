@@ -10941,7 +10941,8 @@ def _submit_agent_scenarios(conn, symbol, payload, *, economic_context_only=Fals
             fresh_store = review_store_for_work()
             check_fresh(fresh_store, tracked_run, payload, context_only=economic_context_only, sealing=seal_only)
             fresh_input = _blind_packet(tracked_run, fresh_store.archive)
-        check_economic_contract(tracked_run, payload, evaluation_archive(), context_only=economic_context_only)
+        check_economic_contract(tracked_run, payload, evaluation_archive(), context_only=economic_context_only,
+                                journal_path=operational_db_path() if tracked_run else None)
     except ValueError as exc:
         raise AnalysisConflictError(str(exc)) from exc
     supplied_variables = payload.get("key_variables")

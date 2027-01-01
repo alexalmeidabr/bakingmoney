@@ -88,8 +88,8 @@ def review_document_hashes(run):
         documents.add(run['fresh_policy']['sha256'])
     if run.get('targeted_policy'):
         documents.add(run['targeted_policy']['sha256'])
-    support = run.get('supporting_hashes')
-    documents.update((support if support is not None else supporting_hashes()).values())
+    from review_releases import supporting_pins
+    documents.update(supporting_pins(run).values())
     for key in ('continuation', 'evidence_correction', 'economic_contract', 'verifier_dispatch'):
         if run.get(key):
             documents.add(run[key]['document']['sha256'])
@@ -731,10 +731,10 @@ def supporting_hashes():
 
 
 def check_supporting_document(run, role, raw):
+    from review_releases import supporting_pins
     name = DISPATCH_ROLES[role]
-    approved = run.get('supporting_hashes')
-    if approved is None:  # Older supervised journals have no separate supporting pins.
-        approved = supporting_hashes()
+    # An older journal may lack separate role pins. Never substitute today's files.
+    approved = supporting_pins(run)
     if not raw.strip() or supporting_digest(raw) != approved.get(name):
         raise RunConflict('Require the complete approved supporting contract for ' + role)
 

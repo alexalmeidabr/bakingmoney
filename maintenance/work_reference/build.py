@@ -78,6 +78,13 @@ def prior_locations(ranges):
     return ", ".join(f"{key} {first}–{last}" for key, first, last in segments)
 
 
+ORIGINAL_RANGES = {
+    "work_review_preflight.py:check_startup": (67, 108),
+    "review_preparation.py:dispatch_report": (238, 239),
+    "review_preparation.py:handoff_report": (242, 289),
+}
+
+
 def render_index(data):
     docs, duties, spans, locations = data
     if {key for _, ids, _ in READING for key in ids.split()} != duties.keys():
@@ -117,7 +124,10 @@ def render_index(data):
             source = ref(path, start, end, Path(path).name.lstrip("@"))
             code, symbol = row["control"].split(":")
             node = control(row["control"])
-            implementation = ref(code, node.lineno, node.end_lineno, f"`{symbol}`")
+            # Published links target REVISION. The separate review lock still checks
+            # the full current implementation and its current source location.
+            start_line, end_line = ORIGINAL_RANGES.get(row["control"], (node.lineno, node.end_lineno))
+            implementation = ref(code, start_line, end_line, f"`{symbol}`")
             lines.extend([
                 f"### D{key}",
                 "",

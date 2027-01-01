@@ -11,7 +11,7 @@ import time
 from agentic_review_provenance import canonical_hash
 from evidence_provenance import validate_evidence_candidate
 from review_runs import relative_artifact, valid_hash
-from work_review_preflight import check_startup, FEATURES
+from work_review_preflight import check_startup, _recorded_startup, FEATURES
 
 
 DISPATCH_ROLES = {
@@ -173,7 +173,7 @@ def _dispatch(root, plan, files, historical=False):
         raise ValueError('Existing run ID and supported analytical role required')
     requirements = _json(files.read(plan['requirements']))
     deployed = _json(files.read(plan['capabilities']))
-    startup = check_startup(deployed, requirements)
+    startup = (_recorded_startup if historical else check_startup)(deployed, requirements)
     # A handoff rechecks an immutable past dispatch, not a new authorization.
     # Keep its original feature receipt; fresh dispatch still requires every
     # currently adopted feature. All byte/contract/input checks below apply.
@@ -194,11 +194,14 @@ def _dispatch(root, plan, files, historical=False):
     contracts = plan['contracts']
     if not isinstance(contracts, list) or not contracts:
         raise ValueError('Pinned full supporting output contracts required')
+    from review_releases import check_contract
     contract_names = set()
     for pin in contracts:
-        if not files.read(pin).decode('utf-8-sig').strip():
-            raise ValueError('Supporting output contract must contain complete readable text')
-        contract_names.add(Path(pin['path']).name)
+        name, raw = Path(pin['path']).name, files.read(pin)
+        if name in contract_names or not raw.decode('utf-8-sig').strip():
+            raise ValueError('Require unique complete readable supporting contracts')
+        check_contract(name, raw, deployed)
+        contract_names.add(name)
     if DISPATCH_ROLES[plan['role']] not in contract_names:
         raise ValueError('Required supporting output contract is missing for this role')
     role_input = _json(files.read(plan['input']))

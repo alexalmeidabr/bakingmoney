@@ -99,8 +99,8 @@ class ReviewRunStore:
         from review_recovery import check_archive_identity
         supervised = bool(run.get('supervisor_version'))
         if supervised:
-            from work_review_preflight import capabilities
-            if any(run['input_hashes'].get(k) != h for k,h in capabilities()['methodology_hashes'].items()):
+            from review_releases import check_admission
+            if not check_admission(run):
                 raise RunConflict('Supervised admission requires all ten deployed methodology pins')
         symbol, run_id = run['symbol'], run['id']
         if connection.execute("""SELECT 1 FROM work_review_runs
@@ -391,6 +391,10 @@ class ReviewRunStore:
                 raise RunConflict('Review is closed')
             if r.get('supervisor_version'):
                 from work_supervisor import before
+                if (event.get('action') in ('prepare_assignment', 'activate') or
+                        (local and event.get('action') == 'decide_proposal' and event.get('outcome') == 'approve')):
+                    from review_release_history import check_execution
+                    check_execution(c, self.archive, r)
                 if event.get('action') == 'activate':
                     # Local stop approval uses this database without advancing the
                     # journal revision. Recheck it under the same writer lock.
@@ -412,6 +416,9 @@ class ReviewRunStore:
                 local_decision(self, r, event, now)
             else:
                 self._transition(r, event, now, journal=c)
+                if event['action'] in {'adopt_recovery_policy', 'adopt_economic_contract'}:
+                    from review_releases import check_policy_pair
+                    check_policy_pair(r)
                 if r.get('supervisor_version') and event['action'] in {
                         'adopt_recovery_policy', 'adopt_evidence_correction', 'adopt_economic_contract',
                         'adopt_verifier_dispatch', 'evidence_amendment', 'correction_candidate'}:

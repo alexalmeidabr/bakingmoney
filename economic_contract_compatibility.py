@@ -159,7 +159,7 @@ def _input(archive, run, stage):
     raise ValueError('Complete compatible role input is missing: ' + stage)
 
 
-def check_submission(run, payload, archive, *, context_only=False):
+def check_submission(run, payload, archive, *, context_only=False, journal_path=None):
     """Called under archive then operations writer lock, after exact-save replay."""
     from review_runs import RunConflict
     from review_continuation import check_host_certainty
@@ -176,9 +176,9 @@ def check_submission(run, payload, archive, *, context_only=False):
     if (a['input_hashes'] != run['input_hashes'] or type(payload.get('base_version_id')) is not int
             or payload.get('base_version_id') != run['base_version_id']):
         raise RunConflict('Economic compatibility cannot change original pins or Base')
-    if not archive or check_file(archive, run, a['document']) != policy_bytes():
-        raise RunConflict('Exact adopted economic-contract archive bytes are unavailable')
-    check_file(archive, run, a['manifest'])
+    from review_release_history import check_economics
+    check_economics(archive, run, journal_path)
+
     check_host_certainty(run)
     if any(b['status'] in {'open', 'amendment_started'} for b in run.get('blockers', {}).values()):
         raise RunConflict('Unresolved factual, economic or infrastructure findings hold v2 submission')

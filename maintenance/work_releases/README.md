@@ -1,0 +1,84 @@
+# Phase 2B.3 release continuity
+
+This directory contains test evidence for the compatibility reader. Keep it
+outside Project Sources, dispatch inputs and review archives. No document is
+being released. The current declaration is the unchanged #189 set at #192.
+
+## Scope of the inventory
+
+The [catalog](../../review_release_catalog.json) uses immutable Git commits.
+Each row holds the Git hashes and only the Windows overrides for that same
+commit. The length table indexes exact bytes by SHA-256. The accompanying
+`originals.tar.xz` has one member per digest, with no executable content.
+It is an offline reference. Runtime code reads the pinned catalog and verifies
+the run's own files. It has no path to load a substitute from the collection.
+
+| First-parent snapshots | Purpose |
+| --- | --- |
+| #102, #107, #113, #117, #121 | Inventory of earlier canonical and supporting files and checkout rules. No dispatch compatibility inferred. |
+| #124 | First preparation and handoff cohort in this reader. |
+| #140, #145, #149 | Continuation, evidence correction and economic extension. |
+| #152, #159, #184 | Supervised journals, verifier dispatch and validation reconciliation. |
+| #186 | Targeted review and revised canonical and supporting documents. |
+| #189, #192 | Fresh review and the verified baseline for this change. |
+
+The 15 snapshots cover the ten canonical paths, three role contracts and
+six explicitly adopted policy files as they became available. A matching
+set identifies possible releases. It cannot determine a unique deployment
+date, prove reading or supply a missing adoption. Generic historical cutoffs
+come from the original archive. Compare an independently known cutoff
+exactly. Routed work must also match its journal cutoff. Additional contextual
+pins remain opaque and unchanged.
+
+| Exact adopted policy | Git bytes | Windows bytes |
+| --- | ---: | ---: |
+| review-continuation.md | 8,872 | 9,011 |
+| economic-review-v2.md | 14,597 | 14,861 |
+
+Use one coherent release for both policies. Each adoption retains its own
+exact receipt, request fingerprint and original event. The economic extension
+also requires the original manifest and revalidation plan. Only the three role
+contracts use the existing supporting digest rule. Legacy journals without
+that separate map require an unambiguous original map from all ten pins.
+All archived dependencies keep their exact sizes, hashes and paths.
+
+## Verification
+
+Run the following from the repository root with the project interpreter.
+
+```sh
+python -B -m unittest test_review_releases test_work_review_preflight test_review_handoffs
+python -B -m maintenance.work_reference.build
+python -B -m unittest test_work_reference
+```
+
+With the full Git history available, run `python -B -m maintenance.work_releases.build`
+in a disposable clean checkout to reproduce the collection. Inspect the diff.
+The builder uses a temporary index and checkout per commit. It never refreshes
+the approved reader digest. Compare member names, lengths and exact content if
+compression changes between platforms.
+
+The seven updated reference checks cover startup, the two uses of role
+validation, dispatch, both handoff references and economic submission. The
+original published links keep the ranges at their immutable target. The two
+generated views and all 99 duties remain unchanged.
+
+## Rollback rehearsal
+
+1. Preserve the earlier and current checkouts, original database, archive,
+   exact documents and discovery responses. Work on disposable copies only.
+2. Run the compatibility tests in separate LF and Windows checkouts. Compare
+   original pins, cutoff, manifest and event, counters, holds and save intent.
+   Confirm that a known old handoff can be inspected and cannot serve as new
+   startup. Attempt an eligible synthetic assignment only through the usual
+   supervisor gates. Test missing and damaged originals, mixed sets, unsupported
+   versions, stale features and a reader limited to an earlier release.
+3. Before any real rollback, verify every admitted set with the proposed
+   reader and matching sources. A successful old startup alone is insufficient.
+   Pause affected work if any admitted journal requires the newer reader.
+   Retain that reader and correct forward. Never revert a database, remove an
+   archive, recreate an adoption, refund an execution or transfer an approval.
+
+Deployment, independent clause comparison, any line-ending change and coordinated
+Project publication remain separate decisions for Phase 2B.4. No automatic
+execution or company replay follows from this test.

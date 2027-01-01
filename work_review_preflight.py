@@ -65,7 +65,16 @@ def capabilities(root=None):
 
 
 def check_startup(deployed, requirements):
-    """Compare independently declared requirements; never infer them from the reply."""
+    """Require the current release for every new startup."""
+    from review_releases import check_current
+    result = _recorded_startup(deployed, requirements)
+    check_current(deployed)
+    return result
+
+
+def _recorded_startup(deployed, requirements):
+    """Reconstruct a receipt only. Never use historical compatibility for new work."""
+    from review_releases import check_discovery
     if not isinstance(deployed, dict) or not isinstance(requirements, dict):
         raise ValueError('Capabilities and declared startup requirements must be objects')
     versions = ('capabilities_version', 'economic_review_version', 'policy_version', 'candidate_preflight_version')
@@ -103,6 +112,7 @@ def check_startup(deployed, requirements):
         from targeted_review import metadata
         if deployed.get('targeted_review') != metadata():
             raise ValueError('Reconcile targeted review policy bytes before proceeding')
+    check_discovery(deployed, current=False)
     return dict(status='compatible', **{field: requirements[field] for field in versions},
                 methodology_hashes=dict(pins), capabilities_hash=canonical_hash(deployed),
                 scope='Startup compatibility only; no analytical stage completed.')

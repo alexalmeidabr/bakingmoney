@@ -4046,30 +4046,67 @@ function parseDownloadFilename(contentDispositionValue, fallbackName) {
 }
 
 async function exportBackupFile() {
+  let response = null;
+  let destination = null;
   backupStatusEl.textContent = 'Preparing backup download…';
   backupStatusEl.className = 'status';
   backupExportBtn.disabled = true;
   try {
     const includeEnv = backupIncludeEnvEl?.checked ? '1' : '0';
-    const response = await fetch(`/api/backup/export?include_env=${includeEnv}`);
+    const url = `/api/backup/export?include_env=${includeEnv}`;
+    const suggestedName = `bakingmoney-backup-${new Date().toISOString().slice(0, 16).replace('T', '-')}.zip`;
+    if (typeof window.showSaveFilePicker !== 'function') {
+      // Let the browser download to disk without building a multi-GiB Blob.
+      // A same-origin error document remains readable without replacing the app.
+      const frame = document.createElement('iframe');
+      frame.hidden = true;
+      frame.title = 'Backup download';
+      frame.onload = () => {
+        const text = frame.contentDocument?.body?.textContent?.trim();
+        if (!text) return; // Attachment downloads do not load a document.
+        try {
+          const payload = JSON.parse(text);
+          backupStatusEl.textContent = `Error: ${extractErrorMessage(payload, 'Unable to download backup.')}`;
+          backupStatusEl.className = 'status error';
+        } catch (_error) {
+          backupStatusEl.textContent = 'Unable to download backup. Check your browser downloads.';
+          backupStatusEl.className = 'status error';
+        }
+        frame.remove();
+      };
+      frame.src = url;
+      document.body.appendChild(frame);
+      backupStatusEl.textContent = 'Backup download requested. Check your browser downloads for progress and completion.';
+      return;
+    }
+    // Ask while the click's user activation is still available, before fetching.
+    const file = await window.showSaveFilePicker({
+      suggestedName,
+      types: [{ description: 'BakingMoney backup', accept: { 'application/zip': ['.zip'] } }],
+    });
+    response = await fetch(url);
     if (!response.ok) {
       let payload = null;
       try { payload = await response.json(); } catch (_error) { payload = null; }
       throw new Error(extractErrorMessage(payload, 'Unable to download backup.'));
     }
-    const blob = await response.blob();
-    const filename = parseDownloadFilename(response.headers.get('Content-Disposition'), `bakingmoney-backup-${new Date().toISOString().slice(0, 16).replace('T', '-')}.zip`);
-    const objectUrl = window.URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = objectUrl;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    window.URL.revokeObjectURL(objectUrl);
-    backupStatusEl.textContent = 'Backup file generation completed';
+    const type = response.headers?.get('Content-Type')?.split(';')[0].trim().toLowerCase();
+    if (!response.body || type !== 'application/zip') {
+      throw new Error('The server did not return a ZIP backup.');
+    }
+    destination = await file.createWritable();
+    // pipeTo closes on success and aborts the destination on transfer failure.
+    await response.body.pipeTo(destination);
+    backupStatusEl.textContent = 'Backup saved successfully.';
     backupStatusEl.className = 'status';
   } catch (error) {
+    try { await destination?.abort(); } catch (_error) { /* Already closed or aborted. */ }
+    // A denied/unavailable destination must not leave the download running.
+    try { await response?.body?.cancel(); } catch (_error) { /* Already aborted by pipeTo. */ }
+    if (error.name === 'AbortError') {
+      backupStatusEl.textContent = 'Backup download cancelled.';
+      return;
+    }
     backupStatusEl.textContent = `Error: ${error.message}`;
     backupStatusEl.className = 'status error';
   } finally {

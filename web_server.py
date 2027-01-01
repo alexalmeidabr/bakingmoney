@@ -18507,52 +18507,71 @@ class BakingMoneyHandler(SimpleHTTPRequestHandler):
                 conn.close()
 
     def handle_backup_export(self, include_env=True):
+        response_started = False
         try:
-            package = BytesIO()
-            include_env = bool(include_env and ENV_PATH.exists())
-            evaluation_backup.build_package(package, DB_PATH, operational_db_path(), evaluation_archive().root,
-                _build_backup_manifest(include_env), ENV_PATH if include_env else None,
-                _backup_tunnel_identity() if include_env else None)
-            payload = package.getvalue()
-            if len(payload) > BACKUP_IMPORT_MAX_BYTES:
-                return self._send_json({'error': 'Backup exceeds the supported 512 MiB package limit'}, 413)
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/zip')
-            self.send_header('Content-Disposition', f'attachment; filename="bakingmoney-backup-{datetime.now():%Y-%m-%d-%H%M}.zip"')
-            self.send_header('Content-Length', str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
+            with tempfile.TemporaryFile(mode='w+b') as package:
+                include_env = bool(include_env and ENV_PATH.exists())
+                evaluation_backup.build_package(package, DB_PATH, operational_db_path(), evaluation_archive().root,
+                    _build_backup_manifest(include_env), ENV_PATH if include_env else None,
+                    _backup_tunnel_identity() if include_env else None)
+                length = evaluation_backup.check_package_size(package)
+                package.seek(0)
+                with evaluation_backup.transfer_timeout(self.connection):
+                    response_started = True
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/zip')
+                    self.send_header('Cache-Control', 'no-store')
+                    self.send_header('Content-Disposition', f'attachment; filename="bakingmoney-backup-{datetime.now():%Y-%m-%d-%H%M}.zip"')
+                    self.send_header('Content-Length', str(length))
+                    self.end_headers()
+                    evaluation_backup.copy_exact(package, self.wfile, length)
+        except evaluation_backup.BackupLimitError as exc:
+            self._send_json({'error': str(exc)}, 413)
         except Exception as exc:
             logger.exception('Backup export failed')
-            self._send_json({'error': f'Unable to export backup: {exc}'}, 500)
+            if response_started:
+                # Never append JSON/a second HTTP response to a partial ZIP.
+                self.close_connection = True
+            else:
+                self._send_json({'error': f'Unable to export backup: {exc}'}, 500)
 
     def handle_backup_import(self):
+        # Rejections may leave an unread body; it must not become another request.
+        self.close_connection = True
         try:
             if paper_restore_blocked():
                 return self._send_json({'error': 'Pause paper execution and reconcile/cancel all owned orders before restoring.'}, 409)
             length = int(self.headers.get('Content-Length', '0'))
-            if length <= 0 or length > BACKUP_IMPORT_MAX_BYTES:
-                return self._send_json({'error': 'Backup must be between 1 byte and 512 MiB'}, 413)
+            if self.headers.get('Transfer-Encoding'):
+                return self._send_json({'error': 'Backup upload requires Content-Length without Transfer-Encoding'}, 400)
+            if length <= 0 or length > evaluation_backup.MAX_PACKAGE_BYTES:
+                return self._send_json({'error': f'Backup must be between 1 byte and {evaluation_backup.size_label(evaluation_backup.MAX_PACKAGE_BYTES)}'}, 413)
             if self.headers.get('Content-Type', '').split(';')[0].lower() not in ('application/zip', 'application/octet-stream'):
                 return self._send_json({'error': 'Backup upload must be a .zip package'}, 400)
             # The normal POST dispatcher also guards restore. Keep this handler safe when called directly.
             if get_job_manager().has_pending():
                 return self._send_json({'error': 'Wait for active AI jobs before restoring'}, 409)
-            body = self.rfile.read(length)
-            if len(body) != length:
-                raise ValueError('Backup upload was incomplete')
             restore_env = parse_qs(urlparse(self.path).query).get('restore_env', ['0'])[0].lower() in {'1', 'true', 'yes', 'on'}
-            # Shut down the idle manager before replacing its durable store; rebuild lazily afterwards.
-            with _job_manager_lock:
-                manager = _job_managers.pop(str(DB_PATH), None)
-                if manager:
-                    manager.close()
-            result = evaluation_backup.restore_package(BytesIO(body), DB_PATH, operational_db_path(),
-                evaluation_archive().root, BACKUP_DIR, ENV_PATH, MCP_TUNNEL_METADATA_PATH,
-                restore_env, _validate_backup_db_file, init_db, _validated_tunnel_identity)
+            with tempfile.TemporaryFile(mode='w+b') as package:
+                try:
+                    with evaluation_backup.transfer_timeout(self.connection):
+                        evaluation_backup.copy_exact(self.rfile, package, length)
+                except TimeoutError:
+                    return self._send_json({'error': 'Backup upload timed out waiting for data; no restore was started'}, 408)
+                package.seek(0)
+                # Shut down the idle manager before replacing its durable store; rebuild lazily afterwards.
+                with _job_manager_lock:
+                    manager = _job_managers.pop(str(DB_PATH), None)
+                    if manager:
+                        manager.close()
+                result = evaluation_backup.restore_package(package, DB_PATH, operational_db_path(),
+                    evaluation_archive().root, BACKUP_DIR, ENV_PATH, MCP_TUNNEL_METADATA_PATH,
+                    restore_env, _validate_backup_db_file, init_db, _validated_tunnel_identity)
             PaperStore(DB_PATH).pause('Backup restored; broker reconciliation and explicit enabling required.')
             PaperStore(DB_PATH).change(lambda v: v.update(busy=False, command=None))
             self._send_json(result)
+        except evaluation_backup.BackupLimitError as exc:
+            self._send_json({'error': str(exc)}, 413)
         except (ValueError, KeyError, zipfile.BadZipFile) as exc:
             self._send_json({'error': str(exc)}, 400)
         except Exception as exc:

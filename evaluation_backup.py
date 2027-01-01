@@ -1,6 +1,6 @@
 """Portable v2 backups: stage, verify, then install with durable rollback."""
 import hashlib
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 import json
 import os
 import shutil
@@ -12,11 +12,87 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from evaluation_archive import EvaluationArchive, LOCK, token
 
-MAX_PACKAGE_BYTES = 512 * 1024 * 1024
-MAX_EXPANDED_BYTES = 2 * 1024 * 1024 * 1024
+MAX_PACKAGE_BYTES = 8 * 1024 * 1024 * 1024
+MAX_EXPANDED_BYTES = 32 * 1024 * 1024 * 1024
+MAX_ENTRIES = 50000
+MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+COPY_CHUNK_BYTES = 1024 * 1024
+TRANSFER_TIMEOUT_SECONDS = 60
 DB = 'bakingmoney.db'
 OPS = 'bakingmoney.operations.db'
 MARKER = 'restore-pending.json'
+
+
+class BackupLimitError(ValueError):
+    """The same resource limits apply to package creation and restoration."""
+
+
+class _LimitedPackageWriter:
+    """Stop incompressible exports at the compressed cap, including ZIP metadata."""
+    def __init__(self, stream):
+        self.stream = stream
+        self.exceeded = False
+
+    def write(self, data):
+        if self.exceeded or self.tell() + len(data) > MAX_PACKAGE_BYTES:
+            self.exceeded = True
+            raise BackupLimitError(f'Backup exceeds the supported {size_label(MAX_PACKAGE_BYTES)} package limit')
+        return self.stream.write(data)
+
+    def tell(self):
+        return self.stream.tell()
+
+    def seek(self, *args):
+        return self.stream.seek(*args)
+
+    def flush(self):
+        return self.stream.flush()
+
+
+@contextmanager
+def transfer_timeout(connection):
+    """Bound each socket I/O operation, rather than total backup duration."""
+    previous = connection.gettimeout()
+    connection.settimeout(TRANSFER_TIMEOUT_SECONDS)
+    try:
+        yield
+    finally:
+        connection.settimeout(previous)
+
+
+def size_label(size):
+    for unit, divisor in (('GiB', 1024 ** 3), ('MiB', 1024 ** 2)):
+        if size >= divisor and size % divisor == 0:
+            return f'{size // divisor} {unit}'
+    return f'{size} bytes'
+
+
+def package_size(source):
+    if isinstance(source, (str, os.PathLike)):
+        return Path(source).stat().st_size
+    position = source.tell()
+    try:
+        return source.seek(0, os.SEEK_END)
+    finally:
+        source.seek(position)
+
+
+def check_package_size(source):
+    size = package_size(source)
+    if size > MAX_PACKAGE_BYTES:
+        raise BackupLimitError(f'Backup exceeds the supported {size_label(MAX_PACKAGE_BYTES)} package limit')
+    return size
+
+
+def copy_exact(source, destination, length):
+    """Copy a known-length HTTP body without buffering the package in memory."""
+    remaining = length
+    while remaining:
+        chunk = source.read(min(remaining, COPY_CHUNK_BYTES))
+        if not chunk:
+            raise ValueError('Backup transfer was incomplete')
+        destination.write(chunk)
+        remaining -= len(chunk)
 
 
 def snapshot(source, destination):
@@ -105,25 +181,34 @@ def build_package(destination, db, ops, evaluations, manifest, env=None, tunnel=
         for path in sorted(stage.rglob('*')):
             if path.is_file():
                 files[path.relative_to(stage).as_posix()] = {'sha256': checksum(path), 'bytes': path.stat().st_size}
-        if sum(x['bytes'] for x in files.values()) > MAX_EXPANDED_BYTES:
-            raise ValueError('Backup exceeds 2 GiB expanded limit')
         manifest = dict(manifest, package_version=2, includes_operations=OPS in files,
                         includes_evaluations=True, files=files, reference_warnings=reference_warnings)
-        with zipfile.ZipFile(destination, 'w', compression=zipfile.ZIP_DEFLATED) as z:
-            for name in files:
-                z.write(stage / name, name)
-            z.writestr('manifest.json', json.dumps(manifest, indent=2))
+        manifest_bytes = json.dumps(manifest, indent=2).encode('utf-8')
+        if len(files) + 1 > MAX_ENTRIES:
+            raise BackupLimitError('Backup exceeds the supported entry limit')
+        if len(manifest_bytes) > MAX_MANIFEST_BYTES:
+            raise BackupLimitError('Backup manifest exceeds the supported size limit')
+        if sum(x['bytes'] for x in files.values()) + len(manifest_bytes) > MAX_EXPANDED_BYTES:
+            raise BackupLimitError(f'Backup exceeds the supported {size_label(MAX_EXPANDED_BYTES)} expanded limit')
+        output = open(destination, 'w+b') if isinstance(destination, (str, os.PathLike)) else nullcontext(destination)
+        with output as stream:
+            with zipfile.ZipFile(_LimitedPackageWriter(stream), 'w', compression=zipfile.ZIP_DEFLATED, allowZip64=True) as z:
+                for name in files:
+                    z.write(stage / name, name)
+                z.writestr('manifest.json', manifest_bytes)
+        check_package_size(destination)
 
 
 def stage_package(source, stage, validate_db):
     stage = Path(stage)
+    check_package_size(source)
     with zipfile.ZipFile(source) as z:
         info = z.infolist()
         names = [x.filename for x in info]
-        if len(set(names)) != len(names) or len(names) > 50000:
+        if len(set(names)) != len(names) or len(names) > MAX_ENTRIES:
             raise ValueError('Duplicate or excessive backup entries')
         if sum(x.file_size for x in info) > MAX_EXPANDED_BYTES:
-            raise ValueError('Backup exceeds expanded size limit')
+            raise BackupLimitError(f'Backup exceeds the supported {size_label(MAX_EXPANDED_BYTES)} expanded limit')
         if len({n.casefold() for n in names}) != len(names):
             raise ValueError('Case-colliding backup paths')
         for x in info:
@@ -136,6 +221,8 @@ def stage_package(source, stage, validate_db):
             if (not x.filename or '\\' in x.filename or ':' in x.filename or p.is_absolute()
                     or '..' in p.parts or (x.external_attr >> 16) & 0o170000 == 0o120000):
                 raise ValueError('Unsafe backup path')
+        if 'manifest.json' in names and z.getinfo('manifest.json').file_size > MAX_MANIFEST_BYTES:
+            raise BackupLimitError('Backup manifest exceeds the supported size limit')
         manifest = json.loads(z.read('manifest.json')) if 'manifest.json' in names else {}
         if not isinstance(manifest, dict) or manifest.get('package_version', 1) not in (1, 2):
             raise ValueError('Unsupported backup manifest')
@@ -151,7 +238,7 @@ def stage_package(source, stage, validate_db):
             path = stage / x.filename
             path.parent.mkdir(parents=True, exist_ok=True)
             with z.open(x) as src, path.open('wb') as dst:
-                shutil.copyfileobj(src, dst)
+                shutil.copyfileobj(src, dst, length=COPY_CHUNK_BYTES)
             if version2:
                 receipt = files[x.filename]
                 if receipt != {'sha256': checksum(path), 'bytes': path.stat().st_size}:

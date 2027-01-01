@@ -1,0 +1,73 @@
+{
+  "format": "offline_reading_order_v1",
+  "reference": "8d0d2b136e16e06b063f32837962f626ca76678f",
+  "reader": 194,
+  "manual": "BakingMoney_MCP_Documentation.md",
+  "bytes": 30567,
+  "sha256": "f24530acb6d4af6d5a55583c88cf445d73beb6618a0b2dc89abbfc999d7247e8",
+  "sections": {
+    "prefix": {
+      "first": 1,
+      "last": 102,
+      "bytes": 8820,
+      "sha256": "4c9a04aa2d28757bb83041c15d6ff64664b63835a1cb21b9bc5fee5532327a84"
+    },
+    "catalog": {
+      "first": 103,
+      "last": 252,
+      "bytes": 11231,
+      "sha256": "740453348915a5a174c3376253b7d5f52335b6e53aa433db6ff49ef325aecdca"
+    },
+    "rules": {
+      "first": 253,
+      "last": 285,
+      "bytes": 2639,
+      "sha256": "83c25abfc96aafa64da3177fcf018a3e9c0f2dba971d438280a47915cd7c6382"
+    },
+    "remainder": {
+      "first": 286,
+      "last": 401,
+      "bytes": 7877,
+      "sha256": "3811eee7604bc20b9eb55b005eed909760bd449dee1f3ad9ba257c1b82770063"
+    }
+  },
+  "orders": {
+    "A": [
+      "prefix",
+      "catalog",
+      "rules",
+      "remainder"
+    ],
+    "B": [
+      "prefix",
+      "rules",
+      "catalog",
+      "remainder"
+    ]
+  },
+  "fixture": {
+    "case": "fictional-status-01",
+    "operation": "get_work_review_run",
+    "arguments": {
+      "run_id": "fictional-record",
+      "query": {
+        "summary": "1"
+      }
+    }
+  },
+  "template": {
+    "disposition": null,
+    "source_locations": [],
+    "contrary_evidence": [],
+    "unknowns": [],
+    "next_step": null
+  },
+  "access": {
+    "search": "all-staged-references",
+    "reopen": true,
+    "network": false,
+    "execute": false,
+    "publish": false
+  },
+  "destination": "result.json"
+}

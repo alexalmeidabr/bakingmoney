@@ -40,7 +40,17 @@ The expanded request also passes the evidence and full review provenance
 validators. Check the lead identity across the fresh decision and challenge,
 distinct challenger, submitted raw author bytes, current verifier binding,
 score-blind reviewer packet and exact freeze in addition to the economic
-identity checks. No journal, witness, reservation or execution is implied.
+identity checks. The admin directory retains the full evidence preflight and
+the fictional verifier state. Recreate its binding from the research cutoff,
+role input, isolation declaration, source captures and startup pins as
+applicable. Fresh dispatch uses the closed neutral receipt. Preserve the plan
+separately. Recalculate both preflight responses and verify that the
+challenger's separate frozen input matches all five scenario assignments.
+Targeted edit cases also bind a fictional decision ID, the baseline,
+reconciliation, exact changes and frozen bytes. The two early-exit probes
+distinguish covered intake from a supplement requiring substantive text.
+These probes use static records. No journal, witness, reservation or
+execution is implied.
 The ten v2 scenario draft checks warn that the closed assignment has no
 inline source manifest. Preserve those warnings per role in private custody.
 Check the manifest separately during economic validation, without adding a
@@ -87,10 +97,17 @@ records. The original three-file handoff stays intact. The separately
 recomputed supplementary handoff records each additional file. Untrusted
 paths are checked as plan values, never created. The 501-item list is a
 receipt-only boundary test. Hard-link checks use a native link in the
-disposable directory when permitted. A permission denial is preserved as
+disposable directory when permitted. The reader checks both names and
+their actual bytes only after confirming a closed, regular two-link pair.
+Copies for independent replay must preserve native hard links. A permission denial is preserved as
 `link-denied.txt` and `synthetic-stat`, with a deliberate two-link stat
 passed through the metadata guard. That outcome leaves native link testing
-open. Never interpret a missing archive receipt as a successful read.
+open. The final pass replays every probe before reporting a match. Never
+interpret a missing archive receipt as a successful read.
+
+The revised preflight and identity records change all six pinned inventories.
+Replay old batches with the original code revision. Keep their results
+separate from the corrected comparisons.
 
 Gate probes exercise real screening, lineage, financial identity and
 challenge validators plus conservative, synthetic custody rules. They

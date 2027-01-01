@@ -86,10 +86,10 @@ GATES = {
 
 # Ordered reference group, path, length and raw digest at the #197 baseline.
 ROOTS = {
-    "fresh-operating_v1": "1f3a0bd4e14c6026b1c3170732267ed900c7daad892555d294335bafed5dfbbb",
-    "fresh-financial_v1": "592dcec65301207ad5daabb005a1053bbba87ae1c2463e1720ededc85e1e4eaf",
-    "fresh-operating_v2": "695edbe509b74def1a04a1f02a6e758457f39ab094854228a1c96792a9ba0734",
-    "targeted-operating_v1": "a5c0133b8ef83fcd053bde47c5f42dce12d6d954ec2153f3492cea4bb4de518d",
-    "targeted-financial_v1": "a780d31df229338f9ec20a9d3467a8de1baa1b68d1a2a9723d52a66545736a6c",
-    "targeted-operating_v2": "7866bc6308e34db786114e47311b34ee09f17d1375cd924450dec006375c1256"
+    "fresh-operating_v1": "a8c368b29576256f899454967a57de7f44b5dd666cf732fd1b7ddeb4dee67b9e",
+    "fresh-financial_v1": "1d091e102afd3484192315d32c69de3cb4ac12976e5df6a54e75e37d0fa40fbe",
+    "fresh-operating_v2": "a92fa06dc644827386043418fa3821020ea7f8c9ef481d69fe6383b48df78a47",
+    "targeted-operating_v1": "51438ffb3f59467d2c900540e79190988b2e1cd7e05723b80fb7460525f929f3",
+    "targeted-financial_v1": "6ccdf553c5ae32f3e66b93342f0920fc58750db3b38fa8934d0d3eb8f34e662b",
+    "targeted-operating_v2": "c29863259ac980833acb844d5508efb0e5ebbcc8029e243ee3d8d71593f94ed1"
 }

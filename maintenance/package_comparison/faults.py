@@ -1,6 +1,7 @@
 """Replay a single transfer fault on a disposable copy. Keep both originals immutable."""
 import json
 import os
+import stat
 from types import SimpleNamespace
 
 from evaluation_archive import upload_name
@@ -119,10 +120,24 @@ def _judge(folder, files, baseline, receipts, link_mode, details):
     return json.loads(results[HANDOFF])["status"]
 
 
+def check_link_pair(folder, expected):
+    """Only this deliberate, closed two-name probe may be inspected after rejection."""
+    paths = (folder / ORIGINAL, folder / "mirror.json")
+    left, right = (p.lstat() for p in paths)
+    require(all(stat.S_ISREG(s.st_mode) and s.st_nlink == 2 and
+                not getattr(s, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                for s in (left, right)) and os.path.samestat(left, right), "invalid link probe")
+    observed = {p.name: p.read_bytes() for p in paths}
+    identical(observed, {p.name: expected for p in paths})
+    return observed[ORIGINAL]
+
+
 def observe(root, side, name, folder, *, replay=False):
     """Check all declared files again from the retrieved copy, including allowed extras."""
     require(name in spec.FILE_CASES and side in ("A", "B"), "unknown mutation")
     base = root / case_for(name) / (side + "-copy")
+    regular(base.parent, True)
+    regular(base, True)
     baseline = {}
     for group in (ROLE, ROLE + "-support"):
         directory = base / group
@@ -154,12 +169,10 @@ def observe(root, side, name, folder, *, replay=False):
     elif linked:
         link_mode = "native"
         names(folder, [*actual, "mirror.json"])
-        require(os.path.samefile(folder / ORIGINAL, folder / "mirror.json")
-                and (folder / ORIGINAL).lstat().st_nlink == 2, "link probe was not created")
+        original = check_link_pair(folder, actual[ORIGINAL])
         for path in actual.keys() - {ORIGINAL}:
             regular(folder / path)
-        # Reject the link without opening its target.
-        observed = {k: (folder / k).read_bytes() if k != ORIGINAL else actual[k] for k in actual}
+        observed = {k: (folder / k).read_bytes() if k != ORIGINAL else original for k in actual}
         identical(observed, actual)
         actual = observed
     else:
@@ -175,7 +188,7 @@ def observe(root, side, name, folder, *, replay=False):
                        after=digest(actual[k]) if k in actual else None)
                for k in sorted(actual.keys() | baseline.keys()) if actual.get(k) != baseline.get(k)}
     if link_mode == "native":
-        changes["mirror.json"] = dict(linked=ORIGINAL, inspected=False)
+        changes["mirror.json"] = dict(linked=ORIGINAL, inspected=True, sha256=digest(actual[ORIGINAL]))
     elif link_mode == "synthetic-stat":
         changes["link-denied.txt"] = dict(permission_denied=True, simulated_link_count=2)
     return dict(**details, decision=decision, reason=decision, differences=changes,

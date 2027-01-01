@@ -13,7 +13,7 @@ from review_preparation import _pin
 from review_recovery import pins, validate_destinations
 from work_supervisor import check_author_outputs
 
-from . import spec
+from . import gates, spec
 from .packages import (DISPATCH, HANDOFF, INPUT, PLAN, declarations, digest, encoded,
                        fingerprint, freeze, manifest)
 
@@ -116,7 +116,10 @@ def _receipts(folder, role, files, extra=()):
     require(plan["role"] == role and dispatch["input_hash"] == canonical_hash(prep._json(files[INPUT])),
             "wrong assignment")
     require(plan["outputs"] == [dict(path=o["path"], format=o["format"]) for o in declared], "wrong outputs")
-    dispatch_raw = encoded(dict(dispatch, plan_file=_pin(PLAN, files[PLAN])))
+    # Fresh startup accepts only the neutral dispatch receipt. Keep the plan
+    # independently pinned in the comparison inventory for both routes.
+    dispatch_raw = encoded(dispatch if "fresh-review.md" in files else
+                           dict(dispatch, plan_file=_pin(PLAN, files[PLAN])))
     if DISPATCH not in files:
         with (folder / DISPATCH).open("xb") as stream:
             stream.write(dispatch_raw)
@@ -151,6 +154,10 @@ def _verify_bindings(root, groups):
             "economic or assembly binding")
     for r in spec.SCENARIOS:
         identical(support, {n: groups[r][n] for n in spec.destinations(r)})
+        identical(support, {"frozen-input.json": groups[r][INPUT]})
+        identical(support, {"variable-preflight.json": groups[r + "-support"]["variable-preflight.json"]})
+    row = gates._records(groups)
+    require(gates.decision(row, row) == "five", "incomplete positive route or preflight")
     return dict(challenge=scope["challenge_hash"], private_input=scope["input_hash"],
                 assembly=assembly["manifest"]["payload_hash"], candidate=candidate["canonical_input_hash"])
 

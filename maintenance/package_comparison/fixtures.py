@@ -7,6 +7,7 @@ from agentic_review_provenance import canonical_hash as bind
 import economic_review as economics
 import evidence_provenance as evidence
 import fresh_inputs
+from review_recovery import binding
 from fresh_validation import audit_input
 from key_variable_review_preflight import review_key_variable_packet
 from key_variable_scoring_preview import FIVE_YEAR_OUTCOME_V2
@@ -18,10 +19,7 @@ import targeted_review
 import verifier_dispatch
 
 from . import spec
-
-
-def encoded(value):
-    return (json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2) + "\n").encode()
+from .plans import INPUT, encoded, fresh_dispatch
 
 
 @dataclass(frozen=True)
@@ -39,7 +37,7 @@ class Originals:
     private: dict
 
 
-def _evidence(req, roles):
+def _evidence(req, roles, case, private):
     sources = req["evidence_provenance"]["source_manifest"]
     pack = req["core_evidence_pack"]
     pack["reporting_context"].update(latest_reporting_period="Q3 2026", latest_release_date="2026-11-25")
@@ -77,13 +75,22 @@ def _evidence(req, roles):
     run = dict(input_hashes=methods, stages=dict(evidence_assembler=dict(input_hash=bind(seed))))
     cited = verifier_dispatch.captures(run, candidate, [_pin(k, v) for k, v in captures.items()],
                                        lambda pin: captures[pin["path"]], set())
-    identity = dict(run_id=req["work_review_run_id"], symbol="TEST", base_version_id=1,
-                    stage="evidence_verifier", attempt=1, lease_id="fixture-only", agent_id="fixture-verifier",
-                    input_hash=bind(candidate), methodology_hashes=methods)
+    agent = "fixture-verifier"
+    run.update(id=req["work_review_run_id"], symbol="TEST", base_version_id=1,
+               input_hashes=dict(methods, research_cutoff=bind(reference.CUTOFF)))
+    run["stages"]["evidence_verifier"] = dict(attempt=1, lease_id="fixture-only", agent_id=agent,
+                                              input_hash=bind(candidate))
     if "fresh_review" in req:
-        identity.update(fresh_review=req["fresh_review"])
+        run.update(fresh=dict(cutoff=reference.CUTOFF), fresh_id=req["fresh_review"]["fresh_id"])
+        entry = dict(input=_pin(INPUT, encoded(candidate)),
+                     declaration=fresh_inputs.isolation(run, "evidence_verifier", agent, bind(candidate)),
+                     captures=list(cited.values()),
+                     startup=fresh_dispatch(case, run["id"], encoded(candidate), bind(candidate)))
+        run["fresh_contexts"] = {agent: entry}
     else:
-        identity.update(target_id="fixture-target")
+        run.update(targeted=dict(cutoff=reference.CUTOFF), target_id="fixture-target")
+    private["verifier-run.json"] = encoded(run)
+    identity = binding(run, "evidence_verifier")
     verdict = dict(binding=identity, findings=[], checks=[
         dict(path=c["path"], status="supported", detail="Synthetic structural example.") for c in claims])
     verifier_dispatch.require_verdict_binding(dict(package=dict(source_captures=cited)), verdict, identity)
@@ -97,6 +104,10 @@ def _evidence(req, roles):
                  lead=dict(pack_hash=bind(pack), unresolved_material_count=0, resolutions=[], gaps=[]))
     proof["agents"].append(dict(role="claim_verifier", run_id=identity["agent_id"],
                                 input_hash=identity["input_hash"], output=verdict))
+    receipt = evidence.validate_evidence_provenance(pack, proof)
+    private["evidence-preflight.json"] = encoded(dict(
+        request=dict(core_evidence_pack=pack, evidence_provenance=proof),
+        response=dict(ok=True, symbol="TEST", core_evidence_pack=pack, evidence_provenance_receipt=receipt)))
 
     history = dict(symbol="TEST", as_of=seed["as_of"], status="complete",
                    limitations="Fictional periods only. Companion arithmetic is independent of sector valuation.")
@@ -226,7 +237,8 @@ def _variables(req, roles, support):
     if "asset_inventory" in econ:
         common.update(asset_inventory=econ["asset_inventory"],
                       economic_contract_adoption=req["economic_contract_adoption"])
-    return common, encoded(dict(request=packet, response=result)), [] if marker else prior
+    response = dict(ok=True, symbol="TEST", base_version_id=1, **result)
+    return common, encoded(dict(request=packet, response=response)), [] if marker else prior
 
 
 def validate_proof(req, roles, prior, draft):
@@ -258,8 +270,18 @@ def originals(case):
         raise ValueError("changed economic seed")
     scope, req = (json.loads(parents[k]) for k in ("assignment.json", "request.json"))
     roles = {}
-    support = _evidence(req, roles)
+    private = {}
+    support = _evidence(req, roles, case, private)
     common, preflight, prior = _variables(req, roles, support)
+    private["comparison-base.json"] = encoded(prior)
+    if prior:
+        req["targeted_decision_id"] = "fixture-five"
+        private["targeted-decision.json"] = encoded(dict(
+            id=req["targeted_decision_id"], target_id="fixture-target", decision="five",
+            intake=dict(id="intake-1", decision="investigate"),
+            reconciliation=dict(id="reconciliation-1", decision="verify"),
+            frozen_sha256=_pin(INPUT, encoded(common))["sha256"],
+            baseline=bind(prior), changes=targeted_review.changes(prior, common["key_variables"], [])))
     support = {**support, "variable-preflight.json": preflight}
     econ = req["economic_review"]
     for role, record, model in zip(spec.SCENARIOS, req["scenario_runs"], econ["scenario_models"], strict=True):
@@ -294,8 +316,8 @@ def originals(case):
                        map(encoded, (scope, req, response)), strict=True))
     pair = {"economic-before.json": encoded(before), "challenge-work.json": encoded(work)}
     roles["economic_challenger"] = Role(pair["challenge-work.json"], {
-        **support, "economic-before.json": pair["economic-before.json"],
+        **support, "economic-before.json": pair["economic-before.json"], "frozen-input.json": encoded(common),
         "settings.json": encoded(scope["settings"]), "reconciliation.json": encoded(req["final_base_reconciliation"]),
         **{k: v for r in spec.SCENARIOS for k, v in roles[r].outputs.items()}},
         {"economic_challenger.json": encoded(draft)})
-    return Originals(parents, pair, roles, {"comparison-base.json": encoded(prior)})
+    return Originals(parents, pair, roles, private)

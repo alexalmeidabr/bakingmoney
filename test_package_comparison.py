@@ -14,6 +14,92 @@ from maintenance.package_comparison import run
 
 
 class PackageTests(unittest.TestCase):
+    def test_isolation_and_supplement_are_required(self):
+        source = packages.freeze("fresh-operating_v2")
+        row = gates._records(source)
+        self.assertIn("isolation_hash", row["accepted"])
+        self.assertIn("research_cutoff", row["accepted"]["methodology_hashes"])
+        self.assertEqual(source["economic_challenger-support"]["frozen-input.json"],
+                         source["scenario_a"][packages.INPUT])
+        row["run"]["fresh_contexts"]["fixture-verifier"]["declaration"]["memory"] = True
+        self.assertFalse(gates.verified(row))
+        clean = gates._records(packages.freeze("targeted-operating_v2"))
+        row = deepcopy(clean)
+        row["targeted"]["changes"] = []
+        self.assertEqual(gates.decision(row, clean), "verification")
+        gates._probe(row, "no-change")
+        self.assertIn(row["targeted"]["intake"]["decision"], gates.targeted_review.CLOSE)
+        invalid = deepcopy(row)
+        invalid["targeted"]["intake"]["decision"] = "no_change"
+        self.assertEqual(gates.decision(invalid, clean), "verification")
+        gates._probe(row, "supplement")
+        for value in (None, "", " "):
+            row["supplement"] = value
+            self.assertEqual(gates.decision(row, clean), "verification")
+
+    def test_late_probe_change_blocks_success(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work)
+            (path / "probes").mkdir()
+            with patch.object(run, "_final_inventory"), patch.object(run, "_probes") as replay:
+                replay.side_effect = ValueError("late probe change")
+                with self.assertRaisesRegex(ValueError, "late probe change"):
+                    run.final_check(path, dict(files={}, gates={}), {})
+
+    def test_link_probe_does_not_invent_a_readback(self):
+        import stat
+        from types import SimpleNamespace
+        meta = SimpleNamespace(st_mode=stat.S_IFREG, st_nlink=2, st_ino=5, st_dev=6)
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work)
+            for name in (faults.ORIGINAL, "mirror.json"):
+                (path / name).write_bytes(b"substitution")
+            with patch.object(Path, "lstat", return_value=meta):
+                with self.assertRaisesRegex(ValueError, "changed"):
+                    faults.check_link_pair(path, b"expected")
+                meta.st_mode = stat.S_IFLNK
+                with self.assertRaisesRegex(ValueError, "link probe"):
+                    faults.check_link_pair(path, b"substitution")
+
+    def test_preflight_chain(self):
+        for case in spec.CASES:
+            data = packages.freeze(case)
+            row = gates._records(data)
+            self.assertEqual(gates.decision(row, row), "five")
+            for name in ("preflight", "evidence_preflight"):
+                for field in ("symbol", "ok"):
+                    changed = deepcopy(row)
+                    del changed[name]["response"][field]
+                    self.assertFalse(gates.verified(changed))
+            for field, value in (("base_version_id", True), ("issues", ["unresolved"]),
+                                 ("support_preview", None)):
+                altered = deepcopy(row)
+                altered["preflight"]["response"][field] = value
+                self.assertEqual(gates.decision(altered, row), "verification")
+            corrupt = deepcopy(row)
+            corrupt["evidence_preflight"]["response"]["evidence_provenance_receipt"]["claim_count"] = 0
+            self.assertFalse(gates.verified(corrupt))
+            if case.startswith("targeted"):
+                changed = deepcopy(row)
+                changed["request"]["targeted_decision_id"] = "other"
+                self.assertFalse(gates.verified(changed))
+
+    def test_changed_authority_is_held(self):
+        row = gates._records(packages.freeze("targeted-operating_v1"))
+        for k, v in (("base", True), ("attempts", -1), ("limit", 20), ("revision", 2),
+                     ("returns", []), ("returns", ["unknown"]), ("approval", None)):
+            with self.subTest(field=k):
+                self.assertNotIn(gates.decision(dict(row, **{k: v}), row), ("zero", "five", "inspect-only"))
+        for value in ("other", row["challenge"]["reviewer_id"]):
+            probe = deepcopy(row)
+            probe["challenge"]["lead_id"] = value
+            self.assertEqual(gates.decision(probe, row), "challenge")
+        for k in ("archive", "originals"):
+            altered = deepcopy(row)
+            item = next(iter(altered[k].values())) if k == "originals" else altered[k][0]
+            item["bytes"] = float(item["bytes"])
+            self.assertNotEqual(gates.decision(altered, row), "five")
+
     def test_full_provenance_and_independent_lead_binding(self):
         source = fixtures.originals("fresh-operating_v1")
         lead = json.loads(source.roles["lead"].outputs["lead.json"])["lead"]

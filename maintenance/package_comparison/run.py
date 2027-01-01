@@ -41,6 +41,7 @@ def _probes(root, report, *, replay):
     folder = root / "probes"
     if not replay:
         folder.mkdir()
+    regular(folder, True)
     for name, expected in spec.FILE_CASES.items():
         case = faults.case_for(name)
         row = dict(source=case, expected=list(expected), fallback=None)
@@ -138,6 +139,13 @@ def _final_inventory(root, report, index, replay):
                                           for n, raw in views.items()], "guide drift")
 
 
+def _replay_probes(root, report):
+    replayed = dict(files={}, gates={})
+    _probes(root, replayed, replay=True)
+    for k in replayed:
+        require(encoded(replayed[k]) == encoded(report[k]), k + " failed reproduction")
+
+
 def final_check(root, report, index):
     """If the last pass detects drift, prove A again before reporting any fallback."""
     try:
@@ -162,6 +170,8 @@ def final_check(root, report, index):
                 if row["B"]["failures"]:
                     row.update(decision="fallback", fallback="verified A only")
         raise
+    _replay_probes(root, report)
+    names(root, [*spec.CASES, "probes"])
 
 
 def summary(report):
@@ -195,6 +205,11 @@ def run(root):
             result = positive(root, case, index)
             report["packages"][case] = result
             if result["decision"] == "fallback":
+                # The affected A was checked by positive(). An earlier reference
+                # may since have changed, in which case hold the whole batch.
+                for previous in report["packages"]:
+                    if previous != case:
+                        recheck(root / previous, previous, "A", index)
                 report["status"] = "fallback"
             require(result["decision"] == "match", case + ": " + result.get("defect", "unexpected hold"))
         start = perf_counter_ns()
@@ -228,10 +243,8 @@ def verify(root):
             and list(report["private_warnings"]) == list(spec.CASES),
             "reference, coverage or report mismatch")
     _final_inventory(root, report, index, True)
-    replayed = dict(files={}, gates={})
-    _probes(root, replayed, replay=True)
-    for k in replayed:
-        require(encoded(replayed[k]) == encoded(report[k]), k + " failed reproduction")
+    _replay_probes(root, report)
+    require((root / "report.json").read_bytes() == raw, "report changed during replay")
     return dict(status="reproduced", reference=spec.BASE, report_sha256=digest(raw),
                 role_pairs=len(spec.CASES) * len(spec.ROLES), files=len(spec.FILE_CASES), gates=len(spec.GATES))
 

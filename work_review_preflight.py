@@ -65,15 +65,27 @@ def capabilities(root=None):
 
 
 def check_startup(deployed, requirements):
-    """Compare independently declared requirements; never infer them from the reply."""
+    """Require the current release for every new startup."""
+    from review_releases import check_current
+    result = _recorded_startup(deployed, requirements)
+    check_current(deployed)
+    return result
+
+
+def _recorded_startup(deployed, requirements):
+    """Reconstruct a receipt only. Never use historical compatibility for new work."""
+    from review_releases import check_discovery
     if not isinstance(deployed, dict) or not isinstance(requirements, dict):
         raise ValueError('Capabilities and declared startup requirements must be objects')
     versions = ('capabilities_version', 'economic_review_version', 'policy_version', 'candidate_preflight_version')
     supported = (CAPABILITIES_VERSION, VERSION, POLICY, CANDIDATE_VERSION)
     for field, local in zip(versions, supported):
         if field == 'economic_review_version' and requirements.get(field) == ASSET_VERSION:
-            if (ASSET_VERSION not in deployed.get('supported_economic_review_versions', [])
-                    or 'economic_contract_coverage_v1' not in requirements.get('required_features', [])):
+            if (deployed.get(field) != VERSION
+                    or not isinstance(deployed.get('supported_economic_review_versions'), list)
+                    or ASSET_VERSION not in deployed['supported_economic_review_versions']
+                    or not isinstance(requirements.get('required_features'), list)
+                    or 'economic_contract_coverage_v1' not in requirements['required_features']):
                 raise ValueError('Explicit supported v2 economic-contract feature required')
             continue
         if requirements.get(field) != local or deployed.get(field) != local:
@@ -93,16 +105,11 @@ def check_startup(deployed, requirements):
                                                              'targeted_review_v1', 'fresh_review_v1'}
             or not set(required_features) <= set(available)):
         raise ValueError('Required Work review features are not deployed')
-    if 'fresh_review_v1' in required_features:
-        from fresh_review import metadata
-        if (deployed.get('fresh_review') != metadata() or not set(FEATURES) <= set(available)
-                or not isinstance(deployed.get('work_supervisor'), dict)
-                or deployed['work_supervisor'].get('version') != 'work_supervisor_v1'):
-            raise ValueError('Require matching isolated fresh review contracts, supervisor and policy bytes')
-    if 'targeted_review_v1' in required_features:
-        from targeted_review import metadata
-        if deployed.get('targeted_review') != metadata():
-            raise ValueError('Reconcile targeted review policy bytes before proceeding')
+    if 'fresh_review_v1' in required_features and (
+            not set(FEATURES) <= set(available) or not isinstance(deployed.get('work_supervisor'), dict)
+            or deployed['work_supervisor'].get('version') != 'work_supervisor_v1'):
+        raise ValueError('Require matching isolated fresh review contracts, supervisor and policy bytes')
+    check_discovery(deployed, current=False)
     return dict(status='compatible', **{field: requirements[field] for field in versions},
                 methodology_hashes=dict(pins), capabilities_hash=canonical_hash(deployed),
                 scope='Startup compatibility only; no analytical stage completed.')

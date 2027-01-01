@@ -202,6 +202,12 @@ def review_hashes(directory, duties, locations):
         node = control(row["control"])
         block = (ROOT / path).read_text(encoding="utf-8").splitlines()[node.lineno-1:node.end_lineno]
         fields = [*row.values(), VERSIONS[row["version"]], str(node.lineno), *block]
+        # The startup control split into current and recorded checks. Retain the
+        # reviewed implementation behind the public wrapper in the same row.
+        if row["control"] == "work_review_preflight.py:check_startup":
+            recorded = control("work_review_preflight.py:_recorded_startup")
+            lines = (ROOT / path).read_text(encoding="utf-8").splitlines()
+            fields.extend(lines[recorded.lineno-1:recorded.end_lineno])
         fields.extend(f"{doc}:{start}-{end}" for doc, start, end in locations[key])
         result["D" + key] = digest("\n".join(fields).encode())
     return result

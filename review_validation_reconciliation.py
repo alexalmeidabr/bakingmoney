@@ -104,8 +104,8 @@ def prepare(store, run, event, now, journal):
     if (not store.archive or manifest != state['checkpoint']['manifest'] or manifest != bundle.get('manifest')
             or pin not in blocker['evidence'] or pin in bundle['files']):
         raise RunConflict('Original checkpoint and blocker diagnostic required')
-    if check_file(store.archive, run, run['continuation']['document']) != continuation.policy_document():
-        raise RunConflict('Restore the original supported continuation policy')
+    from review_release_history import check_reconciliation
+    check_reconciliation(journal, store.archive, run)
     doc = _json(check_file(store.archive, run, pin))
     if (not isinstance(doc, dict) or doc.get('run_id') != run['id'] or doc.get('stage') != STAGE
             or type(doc.get('status_code')) is not int or doc['status_code'] != 409

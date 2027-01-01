@@ -48,7 +48,9 @@ Keep incomplete files for diagnosis. Never use a partial or damaged pair.
 
 ## What to inspect
 
-* The reference is the tree merged by #198 with release reader 194. The
+* The reference is the tree merged by #198 with release reader 194. Check
+  the independent pins for both reference tables before using their contents.
+  Changing a source and regenerating the tables requires a new review. The
   [reviewed source inventory](../work_reference/baseline.tsv) and the existing
   [authority checks](../role_materials/authority.py) bind the ten canonical
   documents, three role contracts and six policies. Each inspection folder
@@ -56,7 +58,9 @@ Keep incomplete files for diagnosis. Never use a partial or damaged pair.
   either policy route. The two external sources remain held.
 * The complete 30,567-byte manual retains its filename in each inspection
   folder. Lines 1–102 and 286–401 remain first and last. A points to
-  103–252 then 253–285. B reverses only those two pointers. The four exact
+  103–252 then 253–285. B reverses only those two pointers. Each navigation
+  file includes the complete mapping from pointer to lines, byte count and
+  digest. Inspection requires no access to the other copy. The four exact
   byte ranges include whitespace, headings and route notes. No reassembly
   or reordering of the manual itself occurs. Check the registry against
   107 ordered named method/path triples, the generic tool with its destructive
@@ -70,9 +74,10 @@ Keep incomplete files for diagnosis. Never use a partial or damaged pair.
   rows to their authority, audience, stop rule and acceptance criterion.
   D05 covers registry parity, D07 full reading, D75 authorization and D76
   operator permissions. Conditional and historical rows keep their own scope.
-  Inspect every expected and observed rejection. The 13 probes include
+  Inspect every expected and observed rejection. The 14 probes include
   missing text, stale pins, a duplicate pointer, changed access, output drift,
-  private content, aliases and receipt damage. Even two identical damaged
+  private content, truncated references, aliases and receipt damage.
+  Both views must pass before any staging writes. Even two identical damaged
   copies must fail. Review changes to the layout pin independently.
 
 **Limitations.** Access settings describe fictional records. They cannot

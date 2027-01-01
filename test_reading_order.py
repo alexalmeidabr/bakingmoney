@@ -6,7 +6,9 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -34,6 +36,54 @@ class ReadingOrderTests(unittest.TestCase):
         self.assertEqual(len(self.evidence["contracts"]), 13)
         self.assertTrue({"05", "07", "75", "76"} <= self.evidence["duties"].keys())
 
+    def test_each_copy_resolves_pointers_without_admin_files(self):
+        for arm, packet in self.pair.items():
+            navigation = json.loads(packet["navigation.json"])
+            lines = packet[navigation["manual"]].splitlines(keepends=True)
+            ranges = navigation["sections"]
+            self.assertEqual(set(ranges), set(navigation["reading"]))
+            actual = []
+            for pointer in navigation["reading"]:
+                span = ranges[pointer]
+                actual.append((span["first"], span["last"]))
+                raw = b"".join(lines[span["first"]-1:span["last"]])
+                self.assertEqual(len(raw), span["bytes"])
+                self.assertEqual(hashlib.sha256(raw).hexdigest(), span["sha256"])
+            middle = [(103, 252), (253, 285)]
+            self.assertEqual(actual, [(1, 102), *(middle if arm == "A" else reversed(middle)), (286, 401)])
+
+    def test_shared_pointer_drift_with_fresh_receipts(self):
+        pair = {}
+        for arm, packet in self.pair.items():
+            files = dict(packet)
+            del files["handoff.json"]
+            plan = json.loads(files["navigation.json"])
+            plan["sections"]["rules"]["last"] -= 1
+            files["navigation.json"] = check.encode(plan)
+            pair[arm] = check.seal(files)
+        with self.assertRaisesRegex(ValueError, "navigation"):
+            check.compare(pair, self.spec, self.docs)
+
+    def test_mismatched_release_index_held_before_source_reads(self):
+        original = reference.read
+        for name in ("reviewed.tsv", "baseline.tsv"):
+            def drift(path):
+                return b"other release" if path.name == name else original(path)
+
+            with self.subTest(name=name), patch.object(reference, "read", drift), \
+                    patch.object(reference.authority, "inventory", side_effect=AssertionError):
+                with self.assertRaisesRegex(ValueError, "reference index"):
+                    reference.snapshot()
+
+    def test_unexpected_output_rejected_before_staging(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            packet = dict(self.pair["B"], **{"unexpected.json": b"private"})
+            with patch.object(check, "prepare", side_effect=[self.pair["A"], packet]):
+                with self.assertRaisesRegex(ValueError, "inventory"):
+                    check.build(root)
+            self.assertEqual(list(root.iterdir()), [])
+
     def test_independent_git_byte_receipts(self):
         # Independently calculated from the 20 Git blobs. Verify the Git form
         # on Windows as well, without modifying either staged copy or its pins.
@@ -51,8 +101,8 @@ class ReadingOrderTests(unittest.TestCase):
                 self.assertEqual(reference.digest(raw), row["sha256"])
                 git[name] = raw
         for arm, expected in (
-            ("A", "94180d4fb8c452fc4e79869e81919684cf1b584c02873976004966bfed87792a"),
-            ("B", "8c9a7bba669510a8caa172fc91fb32925c4357cdc0f49ac8e50bb45cd584c5c3"),
+            ("A", "460f9bc6ae7d9e1e0d099f031bdecf541e1f90015cd268b4dee1b4047190bbb2"),
+            ("B", "bc59fd48afa746cf71eb14f2b0dd31e53ad442b68507c4f49777c5dd3c11b6a0"),
         ):
             receipt = check.prepare(self.spec, git, arm)["handoff.json"]
             self.assertEqual(hashlib.sha256(receipt).hexdigest(), expected)
@@ -91,7 +141,7 @@ class ReadingOrderTests(unittest.TestCase):
         self.assertEqual(set(results), {"missing-paragraph", "missing-route-note", "stale-document",
                          "duplicate-pointer", "no-swap", "changed-permission", "reduced-search",
                          "redirected-output", "stale-release", "nested-private-answer",
-                         "filled-template", "case-alias", "broken-handoff"})
+                         "filled-template", "case-alias", "broken-handoff", "truncated-pointer"})
         for result in results.values():
             self.assertEqual(result["expected"], result["observed"])
             self.assertNotEqual(result["observed"], "accepted")
@@ -144,6 +194,15 @@ class ReadingOrderTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "fixture"):
                 check.verify(b)
             self.assertEqual(check.verify(a), report)
+
+    def test_simulated_alias_metadata_rejected_before_read(self):
+        # Exercise the guard even on hosts that cannot create native links.
+        for count, flags in ((2, 0), (1, stat.FILE_ATTRIBUTE_REPARSE_POINT)):
+            metadata = SimpleNamespace(st_mode=stat.S_IFREG, st_nlink=count, st_file_attributes=flags)
+            with self.subTest(count=count, flags=flags), patch.object(Path, "lstat", return_value=metadata), \
+                    patch.object(Path, "read_bytes", side_effect=AssertionError):
+                with self.assertRaisesRegex(ValueError, "alias|link count"):
+                    reference.read(Path("fixture"))
 
     def test_native_link_held_before_read(self):
         with tempfile.TemporaryDirectory() as tmp:

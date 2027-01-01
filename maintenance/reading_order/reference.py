@@ -7,12 +7,16 @@ import stat
 
 from maintenance.role_materials import authority
 from maintenance.work_reference import catalog
-from maintenance.work_reference.inventory import ROOT, digest
+from maintenance.work_reference.inventory import HERE, ROOT, digest
 
 
 # Review new pins independently. Never recompute expectations from a candidate.
 LAYOUT_SHA256 = "fbd75cded377e59f87c33e1da72ef6d4356176f3379f9d70f191f3c980759e42"
 REFERENCE = "8d0d2b136e16e06b063f32837962f626ca76678f"
+INDEX_PINS = {
+    "baseline.tsv": "3fe06e1dae85f1bc0a129fcd9ffe4af8a7e2998c605fc2ee888495e4238828b2",
+    "reviewed.tsv": "d1de26e9f49d7912cca587c5922708bfb6a458dcdb4c6d2979e5273b4f86d7bd",
+}
 SECTIONS = ("prefix", "catalog", "rules", "remainder")
 HEADINGS = (b"## 3. Complete named-tool catalog", b"## 4. Arguments and validation", b"## 5. Examples")
 
@@ -82,6 +86,10 @@ def check_catalog(manual, bridge):
 
 def snapshot():
     spec = layout()
+    # Bind the reviewed source list and control hashes to #198 before the
+    # shared inventory follows paths from that list. Both indexes use LF.
+    for name, expected in INDEX_PINS.items():
+        require(digest(read(HERE / name)) == expected, f"reference index drift: {name}")
     index = authority.inventory()
     require(spec["reference"] == REFERENCE and spec["reader"] == index["reader"] == 194,
             "unreviewed release")
@@ -108,7 +116,7 @@ def snapshot():
     # Keep conditional and historical references attached to their own scopes.
     spans = {name: row for name, row in index["sections"].items() if row["source"] == "mcp"}
     ids = {"05", "07", "75", "76"}.union(*(row["duties"] for row in spans.values()))
-    evidence = dict(reference=REFERENCE, reader=index["reader"], sources=index["sources"],
+    evidence = dict(reference=REFERENCE, index_pins=INDEX_PINS, reader=index["reader"], sources=index["sources"],
                     external_holds=index["external_holds"], sections=spec["sections"],
                     manual_coverage=spans, duties={i: index["duties"][i] for i in sorted(ids)},
                     canonical=index["canonical"], contracts=index["contracts"],

@@ -23,6 +23,7 @@ def seal(files):
 def prepare(spec, documents, arm):
     """The only variable is the ordered list of section references."""
     plan = {key: spec[key] for key in ("format", "reference", "reader", "manual", "access", "destination")}
+    plan["sections"] = spec["sections"]
     plan["reading"] = spec["orders"][arm]
     plan["inputs"] = inventory(documents)
     return seal({**documents, "navigation.json": encode(plan), "lookup.json": encode(spec["fixture"]),
@@ -39,7 +40,7 @@ def inspect(packet, arm, spec, documents):
     require(packet["blank.json"] == encode(spec["template"]), "template")
     expected = dict(format="offline_reading_order_v1", reference=spec["reference"], reader=194,
                     manual=spec["manual"], access=spec["access"], destination="result.json",
-                    inputs=inventory(documents), reading=list(SECTIONS))
+                    inputs=inventory(documents), sections=spec["sections"], reading=list(SECTIONS))
     if arm == "B":
         expected["reading"][1:3] = ["rules", "catalog"]
     else:
@@ -83,10 +84,14 @@ def faults(packet, spec):
         plan = json.loads(files["navigation.json"])
         plan[key] = value
         yield name, "navigation", seal({**files, "navigation.json": encode(plan)})
+    plan = json.loads(files["navigation.json"])
+    plan["sections"]["catalog"]["last"] = 243
+    yield "truncated-pointer", "navigation", seal({**files, "navigation.json": encode(plan)})
     case = json.loads(files["lookup.json"])
     case["arguments"]["query"]["private"] = {"peer": {"answer": "fictional"}}
     yield "nested-private-answer", "fixture", seal({**files, "lookup.json": encode(case)})
-    yield "filled-template", "template", seal({**files, "blank.json": b'{"answer":1}'})
+    filled = dict(spec["template"], disposition="fictional")
+    yield "filled-template", "template", seal({**files, "blank.json": encode(filled)})
     yield "case-alias", "inventory", seal({**files, "LOOKUP.json": files["lookup.json"]})
     yield "broken-handoff", "handoff", {**packet, "handoff.json": b"{}"}
 
@@ -102,7 +107,7 @@ def probes(pair, spec, documents):
             observed = "accepted"
         require(observed == reason, f"unexpected probe outcome: {name} ({observed})")
         results[name] = dict(expected=reason, observed=observed)
-    require(len(results) == 13, "probe coverage")
+    require(len(results) == 14, "probe coverage")
     return results
 
 
@@ -139,10 +144,14 @@ def build(root):
     directory(root, set())
     baseline = snapshot()
     spec, documents, _ = baseline
-    for arm in ("A", "B"):
+    pair = {arm: prepare(spec, documents, arm) for arm in ("A", "B")}
+    # Reject unexpected filenames, content or substituted outputs before
+    # creating either folder. Recheck the actual bytes after staging.
+    compare(pair, spec, documents)
+    for arm, packet in pair.items():
         folder = root / arm
         folder.mkdir()
-        for name, raw in prepare(spec, documents, arm).items():
+        for name, raw in packet.items():
             with (folder / name).open("xb") as stream:
                 stream.write(raw)
     report = readback(root, baseline)

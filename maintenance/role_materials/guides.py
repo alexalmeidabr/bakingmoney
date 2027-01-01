@@ -8,9 +8,9 @@ from evidence_provenance import COVERAGE_TOPICS
 from review_drafts import MAX_CHECKS, VARIABLE_ROLES
 from maintenance.work_reference.inventory import digest
 from .authority import inventory as authority_index
-from .fields import outline, preflight
+from .fields import outline
 from .declarations import BOUNDARY, CHECK_LIMIT, CONDITIONS, FOCUS, separate_records, supporting
-from .inspection import check
+from .inspection import check, reviewed
 
 ROUTES = ("fresh", "targeted")
 VARIANTS = ("operating_v1", "financial_v1", "operating_v2")
@@ -21,7 +21,7 @@ def inventory():
     index = authority_index()
     if FOCUS.keys() != index["contracts"].keys() or MAX_CHECKS != 3:
         raise ValueError("unreviewed role or feedback boundary")
-    index["tasks"]["validation"]["preflight_fields"] = preflight()
+    index["tasks"]["validation"]["preflight_fields"] = reviewed("preflight")
     return index
 
 
@@ -78,7 +78,16 @@ def brief(index, role, route, variant):
     focus, order, question = navigation(role, fresh, variant)
     output = outline(role, key, route, variant)
     records = separate_records(role)
-    anchors = {name for row in output.rows for name in row["sections"]}
+    anchors = {"cont:9-25", "fix:9-21", "verify:1-11", "super:151-154"}
+    anchors.update(name for row in output.rows for name in row["sections"])
+    if key == "start":
+        anchors.add("start:67-93")
+    if key == "proof":
+        anchors.add("vars:480-481")
+    if key == "econ":
+        anchors.add("econ:72-89")
+    if role.startswith("scenario_") and not fresh:
+        anchors.update(("target:125-150", "target:169-182"))
     anchors.update(item["authority"] for item in records.values())
     if role == "economic_challenger":
         anchors.add("models:288-293")
@@ -100,7 +109,7 @@ def brief(index, role, route, variant):
         if d["status"] in ("historical", "operator-only"):
             raise ValueError("unapproved duty")
         references.add(d["authority"]["source"])
-        duties.append(dict(id=identifier, sections=[d["owner"]], obligation=d["duty"],
+        duties.append(dict(id=identifier, owner=d["role"], sections=[d["owner"]], obligation=d["duty"],
                            trigger=d["when"], version=d["effective"], stop=d["stop"]))
     # Export only reviewed locators, never the administrative cross-reference table.
     locators = {}
@@ -110,7 +119,7 @@ def brief(index, role, route, variant):
                     for i in order if index["duties"][i]["authority"]["source"] == k}
         sections.update({name: row["sha256"] for name, row in index["sections"].items()
                          if row["source"] == k and (name in anchors or set(order).intersection(row["duties"]))})
-        if not source["verified_checkout"]:
+        if not source["verified_checkout"] or not sections or not all(sections.values()):
             raise ValueError("unavailable authority")
         locators[k] = dict(path=source["path"], sha256=source["sha256"], bytes=source["bytes"],
                            policy=source["policy"], sections=sections)

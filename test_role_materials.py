@@ -228,6 +228,26 @@ class MaterialTests(unittest.TestCase):
                         name = record["authority"]
                         self.assertIn(name, v["references"][name.split(":")[0]]["sections"])
         self.assertEqual(mapped, set(self.index["duties"]))
+        tasks = self.index["tasks"]
+        self.assertNotIn("99", tasks["discovery"]["duties"])
+        historical = {i for i, d in self.index["duties"].items() if d["status"] == "historical"}
+        self.assertEqual(historical, set(tasks["historical_only"]["duties"]))
+        self.assertFalse(any(historical.intersection(t["duties"])
+                             for k, t in tasks.items() if k != "historical_only"))
+        for name in ("impact_1", "impact_2", "impact_3", "proposal_1", "proposal_2", "proposal_3",
+                     "edit_reconciler", "resolution_N"):
+            self.assertIn("handoff", tasks[name]["preserve"])
+        self.assertIn("payload_preparation", tasks["validation"]["preserve"])
+        self.assertIn("model_only", tasks["targeted_decision"]["preserve"])
+        resolution = tasks["resolution_N"]
+        for field in ("agent_id", "input_hash", "reason", "evidence", "unresolved", "resolved", "finding"):
+            self.assertIn(field, resolution["reviewer_fields"])
+        self.assertEqual(resolution["lead_fields"], ["target_id", "finding", "reason"])
+        for task in ("intake", "edit_reconciler", "targeted_decision"):
+            self.assertEqual(tasks[task]["decision_gate"], "unresolved and model_only must both be false")
+        self.assertIn("reconciler_hash", tasks["edit_reconciler"]["lead_fields"])
+        self.assertNotIn("reconciler_hash", tasks["edit_reconciler"]["reviewer_fields"])
+        self.assertIn("forbid", tasks["targeted_decision"]["preserve"])
         for role, name, section in (("evidence_assembler", "draft_pack", "pack:77-84"),
                                     ("variable_evidence", "reasoning", "proof:37-101"),
                                     ("economic_challenger", "findings", "econ:253-278")):
@@ -278,7 +298,52 @@ class MaterialTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.check_verifier(guides.encode(self.view("evidence_verifier")), altered)
 
+    def test_shared_contract_changes_cannot_approve_themselves(self):
+        from maintenance.role_materials.fields import Outline
+        original = Outline.add
+
+        def incorrect_unit(self, *args, **kwargs):
+            original(self, *args, **kwargs)
+            if "shares_close" in self.rows[-1]["names"]:
+                self.rows[-1]["unit"] = "million USD"
+
+        for change in (patch.dict(guides.BOUNDARY, peer_answer="private"),
+                       patch.dict(guides.BOUNDARY, exclusions="accept prior targets"),
+                       patch.object(Outline, "add", incorrect_unit)):
+            with change, self.assertRaises(ValueError):
+                v = self.view("scenario_b")
+                guides.check(self.index, "scenario_b", "fresh", "operating_v1", guides.encode(v), guides.captures())
+
+    def test_every_reference_resolves_and_operational_limits_survive(self):
+        for role in ROLES:
+            for route in ("fresh", "targeted"):
+                for variant in VARIANTS:
+                    v = self.view(role, route, variant)
+                    for key, ref in v["references"].items():
+                        self.assertTrue(ref["sections"], (role, route, variant, key))
+                        for name, sha in ref["sections"].items():
+                            self.assertEqual(name.split(":")[0], key)
+                            self.assertEqual(len(sha), 64)
+                    if role.startswith("scenario_"):
+                        condition = next(f["condition"] for f in v["fields"] if "probability" in f["names"])
+                        self.assertIn("100%", condition)
+                        self.assertIn("models:23-34", v["references"]["models"]["sections"])
+                    if role == "lead":
+                        self.assertIn("neutral", " ".join(v["supporting"]))
+                        self.assertIn("vars:487-488", v["references"]["vars"]["sections"])
+                    if role == "economic_challenger":
+                        self.assertIn("econ:72-89", v["references"]["econ"]["sections"])
+                        self.assertIn("revenue", v["separate_records"]["forecast_rationales"]["count"])
+
     def test_discovery_and_reviewer_contracts(self):
+        assembler = self.view("evidence_assembler")
+        self.assertIn("mandatory history", " ".join(assembler["supporting"]))
+        for path in ("cash_reconciliation.json", "growth_trajectory.json"):
+            status, = [f for f in assembler["fields"] if f["destination"] == path and "status" in f["names"]]
+            self.assertEqual(status["condition"], "must equal complete")
+        assets = self.view("scenario_a", variant="operating_v2")
+        scope, = [f for f in assets["fields"] if "accounting_scope" in f["names"]]
+        self.assertIn("outside_operating_profit_and_owner_cash", scope["condition"])
         for route in ("fresh", "targeted"):
             for role in ROLES[:3]:
                 v = self.view(role, route)
@@ -462,3 +527,27 @@ class ProjectionTests(unittest.TestCase):
             doc["records"][0]["value_bridge"].update(bad)
             with self.assertRaises(ValueError):
                 self.codec.project(raw(doc), "variable_impact", "saved_bridge_fixture_v1")
+
+    def test_profiles_cannot_reinterpret_the_same_destination(self):
+        stage = "variable_impact"
+        p = self.codec.project(raw(reviewer(stage, bridge=True)), stage, self.codec.BRIDGE)
+        with self.assertRaises(ValueError):
+            self.codec.inverse(p.destination, stage, self.codec.RATIONALE)
+        for text in ('{"summary":"flattened"}', '  [1,2]', '{"units":'):
+            doc = reviewer(stage)
+            doc["records"][0]["value_bridge"] = text
+            with self.assertRaises(ValueError):
+                self.codec.project(raw(doc), stage, self.codec.RATIONALE)
+
+    def test_exact_tenths_and_overflow_hold(self):
+        for stage, key in (("variable_impact", "proposed_importance"),
+                           ("variable_challenger", "proposed_confidence")):
+            for bad in (5.00000000001, 10**400):
+                doc = reviewer(stage)
+                doc["records"][0][key] = bad
+                with self.assertRaises(ValueError):
+                    self.codec.project(raw(doc), stage, self.codec.RATIONALE)
+        doc = reviewer("variable_impact", bridge=True)
+        doc["records"][0]["value_bridge"]["high"] = 10**400
+        with self.assertRaises(ValueError):
+            self.codec.project(raw(doc), "variable_impact", self.codec.BRIDGE)

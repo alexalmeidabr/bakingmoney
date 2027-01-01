@@ -4,7 +4,7 @@ import json
 import math
 
 from agentic_review_provenance import canonical_hash, validate_variable_reviewer
-from key_variable_scoring_preview import FIVE_YEAR_OUTCOME_V2
+from key_variable_scoring_preview import FIVE_YEAR_OUTCOME_V2, _new_rubric_score
 from maintenance.work_reference.inventory import digest
 from review_drafts import VARIABLE_ROLES
 from subscription_evidence import checked_json
@@ -34,7 +34,10 @@ def serialize(value):
 
 def parse(raw):
     require(type(raw) is bytes)
-    value = checked_json(raw)
+    try:
+        value = checked_json(raw)
+    except (OverflowError, RecursionError) as exc:
+        raise ValueError("unrepresentable fixture") from exc
     # This profile admits only exact compact encodings. Never normalize a supplied original.
     require(serialize(value) == raw and isinstance(value, dict))
     return value
@@ -46,7 +49,10 @@ def text(value):
 
 def check_bridge(b):
     require(isinstance(b, dict) and b.keys() == BRIDGE_FIELDS and b["unit"] == "USD/share")
-    require(all(type(b[k]) in (int, float) and math.isfinite(b[k]) for k in ("low", "high")))
+    try:
+        require(all(type(b[k]) in (int, float) and math.isfinite(b[k]) for k in ("low", "high")))
+    except OverflowError as exc:
+        raise ValueError("unrepresentable bridge endpoint") from exc
     require(b["low"] <= b["high"] and text(b["dissent"]))
     require(isinstance(b["assumptions"], list) and b["assumptions"] and all(map(text, b["assumptions"])))
     ids = b["source_ids"]
@@ -75,6 +81,8 @@ def validate(doc, stage, profile, *, projected):
         required = (variables[key].keys() | NARRATIVE | extra |
                     {rationale, "rubric_version", "evidence_for", "evidence_against"})
         require(required <= r.keys() <= required | {"base_relative_impact"})
+        score = "proposed_importance" if impact else "proposed_confidence"
+        _new_rubric_score(r[score], score)
         require(all(r[k] == v for k, v in variables[key].items()) and r["rubric_version"] == FIVE_YEAR_OUTCOME_V2)
         require(all(text(r[k]) for k in NARRATIVE | {rationale}))
         require(r["change_cause"] in ("new evidence", "methodology rescore", "wording", "mixed"))
@@ -92,7 +100,9 @@ def validate(doc, stage, profile, *, projected):
                 bridge = parse(bridge.encode("utf-8"))
             check_bridge(bridge)
         elif impact:
-            require(text(r["value_bridge"]))
+            # A serialized bridge must never acquire a second valid inverse as prose.
+            value = r["value_bridge"]
+            require(text(value) and not value.lstrip().startswith(("{", "[")))
     if projected:
         validate_variable_reviewer(doc, canonical_hash(expected), set(variables))
 

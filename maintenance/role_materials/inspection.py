@@ -1,12 +1,13 @@
 """Independent expectations for the closed fictional views. Never call the renderer."""
 import json
+from functools import lru_cache
 
 from economic_review import SCOPES
 from evidence_provenance import COVERAGE_TOPICS
 from maintenance.work_reference.inventory import digest
 from subscription_evidence import checked_json
 from .declarations import BOUNDARY, CHECK_LIMIT, CONDITIONS, FOCUS, separate_records, supporting
-from .fields import outline
+from .fields import outline, preflight
 
 # Required specialist duties and documents, specified separately from navigation order.
 SPECIALIST = {
@@ -29,6 +30,40 @@ CAPTURES = {
 def require(ok):
     if not ok:
         raise ValueError("incomplete or exposed synthetic view")
+
+
+# Fingerprint the reviewed static declarations separately from rendered views and
+# checkout-specific section hashes. Never learn a baseline from a candidate guide.
+DECLARATIONS_SHA256 = "48d08e7f5ffb6ac65f4af06a781765850a03c5b6c4477a7ca9e9b48c8ba718ce"
+
+
+def declaration_bytes():
+    catalog = {"preflight": preflight()}
+    for role, (_, refs, _) in SPECIALIST.items():
+        contract = next(k for k in ("start", "proof", "econ") if k in refs.split())
+        for route in ("fresh", "targeted"):
+            for variant in ("operating_v1", "financial_v1", "operating_v2"):
+                spec = outline(role, contract, route, variant)
+                catalog["/".join((role, route, variant))] = dict(
+                    focus=list(FOCUS[role][0]), question=FOCUS[role][2], **BOUNDARY,
+                    condition=CONDITIONS[route] + (CONDITIONS["assets"] if variant == "operating_v2" else ""),
+                    supporting=supporting(role), separate_records=separate_records(role),
+                    private_checks=dict(ceiling=3, limit=CHECK_LIMIT),
+                    destinations=spec.destinations, fields=spec.rows)
+    return {key: json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+            for key, value in catalog.items()}
+
+
+@lru_cache(maxsize=1)
+def _reviewed():
+    entries = declaration_bytes()
+    fingerprint = digest(b"".join(k.encode() + b"\0" + entries[k] + b"\n" for k in sorted(entries)))
+    require(fingerprint == DECLARATIONS_SHA256)
+    return entries
+
+
+def reviewed(key):
+    return json.loads(_reviewed()[key])
 
 
 def expected_inputs(role, fresh, v2):
@@ -78,31 +113,32 @@ def check(index, role, route, variant, raw, originals):
     contract = index["contracts"][role]
     key = next(k for k, s in index["sources"].items() if s["path"] == "docs/" + contract)
     source = index["sources"][key]
-    declared = outline(role, key, route, variant)
-    records = separate_records(role)
+    declared = reviewed("/".join((role, route, variant)))
+    records = declared["separate_records"]
     expected = dict(
         generator="offline_role_materials_v1", delivery="prohibited", role=role, route=route, variant=variant,
         subscription_author=role not in ("lead", "economic_challenger"), wire_role=wire,
-        focus=list(FOCUS[role][0]), question=FOCUS[role][2], **BOUNDARY,
+        **declared,
         contract=dict(path=contract, sha256=source["sha256"], bytes=source["bytes"]),
         methods=[dict(path=n, sha256=index["local_snapshot"]["methodology_hashes"][n]) for n in index["canonical"]],
-        assumed_policies=policies, condition=CONDITIONS[route] + (CONDITIONS["assets"] if v2 else ""),
-        inputs=expected_inputs(role, fresh, v2), supporting=supporting(role), separate_records=records,
+        assumed_policies=policies, inputs=expected_inputs(role, fresh, v2),
         captures=[dict(path=k, sha256=v, bytes=146) for k, v in CAPTURES.items()],
-        private_checks=dict(ceiling=3, limit=CHECK_LIMIT),
         observations=dict.fromkeys("supplied accessible inherited_context observed_reads declared_reading independence".split()),
         topics=list(COVERAGE_TOPICS) if role == "omission_auditor" else [],
-        scopes=sorted(SCOPES | ({"nonoperating_assets"} if v2 else set())) if role == "economic_challenger" else [],
-        destinations=declared.destinations, fields=declared.rows)
+        scopes=sorted(SCOPES | ({"nonoperating_assets"} if v2 else set())) if role == "economic_challenger" else [])
     expected["duties"] = []
     for i in order:
         row = index["duties"][i]
-        expected["duties"].append(dict(id=i, sections=[row["owner"]], obligation=row["duty"],
+        expected["duties"].append(dict(id=i, owner=row["role"], sections=[row["owner"]], obligation=row["duty"],
                                        trigger=row["when"], version=row["effective"], stop=row["stop"]))
 
     # Allow only the assigned sources and their exact approved sections.
     allowed = set(refs.split() + policies + ["common", "stock", "super", "host"])
-    anchors = {name for f in declared.rows for name in f["sections"]}
+    anchors = {name for f in declared["fields"] for name in f["sections"]}
+    anchors.update(("cont:9-25", "fix:9-21", "verify:1-11", "super:151-154"))
+    anchors.add({"start": "start:67-93", "proof": "vars:480-481", "econ": "econ:72-89"}[key])
+    if role.startswith("scenario_") and not fresh:
+        anchors.update(("target:125-150", "target:169-182"))
     anchors.update(r["authority"] for r in records.values())
     if role == "economic_challenger":
         anchors.add("models:288-293")
@@ -124,7 +160,7 @@ def check(index, role, route, variant, raw, originals):
     expected["references"] = {}
     for k in allowed:
         source = index["sources"][k]
-        require(source["verified_checkout"])
+        require(source["verified_checkout"] and sections[k] and all(sections[k].values()))
         expected["references"][k] = {**{n: source[n] for n in ("path", "sha256", "bytes", "policy")},
                                      "sections": sections[k]}
     # Compare JSON types too. Python equality would admit true for 1 and 3.0 for 3.

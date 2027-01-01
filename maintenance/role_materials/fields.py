@@ -12,7 +12,7 @@ NUMBER = "finite number"
 FIELD_SECTIONS = {
     "super": "super:168-188 super:224-238",
     "pack": "pack:62-74 pack:75-76 pack:77-84 pack:96-97",
-    "host": "host:190-254",
+    "host": "pack:14-28 host:190-254",
     "verify": "verify:12-39",
     "vars": "vars:493-494 vars:498-540",
     "proof": "proof:26-36 proof:37-101 proof:104-106",
@@ -96,7 +96,8 @@ def evidence(g, role):
     a(p + "/anchors/*", "source_id location source_detail", when="preserve source and context")
     for filename in (GROWTH, CASH):
         g.file(filename, "host", "companion")
-        a("/", "symbol as_of status")
+        a("/", "symbol as_of")
+        a("/", "status", when="must equal complete")
         a("/", "limitations", "text or text array", "one or more")
         a("/", "rows", "object array", "complete nonempty history")
         a("/rows/*", "period units source_id location")
@@ -214,7 +215,8 @@ def assets(g, y, v):
     a(y, "asset_cash_net", NUMBER, unit=MONEY, when="signed, reconcile once")
     a(y, "asset_flows", "object array", "one per asset including inactive")
     p = y + "/asset_flows/*"
-    a(p, "asset_id accounting_scope explanation", when="outside operating profit and owner cash")
+    a(p, "asset_id explanation")
+    a(p, "accounting_scope", when="must equal outside_operating_profit_and_owner_cash")
     a(p, "source_ids", "ID array", "accessible sources")
     for name in FLOW_NUMBERS:
         a(p, name, NUMBER, unit="inventory units" if "units" in name else MONEY, when="nonnegative")
@@ -247,7 +249,8 @@ def scenario(g, role, variant):
     a(p, "price_low price_high", NUMBER, unit=PRICE,
       when="positive ordered endpoints, nondecreasing midpoints Bear ≤ Base ≤ Bull, never retune", source="api")
     a(p, "probability", NUMBER, unit="consistent percent or fraction",
-      when="validate bounds and total on original set", source="api")
+      when="independent path weights, each within 0–100% and total exactly 100% before aggregation", source="api")
+    g.rows[-1]["sections"].append("models:23-34")
     g.file(role + "_financials.json", "econ", "companion")
     a("/", "run_id run_hash model_type funding_notes", when="own original, exact hash and sector")
     a("/", "opening", "object")

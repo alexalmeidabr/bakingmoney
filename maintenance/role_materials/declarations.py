@@ -1,19 +1,24 @@
 """Shared role copy and logical records. No case-specific values or inputs."""
 
 BOUNDARY = dict(
-    required_reading="Follow stock:48-63 in full. Read complete applicable methods and contracts, "
-                     "then the role-specific sections in order. Never shorten required reading.",
+    required_reading="Follow stock:48-63. Retain all ten files, contracts and independent source access. "
+                     "Research and variables start with shared principles and the full evidence method. "
+                     "Scenario authors read shared principles through evidence, then the scenario method. "
+                     "Consult the variable method to interpret frozen scores. Apply all route and role reading.",
     optional="Independent discovery remains open beyond the inventory. Preserve authorized extras "
              "separately. Never substitute excerpts, old findings or private checks for originals.",
-    exclusions="Exclude peer drafts, hidden metadata, unapproved attachments, old scores, targets, "
+    exclusions="Other owners' duties are prerequisites only. They grant no access to the saved case. "
+               "Exclude peer drafts, hidden metadata, unapproved attachments, old scores, targets, "
                "ratings, recommendations, private feedback and administrative records. Check names "
                "and nested content. Only expressly required completed originals cross stages.",
     stop="Hold missing, stale or conflicting inputs, uncertain isolation, unsupported economics or "
          "open objections. Preserve originals, dissent and linked holds for independent recheck.")
-CHECK_LIMIT = "eligible own draft only within remaining budget, no extra execution or erasure of objections"
+CHECK_LIMIT = ("eligible own draft only, within the remaining budget. Preserve every private check and "
+               "objection. No extra execution. Subscription draft limit 512 KiB per check.")
 CONDITIONS = {
-    "fresh": "Require explicit fresh adoption, new isolated thread and no inherited context, "
-             "prior files, memory or comparison before seal.",
+    "fresh": "Require explicit fresh adoption and verified new-thread isolation. No inherited context, "
+             "prior files, saved metadata, memory or comparison before seal. Hold late omissions. "
+             "Require measurement and private draft checks on eligible fresh subscription launches.",
     "targeted": "Require adopted supervised read-only route, separate intake and formal verification. "
                 "Scenarios only after a surviving edit on the same Base.",
     "assets": " Require exact approved operating v2 policy, capability, adoption marker, manifest "
@@ -53,18 +58,34 @@ def supporting(role):
         common.append("Independently preserve newly discovered sources with precise locations and contrary "
                       "facts. The ordered initial source inventory remains intact.")
     if role == "evidence_assembler":
-        common.append("This fixture selects the optional paired-research history companions. Keep them "
-                      "separate from sector economics. Never impose an industrial cash measure on a "
-                      "financial institution. Hold if the chosen history contract cannot be supported.")
+        common.append("Preserve both mandatory history companions. Cover eight comparable quarters where "
+                      "available, annual history, guidance revisions and gaps. Verify material facts in the "
+                      "pack and claim ledger too. This example uses the paired controller's file shape only. "
+                      "That optional controller requires an authorized supervised read-only full review. "
+                      "Never impose industrial cash measures on a financial institution. Hold unsupported shapes.")
     if role.startswith("variable_") or role == "lead":
         common.append("One preflighted evidence pack, identical blind candidate packet, dated annual Base, "
                       "funding, history and source access. Retain every omission and overlap.")
+    if role == "variable_evidence":
+        common.append("Quote each claim and threshold. Check dated guidance, customer plans, capacity and "
+                      "forecast independence. Separate rescores from new facts and weigh persistence.")
+    if role == "variable_challenger":
+        common.append("Record disagreement explicitly. Assess both directions independently without "
+                      "inverting paired scores or duplicating a mechanism.")
+    if role == "variable_impact":
+        common.append("Apply equal absolute impact standards in both directions. Preserve conditional "
+                      "per-share ranges where supported, dependencies and submaterial effects.")
     if role == "lead":
-        common.append("Ordered originals from evidence, challenger and financial impact, with authorized "
-                      "follow-ups only. Keep a reason for every field change and dissent.")
+        common.append("Keep three complete ordered originals. Check sources and disagreements crossing "
+                      "neutral, around two Confidence points apart or affecting classification or materiality. "
+                      "At most one authorized targeted follow-up within budget. Preserve dissent and reasons "
+                      "per changed field. Require independent calibration before freeze and exact preflight "
+                      "after adjudication. Recheck affected claims independently after any correction.")
     if role.startswith("scenario_"):
         common.append("Identical preflighted frozen set, Base, units, evidence and complete dependencies "
-                      "for all five authors. Preserve rationale, measurements, limitations and stress material.")
+                      "for all five authors. Preserve rationale, measurements, limitations and stress material. "
+                      "Build Base primarily from Core Drivers. Explain departures, ordinary downside and delay. "
+                      "Never convert Confidence or additive support directly to probabilities.")
     if role == "economic_challenger":
         common.append("During validation only. All five originals, models, companion files and notes including "
                       "excluded cases, frozen variables, preflight, manifest, history, reconciliations, "
@@ -86,10 +107,11 @@ def separate_records(role):
         return {}
     # Logical records under economic_review. Do not extend an author's JSON or companion.
     return {
-        "forecast_rationales": dict(authority="econ:226-231", count="all required metrics for every run",
+        "forecast_rationales": dict(authority="econ:226-231", count="revenue, profit and owner_cash for every Base run",
                                     text="run_id metric mechanism timing funding contrary_evidence falsifier",
                                     citations="source_ids, accessible ID array"),
-        "downside_tests": dict(authority="econ:232-246", count="both kinds per run on deterioration. "
+        "downside_tests": dict(authority="econ:232-246", count="both kinds per run if net revenue, operating "
+                               "profit or owner cash is decelerating or declining. "
                                "Explain any permitted empty list.",
                                text="run_id kind interpretation", kinds="persistent_weakness delayed_recovery",
                                prices="price_low price_high, finite per traded unit. Diagnostic zero only.",

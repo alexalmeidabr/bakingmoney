@@ -54,16 +54,24 @@ methodology acceptance, savings, a valid package or a successful dry run.
    original to fit a guide.
 
 The synthetic checker has its own role matrix, input and section checks and
-fixed capture digests. It never calls the guide renderer. Both use the same
-declared field descriptors and static wording. Tests independently check
+fixed capture digests. It never calls the guide renderer. An independent
+fingerprint covers the shared declarations, including text, field descriptors,
+preflight and destinations for all 78 shapes. The checker uses immutable
+serialized entries after verifying that fingerprint. A changed declaration
+requires review against the pinned source sections before deliberately
+updating the fingerprint in `inspection.py`. Do not regenerate it as part of
+a test or use the rendered guides to establish expected answers.
+Tests independently check
 the field coverage against the six existing economic fixtures, current lead
 readers and separate evidence and reviewer expectations. Tests also alter
 the renderer itself. Methodology-owner inspection remains necessary for the
 wording and meaning of each obligation. These checks cover closed synthetic
 views only. Full cross-package comparisons belong to 2C.3.
 
-The assembler fixture includes the paired research history companions. Keep
-their financial applicability under review. Both discovery roles preserve
+The assembler must prepare both growth and cash history companions. This
+fixture illustrates the optional paired controller's shape. That controller
+requires explicit authorization for supervised read-only full work. Keep
+sector-specific economic rules intact. Both discovery roles preserve
 new sources through their existing structured returns. A targeted operating
 v2 lead uses one flat original with both adjudication and complete lineage.
 The optional private checker has its own wrapper. A fresh lead retains the
@@ -82,7 +90,9 @@ independently construct expected bytes.
 
 * `saved_rationale_fixture_v1` maps `five_year_reasoning` to `reasoning`
   for the three saved-list variable roles. An existing impact bridge must
-  already be nonblank text. The profile admits only the pinned rubric and
+  already be nonblank prose. A string starting with an object or array
+  delimiter after whitespace is ambiguous and held. Both profiles check
+  exact tenths under the tagged scoring rubric. This profile admits only the pinned rubric and
   dated citation shape with evidence on both sides.
 * `saved_bridge_fixture_v1` additionally encodes the fictional impact
   bridge as its exact compact JSON text. The inverse decodes the text,

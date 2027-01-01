@@ -2,6 +2,7 @@
 import base64
 import io
 import json
+import uuid
 from pathlib import Path
 import tempfile
 import unittest
@@ -11,6 +12,7 @@ from agentic_review_provenance import canonical_hash
 from evaluation_archive import EvaluationArchive
 from maintenance.work_releases.inspect_history import inspect_history
 from review_preparation import _pin, _InputFiles, _dispatch, dispatch_receipt, dispatch_report
+from review_proposal import fingerprint
 from review_release_history import check_execution, check_reconciliation, inspect_originals
 from review_releases import SUPPORT, check_contract
 from review_runs import ReviewRunStore, RunConflict
@@ -64,6 +66,16 @@ class HistoricalTests(unittest.TestCase):
         return pin
 
     def record(self, pin):
+        rev = self.run['revision'] + 1
+        entry = dict(action='complete', stage='evidence_assembler', artifacts=[pin], expected_revision=rev-1)
+        event_id = str(uuid.uuid4())
+        if rev % 2 == 0:
+            entry['event_id'] = event_id
+        saved = dict(entry, event_id=event_id, revision=rev, at=1.0)
+        with self.store.connect() as c:
+            c.execute('INSERT INTO work_review_events VALUES (?,?,?,?,?)',
+                      ('run', event_id, fingerprint(entry), rev, json.dumps(saved)))
+        self.run['revision'] = rev
         self.run['stages']['evidence_assembler'].setdefault('artifacts', []).append(pin)
         self.persist()
 
@@ -93,7 +105,9 @@ class HistoricalTests(unittest.TestCase):
                 self.put(name, data)
         return plan
 
-    def inspect(self, bundle=None, reports=('report.json',), rev=0):
+    def inspect(self, bundle=None, reports=('report.json',), rev=None):
+        if rev is None:
+            rev = self.run['revision']
         return inspect_history(self.db, self.archive.root, 'run', rev, reports, bundle=bundle)
 
     def snapshot(self):
@@ -219,10 +233,10 @@ class HistoricalTests(unittest.TestCase):
     def test_revision_and_unadopted_or_supervised_state_are_not_interchangeable(self):
         pin = self.bundle()
         with self.assertRaises(ValueError):
-            self.inspect(pin, (), rev=1)
+            self.inspect(pin, (), rev=0)
         for key, value in (('supervisor_version', 'work_supervisor_v1'), ('supporting_hashes', {}),
                            ('save_required', True), ('fresh', {}), ('targeted', {}), ('continuation', {}),
-                           ('revision', 1), ('base_version_id', 2), ('id', 'another')):
+                           ('revision', 2), ('base_version_id', 2), ('id', 'another')):
             before = self.run.copy()
             self.run[key] = value
             self.persist()
@@ -260,7 +274,7 @@ class HistoricalTests(unittest.TestCase):
         from maintenance.work_releases.inspect_history import main
         pin = self.bundle()
         missing = self.root / 'absent.db'
-        args = ['--archive', str(self.archive.root), '--run-id', 'run', '--revision', '0',
+        args = ['--archive', str(self.archive.root), '--run-id', 'run', '--revision', str(self.run['revision']),
                 '--bundle', pin['path'], pin['sha256'], str(pin['bytes'])]
         with redirect_stdout(io.StringIO()):
             self.assertEqual(main([*args, '--journal', str(missing)]), 2)
@@ -314,3 +328,90 @@ class HistoricalTests(unittest.TestCase):
         self.report()
         with patch('maintenance.work_releases.inspect_history.MAX_INPUT_BYTES', 1):
             self.assertEqual(self.inspect(pin)['reports'][0]['status'], 'hold')
+
+    def test_complete_checkpoint_accepts_identical_direct_copy_but_never_assembles_partial_set(self):
+        pin = self.bundle()
+        name = next(iter(self.pins))
+        self.put(name, self.docs.pop(name))
+        self.assertEqual(self.inspect(pin, ())['status'], 'inspected')
+        with self.assertRaises(ValueError):
+            self.inspect(self.bundle(name='partial.zip'), ())
+
+    def test_checkpoint_requires_the_original_receipt_in_a_verified_event(self):
+        pin = self.bundle()
+        self.assertEqual(self.inspect(pin, ())['status'], 'inspected')
+        with self.store.connect() as c:
+            c.execute('UPDATE work_review_events SET digest=?', ('0' * 64,))
+        with self.assertRaises(ValueError):
+            self.inspect(pin, ())
+        with self.store.connect() as c:
+            event = json.loads(c.execute('SELECT data FROM work_review_events').fetchone()[0])
+            event['artifacts'] = []
+            request = {k: v for k, v in event.items() if k not in ('revision', 'at', 'event_id')}
+            c.execute('UPDATE work_review_events SET data=?, digest=?', (json.dumps(event), fingerprint(request)))
+        with self.assertRaises(ValueError):
+            self.inspect(pin, ())
+
+    def test_explicit_and_server_ids_and_all_event_fingerprints_are_checked(self):
+        self.bundle()
+        pin = self.bundle(name='copy.zip')
+        self.assertEqual(self.inspect(pin, ())['status'], 'inspected')
+        with self.store.connect() as c:
+            c.execute('UPDATE work_review_events SET digest=? WHERE revision=1', ('1' * 64,))
+        with self.assertRaises(ValueError):
+            self.inspect(pin, ())
+
+    def test_inspection_does_not_block_writer_and_detects_a_changed_run(self):
+        from unittest.mock import patch
+        from maintenance.work_releases import inspect_history as reader
+        pin = self.bundle()
+        self.report()
+        original = reader._report
+        committed = []
+
+        def concurrent_update(*args):
+            with self.store.connect() as c:
+                c.execute('PRAGMA busy_timeout=50')
+                c.execute('UPDATE work_review_runs SET data=?', (json.dumps(dict(self.run, status='blocked')),))
+            committed.append(True)
+            return original(*args)
+
+        with patch.object(reader, '_report', concurrent_update), self.assertRaises(ValueError):
+            self.inspect(pin)
+        self.assertEqual(committed, [True])
+
+    def test_member_cannot_hide_extra_content_behind_declared_size_and_crc(self):
+        import struct
+        import zlib
+        from maintenance.work_releases.archived_inputs import _members
+        for compression in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            out = io.BytesIO()
+            with zipfile.ZipFile(out, 'w', compression=compression) as z:
+                z.writestr('contract.md', b'prefix plus omitted text')
+            data = bytearray(out.getvalue())
+            # Both headers declare a valid checksum for just the prefix.
+            for crc in (14, data.index(b'PK\x01\x02') + 16):
+                struct.pack_into('<I', data, crc, zlib.crc32(b'prefix'))
+                struct.pack_into('<I', data, crc + 8, len(b'prefix'))
+            with self.subTest(compression=compression), self.assertRaises(ValueError):
+                _members(data)
+
+    def test_adopted_policy_must_be_direct_and_match_any_checkpoint_copy(self):
+        name = 'review-continuation.md'
+        raw = ORIGINALS[release(140)[name]]
+        document = self.put(name, raw)
+        event = dict(action='adopt_recovery_policy', expected_revision=0, event_id='policy',
+                     policy_version='review_continuation_v1', reason='original', document=document)
+        with self.store.connect() as c:
+            c.execute('INSERT INTO work_review_events VALUES (?,?,?,?,?)',
+                      ('run', 'policy', fingerprint(event), 1, json.dumps(dict(event, revision=1, at=1.0))))
+        self.run.update(revision=1, continuation=dict(policy_version=event['policy_version'],
+                        reason='original', document=document, adopted_at=1.0,
+                        input_hashes=self.pins, amendments=[]))
+        good = self.bundle([(name, raw)])
+        self.assertEqual(self.inspect(good, ())['status'], 'inspected')
+        with self.assertRaises(ValueError):
+            self.inspect(self.bundle([(name, raw + b'edit')], name='changed.zip'), ())
+        self.archive.path('TEST', 'run', name).unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.inspect(good, ())

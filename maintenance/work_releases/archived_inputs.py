@@ -1,13 +1,14 @@
 """Read exact, run-local originals. Never extract, search by content or repair an archive."""
+from copy import copy
 import io
 import stat
 import zipfile
 import zlib
 
-from evaluation_archive import token, upload_name
+from evaluation_archive import ROLES, token, upload_name
 from review_preparation import _json, _pin
 from review_proposal import journal_originals
-from review_recovery import check_archive_identity, check_file, same_binding
+from review_recovery import check_archive_identity, same_binding
 from review_workflow import receipt
 
 
@@ -48,8 +49,12 @@ def _members(raw):
                 parts = e.filename.split('/')
                 if any('/'.join(parts[:i]).casefold() in names for i in range(1, len(parts))):
                     raise ValueError('Conflicting checkpoint path')
-                with z.open(e) as stream:
-                    data = stream.read(e.file_size + 1)
+                # ZipExtFile truncates at the declared size before checking CRC.
+                # Give it one extra byte so a valid prefix cannot hide a suffix.
+                probe = copy(e)
+                probe.file_size += 1
+                with z.open(probe) as stream:
+                    data = stream.read(probe.file_size)
                 if len(data) != e.file_size:
                     raise ValueError('Incomplete checkpoint member')
                 if len(parts) == 1:
@@ -106,25 +111,40 @@ class ArchivedInputs:
 
     def registered(self, name):
         item = self.files.get(upload_name(name))
-        if not item or item.get('path') != name:
+        if not item or item.get('path') != name or item.get('role') not in ROLES:
             raise ValueError('Missing or conflicting archive registration')
         return receipt({k: item[k] for k in ('path', 'bytes', 'sha256')})
+
+    def get(self, symbol, run_id):
+        if (symbol, run_id) != self.folder:
+            raise ValueError('Different historical archive')
+        return self.manifest
+
+    def read(self, symbol, run_id, name):
+        """The policy reader can only access directly registered originals."""
+        self.get(symbol, run_id)
+        return self.direct(self.registered(name)), self.files[name]
 
     def direct(self, pin):
         name = pin['path']
         if self.registered(name) != pin or self.recorded.get(name, pin) != pin:
             raise ValueError('Conflicting registered receipt')
-        _regular(self.archive.path(*self.folder, name))
-        return check_file(self.archive, self.run, pin)
+        path = self.archive.path(*self.folder, name)
+        _regular(path)
+        # Bind every read to the same manifest, rechecked at the end.
+        with path.open('rb') as f:
+            raw = f.read(min(MAX_BYTES, pin['bytes']) + 1)
+        if _pin(name, raw) != pin:
+            raise ValueError('Damaged direct original')
+        if name in self.zipped and self.zipped[name] != raw:
+            raise ValueError('Conflicting flat and checkpoint originals')
+        return raw
 
-    def read(self, pin):
+    def resolve(self, pin):
         name = upload_name(receipt(pin)['path'])
         self._reserve(name)
         if name in self.files:
-            raw = self.direct(pin)
-            if name in self.zipped and self.zipped[name] != raw:
-                raise ValueError('Conflicting flat and checkpoint originals')
-            return raw
+            return self.direct(pin)
         if name in self.recorded or self.archive.path(*self.folder, name).exists():
             raise ValueError('Checkpoint cannot replace a direct journal original or loose file')
         raw = self.zipped.get(name)

@@ -92,10 +92,13 @@ python -B -m maintenance.work_releases.inspect_history `
 ```
 
 Omit `--bundle` for direct originals. For a checkpoint, supply one audit ZIP
-whose exact receipt occurs in both the journal and the managed manifest.
+whose exact receipt occurs in the journal, an original activity or completion
+event and the managed manifest. The command checks event fingerprints and
+compares the journal and manifest again after reading the selected reports.
 Inspect independent copies separately. The ten methods and three guides must
-all resolve directly or all come from that one checkpoint. A flat journal
-dependency must remain registered and intact. Members need exact root names,
+form a complete set directly or in one checkpoint. Identical direct copies
+are allowed. A flat journal dependency must remain registered and intact.
+Members need exact root names,
 sizes and SHA-256 values. The reader rejects duplicate or unsafe paths, links,
 conflicting originals and unrecognized layouts. It never searches by basename
 or digest. Limits are 16 MiB per file, 2,048 members or inputs, 64 MiB total

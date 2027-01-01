@@ -165,6 +165,12 @@ class _InputFiles:
 
 
 def _dispatch(root, plan, files, historical=False, *, continuation=None):
+    from review_releases import check_contract
+    return _validate_dispatch(root, plan, files, check_contract, historical=historical, continuation=continuation)
+
+
+def _validate_dispatch(root, plan, files, check_contract, *, historical, continuation=None):
+    """Shared plan and receipt checks. Operational callers always go through _dispatch."""
     fields = {'version', 'run_id', 'role', 'requirements', 'capabilities', 'methodology', 'input', 'contracts', 'outputs'}
     if not isinstance(plan, dict) or set(plan) != fields or plan['version'] != 'review_dispatch_v1':
         raise ValueError('Explicit review_dispatch_v1 plan required')
@@ -198,7 +204,6 @@ def _dispatch(root, plan, files, historical=False, *, continuation=None):
     contracts = plan['contracts']
     if not isinstance(contracts, list) or not contracts:
         raise ValueError('Pinned full supporting output contracts required')
-    from review_releases import check_contract
     contract_names = set()
     for pin in contracts:
         name, raw = Path(pin['path']).name, files.read(pin)

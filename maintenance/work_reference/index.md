@@ -1,6 +1,6 @@
 # Work review duty index
 
-**Offline review of 917d2b7** · 99 duties · 692 source ranges
+**Offline review of 917d2b7** · 99 duties · 723 source ranges
 
 This navigation aid is outside the runtime and Project Sources. Keep full reading, independent
 discovery and the original review gates. No row proves reading, authority or completion.
@@ -73,11 +73,11 @@ Classify intent, confirm permission and read selected/latest, settings, variable
 - **Readers** · Intake
 - **Version** · Supplied Project instructions and explicit user authority
 - **Evidence** · User request, MCP state and actual committed saves
-- **Stop** · Unclear permission, mode, issuer, selected/latest mismatch or missing access
+- **Stop** · Unclear permission, mode or issuer, missing access or unreconciled selected/latest mismatch
 - **Review** · An ambiguous request waits for clarification. An explanation creates no run.
 - **Owner** · Project-instructions L4–5 (external)
 - **Control to inspect** · [`admit` L75–157](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/targeted_review.py#L75-L157)
-- **Source ranges** · project 1–2, project 4–5, target 1–9
+- **Source ranges** · project 1–2, project 4–5, project 9–12, ops 64–65, api 79–80, fresh 11–15, fresh 34–39, target 1–16, target 53–64
 
 ### D02
 
@@ -90,7 +90,7 @@ Pin run, issuer, Base, cutoff, ten hashes and write intent. Preserve all extra p
 - **Evidence** · Stable ID, selected Base, cutoff, complete input map and save flag
 - **Stop** · Mismatch, concurrent work or attempted migration
 - **Review** · Wrong Base or changed identity stops. A repeated create reconciles the original.
-- **Owner** · [BakingMoney_Work_Review_Operations.md L64–68](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/methodology/BakingMoney_Work_Review_Operations.md#L64-L68)
+- **Owner** · [work-supervisor.md L26–47](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/work-supervisor.md#L26-L47)
 - **Control to inspect** · [`create` L129–163](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/review_runs.py#L129-L163)
 - **Source ranges** · project 41–43, agents 65–66, pack 33–36, ops 1–2, ops 64–69, tech 37–55, super 1–9, super 26–49, replace 43–67, fresh 22–33, target 17–35, cli 97–126
 
@@ -102,12 +102,12 @@ Compare independent requirements with live capabilities, exact hashes and requir
 
 - **Readers** · Coordination
 - **Version** · work_review_capabilities_v1 and required features
-- **Evidence** · Independent requirements, observed capability receipt, exact methods and route contracts
+- **Evidence** · Independent requirements, ten canonical hashes, live version and route contracts, including the complete advertised fresh contract list or targeted challenge and history features as applicable
 - **Stop** · Missing feature, stale deployment or different bytes
 - **Review** · Mutate a required hash, version, contract or supervision feature. Each must block dispatch.
 - **Owner** · [work-review-preflight.md L14–62](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/work-review-preflight.md#L14-L62)
 - **Control to inspect** · [`check_startup` L67–108](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/work_review_preflight.py#L67-L108)
-- **Source ranges** · project 25–27, project 41–43, agents 46–52, ops 51–57, api 11–16, mcp 38–57, start 1–2, start 10–62, prep 49–57, recover 500–501, super 26–49, release 160–189, batch 9–22, fresh 16–21, target 10–16, manual 5–13
+- **Source ranges** · project 25–27, project 41–43, agents 46–52, ops 51–57, api 11–16, mcp 38–57, start 1–2, start 10–62, prep 49–57, recover 500–501, super 26–49, release 160–189, batch 9–22, fresh 16–21, target 10–16, manual 5–13, inputs 1–23, inputs 28–37
 
 ### D04
 
@@ -135,9 +135,9 @@ Derive names, methods, routes, query keys and counts from the bridge. Keep gener
 - **Evidence** · Ordered ENDPOINTS, derived lookup, QUERY_KEYS and tools/list
 - **Stop** · Duplicate or unverified operation, metadata or query drift
 - **Review** · A missing row, duplicate name, changed method or changed placeholder fails the build.
-- **Owner** · [bakingmoney_mcp_server.py L39–156](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/bakingmoney_mcp_server.py#L39-L156)
+- **Owner** · [bakingmoney_mcp_server.py L39–157](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/bakingmoney_mcp_server.py#L39-L157)
 - **Control to inspect** · [`endpoint_tool` L162–203](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/bakingmoney_mcp_server.py#L162-L203)
-- **Source ranges** · mcp 38–45, mcp 87–192, mcp 202–228, mcp 346–348, manual 20–21, bridge 1–260, bridge 332–382
+- **Source ranges** · mcp 38–45, mcp 72–74, mcp 87–192, mcp 202–228, mcp 340–348, manual 20–21, bridge 1–260, bridge 332–382
 
 ### D06
 
@@ -152,7 +152,7 @@ Bind the complete ten files, required role contract, adopted dependencies, permi
 - **Review** · Remove the full supporting contract or substitute a brief. Preparation must fail.
 - **Owner** · [work-review-preparation.md L213–268](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/work-review-preparation.md#L213-L268)
 - **Control to inspect** · [`dispatch_report` L238–239](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/review_preparation.py#L238-L239)
-- **Source ranges** · project 25–28, agents 12–35, ops 42–50, mcp 12–26, prep 1–2, prep 31–48, prep 58–85, prep 96–119, prep 200–336, recover 61–80, super 50–59, super 151–154, release 132–149, release 220–242, perf 90–116, fresh 79–88
+- **Source ranges** · project 25–28, agents 12–35, ops 42–50, mcp 12–26, prep 1–2, prep 31–48, prep 58–85, prep 96–119, prep 200–336, recover 61–80, super 50–59, super 151–154, release 132–149, release 220–242, perf 90–116, fresh 79–88, orchestrator 100–112
 
 ### D07
 
@@ -209,7 +209,7 @@ Use subscription Work only. Keep paid APIs postponed. New trials, reduced readin
 - **Version** · Supplied Project instructions and explicit user authority
 - **Evidence** · Explicit scope, safe fixtures, controls and documented fallback
 - **Stop** · Live company, paid call, hidden scope or unapproved experiment
-- **Review** · No shortened packet, inferred saving, live trade, model call or implicit pilot authority.
+- **Review** · Keep the subscription boundary in the opening Project instructions and the authorization boundary in the final paragraph. Do not infer savings or pilot authority.
 - **Owner** · Project-instructions L52–52 (external)
 - **Control to inspect** · [`handoff_report` L242–289](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/review_preparation.py#L242-L289)
 - **Source ranges** · project 3–3, project 52–52, pilot 55–62, agents 19–25, ops 42–50, lessons 36–38, prep 26–48, prep 189–199, release 132–141, infra 161–190, perf 90–156
@@ -257,7 +257,7 @@ Check supported policy, explicit authority, exact archive and independent readba
 - **Review** · A deployed feature or new attachment changes no journal permissions.
 - **Owner** · Project-instructions L33–33 (external)
 - **Control to inspect** · [`reserved_document_check` L742–764](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/work_supervisor.py#L742-L764)
-- **Source ranges** · project 31–33, agents 89–96, ops 164–167, start 57–62, cont 1–8, cont 128–137, fix 1–8, fix 138–158, verify 1–11, prep 49–57, recover 500–501, super 26–49, release 48–78, release 104–118, replace 163–170, fresh 34–45, target 46–52
+- **Source ranges** · project 31–33, project 41–43, agents 89–96, ops 164–167, start 57–62, cont 1–8, cont 128–137, fix 1–8, fix 138–158, verify 1–11, prep 49–57, recover 500–501, super 26–59, release 48–78, release 104–118, replace 163–170, fresh 34–45, target 46–52
 
 ### D90
 
@@ -269,10 +269,10 @@ Keep exact canonical, adopted policy and archive bytes. Apply the limited suppor
 - **Version** · Exact applicable run pins and original role contract
 - **Evidence** · Original canonical and adopted files, applicable supporting hashes and per-run receipts
 - **Stop** · Normalization of a policy, mixed release or missing dependency
-- **Review** · Inspect Windows policy variants separately. Never infer that a same-name document is an original.
-- **Owner** · [work-supervisor.md L51–55](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/work-supervisor.md#L51-L55)
+- **Review** · Only the three supporting contracts have the limited line-ending convention. For older journals without these pins check the deployed supporting documents. Require exact original archive bytes in every case.
+- **Owner** · [work-supervisor.md L50–55](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/work-supervisor.md#L50-L55)
 - **Control to inspect** · [`check_supporting_document` L733–739](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/work_supervisor.py#L733-L739)
-- **Source ranges** · project 31–33, prep 269–289, recover 81–87, super 50–59, super 113–127, release 220–242
+- **Source ranges** · project 31–33, prep 269–289, recover 81–87, super 26–59, super 113–127, release 220–242
 
 ## Route
 
@@ -284,12 +284,12 @@ Record independent full intent and fresh policy adoption. Keep the saved case an
 
 - **Readers** · All roles
 - **Version** · fresh_review_v1 · supervised with explicit adoption
-- **Evidence** · Separate authority, all nine contracts, readback, isolation records and fresh marker
+- **Evidence** · Separate full_intent and fresh specification, cutoff, exact policy receipt, adoption, isolated roles and saved-case digest held by administration
 - **Stop** · Inherited company context, missing adoption or unverifiable isolation
 - **Review** · Reject inherited memory, private files and saved answers in nested fields. A host declaration still needs independent verification.
-- **Owner** · [fresh-review.md L46–61](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/fresh-review.md#L46-L61)
+- **Owner** · [fresh-review.md L22–61](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/fresh-review.md#L22-L61)
 - **Control to inspect** · [`admit` L39–53](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/fresh_review.py#L39-L53)
-- **Source ranges** · project 7–8, agents 3–11, stock 3–11, common 3–10, common 124–130, common 257–265, pack 3–9, pack 33–36, vars 3–16, vars 482–483, models 3–11, ops 3–15, api 3–10, mcp 3–11, start 3–9, proof 3–12, econ 3–9, prep 3–10, super 1–9, release 3–26, replace 1–8, fresh 1–88, target 183–192
+- **Source ranges** · project 7–8, agents 3–11, stock 3–11, common 3–10, common 124–130, common 257–265, pack 3–9, pack 33–36, vars 3–16, vars 482–483, models 3–11, ops 3–15, api 3–10, mcp 3–11, start 3–9, proof 3–12, econ 3–9, prep 3–10, super 1–9, release 3–26, replace 1–8, fresh 1–88, target 183–192, corrector 97–117, orchestrator 23–33, orchestrator 100–112
 
 ### D11
 
@@ -310,20 +310,20 @@ After verified evidence and preflight, rebuild history, funding, annual Base and
 
 **Intake lead** · Targeted v1 · conditional · targeted
 
-Bind the issue and saved case. Check original sources, contrary evidence, coverage and any supplied DCF before committing to work.
+Create the supervised read-only challenge with the exact issue and saved case. Adopt the verified policy before screening. Check contrary sources, coverage and any supplied DCF. A preview never grants publication.
 
 - **Readers** · Intake
 - **Version** · targeted_review_v1 · supervised, read-only and explicitly adopted
 - **Evidence** · Original issue, cutoff, sources, current saved assumptions and submitted model
 - **Stop** · Stale case, unresolved source gap or missing claim comparison
 - **Review** · Independent inspection traces scope, cash, dilution and per-share math. Preserve the submitted calculation.
-- **Owner** · [targeted-review.md L65–72](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/targeted-review.md#L65-L72)
+- **Owner** · [targeted-review.md L12–72](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/targeted-review.md#L12-L72)
 - **Control to inspect** · [`screen` L328–346](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/targeted_review.py#L328-L346)
-- **Source ranges** · project 9–12, pilot 18–30, agents 36–45, stock 12–21, common 365–374, ops 24–32, start 16–23, super 68–74, challenge 1–18, release 27–47, target 1–72
+- **Source ranges** · project 9–12, pilot 18–30, agents 36–45, stock 12–21, common 365–374, ops 24–32, start 16–23, super 68–74, challenge 1–18, release 27–47, target 1–82
 
 ### D13
 
-**News coordinator** · News or update · conditional · news
+**News coordinator** · News or company update entering targeted review · conditional · news
 
 Preserve the story and each revision. Identify duplicate coverage separately from incremental disclosure. Record the screening decision.
 
@@ -345,10 +345,10 @@ Require three private originals, with two matching on driver, action and directi
 - **Readers** · Impact team
 - **Version** · targeted_review_v1 · supervised, read-only and explicitly adopted
 - **Evidence** · Three distinct private votes bound to the same target and issue
-- **Stop** · Missing vote, conflicting direction or unresolved objection
-- **Review** · Two opinions alone cannot pass. Differing directions cannot be pooled. An unresolved objection holds.
+- **Stop** · Missing original, no matching pair for investigation, or unresolved objection
+- **Review** · Require all three votes. Two matching votes may support investigation with a recorded dissent. A supported change needs reconciliation or explicit deferral. Never combine opposite directions or proceed with an unresolved objection.
 - **Owner** · [targeted-review.md L83–105](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/targeted-review.md#L83-L105)
-- **Control to inspect** · [`vote` L349–351](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/targeted_review.py#L349-L351)
+- **Control to inspect** · [`disposition` L354–372](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/targeted_review.py#L354-L372)
 - **Source ranges** · project 9–12, pilot 31–36, agents 36–45, ops 24–32, challenge 1–18, target 83–105
 
 ### D15
@@ -370,13 +370,13 @@ Compare three independent exact proposals. Use a distinct reconciler, then indep
 
 **Lead** · Targeted final decision · conditional · targeted
 
-Compare the verified, frozen set against the same saved Base. A supported edit triggers one A–E group. Resolved no-change or supplement closes at zero.
+For a verified candidate compare the frozen set against the same saved Base. A surviving supported edit triggers one A–E group. Resolved no-change or supplement cases close without scenarios.
 
 - **Readers** · Lead and coordination
 - **Version** · targeted_review_v1 · supervised, read-only and explicitly adopted
-- **Evidence** · Full formal gates, predecessor comparison, final decision and group identity
+- **Evidence** · Intake and applicable reconciliation, exact changes, dissent and monitoring. Include the linked supplement when applicable. After formal review require the exact frozen receipt and predecessor comparison.
 - **Stop** · Model-only, stale, unsupported or unresolved case
-- **Review** · Count offsetting edits, splits, removals and a permitted 0.1 change. Hold model-only questions, stale inputs, missing facts or dissent.
+- **Review** · Count offsetting edits, splits, removals and a permitted 0.1 change. Hold model-only questions, stale inputs, missing facts or unresolved dissent.
 - **Owner** · [targeted-review.md L125–149](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/targeted-review.md#L125-L149)
 - **Control to inspect** · [`final` L407–445](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/targeted_review.py#L407-L445)
 - **Source ranges** · project 9–12, pilot 46–48, agents 36–45, stock 12–21, common 365–374, ops 33–41, mcp 27–37, super 68–74, challenge 1–18, release 27–47, release 150–159, target 73–82, target 125–150, target 169–182
@@ -385,16 +385,16 @@ Compare the verified, frozen set against the same saved Base. A supported edit t
 
 **Coordinator** · Independent saved-variable or overlay intent · conditional · saved
 
-Keep saved variables unchanged. Distinguish new_version from add_to_existing and require the overlay title and weight where applicable.
+Keep saved variables unchanged. Distinguish new_version from add_to_existing and require the overlay title and weight where applicable. Include the Evidence Pack for Work even where the API allows omission.
 
 - **Readers** · Coordinator and publisher
 - **Version** · Original scenario-only or external-set contract
 - **Evidence** · Fresh authority for this request, unchanged variables, mode and overlay metadata
 - **Stop** · Ambiguous destination, revised variables or reused decision
-- **Review** · No transfer of full or targeted authority. Preserve the separate active-work and publication restrictions.
+- **Review** · Reconcile selected and latest IDs against the authorized route. An older Base needs explicit support and the current latest precondition for a new version. Never bypass a supervised restriction.
 - **Owner** · [agent-scenario-api.md L41–47](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/agent-scenario-api.md#L41-L47)
 - **Control to inspect** · [`check_separate_intent` L52–72](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/targeted_review.py#L52-L72)
-- **Source ranges** · project 9–12, project 16–16, agents 36–45, stock 12–21, ops 33–41, tech 37–55, api 1–2, api 39–47, api 81–84, api 89–132, mcp 195–195, econ 273–279, release 196–202, target 183–192
+- **Source ranges** · project 9–12, project 16–17, project 23–24, agents 36–45, stock 12–21, ops 33–41, tech 37–55, api 1–2, api 39–47, api 77–132, api 149–150, mcp 195–195, econ 273–279, release 196–202, target 183–192
 
 ### D18
 
@@ -413,9 +413,9 @@ Apply the original disposition only under its matching historical contract. Pres
 
 ### D66
 
-**Coordinator** · Original contract permits an availability exception · conditional · older
+**Coordinator** · API cardinality or original contract with an availability exception · conditional · scenarios
 
-Separate the API envelope and original availability exception from mandatory supervised groups. Disclose reduced availability. Never waive a required pass.
+The API accepts 1–20 sets. A permitted availability exception requires disclosure and a recorded reason. Mandatory supervised groups still require five independent authors.
 
 - **Readers** · Operators
 - **Version** · Exact applicable run pins and original role contract
@@ -452,21 +452,21 @@ Maintain ticker coverage, dated source checkpoints, clustering, original evidenc
 - **Evidence** · Pilot identity, coverage gaps, event revision and authorized channel
 - **Stop** · Missing channel or pilot, duplicate run or incomplete scope
 - **Review** · Compare a developing event and a later material disclosure. Require separate development and model decisions.
-- **Owner** · BakingMoney_News_Monitoring.md L5–16 (external)
+- **Owner** · BakingMoney_News_Monitoring.md L5–30 (external)
 - **Control to inspect** · [`record_scan` L257–275](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/company_news.py#L257-L275)
-- **Source ranges** · pilot 1–42, pilot 46–62, release 27–47, release 256–260, target 73–82
+- **Source ranges** · project 9–12, pilot 1–62, release 27–47, release 256–260, target 73–82
 
 ### D82
 
 **Intake lead** · Older pilot decision only · historical · older
 
-Retain the older rerun trigger for a Core evidence change affecting a modeled assumption even if scores stay fixed. Apply the targeted supplement to new decisions.
+The pilot required five authors for any variable edit and also for Core evidence changing a modeled assumption without a score change. Preserve both historical triggers. Use the targeted amendment for new work.
 
 - **Readers** · News and intake
 - **Version** · News Monitoring pilot, 18 Dec 2026 · see targeted amendment
 - **Evidence** · Original pilot record, amendment and route
-- **Stop** · Applying old Core-only language to new targeted work
-- **Review** · A verified Potential Driver edit must not be hidden by the historical Core-only test.
+- **Stop** · Using the old additional evidence trigger to launch new scenarios without a verified edit
+- **Review** · A verified Potential Driver edit counts. Hold a material economic change with unchanged variables for a separate decision. A source-only supplement without a model change triggers no scenarios.
 - **Owner** · BakingMoney_News_Monitoring.md L43–45 (external)
 - **Control to inspect** · [`final` L407–445](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/targeted_review.py#L407-L445)
 - **Source ranges** · pilot 43–45, target 73–82
@@ -484,7 +484,7 @@ Preserve holds and linked findings until independently resolved on exact inputs.
 - **Review** · An analytical hold blocks later author work and preview even after intake.
 - **Owner** · [targeted-review.md L153–168](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/targeted-review.md#L153-L168)
 - **Control to inspect** · [`finding` L448–476](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/targeted_review.py#L448-L476)
-- **Source ranges** · project 9–12, agents 36–45, stock 12–21, ops 33–41, super 68–74, target 151–168
+- **Source ranges** · project 9–12, agents 36–45, stock 12–21, ops 33–41, super 68–74, target 83–105, target 125–168
 
 ## Evidence
 
@@ -501,7 +501,7 @@ Retain dated primary-source reasoning, contrary evidence, limitations and indepe
 - **Review** · An independent reader identifies and discusses a later adverse filing absent from the starting inventory.
 - **Owner** · [BakingMoney_Analysis_Common_Methodology.md L69–109](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/methodology/BakingMoney_Analysis_Common_Methodology.md#L69-L109)
 - **Control to inspect** · [`validate_source_inventory` L189–211](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/evidence_provenance.py#L189-L211)
-- **Source ranges** · project 6–6, project 29–30, pilot 11–17, stock 42–43, common 24–109, common 247–253, common 339–364, pack 75–76, lessons 29–30, release 190–195
+- **Source ranges** · project 6–6, project 29–30, pilot 11–17, stock 42–43, stock 46–59, common 24–109, common 247–253, common 339–364, pack 75–76, lessons 29–30, release 190–195, fresh 89–95, target 106–124
 
 ### D20
 
@@ -531,7 +531,7 @@ Conduct a separate search and identify missing disclosures, adverse facts and so
 - **Review** · A reviewer can reconstruct the independent search and the lead’s disposition of every material gap.
 - **Owner** · [BakingMoney_Core_Evidence_Pack_Methodology.md L39–39](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/methodology/BakingMoney_Core_Evidence_Pack_Methodology.md#L39-L39)
 - **Control to inspect** · [`validate_audit_coverage` L322–336](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/evidence_provenance.py#L322-L336)
-- **Source ranges** · common 112–123, pack 29–32, pack 39–40, pack 77–95, ops 74–74, lessons 14–20, super 168–188, super 215–218, host 190–254, fresh 89–95
+- **Source ranges** · common 112–123, pack 29–32, pack 39–40, pack 77–95, ops 74–74, lessons 14–20, super 168–188, super 215–218, host 190–254, fresh 89–95, target 106–124
 
 ### D22
 
@@ -546,7 +546,7 @@ Reconcile the two first passes and run structural readiness on the complete cand
 - **Review** · Missing references stop the request. Structural readiness cannot satisfy factual verification.
 - **Owner** · [work-review-preflight.md L63–101](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/work-review-preflight.md#L63-L101)
 - **Control to inspect** · [`validate_evidence_candidate` L279–306](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/evidence_provenance.py#L279-L306)
-- **Source ranges** · project 25–27, agents 46–52, common 112–123, pack 41–42, pack 47–59, pack 62–74, pack 98–104, ops 58–63, api 11–16, mcp 46–57, start 63–101, prep 86–95, host 190–254, manual 5–13
+- **Source ranges** · project 25–27, agents 46–52, common 112–123, pack 41–42, pack 47–59, pack 62–74, pack 98–104, ops 58–63, api 11–16, mcp 46–57, start 63–101, prep 86–95, host 190–254, fresh 89–95, manual 5–13, inputs 1–21, inputs 24–37
 
 ### D23
 
@@ -576,7 +576,7 @@ Resolve or disclose findings, independently reverify affected dependencies and p
 - **Review** · A changed claim, stale outcome or unresolved material gap blocks dependent work.
 - **Owner** · [BakingMoney_Core_Evidence_Pack_Methodology.md L47–59](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/methodology/BakingMoney_Core_Evidence_Pack_Methodology.md#L47-L59)
 - **Control to inspect** · [`verify_variable_evidence` L438–441](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/review_proposal.py#L438-L441)
-- **Source ranges** · stock 42–43, common 112–123, pack 47–59, pack 96–104, ops 58–63, ops 76–76, lessons 21–28, api 52–61, api 85–88, start 97–101, super 219–223, super 463–472, release 160–189, fresh 89–95
+- **Source ranges** · stock 42–43, stock 46–59, common 112–123, pack 47–59, pack 96–104, ops 58–63, ops 76–76, lessons 21–28, api 52–61, api 85–88, mcp 46–57, start 97–101, super 219–223, super 463–472, release 160–189, fresh 89–95, target 106–124, recon 49–58
 
 ### D25
 
@@ -586,12 +586,12 @@ Use the bounded correction procedure for eligible factual repairs. Preserve unaf
 
 - **Readers** · Lead and affected roles
 - **Version** · review_evidence_correction_v1
-- **Evidence** · Adoption record, exact finding, preserved originals, at most two cycles per run, no extra author executions and independent re-verification
+- **Evidence** · Original findings and exact input pins, eligible factual differences, independent assessment and affected revalidation. At most two cycles per run within existing execution budgets.
 - **Stop** · Budget exhausted, unrelated change or self-approval
 - **Review** · Reject unrelated changes and exhausted budgets. A material change follows the applicable governed amendment path.
 - **Owner** · [evidence-correction.md L9–103](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/evidence-correction.md#L9-L103)
 - **Control to inspect** · [`validate_change` L535–579](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/review_correction.py#L535-L579)
-- **Source ranges** · project 35–35, project 38–38, fix 1–158, verify 40–74, super 279–297, super 361–407, super 622–628, super 730–744, release 71–78, fresh 75–78
+- **Source ranges** · project 35–35, project 38–38, fix 1–158, verify 40–74, super 279–297, super 361–407, super 622–628, super 730–744, release 71–78, fresh 75–78, corrector 1–155
 
 ### D59
 
@@ -606,7 +606,7 @@ Verify every material claim independently against original passages, including g
 - **Review** · A matching figure for a different period or denominator fails source review even when the schema passes.
 - **Owner** · [BakingMoney_Core_Evidence_Pack_Methodology.md L43–45](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/methodology/BakingMoney_Core_Evidence_Pack_Methodology.md#L43-L45)
 - **Control to inspect** · [`validate_verifier_checks` L346–352](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/evidence_provenance.py#L346-L352)
-- **Source ranges** · common 112–123, pack 31–32, pack 43–46, pack 75–84, pack 96–104, ops 75–75, start 90–96, super 219–223
+- **Source ranges** · common 112–123, pack 31–32, pack 43–46, pack 75–84, pack 96–104, ops 75–75, start 90–96, super 219–223, fresh 89–95
 
 ### D93
 
@@ -621,7 +621,7 @@ Use the preflighted pack for one dated annual Base before scoring. Reconcile ass
 - **Review** · Distinguish administrative comparison from fresh modeling and challenge recovery assumptions independently.
 - **Owner** · [BakingMoney_Core_Evidence_Pack_Methodology.md L60–60](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/methodology/BakingMoney_Core_Evidence_Pack_Methodology.md#L60-L60)
 - **Control to inspect** · [`validate_base_units` L321–336](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/economic_review.py#L321-L336)
-- **Source ranges** · stock 26–31, common 124–130, common 254–256, pack 60–61, vars 144–161, vars 482–483, models 35–41, api 52–61, econ 201–210
+- **Source ranges** · stock 26–31, common 124–130, common 254–256, pack 60–61, vars 144–161, vars 482–483, models 35–41, api 52–61, econ 201–210, fresh 89–115
 
 ### D97
 
@@ -693,12 +693,12 @@ Adjudicate all three independent passes, preserve reasoning and dissent, then se
 
 - **Readers** · Variable team and lead
 - **Version** · five_year_outcome_v2_2026_12_07
-- **Evidence** · Three complete reviews, role IDs, reasoning, exact wording and dissent
+- **Evidence** · All three complete originals, omissions, decisions and reasons for every candidate, lead identity and final-set hash. Fresh drivers require run-local IDs.
 - **Stop** · Unreviewed material rewrite, averaging or fewer than six material variables
 - **Review** · No averaging, unsupported wording changes or second set. Require fresh coverage for a materially rewritten fresh driver.
 - **Owner** · [BakingMoney_Key_Variables_Methodology.md L487–487](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/methodology/BakingMoney_Key_Variables_Methodology.md#L487-L487)
 - **Control to inspect** · [`validate_lead_adjudication` L108–116](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/agentic_review_provenance.py#L108-L116)
-- **Source ranges** · project 7–8, agents 3–11, common 288–290, common 297–299, vars 460–481, vars 487–488, vars 491–494, vars 498–540, ops 78–79, lessons 14–28, api 64–71, api 89–134, proof 1–2, proof 31–100, proof 106–119, assets 84–96, super 189–192, super 224–238, super 473–479, release 160–189, check 61–63, fresh 124–133
+- **Source ranges** · project 7–8, agents 3–11, stock 46–59, common 288–290, common 297–299, vars 460–481, vars 487–488, vars 491–494, vars 498–540, ops 78–79, lessons 14–28, api 64–71, api 89–134, proof 1–12, proof 31–100, proof 106–119, assets 84–96, super 189–192, super 224–238, super 473–479, release 160–189, check 61–63, fresh 124–133, target 106–124
 
 ### D30
 
@@ -713,7 +713,7 @@ After lead adjudication, preflight the exact set with the common Base and comple
 - **Review** · Reject a stale set, missing lead or altered receipt. A private check does not authorize dispatch.
 - **Owner** · [BakingMoney_Work_Review_Operations.md L78–80](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/methodology/BakingMoney_Work_Review_Operations.md#L78-L80)
 - **Control to inspect** · [`verify_preflights` L603–626](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/review_proposal.py#L603-L626)
-- **Source ranges** · project 7–8, stock 44–45, common 15–21, common 297–299, vars 21–30, vars 489–490, ops 70–84, lessons 31–35, api 64–65, proof 106–112, assets 84–96, super 224–238, super 463–472, release 160–189, check 1–6, check 74–84
+- **Source ranges** · project 7–8, pilot 37–42, pilot 46–48, stock 44–59, common 15–21, common 297–299, vars 21–30, vars 489–490, ops 70–84, lessons 31–35, api 64–65, proof 106–112, assets 84–96, super 224–238, super 463–472, release 160–189, check 1–6, check 74–84, fresh 134–139, target 106–124, recon 49–58
 
 ### D31
 
@@ -743,7 +743,7 @@ Account for every predecessor in the reviewed set or justified removals, includi
 - **Review** · Reject omissions or unmatched changes. Do not prescribe this packet shape to fresh reviewers.
 - **Owner** · [key_variable_preflight.md L7–20](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/key_variable_preflight.md#L7-L20)
 - **Control to inspect** · [`test_review_requires_every_prior_id_and_a_reason_for_changes` L768–780](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/test_agent_scenario_submission.py#L768-L780)
-- **Source ranges** · common 124–130, common 257–265, vars 482–483, vars 489–494, vars 498–540, vars 547–561, lessons 21–28, api 64–65, api 89–134, proof 13–97, check 1–84
+- **Source ranges** · common 124–130, common 257–265, vars 482–483, vars 489–494, vars 498–540, vars 547–561, lessons 21–28, api 64–65, api 89–134, proof 13–97, check 1–84, target 125–150
 
 ### D60
 
@@ -773,7 +773,7 @@ Keep additive support, precision, null categories, Confidence and conditional Im
 - **Review** · Recompute both categories even where offsets leave the net unchanged.
 - **Owner** · [BakingMoney_Key_Variables_Methodology.md L326–337](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/methodology/BakingMoney_Key_Variables_Methodology.md#L326-L337)
 - **Control to inspect** · [`review_key_variable_packet` L58–237](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/key_variable_review_preflight.py#L58-L237)
-- **Source ranges** · stock 42–43, common 291–293, common 318–338, vars 326–337, vars 366–386, tech 56–67, api 50–51, api 62–63, api 75–76, rating 22–41
+- **Source ranges** · stock 42–43, common 291–293, common 318–338, vars 326–337, vars 366–386, tech 56–67, tech 74–83, api 50–51, api 62–63, api 75–76, rating 22–41
 
 ### D86
 
@@ -788,7 +788,7 @@ Specify distinct observable outcomes relative to Base, direction, Core or Potent
 - **Review** · Read paired Bull and Bear thresholds in context. A syntactically valid claim can still duplicate another effect.
 - **Owner** · [BakingMoney_Key_Variables_Methodology.md L31–62](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/methodology/BakingMoney_Key_Variables_Methodology.md#L31-L62)
 - **Control to inspect** · [`review_key_variable_packet` L58–237](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/key_variable_review_preflight.py#L58-L237)
-- **Source ranges** · stock 30–31, stock 44–45, common 257–287, vars 1–2, vars 21–151, vars 162–215, vars 489–490, vars 498–540, check 21–60, check 64–73
+- **Source ranges** · stock 30–31, stock 44–45, common 257–287, vars 1–2, vars 21–151, vars 162–215, vars 489–490, vars 498–540, check 21–60, check 64–73, fresh 116–133
 
 ### D88
 
@@ -835,7 +835,7 @@ Use identical dated evidence, methods and frozen variables for A–E. Require th
 - **Review** · Reject four authors, reused identities and altered inputs. Inspect contrary evidence and quantified sensitivities without forcing dispersion.
 - **Owner** · [BakingMoney_Five_Year_Scenarios_Methodology.md L23–59](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/methodology/BakingMoney_Five_Year_Scenarios_Methodology.md#L23-L59)
 - **Control to inspect** · [`verify_scenario_inputs` L532–600](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/review_proposal.py#L532-L600)
-- **Source ranges** · project 7–8, project 13–15, pilot 46–48, agents 3–11, stock 3–11, common 300–305, vars 495–497, models 1–11, models 16–59, models 294–332, ops 80–80, lessons 14–28, tech 68–73, api 39–40, api 48–49, api 66–71, api 89–132, proof 98–100, econ 25–56, assets 84–96, prep 250–256, recover 208–211, super 193–214, super 249–252, super 473–479, release 160–189, fresh 140–146, target 169–182
+- **Source ranges** · project 7–8, project 13–15, pilot 43–48, agents 3–11, stock 3–11, stock 46–59, common 300–305, vars 495–497, models 1–11, models 16–59, models 294–332, ops 80–80, lessons 14–28, tech 68–73, api 39–40, api 48–49, api 66–71, api 89–132, proof 3–12, proof 98–105, econ 25–56, assets 84–96, prep 250–256, recover 208–211, super 193–214, super 249–252, super 473–479, release 160–189, fresh 140–146, target 169–182, recon 49–58
 
 ### D34
 
@@ -848,9 +848,9 @@ Preserve annual operating or sector identities, claims, taxes, financing, diluti
 - **Evidence** · All annual identities, source units, owner cash, capital, claims, financing and share bridges
 - **Stop** · Unfunded year, dilution omission or unsupported terminal price
 - **Review** · Check interim liquidity and economic feasibility as well as arithmetic. One favorable year-end balance cannot hide interim shortfalls.
-- **Owner** · [economic-review.md L117–148](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/economic-review.md#L117-L148)
+- **Owner** · [economic-review.md L117–181](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/economic-review.md#L117-L181)
 - **Control to inspect** · [`validate_model_inputs` L339–425](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/economic_review.py#L339-L425)
-- **Source ranges** · agents 53–64, common 300–305, models 72–124, models 199–223, ops 168–180, lessons 63–66, tech 7–19, mcp 62–67, econ 57–80, econ 96–111, econ 117–148, econ 158–181, econ 211–216, super 249–252
+- **Source ranges** · agents 53–64, common 300–305, models 72–124, models 199–223, ops 168–180, lessons 63–66, tech 7–19, mcp 62–67, econ 57–80, econ 96–111, econ 117–181, econ 211–216, super 249–252, fresh 96–115, fresh 140–146
 
 ### D35
 
@@ -865,7 +865,7 @@ Require explicit scope approval, feature support, exact document, adoption manif
 - **Review** · A v2-capable host alone cannot adopt. No implicit downgrade, pre-adoption relabelling or extra execution.
 - **Owner** · [economic-review-v2.md L15–66](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/economic-review-v2.md#L15-L66)
 - **Control to inspect** · [`check_submission` L162–281](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/economic_contract_compatibility.py#L162-L281)
-- **Source ranges** · project 36–36, agents 89–96, stock 22–25, common 11–14, pack 10–13, vars 17–20, models 12–15, ops 18–21, lessons 3–6, tech 3–6, api 17–20, mcp 58–61, start 43–56, cont 138–139, assets 1–104, assets 253–264, super 239–248, release 58–70, fresh 40–45
+- **Source ranges** · project 36–36, agents 89–96, stock 22–25, common 11–14, pack 10–13, vars 17–20, models 12–15, ops 18–21, lessons 3–6, tech 3–6, api 17–20, mcp 58–61, start 43–56, cont 138–139, assets 1–104, assets 253–264, super 239–248, release 58–70, fresh 40–45, fresh 96–115, fresh 140–146
 
 ### D36
 
@@ -880,7 +880,7 @@ Reconcile ownership, asset and cash ranges, dispositions, financing and claims e
 - **Review** · Reject double counting, circular funding or missing asset ownership evidence. Test every original including excluded cases.
 - **Owner** · [economic-review-v2.md L105–130](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/economic-review-v2.md#L105-L130)
 - **Control to inspect** · [`terminal` L130–163](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/economic_assets.py#L130-L163)
-- **Source ranges** · project 36–36, agents 89–96, assets 67–83, assets 105–252, super 239–248
+- **Source ranges** · project 36–36, agents 89–96, assets 67–83, assets 105–252, super 239–248, fresh 96–115
 
 ### D37
 
@@ -940,7 +940,7 @@ Audit every original and the actual aggregate, funding timing, correlated Base r
 - **Review** · An author cannot audit their own models. A missing excluded case or open material objection holds the result.
 - **Owner** · [economic-review.md L238–263](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/economic-review.md#L238-L263)
 - **Control to inspect** · [`validate_challenge` L452–493](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/economic_review.py#L452-L493)
-- **Source ranges** · project 17–17, agents 53–64, stock 32–33, common 375–383, models 288–293, ops 81–81, ops 168–178, ops 181–185, lessons 29–30, lessons 63–66, tech 7–19, api 25–28, mcp 62–67, econ 20–56, econ 238–263, assets 244–252, super 224–238, super 576–599, release 160–195, target 169–182
+- **Source ranges** · project 17–17, pilot 46–48, agents 53–64, stock 32–33, stock 46–59, common 375–383, models 288–293, ops 81–81, ops 168–178, ops 181–185, lessons 29–30, lessons 63–66, tech 7–19, api 25–28, mcp 62–67, econ 20–56, econ 238–263, assets 244–252, super 224–238, super 576–599, release 160–195, fresh 163–174, target 169–182, recon 49–58
 
 ### D41
 
@@ -985,7 +985,7 @@ Identify scoring, workflow and economic versions separately. Require typed econo
 - **Review** · Review an operating v1, adopted v2, financial and historical case without relabelling or fallback.
 - **Owner** · [economic-review.md L10–23](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/economic-review.md#L10-L23)
 - **Control to inspect** · [`validate_economic_review` L428–449](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/economic_review.py#L428-L449)
-- **Source ranges** · agents 53–64, stock 22–25, common 11–14, pack 10–13, vars 17–20, models 12–15, ops 18–21, ops 164–167, ops 179–180, lessons 3–6, lessons 63–66, tech 3–19, api 17–24, mcp 58–67, start 43–56, econ 1–2, econ 10–24, econ 57–74, econ 264–272, assets 1–9, release 160–189
+- **Source ranges** · agents 53–64, stock 22–25, common 11–14, pack 10–13, vars 17–20, models 12–15, ops 18–21, ops 164–167, ops 179–180, lessons 3–6, lessons 63–66, tech 3–19, api 17–24, mcp 46–67, start 43–56, econ 1–2, econ 10–24, econ 57–74, econ 264–272, assets 1–9, release 160–189
 
 ### D63
 
@@ -1045,7 +1045,7 @@ Preserve ordered ranges, units, probabilities, assumptions and expected-value ca
 - **Review** · Recompute expected value from the actual endpoints and probabilities without retuning.
 - **Owner** · [BakingMoney_Five_Year_Scenarios_Methodology.md L272–293](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/methodology/BakingMoney_Five_Year_Scenarios_Methodology.md#L272-L293)
 - **Control to inspect** · [`aggregate_scenario_runs` L8090–8128](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/web_server.py#L8090-L8128)
-- **Source ranges** · common 306–308, models 272–332, tech 74–95, tech 246–257, api 29–30, econ 75–80, super 193–214
+- **Source ranges** · common 306–308, models 272–332, tech 74–95, tech 246–257, api 29–30, api 48–49, econ 75–80, super 193–214
 
 ## Operations
 
@@ -1062,7 +1062,7 @@ Use current revisions, prepared reservations, real agent identities, verified ha
 - **Review** · A reservation is not execution. Reject peer answers, ambiguous delivery, broken bindings and substitutions.
 - **Owner** · [work-supervisor.md L128–150](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/work-supervisor.md#L128-L150)
 - **Control to inspect** · [`prepare` L1071–1122](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/work_supervisor.py#L1071-L1122)
-- **Source ranges** · project 28–28, project 41–44, agents 65–66, ops 66–69, ops 85–96, ops 107–119, api 31–36, prep 337–360, recover 113–131, super 10–14, super 60–67, super 100–112, super 128–188, super 473–479, super 600–621, super 682–688, challenge 40–60, batch 111–138, fresh 62–74, target 53–64, graph 103–133, manual 1–4, manual 14–19, manual 28–29, cli 1–15, cli 127–198
+- **Source ranges** · project 28–28, project 41–44, agents 65–66, ops 66–69, ops 78–79, ops 85–96, ops 107–119, api 31–36, prep 337–360, recover 113–131, super 10–14, super 60–67, super 100–112, super 128–188, super 473–479, super 600–621, super 682–688, challenge 40–60, batch 111–138, fresh 62–74, target 53–64, target 83–105, recon 45–48, graph 103–133, manual 1–4, manual 14–19, manual 28–29, cli 1–15, cli 127–198, transfer 102–146, corrector 71–96, orchestrator 66–99
 
 ### D44
 
@@ -1077,7 +1077,7 @@ Preserve size, exact bytes, identity and digest. Retrieve and check sealed origi
 - **Review** · A changed chunk, wrong generation, missing companion or renamed peer answer must not pass.
 - **Owner** · [archive-transfer-performance.md L23–69](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/archive-transfer-performance.md#L23-L69)
 - **Control to inspect** · [`read_bundle` L160–194](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/review_recovery.py#L160-L194)
-- **Source ranges** · project 28–28, project 44–44, pilot 49–54, agents 12–18, agents 26–35, agents 71–72, ops 66–69, ops 136–147, ops 168–180, api 27–28, prep 11–16, prep 290–360, recover 48–165, recover 446–462, super 155–167, super 434–441, super 456–462, super 600–621, super 689–696, archive 1–23, archive 32–74, archive 91–116, batch 1–138, news 48–55, graph 136–140, manual 30–30, cli 65–96
+- **Source ranges** · project 28–28, project 44–44, pilot 49–54, agents 12–18, agents 26–35, agents 71–72, ops 66–69, ops 136–147, ops 168–180, api 27–28, prep 11–16, prep 290–360, recover 48–165, recover 446–462, super 155–167, super 434–441, super 456–462, super 600–621, super 689–696, archive 1–23, archive 32–74, archive 91–116, batch 1–138, target 83–105, news 48–55, graph 136–140, manual 30–30, cli 65–96, transfer 1–168, corrector 71–96, orchestrator 34–41, orchestrator 100–112
 
 ### D45
 
@@ -1092,7 +1092,7 @@ Classify blockers, require certain host state, bound amendments and preserve lif
 - **Review** · Unknown acknowledgement blocks cancellation, invalidation, retry and amendment. A change does not refund an attempt.
 - **Owner** · [review-continuation.md L9–25](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/review-continuation.md#L9-L25)
 - **Control to inspect** · [`check_host_certainty` L472–484](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/review_continuation.py#L472-L484)
-- **Source ranges** · project 31–34, project 38–38, agents 73–81, ops 103–106, ops 181–185, cont 1–137, fix 104–137, verify 40–74, recover 476–499, super 261–314, super 408–422, super 434–441, super 646–681, super 730–744
+- **Source ranges** · project 31–34, project 38–38, agents 73–81, ops 103–106, ops 181–185, cont 1–137, fix 104–137, verify 40–74, recover 476–499, super 261–314, super 408–422, super 434–441, super 646–681, super 730–744, target 53–64, corrector 32–70, corrector 97–117, orchestrator 1–22, orchestrator 42–99, orchestrator 113–136
 
 ### D46
 
@@ -1107,7 +1107,7 @@ Reconcile the original lease, complete immutable outputs and actual delivery bef
 - **Review** · No repeat of completed work. Missing output or uncertain delivery remains held until reconciled.
 - **Owner** · [work-review-recovery.md L166–211](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/work-review-recovery.md#L166-L211)
 - **Control to inspect** · [`recovery_plan` L427–542](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/review_recovery.py#L427-L542)
-- **Source ranges** · project 39–40, project 44–44, agents 12–18, agents 65–66, agents 73–81, ops 103–106, ops 159–163, cont 68–127, fix 104–137, prep 11–16, prep 290–336, recover 1–7, recover 19–24, recover 48–60, recover 166–211, recover 425–454, recover 463–475, super 261–278, super 315–356, super 408–433, super 622–688, host 255–299, host 318–366, archive 7–10, release 119–126, infra 134–160
+- **Source ranges** · project 39–40, project 44–44, agents 12–18, agents 65–66, agents 73–81, ops 103–106, ops 159–163, cont 68–127, fix 104–137, prep 11–16, prep 290–336, recover 1–7, recover 19–24, recover 48–60, recover 166–211, recover 425–454, recover 463–475, super 261–278, super 315–356, super 408–433, super 622–688, host 255–299, host 318–366, archive 7–10, release 119–126, infra 134–160, corrector 32–57, corrector 118–131, orchestrator 1–33, orchestrator 42–159
 
 ### D47
 
@@ -1122,7 +1122,7 @@ Separate confirmed executor loss from a stale heartbeat, service outage, analyti
 - **Review** · A scheduled check or reconnection cannot establish host termination or authorize an automatic launch.
 - **Owner** · [infrastructure-recovery.md L25–84](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/infrastructure-recovery.md#L25-L84)
 - **Control to inspect** · [`transition` L121–233](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/review_infrastructure.py#L121-L233)
-- **Source ranges** · project 39–40, agents 73–81, recover 1–7, recover 425–445, super 315–334, infra 1–190
+- **Source ranges** · project 39–40, agents 73–81, recover 1–7, recover 425–445, super 315–334, infra 1–190, corrector 97–117, corrector 132–155, orchestrator 113–159
 
 ### D48
 
@@ -1148,9 +1148,9 @@ Use the original read-only validation lease, exact checkpoint, diagnostic and un
 - **Readers** · Coordinator
 - **Version** · review_validation_reconciliation_v1
 - **Evidence** · Specific approval, original blocked read-only lease, checkpoint, diagnostics and both fingerprints
-- **Stop** · Extra blocker, altered number, replay or attempted promotion
-- **Review** · Use synthetic fixtures. A changed value must fail atomically. No retry, new review or promotion.
-- **Owner** · [validation-reconciliation.md L7–27](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/validation-reconciliation.md#L7-L27)
+- **Stop** · Extra blocker, altered result, changed event identity on replay, analytical rerun or promotion
+- **Review** · A changed value must fail atomically. Read the journal first after uncertainty. An identical event replay is idempotent. Verify one completion with unchanged attempts and no new author work or save.
+- **Owner** · [validation-reconciliation.md L7–65](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/validation-reconciliation.md#L7-L65)
 - **Control to inspect** · [`compare_transport` L140–167](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/review_validation_reconciliation.py#L140-L167)
 - **Source ranges** · recon 1–65
 
@@ -1167,7 +1167,7 @@ Require the complete validated dry run and inspect all findings. Reconcile the e
 - **Review** · Reject changed settings, lineage, unresolved linked findings and stale receipts.
 - **Owner** · [work-supervisor.md L442–455](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/work-supervisor.md#L442-L455)
 - **Control to inspect** · [`capture` L760–810](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/review_proposal.py#L760-L810)
-- **Source ranges** · project 18–19, project 45–46, pilot 9–10, pilot 46–48, agents 67–68, ops 81–81, ops 85–86, ops 120–125, lessons 31–35, api 31–36, api 77–80, api 89–132, econ 25–56, assets 97–104, super 442–462, challenge 85–113, release 190–195, fresh 190–199, target 169–182
+- **Source ranges** · project 17–19, project 41–43, project 45–46, pilot 9–10, pilot 46–48, agents 67–68, ops 81–81, ops 85–86, ops 120–125, lessons 31–35, api 31–36, api 77–80, api 85–132, econ 25–56, assets 97–104, super 442–462, super 480–504, challenge 85–113, release 190–195, fresh 190–199, target 169–182, recon 49–65
 
 ### D51
 
@@ -1182,7 +1182,7 @@ Require explicit local approval for the exact current proposal. Submit only the 
 - **Review** · A changed payload, late omission or old approval must fail. Exact retransmission resolves to one committed ID.
 - **Owner** · [work-supervisor.md L480–504](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/work-supervisor.md#L480-L504)
 - **Control to inspect** · [`check_publication` L869–890](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/review_proposal.py#L869-L890)
-- **Source ranges** · project 18–19, project 45–46, pilot 9–10, agents 67–68, ops 82–84, ops 120–125, api 31–36, api 77–84, proof 120–124, recover 487–499, super 298–307, super 480–538, super 565–575, super 697–712, super 745–753, challenge 114–132, replace 100–110, replace 131–157, fresh 190–199
+- **Source ranges** · project 18–19, project 45–46, pilot 9–10, agents 67–68, ops 82–84, ops 120–125, api 31–36, api 79–84, proof 120–124, recover 487–499, super 298–307, super 480–538, super 565–575, super 697–712, super 745–753, challenge 114–132, replace 100–110, replace 131–157, fresh 190–199
 
 ### D52
 
@@ -1212,7 +1212,7 @@ Keep witnessed milestones, separate validation children and trusted host receipt
 - **Review** · Missing host, queue and reading time stays unknown. Never sum children twice or replay work for telemetry.
 - **Owner** · [review-observability.md L41–72](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/review-observability.md#L41-L72)
 - **Control to inspect** · [`execution_baseline` L104–152](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/review_baseline.py#L104-L152)
-- **Source ranges** · project 47–51, agents 19–35, ops 42–50, mcp 12–26, start 118–133, prep 31–48, prep 120–188, prep 337–360, recover 455–462, release 132–141, perf 139–156, metrics 1–72, graph 81–88
+- **Source ranges** · project 47–51, agents 19–35, ops 42–50, mcp 12–26, start 118–133, prep 31–48, prep 120–188, prep 337–360, recover 455–462, release 132–141, perf 139–156, recon 59–65, metrics 1–72, graph 81–88
 
 ### D65
 
@@ -1317,7 +1317,7 @@ Read dated results as observations of their original release. Preserve active re
 - **Review** · Old counts, price examples and pilot outcomes confer no current settings, rollout or timing evidence.
 - **Owner** · [work-review-runtime-and-performance.md L69–89](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/work-review-runtime-and-performance.md#L69-L89)
 - **Control to inspect** · [`execution_baseline` L104–152](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/review_baseline.py#L104-L152)
-- **Source ranges** · pilot 55–62, stock 44–45, common 151–188, common 213–246, vars 395–406, lessons 1–2, lessons 7–28, lessons 31–62, tech 121–165, tech 172–181, tech 200–435, tech 440–455, api 72–74, mcp 68–71, mcp 87–90, mcp 340–345, cont 138–139, assets 259–264, rating 62–64, linear 55–55, recover 25–47, recover 406–424, recover 500–501, release 127–131, infra 3–24, runtime 78–97, perf 69–89, news 42–47, manual 26–27
+- **Source ranges** · pilot 55–62, stock 44–45, common 151–188, common 213–246, vars 395–406, lessons 1–2, lessons 7–28, lessons 31–62, tech 121–165, tech 172–181, tech 200–435, tech 440–455, api 72–74, mcp 68–74, mcp 87–90, mcp 95–192, mcp 209–209, mcp 215–226, mcp 340–345, cont 138–139, assets 259–264, rating 62–64, linear 55–55, recover 25–47, recover 406–424, recover 500–501, release 127–131, infra 3–24, runtime 78–97, perf 69–89, news 42–47, manual 26–27
 
 ### D77
 
@@ -1332,7 +1332,7 @@ Preserve journals, managed originals and identity evidence across recovery. Reco
 - **Review** · A readable old backup cannot prove every dependent saved version still exists.
 - **Owner** · [evaluation-archive.md L117–136](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/evaluation-archive.md#L117-L136)
 - **Control to inspect** · [`verify_all` L263–287](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/evaluation_archive.py#L263-L287)
-- **Source ranges** · ops 159–163, econ 264–272, recover 446–454, super 629–639, super 689–696, archive 91–136, replace 158–162, graph 134–135, manual 24–25
+- **Source ranges** · ops 159–163, econ 264–272, recover 446–454, super 629–639, super 689–696, archive 91–136, replace 158–162, graph 134–135, manual 24–25, corrector 58–70, orchestrator 42–65
 
 ### D78
 
@@ -1362,7 +1362,7 @@ Respect explicit version identity, manual import restrictions and distinct edit 
 - **Review** · A review, status query or example cannot authorize an edit.
 - **Owner** · [agent-scenario-api.md L145–150](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/agent-scenario-api.md#L145-L150)
 - **Control to inspect** · [`test_version_delete_is_allowed_only_for_explicit_version_path` L96–102](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/test_bakingmoney_mcp_server.py#L96-L102)
-- **Source ranges** · api 145–150, api 155–155
+- **Source ranges** · api 81–84, api 145–150, api 155–155
 
 ### D89
 
@@ -1377,7 +1377,7 @@ Retain linked findings through invalidation, retry, amendments and approval. Rev
 - **Review** · An older approval cannot suppress a later objection.
 - **Owner** · [work-supervisor.md L723–753](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/work-supervisor.md#L723-L753)
 - **Control to inspect** · [`check_publication_findings` L587–607](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/work_supervisor.py#L587-L607)
-- **Source ranges** · project 29–30, project 38–38, project 44–46, agents 82–88, agents 97–105, vars 487–488, ops 181–185, cont 26–67, verify 40–74, super 279–297, super 370–407, super 505–538, super 555–564, super 723–753, host 149–189, fresh 184–189
+- **Source ranges** · project 29–30, project 38–38, project 44–46, agents 82–88, agents 97–105, vars 487–488, ops 181–185, cont 26–67, verify 40–74, super 279–297, super 370–407, super 505–538, super 555–564, super 723–753, host 149–189, fresh 184–189, corrector 1–31
 
 ### D91
 
@@ -1392,7 +1392,7 @@ Time payload preparation, economic challenge and final dry run separately within
 - **Review** · A parent start cannot establish challenger start, delivery or source reading.
 - **Owner** · [review-observability.md L73–106](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/review-observability.md#L73-L106)
 - **Control to inspect** · [`check_host_measurement` L156–185](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/work_supervisor.py#L156-L185)
-- **Source ranges** · project 51–51, agents 26–35, agents 46–52, start 102–133, super 576–599, fresh 147–153, target 169–182, recon 49–65, metrics 73–106, graph 29–53, graph 96–102
+- **Source ranges** · project 51–51, agents 26–35, agents 46–52, mcp 46–57, start 102–133, super 576–599, fresh 147–153, target 169–182, recon 59–65, metrics 73–106, graph 29–53, graph 96–102
 
 ### D94
 
@@ -1452,7 +1452,7 @@ Check both local and managed names before transfer. Use distinct portable output
 - **Review** · Reject a 121-character managed name even when local preparation accepts it. Check hard-link and device-name cases.
 - **Owner** · [work-review-recovery.md L88–94](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/work-review-recovery.md#L88-L94)
 - **Control to inspect** · [`token` L23–29](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/evaluation_archive.py#L23-L29)
-- **Source ranges** · prep 257–268, recover 88–112, super 113–127
+- **Source ranges** · prep 257–268, recover 88–112, super 113–127, transfer 79–101
 
 ## Reporting
 
@@ -1466,10 +1466,10 @@ Label previews. Show prior and new wording, type, category, Confidence and Impor
 - **Version** · Supplied Project instructions and explicit user authority
 - **Evidence** · Preview or stored record, variable lineage, prices, confidence totals, effective values and dissent
 - **Stop** · Unlabelled preview, missing prior or overlay confusion
-- **Review** · Independently compare reported values to the actual preview or readback. Separate external-set price from blended result.
+- **Review** · Compare to the actual preview or saved readback. Separate external-set price from the blended result and disclose different price bases. Confirm unchanged variables and confidence for scenario-only work. Initial priors are N/A.
 - **Owner** · Project-instructions L22–23 (external)
 - **Control to inspect** · [`test_change_summary_precedes_separate_justification_in_version_and_draft` L826–844](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/test_agent_scenario_submission.py#L826-L844)
-- **Source ranges** · project 20–24, common 318–338, common 379–383, vars 454–479, vars 493–494, api 135–136, api 139–142, fresh 200–205
+- **Source ranges** · project 20–24, pilot 46–48, common 318–338, common 379–383, vars 454–479, vars 493–494, ops 120–125, api 135–142, fresh 200–205
 
 ### D55
 
@@ -1484,7 +1484,7 @@ Use effective live settings and correct rubric. Keep rating calculations downstr
 - **Review** · A dated calibration snapshot or a desired rating must never drive an estimate.
 - **Owner** · [rating-v2.md L6–21](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/rating-v2.md#L6-L21)
 - **Control to inspect** · [`evaluate_rating_v2` L84–210](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/rating_model_v2.py#L84-L210)
-- **Source ranges** · project 20–22, stock 34–37, common 131–150, common 312–314, common 379–383, vars 495–497, lessons 57–58, tech 96–112, tech 222–245, tech 436–439, proof 120–124, rating 1–61, release 203–208
+- **Source ranges** · project 20–22, stock 34–37, stock 46–59, common 131–150, common 312–314, common 379–383, vars 495–497, lessons 57–58, tech 96–112, tech 222–245, tech 436–439, proof 120–124, rating 1–61, release 203–208
 
 ### D56
 
@@ -1499,7 +1499,7 @@ Retain current sizing basis, constraints and separation from analysis. Keep hist
 - **Review** · Review that no allocation or trading formula, saved setting or trade changes under Phase 2B.
 - **Owner** · [linear-v2.md L21–30](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/linear-v2.md#L21-L30)
 - **Control to inspect** · [`test_settings_change_v2_allocation_permissions_but_preserve_legacy` L91–107](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/test_rating_v2_integration.py#L91-L107)
-- **Source ranges** · project 20–22, stock 34–37, common 189–246, common 315–317, vars 495–497, lessons 57–58, tech 113–120, tech 166–171, tech 182–199, tech 258–332, tech 436–439, proof 120–124, rating 56–61, linear 1–54, release 209–219
+- **Source ranges** · project 20–22, stock 34–37, stock 46–59, common 189–246, common 315–317, vars 495–497, lessons 57–58, tech 113–199, tech 258–439, proof 120–124, rating 56–61, linear 1–54, release 209–219
 
 ### D57
 
@@ -1509,12 +1509,12 @@ Escape redirected JSON. Keep raw artifact serializers, diagnostics, type fidelit
 
 - **Readers** · Operators
 - **Version** · Redirected JSON at PR #191
-- **Evidence** · Redirected output, exact JSON types and original archive bytes
+- **Evidence** · All six redirected output sites across the five helpers, exact JSON types, exit statuses and original archive bytes
 - **Stop** · Parse failure requires reconciliation before any repeat
 - **Review** · Legacy and UTF-8 consumers recover identical values. Genuine write errors propagate without retry.
 - **Owner** · [review_run.py L55–63](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/tools/review_run.py#L55-L63)
-- **Control to inspect** · [`main` L127–192](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/tools/review_run.py#L127-L192)
-- **Source ranges** · ops 107–119, prep 120–125, prep 209–212, release 142–149, batch 70–110, cli 16–64, cli 127–198
+- **Control to inspect** · [`print_cli_json` L55–63](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/tools/review_run.py#L55-L63)
+- **Source ranges** · ops 107–119, prep 120–125, prep 209–212, release 142–149, batch 70–110, cli 16–64, cli 127–198, inputs 28–37, transfer 147–168, corrector 132–155, orchestrator 137–159
 
 ### D62
 
@@ -1529,7 +1529,7 @@ Retain the recorded legacy scale, weighting and applicable evaluator for origina
 - **Review** · A historical record keeps its original score and meaning through readback.
 - **Owner** · [BakingMoney_Key_Variables_Methodology.md L245–280](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/methodology/BakingMoney_Key_Variables_Methodology.md#L245-L280)
 - **Control to inspect** · [`test_list_and_detail_use_v2_and_preserve_null_legacy_scores` L79–89](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/test_rating_v2_integration.py#L79-L89)
-- **Source ranges** · common 110–111, common 151–188, common 205–246, common 312–314, vars 245–280, vars 299–325, vars 338–386, vars 541–546, tech 56–67, tech 96–112, tech 121–165, tech 172–181, tech 222–245, tech 333–435, api 62–63, api 72–74, api 137–138, econ 273–279, linear 41–46, release 196–202, draft 45–51
+- **Source ranges** · common 110–111, common 151–188, common 205–246, common 312–314, vars 245–280, vars 299–325, vars 338–386, vars 541–546, tech 56–67, tech 74–83, tech 96–112, tech 222–245, api 62–63, api 72–74, api 137–138, econ 273–279, linear 41–46, release 196–202, draft 45–51
 
 ### D80
 
@@ -1543,8 +1543,8 @@ Distinguish saved, refreshed, temporary and sizing prices. Identify dates and pr
 - **Stop** · Unexplained change in price basis
 - **Review** · The reader can reproduce each upside on its own price basis.
 - **Owner** · [agent-scenario-api.md L143–143](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/agent-scenario-api.md#L143-L143)
-- **Control to inspect** · [`aggregate_scenario_runs` L8090–8128](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/web_server.py#L8090-L8128)
-- **Source ranges** · project 23–24, tech 113–120, tech 182–199, tech 436–439, api 143–144, mcp 195–195
+- **Control to inspect** · [`test_price_change_during_work_submission_rejects_stale_calculation` L648–664](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/test_agent_scenario_submission.py#L648-L664)
+- **Source ranges** · project 23–24, tech 113–120, tech 182–199, tech 436–439, api 77–84, api 139–144, mcp 195–195
 
 ### D81
 
@@ -1556,7 +1556,7 @@ Retain separate external-set economics and effective blended values. Reconcile w
 - **Version** · Original scenario-only or external-set contract
 - **Evidence** · Title, weight, raw retained passes and blended readback
 - **Stop** · External value presented as blended or wrong destination
-- **Review** · Compare the effective result after a change of external weight with the stored standalone set.
+- **Review** · Keep a preview of the standalone set separate from a recalculated blend. Check the effective stored result, weights and provenance after any authorized edit.
 - **Owner** · [BakingMoney_Five_Year_Scenarios_Methodology.md L333–357](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/docs/methodology/BakingMoney_Five_Year_Scenarios_Methodology.md#L333-L357)
-- **Control to inspect** · [`check_separate_intent` L52–72](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/targeted_review.py#L52-L72)
-- **Source ranges** · project 20–22, common 309–311, common 318–338, models 333–357, tech 84–95, api 81–84, api 155–155, mcp 195–195, mcp 251–252, econ 16–19
+- **Control to inspect** · [`test_existing_version_overlay_and_weight_validation` L932–946](https://github.com/alexalmeidabr/bakingmoney/blob/917d2b78a153c683a2451d6dbe9afabd106dfffe/test_agent_scenario_submission.py#L932-L946)
+- **Source ranges** · project 16–16, project 20–22, common 309–311, common 318–338, models 333–357, tech 84–95, api 41–47, api 77–78, api 81–84, api 139–142, api 149–150, api 155–155, mcp 195–195, mcp 251–252, econ 16–19

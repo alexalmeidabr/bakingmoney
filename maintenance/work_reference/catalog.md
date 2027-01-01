@@ -6,16 +6,9 @@ Check the actual deployed tools before use. Hold the affected path if a required
 ## Generic tool and write boundary
 
 `call_bakingmoney_api` is separate and marked destructive. It accepts both reads and writes.
-It checks the method, exact path and allowed query keys. Its free-form query schema
-does not grant extra keys. Each handler decides which keys apply. Never use generic
-access to bypass a missing permission. Confirm write scope, especially deletes,
-configuration changes, restores and exports. GET with refresh can contact a provider.
-
-Keep the [guide](../../docs/BakingMoney_MCP_Documentation.md) alongside this view.
-Its route notes, validation, examples, body and transport limits, refresh procedure
-and write cautions remain in sections 3–8. Examples confer no authority.
-The older counts, partial tables and verification story in sections 2–4 and 9
-are historical. Local discovery and mock requests do not certify handlers.
+Read the [operating cautions](README.md#bridge-safety) and the
+[full guide](../../docs/BakingMoney_MCP_Documentation.md).
+Treat the guide’s counts, partial tables and verification story in sections 1–4 and 9 as historical.
 
 <!-- BEGIN BRIDGE CATALOG -->
 **108 tools** · 107 named endpoints · 1 generic tool · 20 query keys

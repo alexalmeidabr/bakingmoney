@@ -4,8 +4,8 @@ from collections import defaultdict
 from pathlib import Path
 import tempfile
 
-from . import catalog
-from .inventory import HERE, REVISION, STAGES, VERSIONS, control, inventory, owner
+from . import catalog, inventory
+from .inventory import HERE, STAGES, VERSIONS, control, owner
 
 
 # Navigation only. These groups are not dispatch roles, dependencies or executable gates.
@@ -29,16 +29,12 @@ def ref(path, first, last, label):
     if path.startswith("@"):
         return f"{label} L{first}–{last} (external)"
     return (f"[{label} L{first}–{last}](https://github.com/alexalmeidabr/bakingmoney/"
-            f"blob/{REVISION}/{path}#L{first}-L{last})")
+            f"blob/{inventory.REVISION}/{path}#L{first}-L{last})")
 
 
 def manifest(docs):
-    from economic_review import METHOD_FILES
-    from review_preparation import DISPATCH_ROLES
-
+    methods, assignments = inventory.dependencies()
     names = {Path(row["path"]).name: key for key, row in docs.items()}
-    if len(METHOD_FILES) != 10 or len(DISPATCH_ROLES) != 13:
-        raise ValueError("review changed transfer requirements")
     lines = [
         "## Dependency manifest",
         "",
@@ -48,13 +44,13 @@ def manifest(docs):
         "| Complete canonical file | Git bytes | SHA-256 |",
         "| --- | ---: | --- |",
     ]
-    for name in sorted(METHOD_FILES):
+    for name in methods:
         row = docs[names[name]]
         lines.append(f"| [{name}](../../{row['path']}) | {row['bytes']} | `{row['sha256']}` |")
     lines.extend(["", "| Existing dispatch roles | Additional complete document |",
                   "| --- | --- |"])
     groups = defaultdict(list)
-    for role, name in DISPATCH_ROLES.items():
+    for role, name in assignments:
         groups[name].append(f"`{role}`")
     for name, roles in groups.items():
         row = docs[names[name]]
@@ -89,7 +85,7 @@ def render_index(data):
     lines = [
         "# Work review duty index",
         "",
-        f"**Offline review of {REVISION[:7]}** · {len(duties)} duties · {len(spans)} source ranges",
+        f"**Offline review of {inventory.REVISION[:7]}** · {len(duties)} duties · {len(spans)} source ranges",
         "",
         "This navigation aid is outside the runtime and Project Sources. Keep full reading, independent",
         "discovery and the original review gates. No row proves reading, authority or completion.",
@@ -143,7 +139,7 @@ def render_index(data):
 
 
 def render(external=None):
-    data = inventory(external=external)
+    data = inventory.inventory(external=external)
     return {"catalog.md": catalog.render().encode(), "index.md": render_index(data).encode()}
 
 

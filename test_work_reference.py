@@ -1,5 +1,7 @@
 """Phase 2B.2 developer checks. No application, credentials or live HTTP."""
+import ast
 from collections import Counter
+from copy import deepcopy
 import csv
 import os
 from pathlib import Path
@@ -112,7 +114,7 @@ class CatalogTests(unittest.TestCase):
     def test_reject_collisions_before_lookup_and_query_set(self):
         for other in [("example", "POST", "/api/other"),
                       ("other", "GET", "/api/example"), ("call_bakingmoney_api", "POST", "/api/test")]:
-            with self.subTest(other=other), self.assertRaises(ValueError):
+            with self.subTest(other=other), self.assertRaisesRegex(ValueError, "duplicate (tool|route)"):
                 catalog.declarations(f"ENDPOINTS=[('example', 'GET', '/api/example'), {other!r}]\nQUERY_KEYS={{'x'}}")
         with self.assertRaisesRegex(ValueError, "duplicate query"):
             catalog.declarations("ENDPOINTS=[('example','GET','/api/x')]\nQUERY_KEYS={'x','x'}")
@@ -120,6 +122,33 @@ class CatalogTests(unittest.TestCase):
             catalog.discover()
         with patch.object(bridge, "TOOLS", bridge.TOOLS + [bridge.TOOLS[-1]]), self.assertRaises(ValueError):
             catalog.discover()
+
+    def test_discovery_preserves_json_types_for_safety_annotations(self):
+        for index in (0, -1):
+            tools = deepcopy(bridge.TOOLS)
+            hints = tools[index]["annotations"]
+            hints.update({name: int(value) for name, value in hints.items()})
+            with self.subTest(tool=tools[index]["name"]), patch.object(bridge, "TOOLS", tools):
+                with self.assertRaises(ValueError):
+                    catalog.discover()
+
+    def test_generic_contract_drift_is_rejected_even_when_annotations_match(self):
+        for key in ("method", "query", "body", "required", "warning"):
+            with self.subTest(field=key):
+                altered = deepcopy(bridge.TOOLS[-1])
+                schema = altered["inputSchema"]
+                if key == "method":
+                    schema["properties"]["method"]["enum"] = ["GET"]
+                elif key == "query":
+                    schema["properties"]["query"]["additionalProperties"] = True
+                elif key == "body":
+                    del schema["properties"]["body_base64"]
+                elif key == "required":
+                    schema["required"] = ["path"]
+                else:
+                    altered["description"] = "Read-only access"
+                with patch.object(bridge, "TOOLS", [*bridge.TOOLS[:-1], altered]), self.assertRaises(ValueError):
+                    catalog.discover()
 
     @patch.object(bridge.http.client, "HTTPConnection")
     def test_every_named_route_through_real_substitution_and_allowlist(self, connection):
@@ -166,7 +195,7 @@ class InventoryTests(unittest.TestCase):
 
     def test_lossless_forward_and_reverse_mapping(self):
         docs, duties, spans, locations = inventory.inventory()
-        self.assertEqual(len(docs), 48)
+        self.assertEqual(len(docs), 52)
         self.assertEqual(len(duties), 99)
         for key, source in docs.items():
             covered = [n for row in spans if row["source"] == key
@@ -205,6 +234,52 @@ class InventoryTests(unittest.TestCase):
         self.assertIn("74", linked("mcp", 342))
         self.assertIn("74", linked("vars", 395))
         self.assertIn("60", linked("vars", 409))
+
+    def test_contract_substitution_and_wrong_revision_block_regeneration(self):
+        # Keep cardinalities intact and use real documents. A count check cannot detect these changes.
+        changed = dict(DISPATCH_ROLES, scenario_a=DISPATCH_ROLES["evidence_verifier"])
+        other = (METHOD_FILES - {"agent-scenario-api.md"}) | {"fresh-review.md"}
+        for ctx in (patch.dict(DISPATCH_ROLES, changed),
+                    patch("economic_review.METHOD_FILES", other),
+                    patch.object(inventory, "REVISION", "a" * 40)):
+            with self.subTest(case=ctx), ctx, self.assertRaises(ValueError):
+                build.render()
+
+    def test_every_redirected_output_site_is_in_the_frozen_map(self):
+        docs, _, _, locations = inventory.inventory()
+        files = {row["path"]: key for key, row in docs.items()}
+        sites = Counter()
+        for path in (ROOT / "tools").glob("*.py"):
+            raw = path.read_bytes()
+            if b"print_cli_json" not in raw:
+                continue
+            for node in ast.walk(ast.parse(raw)):
+                if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "print_cli_json":
+                    sites[path.name] += 1
+                    relative = path.relative_to(ROOT).as_posix()
+                    self.assertIn(relative, files)
+                    self.assertTrue(any(k == files[relative] and lo <= node.lineno <= hi
+                                        for k, lo, hi in locations["57"]), relative)
+        self.assertEqual(sites, Counter({"review_run.py": 2, "review_inputs.py": 1,
+                                         "evaluation_transfer.py": 1, "review_corrector.py": 1,
+                                         "review_orchestrator.py": 1}))
+
+    def test_scope_and_exception_references_reach_the_source_clauses(self):
+        _, duties, _, locations = inventory.inventory()
+        for duty, key, line in [
+            ("05", "mcp", 74), ("74", "mcp", 74), ("74", "mcp", 89),
+            ("74", "mcp", 209), ("74", "mcp", 215), ("74", "mcp", 342),
+            ("10", "fresh", 29), ("41", "fresh", 169), ("40", "fresh", 164),
+            ("01", "api", 79), ("17", "api", 77), ("81", "api", 77),
+            ("16", "target", 141), ("49", "recon", 47), ("49", "recon", 58),
+            ("33", "pilot", 45), ("82", "pilot", 45),
+            ("56", "tech", 333), ("57", "cli", 55)]:
+            with self.subTest(duty=duty, source=key, line=line):
+                self.assertTrue(any(k == key and lo <= line <= hi for k, lo, hi in locations[duty]))
+        self.assertNotIn("Core-only", str(duties["82"]))
+        self.assertIn("idempotent", duties["49"]["criterion"])
+        self.assertIn("unresolved", duties["14"]["stop"].lower())
+        self.assertIn("unresolved dissent", duties["16"]["criterion"].lower())
 
     def test_drift_with_valid_structure_still_requires_review(self):
         for field, new in [
@@ -273,6 +348,36 @@ class InventoryTests(unittest.TestCase):
         with patch.object(build, "READING", build.READING[1:]), self.assertRaises(ValueError):
             build.render_index(inventory.inventory())
 
+    def test_published_duties_and_reverse_locations_round_trip(self):
+        # Parse the checked-in Markdown independently of the range compactor.
+        text = (HERE / "index.md").read_text(encoding="utf-8")
+        blocks = {}
+        for part in text.split("\n### D")[1:]:
+            key, body = part.split("\n", 1)
+            self.assertNotIn(key, blocks)
+            blocks[key] = body.split("\n## ")[0]
+        docs, duties, ranges, _ = inventory.inventory()
+        self.assertEqual(blocks.keys(), duties.keys())
+        for key, row in duties.items():
+            body = blocks[key]
+            for field in ("duty", "evidence", "stop", "criterion", "role", "audience", "when"):
+                self.assertIn(row[field], body, (key, field))
+            source, lines = row["owner"].split(":")
+            file = docs[source]["path"]
+            if file.startswith("@"):
+                self.assertIn(file[1:] + " L" + lines.replace("-", "–") + " (external)", body)
+            else:
+                self.assertIn("/" + file + "#L" + lines.replace("-", "-L"), body)
+            control_file, symbol = row["control"].split(":")
+            self.assertIn("/" + control_file + "#L", body)
+            self.assertIn("`" + symbol + "`", body)
+            [locations] = re.findall(r"^- \*\*Source ranges\*\* · (.*)$", body, re.M)
+            actual = [(source, i) for source, a, b in re.findall(r"([a-z]+) (\d+)–(\d+)", locations)
+                      for i in range(int(a), int(b) + 1)]
+            expected = [(s["source"], i) for s in ranges if key in s["duties"].split(",")
+                        for i in range(int(s["first"]), int(s["last"]) + 1)]
+            self.assertEqual(actual, expected, key)
+
     def test_all_links_and_separate_dependency_table(self):
         text = (HERE / "index.md").read_text(encoding="utf-8")
         self.assertEqual(set(re.findall(r"^### D(\d+)$", text, re.M)), set(inventory.inventory()[1]))
@@ -281,17 +386,22 @@ class InventoryTests(unittest.TestCase):
         for role, name in DISPATCH_ROLES.items():
             [line] = [line for line in manifest.splitlines() if f"`{role}`" in line]
             self.assertIn(f"[{name}]", line)
-        for target in re.findall(r"\]\(([^)]+)\)", text):
-            if target.startswith("#"):
-                self.assertIn(" " + target[1:].lower() + "\n", text.lower())
-            elif target.startswith("https://"):
-                prefix = "https://github.com/alexalmeidabr/bakingmoney/blob/" + inventory.REVISION + "/"
-                self.assertTrue(target.startswith(prefix))
-                path, span = target[len(prefix):].split("#L")
-                start, end = map(int, span.split("-L"))
-                self.assertTrue(1 <= start <= end <= len((ROOT / path).read_bytes().splitlines()))
-            else:
-                self.assertTrue((HERE / target).is_file(), target)
+        for filename in ("index.md", "README.md", "catalog.md"):
+            body = (HERE / filename).read_text(encoding="utf-8")
+            for target in re.findall(r"\]\(([^)]+)\)", body):
+                if target.startswith("https://"):
+                    prefix = "https://github.com/alexalmeidabr/bakingmoney/blob/" + inventory.REVISION + "/"
+                    self.assertTrue(target.startswith(prefix))
+                    path, span = target[len(prefix):].split("#L")
+                    start, end = map(int, span.split("-L"))
+                    self.assertTrue(1 <= start <= end <= len((ROOT / path).read_bytes().splitlines()))
+                    continue
+                relative, _, fragment = target.partition("#")
+                path = HERE / (relative or filename)
+                self.assertTrue(path.is_file(), target)
+                if fragment:
+                    headings = re.findall(r"^#+ (.+)$", path.read_text(encoding="utf-8"), re.M)
+                    self.assertIn(fragment, {h.lower().replace(" ", "-") for h in headings}, target)
 
 
 class RebuildTests(unittest.TestCase):

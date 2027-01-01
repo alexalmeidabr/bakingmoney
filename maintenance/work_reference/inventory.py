@@ -4,6 +4,7 @@ import csv
 from collections import defaultdict
 from functools import lru_cache
 import hashlib
+import json
 from pathlib import Path
 import re
 
@@ -179,10 +180,23 @@ def check_duties(rows):
     return duties
 
 
+def dependencies():
+    """Snapshot the complete requirements, including the actual role assignments."""
+    from economic_review import METHOD_FILES
+    from review_preparation import DISPATCH_ROLES
+
+    if len(METHOD_FILES) != 10 or len(DISPATCH_ROLES) != 13:
+        raise ValueError("review changed transfer requirements")
+    return sorted(METHOD_FILES), list(DISPATCH_ROLES.items())
+
+
 def review_hashes(directory, duties, locations):
     # Include the exact input fields, their prior locations and the referenced
     # source blocks. Rendering never writes or approves this independent snapshot.
-    result = {"sources": digest((directory / "baseline.tsv").read_bytes())}
+    result = {
+        "sources": digest((directory / "baseline.tsv").read_bytes()),
+        "dependencies": digest(json.dumps([REVISION, *dependencies()]).encode()),
+    }
     for key, row in duties.items():
         path, _ = row["control"].split(":")
         node = control(row["control"])

@@ -936,6 +936,7 @@ def log_performance(operation, started_at, **counts):
 ENV_PATH = BASE_DIR / ".env"
 BACKUP_DIR = BASE_DIR / "backups"
 UPLOADS_DIR = BASE_DIR / "uploads"
+BACKUP_IMPORT_MAX_BYTES = evaluation_backup.MAX_PACKAGE_BYTES
 BACKUP_EXPORT_FILENAME_PREFIX = "bakingmoney-backup"
 BACKUP_PACKAGE_DB_FILENAME = "bakingmoney.db"
 BACKUP_PACKAGE_ENV_FILENAME = ".env"

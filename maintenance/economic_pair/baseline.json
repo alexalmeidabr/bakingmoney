@@ -1,0 +1,44 @@
+{
+  "wrapper-operating-v1": {
+    "assignment.json": {"path": "assignment.json", "sha256": "75d2b7e22f42483bee100d001b75b7be0ee2ccec8d7b6740aad65d86087303ef", "bytes": 429},
+    "request.json": {"path": "request.json", "sha256": "ce4524a09699699ef7a0f023c76d509b437df528fb84a30fb9aac4f465128cc3", "bytes": 141957},
+    "response.json": {"path": "response.json", "sha256": "c8ae0a00c881bd263895c8c40afc3fecf67a168980dc1f0e38c31b152b9af66a", "bytes": 1649},
+    "economic-before.json": {"path": "economic-before.json", "sha256": "e43ca5559e2b34d9b5ae51e8d263daf1c7cd30959facf9166c02a3d04be43566", "bytes": 127784},
+    "challenge-work.json": {"path": "challenge-work.json", "sha256": "e6ab0d84ad667c1a66c760b4dc95ca62aa876903d4a75943cf25537d3edb2cf1", "bytes": 135864}
+  },
+  "wrapper-financial-v1": {
+    "assignment.json": {"path": "assignment.json", "sha256": "f5d3724f687070cbd9c4b562cec69ece58ad9e2981857954e405600790361d19", "bytes": 429},
+    "request.json": {"path": "request.json", "sha256": "b6b880eee3e826db097c16a54b98db6f00310ef6d0226268d717b9fecec95e63", "bytes": 134827},
+    "response.json": {"path": "response.json", "sha256": "7f47f6515a71d0126f73bad6128fef8158731891aa28e5d0c2851574239d5a31", "bytes": 1649},
+    "economic-before.json": {"path": "economic-before.json", "sha256": "ae314ed5dc1d2eef367f0843871ae5362c827659ba0d0ef7b64f904f5790a086", "bytes": 121102},
+    "challenge-work.json": {"path": "challenge-work.json", "sha256": "edea31c861228939ce518917956b99600b740ae4a3ddc45e5e250ba294742697", "bytes": 128728}
+  },
+  "wrapper-operating-v2": {
+    "assignment.json": {"path": "assignment.json", "sha256": "54f2366c49c495c80eee6aa6067e19c78c9e3f3c8e2a5f32ec7fd47024ee8acf", "bytes": 3528},
+    "request.json": {"path": "request.json", "sha256": "097975a7199c0f8ecba099015161f9b3f2efb536b8988d22f2e14a761344be96", "bytes": 228909},
+    "response.json": {"path": "response.json", "sha256": "8532ade3d22ebdfb3e7f1760c1a285a4512d8e35f17a1b193eff5220e881ec82", "bytes": 2000},
+    "economic-before.json": {"path": "economic-before.json", "sha256": "0265a2b7965bb80884278237a5da442a6a6a53e64471efd26dd8f46e40158fb1", "bytes": 209600},
+    "challenge-work.json": {"path": "challenge-work.json", "sha256": "3e17de1ea8dc8c16fd32a22093b32efc28cfa0ccd3689666255c9153f7b55b0f", "bytes": 222222}
+  },
+  "fresh-operating-v1": {
+    "assignment.json": {"path": "assignment.json", "sha256": "005f790a20d9dea94704674f52cd5d5ac71a05013378c32fcd73c54aea17a39f", "bytes": 815},
+    "request.json": {"path": "request.json", "sha256": "16fc001f25f3e23a90fe8bd392e153af1a21e668b6b2d1490a36647fde91ae00", "bytes": 141746},
+    "response.json": {"path": "response.json", "sha256": "5888e7f550cca92949b7851fd90bfda07df42db676d16319c35bbe00a420fdf8", "bytes": 1799},
+    "economic-before.json": {"path": "economic-before.json", "sha256": "4d93f676993143773d310e193b66dc9ad99f6cd99b9834b4836a9b1c111cb8f8", "bytes": 127934},
+    "challenge-work.json": {"path": "challenge-work.json", "sha256": "db9c26d3fdae8fa36581009c94d6fe6dc54421205abf1474a40b94b8fa80fc54", "bytes": 136061}
+  },
+  "fresh-financial-v1": {
+    "assignment.json": {"path": "assignment.json", "sha256": "1ead75021c255574a97c08a7c75d8c53db4f16793dafef9d9e61490973601a25", "bytes": 815},
+    "request.json": {"path": "request.json", "sha256": "40826e7db72b393cc60acc7ebee60309c31aca3e7b990d4735102c0123f9bedb", "bytes": 134616},
+    "response.json": {"path": "response.json", "sha256": "4b2860f303e3ec979352a2a01ee5a132173d8b234ecb60b15e0ba60d1b420f8f", "bytes": 1799},
+    "economic-before.json": {"path": "economic-before.json", "sha256": "d73665ab998eef2e10cf723589d4bd61e0d71bc3615c7a35d1ef1733a7540363", "bytes": 121252},
+    "challenge-work.json": {"path": "challenge-work.json", "sha256": "546e5d470cc0bb21f7951266ae08c602c41c406f9d656c8dbae06bf28d170d0b", "bytes": 129385}
+  },
+  "fresh-operating-v2": {
+    "assignment.json": {"path": "assignment.json", "sha256": "0387e0b582534336d9a7416caa46f94583213dfb2a9db035293b650e33469b7a", "bytes": 3912},
+    "request.json": {"path": "request.json", "sha256": "a1b053ceda4e953b4cc40c46786bcf01d3d00a8d658f393ac99e7600de77816a", "bytes": 228698},
+    "response.json": {"path": "response.json", "sha256": "6a1e42fc03252e0934dcd3d9d9b98fa67f36c0de1518ae3a798d9691526ebdce", "bytes": 2150},
+    "economic-before.json": {"path": "economic-before.json", "sha256": "23de0cf9a7ca45136ae0fbfbf621fee4c9032ec4847ce7c7771aa128d7f600ed", "bytes": 209750},
+    "challenge-work.json": {"path": "challenge-work.json", "sha256": "f7a621c8dd3789e6dd1c9b54d3cba0d9c61b221b33063cdc7c2425b7780ad4fe", "bytes": 218612}
+  }
+}

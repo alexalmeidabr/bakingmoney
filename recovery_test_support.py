@@ -1,7 +1,8 @@
-"""Synthetic canonical file identities; no production company/model fixtures."""
+"""Released methodology inputs in disposable synthetic company fixtures."""
 import base64
 import hashlib
 import json
+from pathlib import Path
 from economic_review import METHOD_FILES
 
 
@@ -18,7 +19,10 @@ def existing_challenge(store, *args, **kwargs):
 def methods(root):
     hashes={};refs=[]
     for name in sorted(METHOD_FILES):
-        raw=('Synthetic method fixture: '+name+'\n').encode()
+        path = Path(__file__).parent / 'docs' / name
+        if not path.exists():
+            path = path.parent / 'methodology' / name
+        raw = path.read_bytes()
         (root/name).write_bytes(raw)
         sha=hashlib.sha256(raw).hexdigest();hashes[name]=sha
         refs.append(dict(path=name,sha256=sha,bytes=len(raw)))

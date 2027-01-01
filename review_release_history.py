@@ -7,20 +7,10 @@ import sqlite3
 
 from review_preparation import _json
 from review_recovery import check_archive_identity, check_file, same_binding
-from review_releases import (CURRENT, POLICIES, SUPPORT, check_discovery, length, matching_releases,
+from review_releases import (ADOPTIONS, CURRENT, POLICIES, SUPPORT, check_discovery, length, matching_releases,
                              methods, supporting_pins)
 from review_runs import RunConflict
 from review_workflow import receipt
-
-# Journal event -> run field, discovery key
-ADOPTIONS = {
-    'adopt_recovery_policy': ('continuation', 'continuation'),
-    'adopt_evidence_correction': ('evidence_correction', 'evidence_correction'),
-    'adopt_verifier_dispatch': ('verifier_dispatch', 'verifier_dispatch'),
-    'adopt_economic_contract': ('economic_contract', 'economic_contract_coverage'),
-    'adopt_targeted_review': ('targeted_policy', 'targeted_review'),
-    'adopt_fresh_review': ('fresh_policy', 'fresh_review'),
-}
 
 
 def _require(ok, message):
@@ -37,7 +27,9 @@ def _events(journal, run):
     for rev, event_id, digest, raw in rows:
         seen += 1
         _require(rev == seen, 'Missing or duplicate historical journal revision')
+        _require(isinstance(raw, str), 'Invalid original journal event')
         event = _json(raw.encode())
+        _require(isinstance(event, dict), 'Invalid original journal event')
         action = event.get('action')
         _require(isinstance(action, str), 'Invalid original journal action')
         if not action.startswith('adopt_'):
@@ -105,9 +97,11 @@ def _policies(archive, run, journal):
                 if key == 'verifier_dispatch':
                     _require(key not in seen and 'evidence_correction' in seen and run.get('supervisor_version'),
                              'Verifier policy lacks its original supervised correction')
-        check_file(archive, run, pin)
-        pins[name] = pin['sha256']
-        seen.add(key)
+        if key not in seen:
+            # Repeated declarations above still require their own exact events.
+            check_file(archive, run, pin)
+            pins[name] = pin['sha256']
+            seen.add(key)
     _require(seen == {key for key, _ in ADOPTIONS.values() if key in run}, 'Missing recorded adoption event')
     return pins
 
@@ -116,16 +110,19 @@ def inspect_originals(journal, archive, run, *, cutoff=None, last=CURRENT):
     """Return possible release identities only. A compatible reader confers no rights."""
     try:
         return _inspect(journal, archive, run, cutoff, last)
-    except (KeyError, OSError, TypeError, sqlite3.Error) as exc:
-        raise RunConflict('Original Work release evidence is incomplete or unavailable') from exc
+    except RunConflict:
+        raise
+    except (KeyError, OSError, TypeError, ValueError, sqlite3.Error) as exc:
+        raise RunConflict('Restore the original policy, methodology and journal evidence') from exc
 
 
 def _inspect(journal, archive, run, cutoff, last):
     from work_supervisor import VERSION, supporting_digest
     _require(journal is not None and archive is not None, 'Original journal and managed archive required')
     row = journal.execute('SELECT data FROM work_review_runs WHERE id=?', (run['id'],)).fetchone()
-    _require(row is not None, 'Missing original journal')
+    _require(row is not None and isinstance(row[0], str), 'Missing original journal')
     saved = _json(row[0].encode())
+    _require(isinstance(saved, dict), 'Malformed original journal')
     fields = ('id', 'revision', 'symbol', 'base_version_id', 'input_hashes', 'supervisor_version',
               'supporting_hashes', 'fresh', 'targeted', *(key for key, _ in ADOPTIONS.values()))
     _require(all((key in saved) == (key in run) and same_binding(saved.get(key), run.get(key))
@@ -158,7 +155,7 @@ def _inspect(journal, archive, run, cutoff, last):
                 _require(required.get(pin['path']) == pin, 'Missing or changed recorded role contract')
         for name, pin in required.items():
             _require(supporting_digest(check_file(archive, run, pin)) == approved[name],
-                     'Conflicting original role contract')
+                     'Conflicting original supporting contract')
     return dict(cutoff=actual, releases=[(pr, variant) for pr, variant, _ in matches])
 
 
@@ -173,10 +170,8 @@ def check_reader():
 def check_execution(journal, archive, run):
     """Apply at the authority boundary. Recovery observation and exact replays remain available."""
     check_reader()
-    supporting_pins(run)
-    if ('supporting_hashes' not in run or any(key in run for key, _ in ADOPTIONS.values())
-            or not any(pr == CURRENT for pr, _, _ in matching_releases(methods(run)))):
-        inspect_originals(journal, archive, run)
+    # Only the durable journal can establish whether there were adoptions.
+    inspect_originals(journal, archive, run)
 
 
 def check_reconciliation(journal, archive, run):
@@ -189,10 +184,10 @@ def check_reconciliation(journal, archive, run):
 def check_economics(archive, run, journal_path):
     """Read under the caller's archive and operations writer locks, including nested previews."""
     from economic_contract_compatibility import policy_bytes
-    state = run['economic_contract']
-    _require(archive is not None, 'Exact adopted economic-contract archive bytes are unavailable')
+    _require(archive is not None, 'Original Work archive required for submission')
     if journal_path is None:
         # Standalone validation has no compatibility authority.
+        state = run['economic_contract']
         _require(check_file(archive, run, state['document']) == policy_bytes(),
                  'Original economic adoption journal required')
         check_file(archive, run, state['manifest'])

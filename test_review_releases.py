@@ -58,7 +58,15 @@ class ContinuityTests(unittest.TestCase):
                 refs.append(dict(path=name, sha256=digest, bytes=len(ORIGINALS[digest])))
             return pins, refs
 
-        with (patch('test_economic_contract_submission.released_methods', earlier_methods),
+        def existing(store, *args, **kwargs):
+            run = store._prepare_run(*args, **kwargs)
+            with store.connect() as c:
+                c.execute('INSERT INTO work_review_runs VALUES(?,?,?,?,?)',
+                          (run['id'], run['symbol'], 0, run['created_at'], json.dumps(run)))
+            return store.get(run['id'])
+
+        with (patch('recovery_test_support.methods', earlier_methods),
+              patch.object(economics.ReviewRunStore, 'create', existing),
               patch('test_economic_contract_submission.policy_bytes', return_value=raw),
               patch('economic_contract_compatibility.policy_bytes', return_value=raw)):
             h = self.fixture(economics.CompatibleSubmissionTests)
@@ -311,3 +319,193 @@ class ContinuityTests(unittest.TestCase):
             c.execute("UPDATE work_review_events SET digest='invalid' WHERE revision=1")
         with self.assertRaises(RunConflict):
             self.inspect(h)
+
+    def test_old_canonical_set_cannot_be_admitted_through_unmanaged_route(self):
+        h = self.fixture(supervision.WorkSupervisorTests)
+        for pr in (159, 186):
+            with self.assertRaises(RunConflict):
+                h.store.create('OLD', 1, canonical(release(pr)), run_id=f'old-{pr}', save_required=False)
+
+    def test_current_run_cannot_hide_a_durable_adoption(self):
+        import review_continuation as policy
+        h = self.fixture(supervision.WorkSupervisorTests)
+        h.apply('adopt_recovery_policy', policy_version=policy.VERSION, reason='Original',
+                document=h.put('original.md', policy.policy_document()))
+        with h.store.connect() as c:
+            c.execute("UPDATE work_review_runs SET data=json_remove(data,'$.continuation')")
+        before = h.get()
+        with self.assertRaises(RunConflict):
+            h.store.update('run', h.prepare())
+        self.assertEqual(h.get(), before)
+
+    def test_recovery_claim_rechecks_original_adoption(self):
+        import review_continuation as policy
+        from review_recovery import binding
+        h = self.fixture(supervision.WorkSupervisorTests)
+        h.apply('adopt_recovery_policy', policy_version=policy.VERSION, reason='Original',
+                document=h.put('original.md', policy.policy_document()))
+        lease = h.active()['lease_id']
+        files = [h.put('answer.json', b'{"a":1}'), h.put('handoff.json', b'{}')]
+        h.apply('checkpoint_assignment', files=files, lease_id=lease)
+        h.apply('classify_blocker', lease_id=lease, blocker=dict(id='lost',
+                category='infrastructure_interruption', owner='lead', reason='Lost response',
+                remediation='Check host', completion_criteria='Confirmed', evidence=files))
+        identity = binding(h.get(), h.stage)
+        stop = dict(receipt_source='host_controller', binding=identity, host_agent_id=identity['agent_id'],
+                    state='stopped', host_event_id='confirmed')
+        claim = h.event('recovery_dispatch', host_receipt=h.put('stop.json', json.dumps(stop).encode()),
+                        lease_id=lease, dispatch_id=policy.dispatch_identity(identity),
+                        reason='Resume validation', claimant_id='test')
+        with h.store.connect() as c:
+            c.execute("UPDATE work_review_events SET digest='damaged' WHERE revision=1")
+        before = h.get()
+        with self.assertRaises(RunConflict):
+            h.store.update('run', claim)
+        self.assertEqual(h.get(), before)
+
+    def test_v2_opt_in_still_requires_the_deployed_default_and_typed_metadata(self):
+        caps = capabilities()
+        req = dict(requirements(caps), economic_review_version='economic_review_v2',
+                   required_features=['economic_contract_coverage_v1'])
+        for bad in (dict(caps, economic_review_version='unsupported'),
+                    dict(caps, work_supervisor=dict(caps['work_supervisor'], automatic_dispatch=0))):
+            with self.subTest(default=bad['economic_review_version']), self.assertRaises(ValueError):
+                check_startup(bad, req)
+
+    def test_actual_transfer_rejects_stale_live_capabilities_before_upload(self):
+        from tools.review_control import transfer
+        control = self.fixture(supervision.ControlHTTPTests)
+        files, client, spec = control.transfer_fixture()
+        request = client.request
+
+        def changed(path, *args, **kwargs):
+            if path == '/api/work-review/capabilities':
+                return dict(capabilities(), methodology_hashes=canonical(release(159)))
+            return request(path, *args, **kwargs)
+
+        with patch.object(client, 'request', side_effect=changed), self.assertRaises(ValueError):
+            transfer(files.root, spec, client)
+        self.assertEqual(client.get(spec['run_id'])['revision'], 0)
+        self.assertFalse((files.root / spec['report']).exists())
+        self.assertFalse(client.request('/api/evaluations/NVDA/' + spec['run_id'])['evaluation']['files'])
+
+    def test_transfer_for_existing_older_supervised_run_keeps_both_checks(self):
+        import base64
+        import web_server as web
+        from tools.review_control import HTTPStore, transfer
+        from test_evaluation_archive_http import ArchiveHTTPTests
+        server = self.fixture(ArchiveHTTPTests)
+        self.addCleanup(server.tearDown)
+        client = HTTPStore(server.url)
+        files = self.fixture(handoffs.DispatchTests)
+        docs = release(186)
+        pins = canonical(docs)
+        store = web.review_store_for_work()
+        saved = store._prepare_run('NVDA', 1, pins, run_id='previous', supervised=True, save_required=False)
+        del saved['supporting_hashes']
+        with store.connect() as c:
+            c.execute('INSERT INTO work_review_runs VALUES(?,?,?,?,?)',
+                      ('previous', 'NVDA', 0, saved['updated_at'], json.dumps(saved)))
+        store.archive.create('NVDA', 'previous', 1, CUTOFF, pins)
+        for name in (*pins, *SUPPORT):
+            raw = ORIGINALS[docs[name]]
+            store.archive.upload('NVDA', 'previous', name, docs[name], len(raw), 0, base64.b64encode(raw).decode())
+        caps = capabilities()
+        caps.pop('fresh_review')
+        caps['features'].remove('fresh_review_v1')
+        caps['methodology_hashes'] = pins
+        for key in ('continuation', 'economic_contract_coverage'):
+            caps[key]['policy_sha256'] = docs[POLICIES[key][0]]
+        req = dict(requirements(caps), required_features=list(review_preparation.FEATURES))
+        stage = 'evidence_assembler'
+        role = review_preparation.DISPATCH_ROLES[stage]
+        plan = dict(files.plan, run_id='previous', role=stage,
+                    input=files.file('research.json', supervision.research_input('NVDA')),
+                    requirements=files.file('original-req.json', req),
+                    capabilities=files.file('original-caps.json', caps),
+                    methodology=[files.raw_file(n, ORIGINALS[pins[n]]) for n in sorted(pins)],
+                    contracts=[files.raw_file(role, ORIGINALS[docs[role]])],
+                    outputs=[dict(path=x, format='json') for x in ('a.json', 'h.json')])
+        spec = dict(action='prepare_assignment', run_id='previous', stage=stage, event_id='request-1',
+                    expected_revision=0, report='dispatch.json', agent_id='test', dispatch=plan,
+                    additional=[], kinds={'a.json':'output','h.json':'handoff'})
+        with self.assertRaises(ValueError):
+            files.dispatch(plan)
+        request = client.request
+
+        def stale(path, *args, **kwargs):
+            if path == '/api/work-review/capabilities':
+                return caps
+            return request(path, *args, **kwargs)
+
+        with patch.object(client, 'request', side_effect=stale), self.assertRaises(ValueError):
+            transfer(files.root, spec, client)
+        self.assertEqual(client.get('previous')['revision'], 0)
+        self.assertFalse((files.root / spec['report']).exists())
+        prepared = transfer(files.root, spec, client)
+        after = client.get('previous')
+        self.assertEqual(after['input_hashes'], pins)
+        self.assertNotIn('supporting_hashes', after)
+        self.assertEqual(after['revision'], 1)
+        self.assertEqual(after['stages'][stage]['status'], 'reserved')
+        self.assertEqual(after['stages'][stage]['execution_attempts'], 0)
+        binding = prepared['contract']['binding']
+        client.update('previous', dict(action='activate', stage=stage, lease_id=binding['lease_id'],
+                      activation_id='activate-test', expected_revision=1, event_id='activate-test'))
+        handoff = dict(version='review_handoff_v1', dispatch=prepared['dispatch'],
+                       outputs=[files.file('a.json', {'result': 1}), files.file('h.json', {'id': 'test'})])
+        checkpoint = dict(action='checkpoint_assignment', run_id='previous', stage=stage,
+                          expected_revision=2, event_id='request-2', report='audit.json',
+                          binding=binding, handoff=handoff)
+        with patch.object(client, 'request', side_effect=stale):
+            result = transfer(files.root, checkpoint, client)
+        self.assertIn('manifest', result)
+        self.assertEqual(client.get('previous')['supervision']['author_executions'], 1)
+
+    def test_reserved_event_fields_never_strand_a_journal_after_adoption(self):
+        import review_continuation as policy
+        h = self.fixture(supervision.WorkSupervisorTests)
+        event = h.event('adopt_recovery_policy', policy_version=policy.VERSION, reason='Original',
+                        document=h.put('original.md', policy.policy_document()))
+        for field in ('at', 'revision'):
+            with self.assertRaisesRegex(ValueError, 'server-assigned'):
+                h.store.update('run', dict(event, **{field: 1}))
+            self.assertEqual(h.get()['revision'], 0)
+        h.store.update('run', event)
+        self.assertEqual(h.store.update('run', event)['revision'], 1)
+        h.active()
+        self.assertEqual(h.get()['stages'][h.stage]['execution_attempts'], 1)
+
+    def test_historical_route_receipt_uses_its_own_policy_bytes(self):
+        h = self.fixture(handoffs.HandoffTests)
+        caps = capabilities()
+        req = dict(requirements(caps), required_features=[*review_preparation.FEATURES, 'targeted_review_v1'])
+        plan = dict(h.plan, requirements=h.file('targeted-req.json', req))
+        saved = h.file('targeted.json', h.dispatch(plan))
+        with patch('targeted_review.metadata', return_value={}):
+            self.assertFalse(h.handoff(dict(h.handoff_plan, dispatch=saved))['stage_completion_permitted'])
+            with self.assertRaises(ValueError):
+                h.dispatch(plan)
+
+    def test_prepare_cannot_repopulate_a_missing_adopted_original(self):
+        import review_continuation as policy
+        import web_server as web
+        from tools.review_control import transfer
+        from tools.review_recovery import put_file
+        control = self.fixture(supervision.ControlHTTPTests)
+        files, client, spec = control.transfer_fixture()
+        run_id = spec['run_id']
+        raw = policy.policy_document()
+        pin = files.raw_file('adopted.md', raw)
+        put_file('/api/evaluations/NVDA/' + run_id, pin, raw, client.request)
+        client.update(run_id, dict(action='adopt_recovery_policy', expected_revision=0, event_id='adopt',
+                      policy_version=policy.VERSION, document=pin, reason='Explicit'))
+        archive = web.evaluation_archive()
+        manifest = archive.get('NVDA', run_id)
+        del manifest['files'][pin['path']]
+        archive.path('NVDA', run_id, pin['path']).unlink()
+        archive.path('NVDA', run_id, 'manifest.json').write_bytes(json.dumps(manifest).encode())
+        with self.assertRaises(ValueError):
+            transfer(files.root, dict(spec, expected_revision=1, additional=[pin]), client)
+        self.assertEqual(archive.get('NVDA', run_id), manifest)
+        self.assertEqual(client.get(run_id)['revision'], 1)

@@ -80,6 +80,7 @@ def prior_locations(ranges):
 
 ORIGINAL_RANGES = {
     "work_review_preflight.py:check_startup": (67, 108),
+    "economic_contract_compatibility.py:check_submission": (162, 281),
     "review_preparation.py:dispatch_report": (238, 239),
     "review_preparation.py:handoff_report": (242, 289),
 }

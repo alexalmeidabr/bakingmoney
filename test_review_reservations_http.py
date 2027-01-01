@@ -85,7 +85,17 @@ class ReservationHTTPTests(unittest.TestCase):
             with self.subTest(target=target):
                 t=ReservationHTTPTests();t.setUp()
                 try:
-                    if target=='run':t.fixture(run_changes=lambda pins:pins.pop(next(iter(pins))))
+                    if target == 'run':
+                        # New admission rejects a partial set. Also exercise registration
+                        # against a pre-existing journal whose canonical pin is missing.
+                        import web_server as web
+                        with self.assertRaises(HTTPStatusError):
+                            t.fixture(run_changes=lambda pins: pins.pop(next(iter(pins))))
+                        t.fixture()
+                        del t.all_pins[next(iter(t.methods))]
+                        with web.ReviewRunStore(web.operational_db_path()).connect() as c:
+                            c.execute("UPDATE work_review_runs SET data=json_set(data,'$.input_hashes',json(?)) WHERE id=?",
+                                      (json.dumps(t.all_pins), t.run_id))
                     else:t.fixture(archive_changes=lambda pins:pins.update(research_cutoff='f'*64))
                     with self.assertRaises(HTTPStatusError):register(t.start(),t.root,t.http)
                 finally:t.tearDown();t.doCleanups()

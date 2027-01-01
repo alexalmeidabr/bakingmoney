@@ -164,7 +164,7 @@ class _InputFiles:
             reading_scope='Full current mandatory reading and independent discovery remain required.')
 
 
-def _dispatch(root, plan, files, historical=False):
+def _dispatch(root, plan, files, historical=False, *, continuation=None):
     fields = {'version', 'run_id', 'role', 'requirements', 'capabilities', 'methodology', 'input', 'contracts', 'outputs'}
     if not isinstance(plan, dict) or set(plan) != fields or plan['version'] != 'review_dispatch_v1':
         raise ValueError('Explicit review_dispatch_v1 plan required')
@@ -173,7 +173,11 @@ def _dispatch(root, plan, files, historical=False):
         raise ValueError('Existing run ID and supported analytical role required')
     requirements = _json(files.read(plan['requirements']))
     deployed = _json(files.read(plan['capabilities']))
-    startup = (_recorded_startup if historical else check_startup)(deployed, requirements)
+    if continuation is not None:
+        from review_releases import continuation_startup
+        startup = continuation_startup(plan, deployed, requirements, *continuation)
+    else:
+        startup = (_recorded_startup if historical else check_startup)(deployed, requirements)
     # A handoff rechecks an immutable past dispatch, not a new authorization.
     # Keep its original feature receipt; fresh dispatch still requires every
     # currently adopted feature. All byte/contract/input checks below apply.
@@ -290,6 +294,11 @@ def handoff_report(root, plan):
         outputs=plan['outputs'], output_checks=checks, status='files_ready_for_role_validation',
         scope='Original file identity and syntax only; full role validation, real authorship, archive verification and ordinary stage events remain required.')
     return report
+
+
+def continuation_report(root, plan, run, archive, live):
+    """Check a prior journal using its own requirements and a fresh deployment observation."""
+    return _dispatch(root, plan, _InputFiles(root), continuation=(run, archive, live))
 
 
 def write_once(root, name, value):

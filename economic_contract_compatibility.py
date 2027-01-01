@@ -167,6 +167,9 @@ def check_submission(run, payload, archive, *, context_only=False, journal_path=
     is_v2 = isinstance(review, dict) and review.get('version') == ASSET_VERSION
     adopted = bool(run and run.get('economic_contract'))
     if not is_v2 and not adopted:
+        if run and run.get('supervisor_version') and journal_path is not None:
+            from review_release_history import check_economics
+            check_economics(archive, run, journal_path)
         return
     if not run or not adopted or payload.get('work_review_run_id') != run['id']:
         raise RunConflict('economic_review_v2 requires the exact recorded current Work-run adoption')

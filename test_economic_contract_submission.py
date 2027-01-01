@@ -15,20 +15,7 @@ from key_variable_review_preflight import review_key_variable_packet
 from review_runs import ReviewRunStore, STAGES
 from review_reservations import AUTHOR_STAGES
 from review_recovery import binding
-from work_review_preflight import capabilities
-
-
-def released_methods(root):
-    pins = capabilities()['methodology_hashes']
-    refs = []
-    for name, digest in pins.items():
-        path = Path(__file__).parent / 'docs' / name
-        if not path.exists():
-            path = path.parent / 'methodology' / name
-        raw = path.read_bytes()
-        (root / name).write_bytes(raw)
-        refs.append(dict(path=name, sha256=digest, bytes=len(raw)))
-    return pins, refs
+import recovery_test_support
 
 
 class CompatibleSubmissionTests(unittest.TestCase):
@@ -36,7 +23,7 @@ class CompatibleSubmissionTests(unittest.TestCase):
         self.f=fixtures.AgentScenarioSubmissionTests('runTest');self.f.setUp();self.addCleanup(self.f.doCleanups)
         self.p=upgrade(self.f.v2_payload(),self.f.conn);self.p['dry_run']=True
         self.root=Path(self.f.temp.name);self.archive=web.evaluation_archive()
-        self.pins,self.refs=released_methods(self.root)
+        self.pins,self.refs=recovery_test_support.methods(self.root)
         self.pins['research_cutoff']=canonical_hash('synthetic fixed cutoff')
         self.store=ReviewRunStore(web.operational_db_path(),archive=self.archive,unsaved_validator=web.validate_review_unsaved)
         self.store.create('TEST',self.f.version_id,self.pins,run_id='compatible',

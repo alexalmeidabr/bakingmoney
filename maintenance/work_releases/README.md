@@ -60,8 +60,17 @@ compression changes between platforms.
 
 The seven updated reference checks cover startup, the two uses of role
 validation, dispatch, both handoff references and economic submission. The
-original published links keep the ranges at their immutable target. The two
-generated views and all 99 duties remain unchanged.
+original published links keep the ranges at their immutable target. The startup
+comparison includes the recorded checks split out of the public function.
+The two generated views and all 99 duties remain unchanged.
+
+A new declaration of canonical methods must match the installed release, including
+an unsupervised request or replacement. Exact replays stay on the original journal.
+The transfer command checks the live response before writing new dependencies.
+An older supervised transfer needs both its own verified release and a compatible
+live reader. A saved handoff can be inspected without permission to dispatch.
+Recovery and correction claims require intact adoption records. A late host
+acknowledgement can still be recorded during a hold.
 
 ## Rollback rehearsal
 

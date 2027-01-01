@@ -98,10 +98,10 @@ class ReviewRunStore:
         from evaluation_archive import token
         from review_recovery import check_archive_identity
         supervised = bool(run.get('supervisor_version'))
-        if supervised:
-            from review_releases import check_admission
-            if not check_admission(run):
-                raise RunConflict('Supervised admission requires all ten deployed methodology pins')
+        from review_releases import check_admission
+        # Both ordinary creation and authorized replacement use this admission check.
+        check_admission(run)
+
         symbol, run_id = run['symbol'], run['id']
         if connection.execute("""SELECT 1 FROM work_review_runs
                 WHERE symbol=? AND id=? COLLATE NOCASE
@@ -389,12 +389,21 @@ class ReviewRunStore:
                 raise RunConflict('Revision changed; refresh before updating')
             if r['status'] in TERMINAL and event.get('action') not in {'activity', 'measurement', 'recovery_dispatch_receipt', 'correction_dispatch_receipt'}:
                 raise RunConflict('Review is closed')
+            action = event.get('action')
+            if isinstance(action, str) and action.startswith('adopt_') and ('revision' in event or 'at' in event):
+                # The writer supplies these after fingerprinting the request. Overwriting
+                # client values would make the immutable adoption unverifiable.
+                raise ValueError('Adoption time and resulting revision are server-assigned')
+            # Validate new claims in both journal formats. Exact replay, observation
+            # and late host acknowledgements must stay available during a hold.
+            if action in ('recovery_dispatch', 'correction_dispatch') or (r.get('supervisor_version') and (
+                    action in ('prepare_assignment', 'activate', 'recover_output', 'recover_legacy_output')
+                    or (action == 'start' and event.get('stage') in ('scenario_validation', 'save'))
+                    or (local and action == 'decide_proposal' and event.get('outcome') == 'approve'))):
+                from review_release_history import check_execution
+                check_execution(c, self.archive, r)
             if r.get('supervisor_version'):
                 from work_supervisor import before
-                if (event.get('action') in ('prepare_assignment', 'activate') or
-                        (local and event.get('action') == 'decide_proposal' and event.get('outcome') == 'approve')):
-                    from review_release_history import check_execution
-                    check_execution(c, self.archive, r)
                 if event.get('action') == 'activate':
                     # Local stop approval uses this database without advancing the
                     # journal revision. Recheck it under the same writer lock.
@@ -660,6 +669,8 @@ class ReviewRunStore:
             from review_reservations import requires_stop
             if any(requires_stop(s) for s in r['stages'].values()) and e.get('worker_stopped') is not True:
                 raise RunConflict('Stop all affected workers before changing global inputs')
+            from review_releases import check_admission
+            check_admission(dict(r, input_hashes=hashes))
             self._remember_saved_view(r, now)
             r['input_hashes'] = hashes
             preserve_attempts(r, list(STAGES), now, retire_all=True)

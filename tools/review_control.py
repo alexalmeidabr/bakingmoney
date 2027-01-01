@@ -49,7 +49,14 @@ def transfer(root, spec, client, *, require_utf8=False, measure=False):
         if (stage not in AUTHOR_STAGES or stage not in run['supervision']['ready'] or plan['role'] != stage
                 or plan['run_id'] != run['id'] or not isinstance(agent, str) or not agent or agent != agent.strip()):
             raise ValueError('Require eligible stage, exact dispatch plan and waiting author')
-        report = dispatch_report(root, plan)
+        from review_releases import prior_release
+        prior = prior_release(run)
+        if prior:
+            from review_preparation import continuation_report
+            live = client.request('/api/work-review/capabilities')
+            report = continuation_report(root, plan, run, existing, live)
+        else:
+            report = dispatch_report(root, plan)
         if not plan['input']['path'].lower().endswith('.json'):
             raise ValueError('Complete JSON role input required')
         if run.get('fresh'):
@@ -114,6 +121,11 @@ def transfer(root, spec, client, *, require_utf8=False, measure=False):
         # Compare against the coordinator's archive snapshot. Do not put
         # peer originals into the assignment folder or the dispatch report.
         local = {pin['path']: pin for pin in inputs}
+        # A local copy cannot silently repair an incomplete managed archive.
+        from review_proposal import journal_originals
+        missing = {path.casefold() for path in (*local, name) if path not in existing['files']}
+        if missing and any(pin['path'].casefold() in missing for pin in journal_originals(run)):
+            raise ValueError('Restore the missing recorded original before preparing an assignment')
 
         def read_pin(pin):
             if local.get(pin['path']) == pin:
@@ -122,6 +134,10 @@ def transfer(root, spec, client, *, require_utf8=False, measure=False):
 
         refs = author_dependencies(run, stage, agent, expanded, report['input_hash'])
         check_peer_files(read_pin, refs, existing['files'], peer_states(run, stage))
+        if not prior:
+            live = client.request('/api/work-review/capabilities')
+            if not same_binding(live, _json(_read(root, plan['capabilities']))):
+                raise ValueError('Refresh the live capability receipt before transfer')
         for pin in expanded:
             if require_utf8:
                 # The subscription transport embeds every dependency as text.

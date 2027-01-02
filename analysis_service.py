@@ -84,6 +84,8 @@ def validate_scenario_rows(payload):
         if not isinstance(name, str) or name not in {"Bear", "Base", "Bull"} or name in seen:
             return {"ok": False, "reason": "invalid_scenario_names", "parsed": None}
 
+        if any(isinstance(item.get(key), bool) for key in ("price_low", "price_high", "probability")):
+            return {"ok": False, "reason": "invalid_numeric_field", "parsed": None}
         try:
             price_low = float(item.get("price_low"))
             price_high = float(item.get("price_high"))

@@ -118,6 +118,10 @@ def render_index(data):
             code, symbol = row["control"].split(":")
             node = control(row["control"])
             start_line, end_line = node.lineno, node.end_lineno
+            if row["control"] == "web_server.py:aggregate_scenario_runs":
+                # The permalink targets the original 80acd87 checkout. Step 9.1
+                # moved this function. review_hashes checks the current blocks.
+                start_line, end_line = 8090, 8128
             implementation = ref(code, start_line, end_line, f"`{symbol}`")
             lines.extend([
                 f"### D{key}",

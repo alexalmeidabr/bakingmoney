@@ -2,6 +2,7 @@
 from copy import deepcopy
 import json
 import math
+import sqlite3
 import unittest
 from unittest import mock
 
@@ -262,18 +263,168 @@ class ScenarioOrderTests(unittest.TestCase):
                 self.submit([fixtures.run(1)], "add_to_existing", dry=dry)
         self.assertEqual(before, self.snapshot())
 
-    def test_blending_can_round_two_strictly_ordered_inputs_to_a_tie(self):
-        # With 70/30 weights, the next float above 1 rounds back to 1 after blending.
+    def test_malformed_stored_ranges_cannot_enter_new_blends(self):
+        external = self.submit([fixtures.run()], "add_to_existing", dry=False)["external_scenario"]
+        rows = external["scenarios"]
+        for change in ({"price_low": 30, "price_high": 1}, {"price_high": None},
+                       {"price_low": True}, {"price_low": -1}, {"scenario_name": []}, {}):
+            bad = deepcopy(rows)
+            if change:
+                bad[0].update(change)
+            else:
+                del bad[0]["price_low"]
+            self.conn.execute("UPDATE analysis_external_scenarios SET scenarios_json=? WHERE id=?",
+                              (json.dumps(bad), external["id"]))
+            self.conn.commit()
+            before = self.snapshot()
+            with self.subTest(change=change):
+                with self.assertRaisesRegex(web.AnalysisValidationError, "External scenario set"):
+                    web.recalculate_final_scenario_overlay(self.conn, self.version)
+                for dry in (True, False):
+                    with self.assertRaisesRegex(web.AnalysisValidationError, "External scenario set"):
+                        self.submit([fixtures.run(1)], "add_to_existing", dry=dry)
+                self.assertFalse(self.conn.in_transaction)
+                self.assertEqual(self.snapshot(), before)
+
+    def test_exact_external_retry_reads_a_preexisting_set_without_reblending(self):
+        runs = crossed_medians()
+        with mock.patch.object(web, "_require_scenario_order", return_value=None):
+            saved = self.submit(runs, "add_to_existing", dry=False)
+        before = self.snapshot()
+        retry = self.submit(runs, "add_to_existing", dry=False)
+        self.assertTrue(retry["already_saved"])
+        self.assertEqual(retry["external_scenario"]["id"], saved["external_scenario"]["id"])
+        self.assertEqual(retry["final_scenario_overlay"], saved["final_scenario_overlay"])
+        with self.assertRaisesRegex(web.AnalysisValidationError, "Bear < Base < Bull"):
+            web.recalculate_final_scenario_overlay(self.conn, self.version)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_invalid_manual_numbers_and_non_numeric_pass_prices_are_validation_errors(self):
+        before = self.snapshot()
+        for weight, bear in ((True, 1), (10**400, 1), (.3, True)):
+            with self.subTest(weight=weight, bear=bear), self.assertRaises(ValueError):
+                web.create_external_scenario(self.conn, self.version,
+                                             dict(points(bear, 2, 3), title="Test", external_weight=weight))
+        with self.assertRaises(web.AnalysisValidationError):
+            self.submit([points(True, 2, 3)], dry=False)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_bad_stored_weights_and_probabilities_cannot_hide_in_a_blend(self):
+        external = self.submit([fixtures.run()], "add_to_existing", dry=False)["external_scenario"]
+        rows = external["scenarios"]
+        invalid = [(-.1, rows), (.3, [None]), (.3, [dict(s, probability=0) for s in rows]),
+                   (.3, [dict(s, probability=.2) for s in rows])]
+        for value in (None, True, -.01, 1.01, math.inf, 10**400):
+            invalid.append((.3, [dict(rows[0], probability=value), *rows[1:]]))
+        for index, (weight, scenarios) in enumerate(invalid):
+            self.conn.execute("UPDATE analysis_external_scenarios SET external_weight=?, scenarios_json=? "
+                              "WHERE id=?", (weight, json.dumps(scenarios), external["id"]))
+            self.conn.commit()
+            before = self.snapshot()
+            with self.subTest(case=index):
+                with self.assertRaises(ValueError):
+                    web.recalculate_final_scenario_overlay(self.conn, self.version)
+                for dry in (True, False):
+                    with self.assertRaises(ValueError):
+                        self.submit([fixtures.run(1)], "add_to_existing", dry=dry)
+                self.assertFalse(self.conn.in_transaction)
+                self.assertEqual(self.snapshot(), before)
+
+    def test_bad_saved_probability_does_not_hide_the_version_or_allow_recalculation(self):
+        external = self.submit([fixtures.run()], "add_to_existing", dry=False)["external_scenario"]
+        rows = external["scenarios"]
+        rows[0]["probability"] = None
+        self.conn.execute("UPDATE analysis_external_scenarios SET scenarios_json=? WHERE id=?",
+                          (json.dumps(rows), external["id"]))
+        self.conn.commit()
+        before = self.snapshot()
+        detail = web.get_analysis_detail(self.conn, "TEST", version_id=self.version)
+        self.assertEqual(detail["version"]["id"], self.version)
+        item = detail["external_scenarios"][0]
+        self.assertEqual(item["scenarios"], rows)
+        self.assertIn("validation_error", item)
+        self.assertIsNone(item["scenario_json"])
+        with self.assertRaisesRegex(web.AnalysisConflictError, "Submission already saved"):
+            self.submit([fixtures.run()], "add_to_existing", dry=False)
+        with self.assertRaises(ValueError):
+            web.recalculate_final_scenario_overlay(self.conn, self.version)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_standalone_recalculation_cannot_publish_across_a_manual_edit(self):
+        item = self.submit([fixtures.run()], "add_to_existing", dry=False)["external_scenario"]
+        other = web.get_db_connection()
+        self.addCleanup(other.close)
+        other.execute("PRAGMA busy_timeout=1")
+        edit = dict(fixtures.run(100), title="Updated", external_weight=.3)
+        blend = web._blend_scenario_overlay
+
+        def try_edit(*args):
+            result = blend(*args)
+            with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                web.update_external_scenario(other, self.version, item["id"], edit)
+            other.rollback()
+            return result
+
+        with mock.patch.object(web, "_blend_scenario_overlay", side_effect=try_edit) as checked:
+            result = web.recalculate_final_scenario_overlay(self.conn, self.version)
+        checked.assert_called_once()
+        self.assertFalse(self.conn.in_transaction)
+        self.assertEqual(result["scenarios"][0]["price_mid"], 15)
+        web.update_external_scenario(other, self.version, item["id"], edit)
+        self.assertTrue(web.get_final_scenario_overlay(self.conn, self.version)["is_stale"])
+        updated = web.recalculate_final_scenario_overlay(self.conn, self.version)
+        self.assertEqual(updated["scenarios"][0]["price_mid"], 45)
+
+    def test_invalid_recalculation_respects_the_callers_transaction(self):
+        before = self.snapshot()
+        self.conn.execute("BEGIN IMMEDIATE")
+        self.conn.execute("UPDATE analysis_versions SET company_name='Pending change'")
+        with self.assertRaisesRegex(ValueError, "at least one external"):
+            web.recalculate_final_scenario_overlay(self.conn, self.version, commit=False)
+        self.assertTrue(self.conn.in_transaction)
+        self.assertEqual(self.conn.execute("SELECT company_name FROM analysis_versions").fetchone()[0],
+                         "Pending change")
+        self.conn.rollback()
+        self.assertEqual(before, self.snapshot())
+
+    def set_adjacent_midpoints(self):
         near = math.nextafter(1., math.inf)
-        self.assertEqual(.7 * near + .3 * near, 1.)
         for name, price in (("Bear", 1.), ("Base", near), ("Bull", 2.)):
             self.conn.execute("UPDATE analysis_version_scenarios SET price_low=?,price_mid=?,price_high=? "
                               "WHERE analysis_version_id=? AND scenario_name=?",
                               (price, price, price, self.version, name))
         self.conn.commit()
+        return points(1., near, 2.)
+
+    def test_preview_uses_the_same_contribution_order_as_the_saved_blend(self):
+        # If the clock moves back, the new set sorts before an existing one.
+        # For adjacent prices, reversing the additions can change a tie.
+        run = self.set_adjacent_midpoints()
+        with mock.patch.object(web, "utc_now_iso", return_value="2027-01-02T12:00:00+00:00"):
+            item = web.create_external_scenario(self.conn, self.version,
+                                                dict(run, title="Existing", external_weight=.11))
+        with mock.patch.object(web, "utc_now_iso", return_value="2027-01-02T11:00:00+00:00"):
+            payload = dict(self.fixture.payload("add_to_existing"), title="Proposed",
+                           scenario_runs=[run], external_weight=.29)
+            before = self.snapshot()
+            for dry in (True, False):
+                with self.subTest(dry=dry), self.assertRaisesRegex(web.AnalysisValidationError,
+                                                                   "Final scenario overlay"):
+                    web.submit_agent_scenarios(self.conn, "TEST", dict(payload, dry_run=dry))
+                self.assertEqual(self.snapshot(), before)
+            web.update_external_scenario(self.conn, self.version, item["id"],
+                                         dict(run, title="Existing", external_weight=.29))
+            payload["external_weight"] = .11
+            preview = web.submit_agent_scenarios(self.conn, "TEST", dict(payload, dry_run=True))
+            saved = web.submit_agent_scenarios(self.conn, "TEST", dict(payload, dry_run=False))
+            self.assertEqual(preview["scenarios"], saved["scenarios"])
+
+    def test_blending_can_round_two_strictly_ordered_inputs_to_a_tie(self):
+        # With 70/30 weights, the next float above 1 rounds back to 1 after blending.
+        run = self.set_adjacent_midpoints()
         before = self.snapshot()
         for dry in (True, False):
             with self.subTest(dry=dry), self.assertRaisesRegex(web.AnalysisValidationError, "Bear < Base < Bull"):
-                self.submit([points(1., near, 2.)], "add_to_existing", dry=dry)
+                self.submit([run], "add_to_existing", dry=dry)
             self.assertFalse(self.conn.in_transaction)
             self.assertEqual(before, self.snapshot())

@@ -17,7 +17,7 @@ INDEX_PINS = {
     "baseline.tsv": "3fe06e1dae85f1bc0a129fcd9ffe4af8a7e2998c605fc2ee888495e4238828b2",
     # Step 9.1 changes only the D39 and D85 code comparisons. The document
     # baseline and layout remain at #198. Replay prior reports on their own revision.
-    "reviewed.tsv": "e7444b6145e4f01bc37a845569f66e525faa0e25f16374a944c923e7483559db",
+    "reviewed.tsv": "8b745ca77c05987acc001e0c87569d8b5361ac75298bcdb0f61020740ed0ac60",
 }
 SECTIONS = ("prefix", "catalog", "rules", "remainder")
 HEADINGS = (b"## 3. Complete named-tool catalog", b"## 4. Arguments and validation", b"## 5. Examples")
